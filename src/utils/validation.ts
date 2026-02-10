@@ -24,9 +24,6 @@ export const getMessagesSchema = z.object({
 
 export type GetMessagesPayload = z.infer<typeof getMessagesSchema>;
 
-// =====================================================
-// USER SCHEMAS
-// =====================================================
 
 /**
  * Schéma pour creater/mettre à jour un profil utilisateur
@@ -51,9 +48,6 @@ export const updateProfileSchema = z.object({
 
 export type UpdateProfilePayload = z.infer<typeof updateProfileSchema>;
 
-// =====================================================
-// ORGANIZATION SCHEMAS
-// =====================================================
 
 /**
  * Schéma pour creater une organisation
@@ -71,9 +65,6 @@ export type CreateOrganizationPayload = z.infer<
   typeof createOrganizationSchema
 >;
 
-// =====================================================
-// CHANNEL SCHEMAS
-// =====================================================
 
 /**
  * Schéma pour creater un canal
@@ -98,9 +89,6 @@ export const addChannelMemberSchema = z.object({
 
 export type AddChannelMemberPayload = z.infer<typeof addChannelMemberSchema>;
 
-// =====================================================
-// COMMON SCHEMAS
-// =====================================================
 
 /**
  * Schéma pour les IDs (UUID)

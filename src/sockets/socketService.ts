@@ -135,7 +135,7 @@ export class SocketService
             sender: {
               id: user.id,
               username: user.username,
-              imageUrl: user.imageUrl,
+              imageUrl: user.avatarUrl,
               publicKey: user.publicKey,
             },
             encryptedContent,
