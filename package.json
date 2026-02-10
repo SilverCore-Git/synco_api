@@ -5,9 +5,9 @@
   "main": "dist/server.js",
   "type": "module",
   "scripts": {
-    "build": "swc src -d dist",
-    "dev": "node --loader tsx/esm src/server.ts",
-    "start": "node dist/server.js",
+    "build": "swc src -d dist && resolve-tspaths",
+    "dev": "npm run build && npm start",
+    "start": "node --import tsx dist/src/server.js",
     "watch": "swc src -d dist -w",
     "lint": "eslint src",
     "format": "prettier --write \"src/**/*.ts\"",
@@ -39,6 +39,8 @@
     "eslint": "^8.57.1",
     "prettier": "^3.3.3",
     "prisma": "^6.2.1",
+    "resolve-tspaths": "^0.8.23",
+    "tsc-alias": "^1.8.16",
     "tsx": "^4.17.0",
     "typescript": "^5.5.4"
   },

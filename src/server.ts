@@ -1,4 +1,5 @@
-import "dotenv/config";
+import dotenv from "dotenv";
+dotenv.config();
 import express from "express";
 import http from "http";
 import { PrismaClient } from "@prisma/client";
@@ -47,7 +48,7 @@ app.use("/api/v1/organizations", organizationsRoutes);
 app.use("/api/v1/channels", channelsRoutes);
 
 // API root endpoint
-app.get("/api/v1", (req, res) => {
+app.get("/api/v1", (_req, res) => {
     res.status(200).json({
         success: true,
         data: {
@@ -97,12 +98,13 @@ process.on("SIGINT", gracefulShutdown);
 
 // Server startup
 const start = async () => {
-    
-    try {
 
-        // Verify database connection
+    try {
+    
         await prisma.$queryRaw`SELECT 1`;
         console.log("[DATABASE] ✓ PostgreSQL connection established");
+
+        server.listen(PORT, () => {
             console.log(`
 ╔════════════════════════════════════════════════════════╗
 ║        🚀 SilverTeams API - Backend Started            ║
@@ -116,12 +118,15 @@ const start = async () => {
 ║ API Root:     http://${`${HOST}:${PORT}/api/v1`.padEnd(38)} ║
 ╚════════════════════════════════════════════════════════╝
             `);
+        });
 
-    } catch (error) {
+    } 
+    catch (error) 
+    {
         console.error("[FATAL] Server startup error:", error);
         process.exit(1);
     }
-    
+
 };
 
 start();

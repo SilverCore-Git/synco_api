@@ -6,7 +6,7 @@ const router = Router();
  * GET /health
  * Vérifier que le serveur est opérationnel
  */
-router.get("/health", (_req, res) => {
+router.get("/", (_req, res) => {
     res.status(200).json({
         success: true,
         status: "operational",
