@@ -1,0 +1,55 @@
+{
+  "name": "silverteams-api",
+  "version": "1.0.0",
+  "description": "Backend API pour SilverTeams - SaaS Discord-like professionnel et souverain",
+  "main": "dist/server.js",
+  "type": "module",
+  "scripts": {
+    "build": "swc src -d dist",
+    "dev": "node --loader tsx/esm src/server.ts",
+    "start": "node dist/server.js",
+    "watch": "swc src -d dist -w",
+    "lint": "eslint src",
+    "format": "prettier --write \"src/**/*.ts\"",
+    "db:migrate": "prisma migrate deploy",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
+    "db:studio": "prisma studio",
+    "type-check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@clerk/express": "^1.2.0",
+    "@prisma/client": "^6.2.1",
+    "express": "^4.21.1",
+    "socket.io": "^4.8.1",
+    "zod": "^3.23.8",
+    "dotenv": "^16.4.7",
+    "cors": "^2.8.5",
+    "helmet": "^7.2.0"
+  },
+  "devDependencies": {
+    "@swc/cli": "^1.9.13",
+    "@swc/core": "^1.9.13",
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.5",
+    "@types/cors": "^2.8.17",
+    "prisma": "^6.2.1",
+    "typescript": "^5.5.4",
+    "tsx": "^4.17.0",
+    "eslint": "^8.57.1",
+    "prettier": "^3.3.3"
+  },
+  "keywords": [
+    "api",
+    "backend",
+    "express",
+    "typescript",
+    "e2ee",
+    "encryption"
+  ],
+  "author": "SilverTeams",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
