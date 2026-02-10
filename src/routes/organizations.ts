@@ -1,7 +1,3 @@
-/**
- * Organizations routes
- */
-
 import { Router } from "express";
 import { OrganizationController } from "@/controllers/organizationController";
 import { validateBody, validateParams } from "@/middlewares/validation";

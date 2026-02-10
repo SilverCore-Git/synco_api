@@ -1,7 +1,3 @@
-/**
- * Users routes
- */
-
 import { Router } from "express";
 import { UserController } from "@/controllers/userController";
 import { validateBody, validateParams } from "@/middlewares/validation";
