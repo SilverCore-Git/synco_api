@@ -1,16 +1,34 @@
-/**
- * Channel service - Manages channels and member access
- */
-
 import { PrismaClient, ChannelType } from "@prisma/client";
 import { AppError } from "@/middlewares/error";
 
 const prisma = new PrismaClient();
 
-export class ChannelService {
-  /**
-   * Create new channel dans une organisation
-   */
+export class ChannelService
+{
+
+  static async checkAccess(channelId: string, userId: string): Promise<boolean>
+  {
+  
+    try {
+
+      // search an channel with this id where the user is a member
+      const channel = await prisma.channel.findFirst({
+        where: {
+          id: channelId,
+          members: { some: { id: userId } },
+        },
+        select: { id: true },
+      });
+      
+      return !!channel;
+    
+    } 
+    catch (error) {
+      return false;
+    }
+
+  }
+
   static async createChannel(
     organizationId: string,
     createdByUserId: string,
@@ -21,30 +39,22 @@ export class ChannelService {
       isPrivate?: boolean;
       enforceE2EE?: boolean;
     }
-  ) {
+  )
+  {
+
     try {
-      // Vérifier que l'utilisateur est membre de l'organisation
+
+      // Verify if organization exusts and user is member 
       const org = await prisma.organization.findFirst({
         where: {
           id: organizationId,
-          members: {
-            some: {
-              id: createdByUserId,
-            },
-          },
+          members: { some: { id: createdByUserId } },
         },
       });
 
-      if (!org) {
-        throw new AppError(
-          "ORG_NOT_FOUND",
-          "Organization not found ou accès refusé",
-          403
-        );
-      }
+      if (!org) throw new AppError("ORG_NOT_FOUND", "Organization not found", 403);
 
-      // Creater le canal
-      const channel = await prisma.channel.create({
+      return await prisma.channel.create({
         data: {
           organizationId,
           createdByUserId,
@@ -53,247 +63,116 @@ export class ChannelService {
           type: data.type,
           isPrivate: data.isPrivate ?? false,
           enforceE2EE: data.enforceE2EE ?? true,
-          members: {
-            connect: [{ id: createdByUserId }],
-          },
+          members: { connect: [{ id: createdByUserId }] },
         },
         include: {
-          members: {
-            select: {
-              id: true,
-              username: true,
-              email: true,
-            },
-          },
+          members: { select: { id: true, username: true, email: true } },
         },
       });
 
-      return channel;
-    } catch (error) {
-      if (error instanceof AppError) throw error;
-      
-      console.error("[ChannelService] Error creating channel:", error);
-      throw new AppError(
-        "CHANNEL_CREATION_ERROR",
-        "Error creating channel",
-        500
-      );
     }
+    catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError("CHANNEL_CREATION_ERROR", "Error creating channel", 500);
+    }
+
   }
 
-  /**
-   * Get un canal par ID
-   */
-  static async getChannelById(channelId: string, userId: string) {
+  static async getChannelById(channelId: string, userId: string)
+  {
+  
     try {
+  
       const channel = await prisma.channel.findFirst({
         where: {
           id: channelId,
-          members: {
-            some: {
-              id: userId,
-            },
-          },
+          members: { some: { id: userId } },
         },
         include: {
-          members: {
-            select: {
-              id: true,
-              username: true,
-              email: true,
-            },
-          },
-          organization: {
-            select: {
-              id: true,
-              name: true,
-              slug: true,
-            },
-          },
+          members: { select: { id: true, username: true, email: true, publicKey: true } },
+          organization: { select: { id: true, name: true, slug: true } },
         },
       });
 
-      if (!channel) {
-        throw new AppError(
-          "CHANNEL_NOT_FOUND",
-          "Channel not found or access denied",
-          403
-        );
-      }
-
+      if (!channel) throw new AppError("CHANNEL_NOT_FOUND", "Access denied", 403);
       return channel;
-    } catch (error) {
+
+    } 
+    catch (error) {
       if (error instanceof AppError) throw error;
-      
-      console.error("[ChannelService] Error fetching channel:", error);
-      throw new AppError(
-        "CHANNEL_FETCH_ERROR",
-        "Error fetching channel",
-        500
-      );
+      throw new AppError("CHANNEL_FETCH_ERROR", "Error fetching channel", 500);
     }
+  
   }
 
-  /**
-   * Get all organization channels
-   */
-  static async getOrganizationChannels(organizationId: string, userId: string) {
+  static async getOrganizationChannels(organizationId: string, userId: string)
+  {
+  
     try {
-      const channels = await prisma.channel.findMany({
+  
+      return await prisma.channel.findMany({
         where: {
           organizationId,
           OR: [
             { isPrivate: false },
-            {
-              members: {
-                some: {
-                  id: userId,
-                },
-              },
-            },
+            { members: { some: { id: userId } } },
           ],
         },
         include: {
-          members: {
-            select: {
-              id: true,
-              username: true,
-            },
-          },
+          members: { select: { id: true, username: true } },
         },
-        orderBy: {
-          createdAt: "asc",
-        },
+        orderBy: { createdAt: "asc" },
       });
 
-      return channels;
-    } catch (error) {
-      console.error("[ChannelService] Error fetching organization channels:", error);
-      throw new AppError(
-        "CHANNELS_FETCH_ERROR",
-        "Error fetching channels",
-        500
-      );
     }
+    catch (error) {
+      throw new AppError("CHANNELS_FETCH_ERROR", "Error fetching channels", 500);
+    }
+
   }
 
-  /**
-   * Ajoute un membre au canal
-   */
-  static async addMemberToChannel(
-    channelId: string,
-    userId: string,
-    requesterUserId: string
-  ) {
+  static async addMemberToChannel(channelId: string, userId: string, requesterUserId: string)
+  {
+  
     try {
-      // Vérifier que le demandeur est membre du canal
-      const channel = await prisma.channel.findFirst({
-        where: {
-          id: channelId,
-          members: {
-            some: {
-              id: requesterUserId,
-            },
-          },
-        },
-      });
+  
+      const hasAccess = await this.checkAccess(channelId, requesterUserId);
+      if (!hasAccess) throw new AppError("CHANNEL_NOT_FOUND", "Access denied", 403);
 
-      if (!channel) {
-        throw new AppError(
-          "CHANNEL_NOT_FOUND",
-          "Accès refusé au canal",
-          403
-        );
-      }
-
-      // Ajouter le membre
-      const updatedChannel = await prisma.channel.update({
+      return await prisma.channel.update({
         where: { id: channelId },
-        data: {
-          members: {
-            connect: { id: userId },
-          },
-        },
-        include: {
-          members: {
-            select: {
-              id: true,
-              username: true,
-            },
-          },
-        },
+        data: { members: { connect: { id: userId } } },
+        include: { members: { select: { id: true, username: true } } },
       });
-
-      return updatedChannel;
-    } catch (error) {
-      if (error instanceof AppError) throw error;
-      
-      console.error("[ChannelService] Error adding member:", error);
-      throw new AppError(
-        "MEMBER_ADD_ERROR",
-        "Error adding member au canal",
-        500
-      );
+  
     }
+    catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError("MEMBER_ADD_ERROR", "Error adding member", 500);
+    }
+  
   }
 
-  /**
-   * Supprime un membre du canal
-   */
-  static async removeMemberFromChannel(
-    channelId: string,
-    userId: string,
-    requesterUserId: string
-  ) {
+  static async removeMemberFromChannel(channelId: string, userId: string, requesterUserId: string)
+  {
+  
     try {
-      // Vérifier les permissions du demandeur
-      const channel = await prisma.channel.findFirst({
-        where: {
-          id: channelId,
-          members: {
-            some: {
-              id: requesterUserId,
-            },
-          },
-        },
-      });
+  
+      const hasAccess = await this.checkAccess(channelId, requesterUserId);
+      if (!hasAccess) throw new AppError("CHANNEL_NOT_FOUND", "Access denied", 403);
 
-      if (!channel) {
-        throw new AppError(
-          "CHANNEL_NOT_FOUND",
-          "Accès refusé au canal",
-          403
-        );
-      }
-
-      // Supprimer le membre
-      const updatedChannel = await prisma.channel.update({
+      return await prisma.channel.update({
         where: { id: channelId },
-        data: {
-          members: {
-            disconnect: { id: userId },
-          },
-        },
-        include: {
-          members: {
-            select: {
-              id: true,
-              username: true,
-            },
-          },
-        },
+        data: { members: { disconnect: { id: userId } } },
+        include: { members: { select: { id: true, username: true } } },
       });
-
-      return updatedChannel;
-    } catch (error) {
-      if (error instanceof AppError) throw error;
-      
-      console.error("[ChannelService] Error removing member:", error);
-      throw new AppError(
-        "MEMBER_REMOVE_ERROR",
-        "Error removing member du canal",
-        500
-      );
+  
     }
+    catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError("MEMBER_REMOVE_ERROR", "Error removing member", 500);
+    }
+  
   }
+
 }

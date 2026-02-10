@@ -1,5 +1,4 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
+// docs: https://pris.ly/d/prisma-schema
 
 generator client {
   provider = "prisma-client-js"
@@ -11,67 +10,48 @@ datasource db {
 }
 
 // ============================================================================
-// USER MODEL - Intégration Clerk + Clés publiques pour E2EE
+// USER MODEL
 // ============================================================================
 model User {
-  // Identifiant Clerk (fourni par l'authentification Clerk)
-  id String @id @default(cuid())
-
-  // Email unique fourni par Clerk
-  email String @unique
-
-  // Identifiant utilisateur lisible
-  username String @unique
-
-  // Clé publique pour E2EE (stockée en base, jamais la clé privée)
-  // Format: PEM ou raw base64
-  publicKey String
-
-  // Métadonnées utilisateur
-  displayName String?
-  avatarUrl   String?
+  id            String  @id @default(cuid())
+  email         String  @unique
+  username      String  @unique
+  publicKey     String
+  displayName   String?
+  avatarUrl     String?
   statusMessage String?
+  isVerified    Boolean @default(false)
+  isBlocked     Boolean @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  // Modération et statut
-  isVerified Boolean @default(false)
-  isBlocked  Boolean @default(false)
-
-  // Timestamps
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // Relations
-  organizations  Organization[] @relation("OrganizationMembers")
-  channels       Channel[] @relation("ChannelMembers")
-  messages       Message[]
-  sessions       Session[]
+  // Relations corrigées avec des noms uniques
+  ownedOrganizations Organization[] @relation("OrgOwner")
+  organizations      Organization[] @relation("OrgMembers")
+  
+  createdChannels    Channel[]      @relation("ChannelCreator")
+  channels           Channel[]      @relation("ChannelMembers")
+  
+  messages           Message[]
+  sessions           Session[]
 
   @@map("users")
 }
 
 // ============================================================================
-// SESSION MODEL - Gestion des sessions WebSocket sécurisées
+// SESSION MODEL
 // ============================================================================
 model Session {
-  id String @id @default(cuid())
-
-  // Référence à l'utilisateur
-  userId String
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  // Token de session pour Socket.io
-  sessionToken String @unique @db.VarChar(500)
-
-  // Métadonnées
-  ipAddress String?
-  userAgent String?
-
-  // Gestion des sessions
-  isActive  Boolean   @default(true)
-  expiresAt DateTime
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionToken String   @unique @db.VarChar(500)
+  ipAddress    String?
+  userAgent    String?
+  isActive     Boolean  @default(true)
+  expiresAt    DateTime
   lastActivity DateTime @default(now()) @updatedAt
-
-  createdAt DateTime @default(now())
+  createdAt    DateTime @default(now())
 
   @@index([userId])
   @@index([sessionToken])
@@ -79,54 +59,44 @@ model Session {
 }
 
 // ============================================================================
-// ORGANIZATION MODEL - Souveraineté et multi-tenant
+// ORGANIZATION MODEL
 // ============================================================================
 model Organization {
-  id String @id @default(cuid())
+  id           String   @id @default(cuid())
+  name         String
+  description  String?
+  slug         String   @unique
+  logoUrl      String?
+  
+  ownerId      String
+  owner        User     @relation("OrgOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  
+  isPrivate    Boolean  @default(true)
+  enforceE2EE  Boolean  @default(true)
+  dataLocation String   @default("EU")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  // Identifiants et métadonnées
-  name        String
-  description String?
-  slug        String @unique
-  logoUrl     String?
-
-  // Propriétaire (Clerk ID)
-  ownerId String
-  owner   User   @relation("OrganizationMembers", fields: [ownerId], references: [id], onDelete: Restrict)
-
-  // Paramètres de sécurité et souveraineté
-  isPrivate   Boolean @default(true)
-  enforceE2EE Boolean @default(true)
-  dataLocation String @default("EU") // Pour la souveraineté
-
-  // Timestamps
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // Relations
-  members  User[]    @relation("OrganizationMembers")
-  channels Channel[]
-  roles    Role[]
+  members      User[]   @relation("OrgMembers")
+  channels     Channel[]
+  roles        Role[]
 
   @@index([ownerId])
   @@map("organizations")
 }
 
 // ============================================================================
-// ROLE MODEL - Gestion des permissions granulaires
+// ROLE MODEL
 // ============================================================================
 model Role {
-  id String @id @default(cuid())
-
+  id             String   @id @default(cuid())
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-
-  name        String
-  description String?
-  permissions String[] @default([]) // JSON array of permission strings
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  name           String
+  description    String?
+  permissions    String[] @default([]) 
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   @@unique([organizationId, name])
   @@index([organizationId])
@@ -134,37 +104,26 @@ model Role {
 }
 
 // ============================================================================
-// CHANNEL MODEL - Support Text, Voice, Video (Type E2EE)
+// CHANNEL MODEL
 // ============================================================================
 model Channel {
-  id String @id @default(cuid())
-
-  // Appartenance
-  organizationId String
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-
-  // Métadonnées
-  name        String
-  description String?
-  type        ChannelType @default(TEXT) // TEXT, VOICE, VIDEO
-  isPrivate   Boolean @default(false)
-
-  // Gestion des droits d'accès
+  id              String      @id @default(cuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name            String
+  description     String?
+  type            ChannelType @default(TEXT)
+  isPrivate       Boolean     @default(false)
+  
   createdByUserId String
-  createdByUser   User @relation("ChannelMembers", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdByUser   User        @relation("ChannelCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  
+  enforceE2EE     Boolean     @default(true)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
 
-  // Paramètres de sécurité
-  // E2EE_ENABLED: Tous les messages sont chiffrés côté client
-  // Le serveur stocke des payloads opaques
-  enforceE2EE Boolean @default(true)
-
-  // Timestamps
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  // Relations
-  members  User[]    @relation("ChannelMembers")
-  messages Message[]
+  members         User[]      @relation("ChannelMembers")
+  messages        Message[]
 
   @@index([organizationId])
   @@index([createdByUserId])
@@ -172,44 +131,30 @@ model Channel {
 }
 
 // ============================================================================
-// MESSAGE MODEL - Stockage sécurisé des messages chiffrés
+// MESSAGE MODEL
 // ============================================================================
 model Message {
-  id String @id @default(cuid())
-
-  // Relations
-  channelId String
-  channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
-
-  senderId String
-  sender   User @relation(fields: [senderId], references: [id], onDelete: Restrict)
-
-  // CONTENU CHIFFRÉ - Le serveur NE déchiffre JAMAIS
-  // Format: Le client chiffre avec la clé publique de tous les destinataires (ou algorithme partagé)
-  // Le serveur stocke comme opaque (encrypted blob)
-  encryptedContent String @db.Text // Base64-encoded ciphertext
-
-  // PARAMÈTRES DE CHIFFREMENT - JAMAIS storés côté serveur
-  // Ces données aident au déchiffrement côté client
-  encryptionIV String // Initialization Vector (base64)
-  encryptionAlgorithm String @default("AES-256-GCM")
+  id                  String   @id @default(cuid())
+  channelId           String
+  channel             Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  senderId            String
+  sender              User     @relation(fields: [senderId], references: [id], onDelete: Restrict)
   
-  // Pour les systèmes avec nonce
-  nonce String?
+  encryptedContent    String   @db.Text
+  encryptionIV        String
+  encryptionAlgorithm String   @default("AES-256-GCM")
+  nonce               String?
+  authTag             String?
+  contentType         String   @default("text/plain")
   
-  // Pour l'authentification du chiffre (GCM Tag)
-  authTag String?
+  isEdited            Boolean   @default(false)
+  editedAt            DateTime?
+  isDeleted           Boolean   @default(false)
+  deletedAt           DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
-  // Métadonnées du message
-  contentType String @default("text/plain") // Pour support multimédia futur
-  isEdited    Boolean @default(false)
-  editedAt    DateTime?
-  isDeleted   Boolean @default(false)
-  deletedAt   DateTime?
-
-  // Timestamps
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  attachments         Attachment[]
 
   @@index([channelId])
   @@index([senderId])
@@ -218,34 +163,23 @@ model Message {
 }
 
 // ============================================================================
-// ATTACHMENTS MODEL - Support des pièces jointes (optionnel)
+// ATTACHMENTS MODEL
 // ============================================================================
 model Attachment {
-  id String @id @default(cuid())
-
-  messageId String
-  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
-
-  // Métadonnées
-  filename String
-  mimeType String
-  size     Int // En bytes
-  
-  // Stockage sécurisé (E2EE)
-  storageUrl String // URL de récupération via API sécurisée
-  
-  // Intégrité
-  checksum String @unique // SHA256 pour vérifier l'intégrité
-
-  createdAt DateTime @default(now())
+  id          String   @id @default(cuid())
+  messageId   String
+  message     Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  filename    String
+  mimeType    String
+  size        Int
+  storageUrl  String
+  checksum    String   @unique
+  createdAt   DateTime @default(now())
 
   @@index([messageId])
   @@map("attachments")
 }
 
-// ============================================================================
-// ENUM pour les types de canaux
-// ============================================================================
 enum ChannelType {
   TEXT
   VOICE
