@@ -1,33 +1,35 @@
-/**
- * Centralized error handling middleware
- */
-
 import { Request, Response, NextFunction } from "express";
-import { ApiError } from "@/types";
 
-export class AppError extends Error {
+
+export class AppError extends Error 
+{
+
   constructor(
     public code: string,
     public message: string,
     public statusCode: number = 500,
     public details?: Record<string, unknown>
-  ) {
+  ) 
+  {
     super(message);
     Object.setPrototypeOf(this, AppError.prototype);
   }
+
 }
 
 // Global error handler
 export const errorHandler = (
   error: Error | AppError,
-  req: Request,
+  _req: Request,
   res: Response,
-  next: NextFunction
+  _next: NextFunction
 ) => {
+
   console.error("[ERROR]", error);
 
-  if (error instanceof AppError) {
-    return res.status(error.statusCode).json({
+  if (error instanceof AppError)
+  {
+    res.status(error.statusCode).json({
       success: false,
       error: {
         code: error.code,
@@ -37,6 +39,7 @@ export const errorHandler = (
       },
       timestamp: new Date().toISOString(),
     });
+    return;
   }
 
   // Generic error
@@ -49,14 +52,16 @@ export const errorHandler = (
     },
     timestamp: new Date().toISOString(),
   });
+
 };
 
 // 404 handler
 export const notFoundHandler = (
   req: Request,
   res: Response,
-  next: NextFunction
+  _next: NextFunction
 ) => {
+
   res.status(404).json({
     success: false,
     error: {
@@ -66,4 +71,5 @@ export const notFoundHandler = (
     },
     timestamp: new Date().toISOString(),
   });
+
 };
