@@ -1,7 +1,3 @@
-/**
- * Channels routes
- */
-
 import { Router } from "express";
 import { ChannelController } from "@/controllers/channelController";
 import { validateBody, validateParams } from "@/middlewares/validation";

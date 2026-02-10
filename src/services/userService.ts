@@ -1,16 +1,11 @@
-/**
- * User service - Manages profiles, public keys, and user data
- */
-
 import { PrismaClient } from "@prisma/client";
 import { AppError } from "@/middlewares/error";
 
 const prisma = new PrismaClient();
 
-export class UserService {
-  /**
-   * Create or update user profile (intégration Clerk)
-   */
+export class UserService
+{
+
   static async createOrUpdateUser(
     clerkId: string,
     email: string,
@@ -20,14 +15,18 @@ export class UserService {
       displayName?: string;
       avatarUrl?: string;
     }
-  ) {
+  ) 
+  {
+  
     try {
-      // Vérifier l'unicité du username
+  
+      // Verify username uniqueness
       const existingUser = await prisma.user.findUnique({
         where: { username: data.username },
       });
 
-      if (existingUser && existingUser.id !== clerkId) {
+      if (existingUser && existingUser.id !== clerkId)
+      {
         throw new AppError(
           "USERNAME_TAKEN",
           "Ce nom d'utilisateur est déjà pris",
@@ -55,7 +54,11 @@ export class UserService {
       });
 
       return user;
-    } catch (error) {
+
+    } 
+    catch (error) 
+    {
+    
       if (error instanceof AppError) throw error;
       
       console.error("[UserService] Error creating/updating user:", error);
@@ -64,14 +67,18 @@ export class UserService {
         "Error creating or updating user",
         500
       );
+
     }
+
   }
 
-  /**
-   * Get user by ID Clerk
-   */
-  static async getUserById(clerkId: string) {
+
+  
+  static async getUserById(clerkId: string)
+  {
+    
     try {
+    
       const user = await prisma.user.findUnique({
         where: { id: clerkId },
         select: {
@@ -87,7 +94,8 @@ export class UserService {
         },
       });
 
-      if (!user) {
+      if (!user)
+      {
         throw new AppError(
           "USER_NOT_FOUND",
           "User not found",
@@ -96,7 +104,11 @@ export class UserService {
       }
 
       return user;
-    } catch (error) {
+
+    } 
+    catch (error) 
+    {
+    
       if (error instanceof AppError) throw error;
       
       console.error("[UserService] Error fetching user:", error);
@@ -105,14 +117,17 @@ export class UserService {
         "Error fetching user",
         500
       );
+    
     }
+  
   }
 
-  /**
-   * Get user public key (pour E2EE)
-   */
-  static async getUserPublicKey(userId: string) {
+
+  static async getUserPublicKey(userId: string)
+  {
+  
     try {
+  
       const user = await prisma.user.findUnique({
         where: { id: userId },
         select: {
@@ -122,7 +137,8 @@ export class UserService {
         },
       });
 
-      if (!user) {
+      if (!user)
+      {
         throw new AppError(
           "USER_NOT_FOUND",
           "User not found",
@@ -131,7 +147,11 @@ export class UserService {
       }
 
       return user;
-    } catch (error) {
+    
+    } 
+    catch (error) 
+    {
+    
       if (error instanceof AppError) throw error;
       
       console.error("[UserService] Error fetching public key:", error);
@@ -140,12 +160,12 @@ export class UserService {
         "Error fetching public key",
         500
       );
+      
     }
+  
   }
 
-  /**
-   * Met à jour le profil utilisateur
-   */
+
   static async updateProfile(
     userId: string,
     data: {
@@ -153,8 +173,11 @@ export class UserService {
       avatarUrl?: string;
       statusMessage?: string;
     }
-  ) {
+  ) 
+  {
+  
     try {
+  
       const user = await prisma.user.update({
         where: { id: userId },
         data: {
@@ -165,13 +188,20 @@ export class UserService {
       });
 
       return user;
-    } catch (error) {
+  
+    } 
+    catch (error) 
+    {
+    
       console.error("[UserService] Error updating profile:", error);
       throw new AppError(
         "PROFILE_UPDATE_ERROR",
         "Error updating profile",
         500
       );
+    
     }
+  
   }
+
 }

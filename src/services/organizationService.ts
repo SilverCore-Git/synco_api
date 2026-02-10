@@ -1,16 +1,12 @@
-/**
- * Organization service - Manages organizations, members, and configuration
- */
-
 import { PrismaClient } from "@prisma/client";
 import { AppError } from "@/middlewares/error";
 
 const prisma = new PrismaClient();
 
-export class OrganizationService {
-  /**
-   * Create new organization
-   */
+
+export class OrganizationService 
+{
+
   static async createOrganization(
     ownerId: string,
     data: {
@@ -21,14 +17,18 @@ export class OrganizationService {
       enforceE2EE?: boolean;
       dataLocation?: string;
     }
-  ) {
+  ) 
+  {
+  
     try {
-      // Vérifier que le slug est unique
+  
+      // Verify slug uniqueness
       const existingOrg = await prisma.organization.findUnique({
         where: { slug: data.slug },
       });
 
-      if (existingOrg) {
+      if (existingOrg)
+      {
         throw new AppError(
           "SLUG_ALREADY_EXISTS",
           "Ce slug est déjà utilisé",
@@ -69,7 +69,11 @@ export class OrganizationService {
       });
 
       return organization;
-    } catch (error) {
+
+    } 
+    catch (error) 
+    {
+    
       if (error instanceof AppError) throw error;
       
       console.error("[OrganizationService] Error creating organization:", error);
@@ -78,14 +82,17 @@ export class OrganizationService {
         "Error creating organization",
         500
       );
+    
     }
+  
   }
 
-  /**
-   * Get organization by ID
-   */
-  static async getOrganizationById(id: string) {
+  
+  static async getOrganizationById(id: string) 
+  {
+  
     try {
+  
       const organization = await prisma.organization.findUnique({
         where: { id },
         include: {
@@ -114,7 +121,8 @@ export class OrganizationService {
         },
       });
 
-      if (!organization) {
+      if (!organization)
+      {
         throw new AppError(
           "ORG_NOT_FOUND",
           "Organization not found",
@@ -123,7 +131,11 @@ export class OrganizationService {
       }
 
       return organization;
-    } catch (error) {
+
+    } 
+    catch (error) 
+    {
+    
       if (error instanceof AppError) throw error;
       
       console.error("[OrganizationService] Error fetching organization:", error);
@@ -132,14 +144,17 @@ export class OrganizationService {
         "Error fetching organization",
         500
       );
+    
     }
+  
   }
 
-  /**
-   * Ajoute un membre à une organisation
-   */
-  static async addMember(organizationId: string, userId: string, isOwner?: boolean) {
+  
+  static async addMember(organizationId: string, userId: string)
+  {
+
     try {
+    
       const organization = await prisma.organization.update({
         where: { id: organizationId },
         data: {
@@ -159,28 +174,36 @@ export class OrganizationService {
       });
 
       return organization;
-    } catch (error) {
+    
+    }
+    catch (error) 
+    {
+    
       console.error("[OrganizationService] Error adding member:", error);
       throw new AppError(
         "MEMBER_ADD_ERROR",
         "Error adding member",
         500
       );
+    
     }
+  
   }
 
-  /**
-   * Supprime un membre de l'organisation
-   */
-  static async removeMember(organizationId: string, userId: string) {
+  
+  static async removeMember(organizationId: string, userId: string) 
+  {
+  
     try {
-      // Vérifier que ce n'est pas le dernier membre
+  
+      // Verify if organization exists and count members
       const org = await prisma.organization.findUnique({
         where: { id: organizationId },
         include: { members: true },
       });
 
-      if (org?.members.length === 1) {
+      if (org?.members.length === 1)
+      {
         throw new AppError(
           "LAST_MEMBER",
           "Impossible de supprimer le dernier membre",
@@ -207,7 +230,11 @@ export class OrganizationService {
       });
 
       return organization;
-    } catch (error) {
+    
+    } 
+    catch (error) 
+    {
+    
       if (error instanceof AppError) throw error;
       
       console.error("[OrganizationService] Error removing member:", error);
@@ -216,6 +243,9 @@ export class OrganizationService {
         "Error removing member",
         500
       );
+    
     }
+  
   }
+
 }

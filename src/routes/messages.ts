@@ -1,7 +1,3 @@
-/**
- * Messages routes
- */
-
 import { Router } from "express";
 import { MessageController } from "@/controllers/messageController";
 import { validateBody, validateParams, validateQuery } from "@/middlewares/validation";
