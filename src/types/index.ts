@@ -1,5 +1,3 @@
-// Extension du type Express.Request pour ajouter les données Clerk
-import { Request } from "express";
 
 // Interface pour les données utilisateur Clerk
 export interface ClerkUser {

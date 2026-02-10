@@ -1,18 +1,20 @@
-/**
- * User controller - Presentation layer
- */
-
 import { Request, Response } from "express";
 import { UserService } from "@/services/userService";
 import { CreateUserPayload, UpdateProfilePayload } from "@/utils/validation";
 import { AppError } from "@/middlewares/error";
 
-export class UserController {
+
+export class UserController 
+{
+
   /**
    * Create or update user profile
    */
-  static async createOrUpdateUser(req: Request, res: Response) {
+  static async createOrUpdateUser(req: Request, res: Response) 
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       const email = req.user?.email || req.user?.emailAddresses?.[0]?.emailAddress;
 
@@ -38,9 +40,13 @@ export class UserController {
         data: user,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+    } 
+    catch (error) 
+    {
+    
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -49,6 +55,7 @@ export class UserController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -60,14 +67,19 @@ export class UserController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
 
   /**
    * Get authenticated user profile
    */
-  static async getCurrentUser(req: Request, res: Response) {
+  static async getCurrentUser(req: Request, res: Response) 
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -80,9 +92,13 @@ export class UserController {
         data: user,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+    } 
+    catch (error) 
+    {
+    
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -91,6 +107,7 @@ export class UserController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -102,14 +119,19 @@ export class UserController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
 
   /**
    * Update user profile
    */
-  static async updateProfile(req: Request, res: Response) {
+  static async updateProfile(req: Request, res: Response) 
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -124,9 +146,13 @@ export class UserController {
         data: user,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+    } 
+    catch (error) 
+    {
+    
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -135,6 +161,7 @@ export class UserController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -146,14 +173,20 @@ export class UserController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
 
+  
   /**
    * Get user public key (for E2EE)
    */
-  static async getPublicKey(req: Request, res: Response) {
+  static async getPublicKey(req: Request, res: Response) 
+  {
+  
     try {
+  
       const { userId } = req.params;
 
       const user = await UserService.getUserPublicKey(userId);
@@ -163,9 +196,13 @@ export class UserController {
         data: user,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+    } 
+    catch (error) 
+    {
+    
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -174,6 +211,7 @@ export class UserController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -185,6 +223,8 @@ export class UserController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
 }

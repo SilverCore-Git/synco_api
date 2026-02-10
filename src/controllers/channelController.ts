@@ -1,21 +1,24 @@
-/**
- * Channel controller - Presentation layer
- */
-
 import { Request, Response } from "express";
 import { ChannelService } from "@/services/channelService";
 import { CreateChannelPayload, AddChannelMemberPayload } from "@/utils/validation";
 import { AppError } from "@/middlewares/error";
 
-export class ChannelController {
+
+export class ChannelController
+{
+
   /**
    * POST /channels
    * Create new channel
    */
-  static async createChannel(req: Request, res: Response) {
+  static async createChannel(req: Request, res: Response)
+  {
+
     try {
+    
       const userId = req.auth?.userId;
-      if (!userId) {
+      if (!userId)
+      {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
@@ -38,9 +41,14 @@ export class ChannelController {
         data: channel,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+
+    } 
+    catch (error) 
+    {
+
+      if (error instanceof AppError)
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -49,6 +57,7 @@ export class ChannelController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -60,15 +69,20 @@ export class ChannelController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
 
   /**
    * GET /channels/:channelId
    * Get channel details
    */
-  static async getChannel(req: Request, res: Response) {
+  static async getChannel(req: Request, res: Response) 
+  {
+
     try {
+    
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -83,9 +97,13 @@ export class ChannelController {
         data: channel,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
+
+    } 
+    catch (error) 
+    {
+
       if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -94,6 +112,7 @@ export class ChannelController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -105,15 +124,20 @@ export class ChannelController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
 
   /**
    * GET /organizations/:organizationId/channels
    * Get all organization channels
    */
-  static async getOrganizationChannels(req: Request, res: Response) {
+  static async getOrganizationChannels(req: Request, res: Response)
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -131,9 +155,14 @@ export class ChannelController {
         data: channels,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+    
+    } 
+    catch (error) 
+    {
+
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -142,6 +171,7 @@ export class ChannelController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -153,6 +183,7 @@ export class ChannelController {
         },
         timestamp: new Date().toISOString(),
       });
+      
     }
   }
 
@@ -160,8 +191,11 @@ export class ChannelController {
    * POST /channels/:channelId/members
    * Ajoute un membre au canal
    */
-  static async addMember(req: Request, res: Response) {
+  static async addMember(req: Request, res: Response)
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -181,9 +215,14 @@ export class ChannelController {
         data: channel,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+    
+    } 
+    catch (error) 
+    {
+
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -192,6 +231,7 @@ export class ChannelController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -203,6 +243,7 @@ export class ChannelController {
         },
         timestamp: new Date().toISOString(),
       });
+      
     }
   }
 
@@ -210,8 +251,11 @@ export class ChannelController {
    * DELETE /channels/:channelId/members/:userId
    * Supprime un membre du canal
    */
-  static async removeMember(req: Request, res: Response) {
+  static async removeMember(req: Request, res: Response)
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -230,9 +274,14 @@ export class ChannelController {
         data: channel,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+    
+    } 
+    catch (error) 
+    {
+
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -241,6 +290,7 @@ export class ChannelController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -252,6 +302,9 @@ export class ChannelController {
         },
         timestamp: new Date().toISOString(),
       });
+      
     }
+
   }
+  
 }

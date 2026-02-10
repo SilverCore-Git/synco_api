@@ -1,18 +1,20 @@
-/**
- * Message controller - Presentation layer
- */
-
 import { Request, Response } from "express";
 import { MessageService } from "@/services/messageService";
 import { CreateMessagePayload } from "@/utils/validation";
 import { AppError } from "@/middlewares/error";
 
-export class MessageController {
+
+export class MessageController 
+{
+
   /**
    * Create encrypted message
    */
-  static async createMessage(req: Request, res: Response) {
+  static async createMessage(req: Request, res: Response) 
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -29,7 +31,7 @@ export class MessageController {
           nonce: payload.nonce,
           authTag: payload.authTag,
           contentType: payload.contentType,
-          encryptionAlgorithm: "AES-256-GCM",
+          channelId: payload.channelId,
         }
       );
 
@@ -38,9 +40,14 @@ export class MessageController {
         data: message,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+
+    } 
+    catch (error) 
+    {
+    
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -49,6 +56,7 @@ export class MessageController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -60,14 +68,19 @@ export class MessageController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
 
   /**
    * Get channel messages (encrypted content remains opaque)
    */
-  static async getChannelMessages(req: Request, res: Response) {
+  static async getChannelMessages(req: Request, res: Response) 
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -89,9 +102,14 @@ export class MessageController {
         data: messages,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+
+    } 
+    catch (error) 
+    {
+    
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -100,6 +118,7 @@ export class MessageController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -111,14 +130,19 @@ export class MessageController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
 
   /**
    * Delete message (soft delete)
    */
-  static async deleteMessage(req: Request, res: Response) {
+  static async deleteMessage(req: Request, res: Response) 
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -136,9 +160,14 @@ export class MessageController {
         data: deletedMessage,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+
+    } 
+    catch (error) 
+    {
+    
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -147,6 +176,7 @@ export class MessageController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -158,6 +188,9 @@ export class MessageController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
+  
 }

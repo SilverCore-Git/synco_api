@@ -1,18 +1,21 @@
-/**
- * Organization controller - Presentation layer
- */
-
 import { Request, Response } from "express";
 import { OrganizationService } from "@/services/organizationService";
 import { CreateOrganizationPayload } from "@/utils/validation";
 import { AppError } from "@/middlewares/error";
 
-export class OrganizationController {
+
+
+export class OrganizationController 
+{
+
   /**
    * Create organization
    */
-  static async createOrganization(req: Request, res: Response) {
+  static async createOrganization(req: Request, res: Response) 
+  {
+  
     try {
+  
       const userId = req.auth?.userId;
       if (!userId) {
         throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
@@ -37,9 +40,14 @@ export class OrganizationController {
         data: organization,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+
+    } 
+    catch (error) 
+    {
+    
+      if (error instanceof AppError) 
+      {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -48,6 +56,7 @@ export class OrganizationController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -59,14 +68,20 @@ export class OrganizationController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
+  
 
   /**
    * Get organization details
    */
-  static async getOrganization(req: Request, res: Response) {
+  static async getOrganization(req: Request, res: Response) 
+  {
+  
     try {
+  
       const { organizationId } = req.params;
 
       const organization = await OrganizationService.getOrganizationById(
@@ -78,9 +93,14 @@ export class OrganizationController {
         data: organization,
         timestamp: new Date().toISOString(),
       });
-    } catch (error) {
-      if (error instanceof AppError) {
-        return res.status(error.statusCode).json({
+
+    } 
+    catch (error) 
+    {
+    
+      if (error instanceof AppError) 
+    {
+        res.status(error.statusCode).json({
           success: false,
           error: {
             code: error.code,
@@ -89,6 +109,7 @@ export class OrganizationController {
           },
           timestamp: new Date().toISOString(),
         });
+        return;
       }
 
       res.status(500).json({
@@ -100,6 +121,9 @@ export class OrganizationController {
         },
         timestamp: new Date().toISOString(),
       });
+
     }
+
   }
+
 }
