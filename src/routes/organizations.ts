@@ -1,5 +1,5 @@
 /**
- * ROUTES - ORGANISATIONS
+ * Organizations routes
  */
 
 import { Router } from "express";
@@ -12,7 +12,7 @@ const router = Router();
 
 /**
  * POST /organizations
- * Crée une nouvelle organisation
+ * Create new organization
  * 
  * Authentification: Clerk JWT
  * 
@@ -33,7 +33,7 @@ router.post(
 
 /**
  * GET /organizations/:organizationId
- * Récupère les détails d'une organisation
+ * Get les détails d'une organisation
  * 
  * Params:
  * - organizationId: UUID de l'organisation

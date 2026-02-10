@@ -1,5 +1,5 @@
 /**
- * CONTRÔLEURS D'UTILISATEUR
+ * User controller - Presentation layer
  */
 
 import { Request, Response } from "express";
@@ -9,8 +9,7 @@ import { AppError } from "@/middlewares/error";
 
 export class UserController {
   /**
-   * POST /users
-   * Crée ou met à jour un profil utilisateur
+   * Create or update user profile
    */
   static async createOrUpdateUser(req: Request, res: Response) {
     try {
@@ -20,7 +19,7 @@ export class UserController {
       if (!userId || !email) {
         throw new AppError(
           "UNAUTHORIZED",
-          "Données d'authentification manquantes",
+          "Missing authentication data",
           401
         );
       }
@@ -56,7 +55,7 @@ export class UserController {
         success: false,
         error: {
           code: "USER_CREATION_ERROR",
-          message: "Erreur lors de la création/mise à jour du profil",
+          message: "Error creating or updating profile",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -65,14 +64,13 @@ export class UserController {
   }
 
   /**
-   * GET /users/me
-   * Récupère le profil de l'utilisateur authentifié
+   * Get authenticated user profile
    */
   static async getCurrentUser(req: Request, res: Response) {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const user = await UserService.getUserById(userId);
@@ -99,7 +97,7 @@ export class UserController {
         success: false,
         error: {
           code: "FETCH_ERROR",
-          message: "Erreur lors de la récupération du profil",
+          message: "Error fetching profile",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -108,14 +106,13 @@ export class UserController {
   }
 
   /**
-   * PATCH /users/me
-   * Met à jour le profil de l'utilisateur
+   * Update user profile
    */
   static async updateProfile(req: Request, res: Response) {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const payload: UpdateProfilePayload = req.body;
@@ -144,7 +141,7 @@ export class UserController {
         success: false,
         error: {
           code: "UPDATE_ERROR",
-          message: "Erreur lors de la mise à jour du profil",
+          message: "Error updating profile",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -153,8 +150,7 @@ export class UserController {
   }
 
   /**
-   * GET /users/:userId/public-key
-   * Récupère la clé publique d'un utilisateur (pour E2EE)
+   * Get user public key (for E2EE)
    */
   static async getPublicKey(req: Request, res: Response) {
     try {
@@ -184,7 +180,7 @@ export class UserController {
         success: false,
         error: {
           code: "FETCH_ERROR",
-          message: "Erreur lors de la récupération de la clé publique",
+          message: "Error fetching public key",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),

@@ -1,7 +1,5 @@
 /**
- * SERVICE D'ORGANISATION
- * 
- * Gère les organisations, propriétaires, membres, et configuration de souveraineté.
+ * Organization service - Manages organizations, members, and configuration
  */
 
 import { PrismaClient } from "@prisma/client";
@@ -11,7 +9,7 @@ const prisma = new PrismaClient();
 
 export class OrganizationService {
   /**
-   * Crée une nouvelle organisation
+   * Create new organization
    */
   static async createOrganization(
     ownerId: string,
@@ -38,7 +36,7 @@ export class OrganizationService {
         );
       }
 
-      // Créer l'organisation avec le propriétaire
+      // Create organization with owner
       const organization = await prisma.organization.create({
         data: {
           name: data.name,
@@ -77,14 +75,14 @@ export class OrganizationService {
       console.error("[OrganizationService] Error creating organization:", error);
       throw new AppError(
         "ORG_CREATION_ERROR",
-        "Erreur lors de la création de l'organisation",
+        "Error creating organization",
         500
       );
     }
   }
 
   /**
-   * Récupère une organisation par ID
+   * Get organization by ID
    */
   static async getOrganizationById(id: string) {
     try {
@@ -119,7 +117,7 @@ export class OrganizationService {
       if (!organization) {
         throw new AppError(
           "ORG_NOT_FOUND",
-          "Organisation non trouvée",
+          "Organization not found",
           404
         );
       }
@@ -131,7 +129,7 @@ export class OrganizationService {
       console.error("[OrganizationService] Error fetching organization:", error);
       throw new AppError(
         "ORG_FETCH_ERROR",
-        "Erreur lors de la récupération de l'organisation",
+        "Error fetching organization",
         500
       );
     }
@@ -165,7 +163,7 @@ export class OrganizationService {
       console.error("[OrganizationService] Error adding member:", error);
       throw new AppError(
         "MEMBER_ADD_ERROR",
-        "Erreur lors de l'ajout du membre",
+        "Error adding member",
         500
       );
     }
@@ -215,7 +213,7 @@ export class OrganizationService {
       console.error("[OrganizationService] Error removing member:", error);
       throw new AppError(
         "MEMBER_REMOVE_ERROR",
-        "Erreur lors de la suppression du membre",
+        "Error removing member",
         500
       );
     }

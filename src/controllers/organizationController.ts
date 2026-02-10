@@ -1,5 +1,5 @@
 /**
- * CONTRÔLEURS D'ORGANISATION
+ * Organization controller - Presentation layer
  */
 
 import { Request, Response } from "express";
@@ -9,14 +9,13 @@ import { AppError } from "@/middlewares/error";
 
 export class OrganizationController {
   /**
-   * POST /organizations
-   * Crée une nouvelle organisation
+   * Create organization
    */
   static async createOrganization(req: Request, res: Response) {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const payload: CreateOrganizationPayload = req.body;
@@ -55,7 +54,7 @@ export class OrganizationController {
         success: false,
         error: {
           code: "ORG_CREATION_ERROR",
-          message: "Erreur lors de la création de l'organisation",
+          message: "Error creating organization",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -64,8 +63,7 @@ export class OrganizationController {
   }
 
   /**
-   * GET /organizations/:organizationId
-   * Récupère les détails d'une organisation
+   * Get organization details
    */
   static async getOrganization(req: Request, res: Response) {
     try {
@@ -97,7 +95,7 @@ export class OrganizationController {
         success: false,
         error: {
           code: "FETCH_ERROR",
-          message: "Erreur lors de la récupération de l'organisation",
+          message: "Error fetching organization",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),

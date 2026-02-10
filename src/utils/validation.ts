@@ -1,24 +1,7 @@
-/**
- * SCHÉMAS DE VALIDATION ZOD
- * 
- * Validation stricte pour tous les payloads API.
- */
-
 import { z } from "zod";
 import { ChannelType } from "@/types";
 
-// =====================================================
-// MESSAGE SCHEMAS
-// =====================================================
 
-/**
- * Schéma pour créer un message avec contenu chiffré
- * 
- * CONTRAINTES DE SÉCURITÉ:
- * - Le contenu doit être en base64 (chiffré côté client)
- * - L'IV doit être spécifié (pour le déchiffrement côté client)
- * - Le nonce et authTag sont optionnels mais recommandés
- */
 export const createMessageSchema = z.object({
   channelId: z.string().uuid(),
   encryptedContent: z.string().min(1).max(50000), // Base64 encoded
@@ -46,7 +29,7 @@ export type GetMessagesPayload = z.infer<typeof getMessagesSchema>;
 // =====================================================
 
 /**
- * Schéma pour créer/mettre à jour un profil utilisateur
+ * Schéma pour creater/mettre à jour un profil utilisateur
  */
 export const createUserSchema = z.object({
   username: z.string().min(3).max(32).regex(/^[a-zA-Z0-9_-]+$/),
@@ -73,7 +56,7 @@ export type UpdateProfilePayload = z.infer<typeof updateProfileSchema>;
 // =====================================================
 
 /**
- * Schéma pour créer une organisation
+ * Schéma pour creater une organisation
  */
 export const createOrganizationSchema = z.object({
   name: z.string().min(1).max(100),
@@ -93,7 +76,7 @@ export type CreateOrganizationPayload = z.infer<
 // =====================================================
 
 /**
- * Schéma pour créer un canal
+ * Schéma pour creater un canal
  */
 export const createChannelSchema = z.object({
   organizationId: z.string().uuid(),

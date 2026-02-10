@@ -1,5 +1,5 @@
 /**
- * ROUTES - UTILISATEURS
+ * Users routes
  */
 
 import { Router } from "express";
@@ -12,7 +12,7 @@ const router = Router();
 
 /**
  * POST /users
- * Crée ou met à jour un profil utilisateur
+ * Create or update user profile
  * 
  * Authentification: Clerk JWT
  * 
@@ -31,7 +31,7 @@ router.post(
 
 /**
  * GET /users/me
- * Récupère le profil de l'utilisateur authentifié
+ * Get le profil de l'utilisateur authentifié
  */
 router.get("/me", requireAuthentication, UserController.getCurrentUser);
 
@@ -53,7 +53,7 @@ router.patch(
 
 /**
  * GET /users/:userId/public-key
- * Récupère la clé publique d'un utilisateur (pour E2EE)
+ * Get user public key (pour E2EE)
  * 
  * Params:
  * - userId: Clerk ID de l'utilisateur

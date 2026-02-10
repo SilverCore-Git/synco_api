@@ -1,5 +1,5 @@
 /**
- * ROUTES - CANAUX
+ * Channels routes
  */
 
 import { Router } from "express";
@@ -16,7 +16,7 @@ const router = Router();
 
 /**
  * POST /channels
- * Crée un nouveau canal
+ * Create new channel
  * 
  * Authentification: Clerk JWT
  * 
@@ -37,7 +37,7 @@ router.post(
 
 /**
  * GET /channels/:channelId
- * Récupère les détails d'un canal
+ * Get channel details
  * 
  * Params:
  * - channelId: UUID du canal
@@ -51,7 +51,7 @@ router.get(
 
 /**
  * GET /organizations/:organizationId/channels
- * Récupère tous les canaux d'une organisation
+ * Get all organization channels
  * 
  * Params:
  * - organizationId: UUID de l'organisation

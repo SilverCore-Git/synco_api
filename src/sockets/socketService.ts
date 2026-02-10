@@ -1,11 +1,11 @@
 /**
- * SERVICE SOCKET.IO - COMMUNICATION TEMPS RÉEL SÉCURISÉE
- * 
- * ARCHITECTURE DE SÉCURITÉ:
- * - Les clients se connectent au WebSocket après authentification Clerk
- * - Les messages chiffrés sont relayés sans déchiffrement serveur
- * - Les rooms Socket.io correspondent aux canaux (channel-{id})
- * - Seuls les membres du canal reçoivent les messages du canal
+ * Socket.io service - Real-time secure communication
+ *
+ * SECURITY ARCHITECTURE:
+ * - Clients connect after Clerk authentication
+ * - Encrypted messages relayed without server decryption
+ * - Socket.io rooms map to channels (channel-{id})
+ * - Only channel members receive channel messages
  */
 
 import { Server as HTTPServer } from "http";
@@ -34,53 +34,44 @@ export class SocketService {
     this.setupEventHandlers();
   }
 
-  /**
-   * Configuration des middlewares de sécurité pour Socket.io
-   */
+  // Socket.io security middleware
   private setupMiddleware() {
-    // Middleware d'authentification
     this.io.use(async (socket, next) => {
       try {
         const token = socket.handshake.auth.token;
         const userId = socket.handshake.auth.userId;
 
         if (!userId || !token) {
-          return next(new Error("Authentification requise"));
+          return next(new Error("Authentication required"));
         }
 
-        // IMPORTANT: En production, valider le token Clerk ici
-        // Pour la démo, nous supposons que le client envoie userId et token valides
-
+        // IMPORTANT: In production, validate Clerk token here
         socket.userId = userId;
         next();
       } catch (error) {
-        next(new Error("Authentification échouée"));
+        next(new Error("Authentication failed"));
       }
     });
   }
 
-  /**
-   * Configuration des gestionnaires d'événements
-   */
+  // Event handlers setup
   private setupEventHandlers() {
     this.io.on("connection", (socket: Socket) => {
-      console.log(`[SOCKET] Utilisateur connecté: ${socket.userId}`);
+      console.log(`[SOCKET] User connected: ${socket.userId}`);
 
-      // Tracker l'utilisateur
+      // Track user
       if (!this.userSockets.has(socket.userId)) {
         this.userSockets.set(socket.userId, new Set());
       }
       this.userSockets.get(socket.userId)!.add(socket.id);
 
-      // =====================================================
-      // EVENT: Rejoindre un canal
-      // =====================================================
+      // Join channel event
       socket.on("channel:join", async (data: { channelId: string }) => {
         try {
           const { channelId } = data;
           const roomName = `channel-${channelId}`;
 
-          // Vérifier l'accès au canal
+          // Verify channel access
           const channel = await ChannelService.getChannelById(
             channelId,
             socket.userId
@@ -89,16 +80,16 @@ export class SocketService {
           if (!channel) {
             socket.emit("error", {
               code: "CHANNEL_NOT_FOUND",
-              message: "Canal non trouvé ou accès refusé",
+              message: "Channel not found or access denied",
             });
             return;
           }
 
-          // Rejoindre la room Socket.io
+          // Join Socket.io room
           socket.join(roomName);
-          console.log(`[SOCKET] ${socket.userId} a rejoint le canal ${channelId}`);
+          console.log(`[SOCKET] ${socket.userId} joined channel ${channelId}`);
 
-          // Notifier les autres membres
+          // Notify other members
           this.io.to(roomName).emit("user:joined", {
             userId: socket.userId,
             timestamp: new Date().toISOString(),
@@ -107,31 +98,27 @@ export class SocketService {
           console.error("[SOCKET] Error joining channel:", error);
           socket.emit("error", {
             code: "JOIN_FAILED",
-            message: "Impossible de rejoindre le canal",
+            message: "Failed to join channel",
           });
         }
       });
 
-      // =====================================================
-      // EVENT: Quitter un canal
-      // =====================================================
+      // Leave channel event
       socket.on("channel:leave", (data: { channelId: string }) => {
         const { channelId } = data;
         const roomName = `channel-${channelId}`;
 
         socket.leave(roomName);
-        console.log(`[SOCKET] ${socket.userId} a quitté le canal ${channelId}`);
+        console.log(`[SOCKET] ${socket.userId} left channel ${channelId}`);
 
-        // Notifier les autres membres
+        // Notify other members
         this.io.to(roomName).emit("user:left", {
           userId: socket.userId,
           timestamp: new Date().toISOString(),
         });
       });
 
-      // =====================================================
-      // EVENT: Envoyer un message chiffré
-      // =====================================================
+      // Send encrypted message event
       socket.on("message:send", async (data: any) => {
         try {
           const {
@@ -146,12 +133,12 @@ export class SocketService {
           if (!channelId || !encryptedContent || !encryptionIV) {
             socket.emit("error", {
               code: "INVALID_MESSAGE",
-              message: "Message invalide - contenu ou IV manquant",
+              message: "Invalid message - missing content or IV",
             });
             return;
           }
 
-          // Vérifier l'accès au canal
+          // Verify channel access
           const channel = await ChannelService.getChannelById(
             channelId,
             socket.userId
@@ -160,15 +147,15 @@ export class SocketService {
           if (!channel) {
             socket.emit("error", {
               code: "CHANNEL_NOT_FOUND",
-              message: "Canal non trouvé",
+              message: "Channel not found",
             });
             return;
           }
 
-          // Récupérer les données de l'utilisateur
+          // Get user data
           const user = await UserService.getUserById(socket.userId);
 
-          // Créer le message (via service de messagerie)
+          // Create message
           const { MessageService } = await import("@/services/messageService");
           const message = await MessageService.createMessage(
             socket.userId,
@@ -183,7 +170,7 @@ export class SocketService {
             }
           );
 
-          // Diffuser le message chiffré à tous les membres du canal
+          // Broadcast encrypted message to channel members
           const roomName = `channel-${channelId}`;
           this.io.to(roomName).emit("message:new", {
             id: message.id,
@@ -204,24 +191,21 @@ export class SocketService {
           });
 
           console.log(
-            `[SOCKET] Message envoyé au canal ${channelId} par ${socket.userId}`
+            `[SOCKET] Message sent to channel ${channelId} by ${socket.userId}`
           );
         } catch (error) {
           console.error("[SOCKET] Error sending message:", error);
           socket.emit("error", {
             code: "MESSAGE_SEND_FAILED",
-            message: "Erreur lors de l'envoi du message",
+            message: "Error sending message",
           });
         }
       });
 
-      // =====================================================
-      // EVENT: Indicateur de frappe
-      // =====================================================
+      // Typing indicator events
       socket.on("typing:start", (data: { channelId: string }) => {
         const { channelId } = data;
         const roomName = `channel-${channelId}`;
-
         socket.to(roomName).emit("user:typing", {
           userId: socket.userId,
         });
@@ -230,19 +214,16 @@ export class SocketService {
       socket.on("typing:stop", (data: { channelId: string }) => {
         const { channelId } = data;
         const roomName = `channel-${channelId}`;
-
         socket.to(roomName).emit("user:typing-stopped", {
           userId: socket.userId,
         });
       });
 
-      // =====================================================
-      // EVENT: Déconnexion
-      // =====================================================
+      // Disconnect event
       socket.on("disconnect", () => {
-        console.log(`[SOCKET] Utilisateur déconnecté: ${socket.userId}`);
+        console.log(`[SOCKET] User disconnected: ${socket.userId}`);
 
-        // Retirer du tracking
+        // Remove from tracking
         const sockets = this.userSockets.get(socket.userId);
         if (sockets) {
           sockets.delete(socket.id);
@@ -254,16 +235,10 @@ export class SocketService {
     });
   }
 
-  /**
-   * Obtient l'instance Socket.io
-   */
   getIO(): SocketIOServer {
     return this.io;
   }
 
-  /**
-   * Envoie un message à un utilisateur spécifique
-   */
   notifyUser(userId: string, event: string, data: any) {
     const socketIds = this.userSockets.get(userId);
     if (socketIds) {
@@ -273,9 +248,6 @@ export class SocketService {
     }
   }
 
-  /**
-   * Envoie un message à un canal
-   */
   notifyChannel(channelId: string, event: string, data: any) {
     const roomName = `channel-${channelId}`;
     this.io.to(roomName).emit(event, data);

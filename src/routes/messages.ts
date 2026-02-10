@@ -1,5 +1,5 @@
 /**
- * ROUTES - MESSAGES
+ * Messages routes
  */
 
 import { Router } from "express";
@@ -14,17 +14,7 @@ import { requireAuthentication } from "@/middlewares/auth";
 
 const router = Router();
 
-/**
- * POST /messages
- * Crée un nouveau message chiffré
- * 
- * Body:
- * - channelId: UUID du canal
- * - encryptedContent: Contenu chiffré en base64
- * - encryptionIV: Vecteur d'initialisation en base64
- * - nonce: (optionnel) Nonce pour AEAD
- * - authTag: (optionnel) Tag d'authentification
- */
+// Create encrypted message
 router.post(
   "/",
   requireAuthentication,
@@ -32,17 +22,7 @@ router.post(
   MessageController.createMessage
 );
 
-/**
- * GET /channels/:channelId/messages
- * Récupère les messages d'un canal (contenu chiffré opaque)
- * 
- * Params:
- * - channelId: UUID du canal
- * 
- * Query:
- * - limit: Nombre de messages (défaut: 50, max: 100)
- * - offset: Décalage de pagination (défaut: 0)
- */
+// Get channel messages (encrypted content)
 router.get(
   "/channels/:channelId/messages",
   requireAuthentication,
@@ -51,10 +31,7 @@ router.get(
   MessageController.getChannelMessages
 );
 
-/**
- * DELETE /messages/:messageId
- * Supprime un message (suppression logique)
- */
+// Delete message (soft delete)
 router.delete(
   "/:messageId",
   requireAuthentication,

@@ -1,12 +1,8 @@
 /**
- * MIDDLEWARE D'AUTHENTIFICATION CLERK
- * 
- * Ce middleware valide le JWT Clerk et enrichit la requête avec les données utilisateur.
- * Points de sécurité clés :
- * - Valide la signature JWT via Clerk
- * - Vérifie l'expiration du token
- * - Enrichit la requête avec l'ID utilisateur Clerk
- * - Gère les erreurs d'authentification
+ * Clerk authentication middleware
+ * - Validates JWT signature via Clerk
+ * - Verifies token expiration
+ * - Enriches request with authenticated userId
  */
 
 import { Request, Response, NextFunction } from "express";
@@ -18,14 +14,11 @@ export const clerkAuth = clerkMiddleware();
 // Middleware pour exiger l'authentification
 export const requireAuthentication = requireAuth();
 
-// Middleware personnalisé pour logging et enrichissement
+// Middleware for authentication enrichment
 export const authEnrichment = (req: Request, res: Response, next: NextFunction) => {
   try {
-    // À ce stade, Clerk a déjà validé le JWT
     if (req.auth?.userId) {
-      // L'userId Clerk est disponible
-      // IMPORTANT: Ne pas exposer les données sensibles côté client
-      console.log(`[AUTH] Utilisateur authentifié: ${req.auth.userId}`);
+      console.log(`[AUTH] Authenticated user: ${req.auth.userId}`);
     }
     next();
   } catch (error) {
@@ -41,7 +34,7 @@ export const authEnrichment = (req: Request, res: Response, next: NextFunction) 
   }
 };
 
-// Middleware pour valider la présence de userId
+// Middleware to validate userId presence
 export const validateUserId = (
   req: Request,
   res: Response,
@@ -52,7 +45,7 @@ export const validateUserId = (
       success: false,
       error: {
         code: "MISSING_USER_ID",
-        message: "Utilisateur non authentifié",
+        message: "User not authenticated",
         statusCode: 401,
       },
     });

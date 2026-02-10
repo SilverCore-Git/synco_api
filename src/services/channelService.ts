@@ -1,7 +1,5 @@
 /**
- * SERVICE DE CANAL
- * 
- * Gère la création, modification et suppression des canaux.
+ * Channel service - Manages channels and member access
  */
 
 import { PrismaClient, ChannelType } from "@prisma/client";
@@ -11,7 +9,7 @@ const prisma = new PrismaClient();
 
 export class ChannelService {
   /**
-   * Crée un nouveau canal dans une organisation
+   * Create new channel dans une organisation
    */
   static async createChannel(
     organizationId: string,
@@ -40,12 +38,12 @@ export class ChannelService {
       if (!org) {
         throw new AppError(
           "ORG_NOT_FOUND",
-          "Organisation non trouvée ou accès refusé",
+          "Organization not found ou accès refusé",
           403
         );
       }
 
-      // Créer le canal
+      // Creater le canal
       const channel = await prisma.channel.create({
         data: {
           organizationId,
@@ -77,14 +75,14 @@ export class ChannelService {
       console.error("[ChannelService] Error creating channel:", error);
       throw new AppError(
         "CHANNEL_CREATION_ERROR",
-        "Erreur lors de la création du canal",
+        "Error creating channel",
         500
       );
     }
   }
 
   /**
-   * Récupère un canal par ID
+   * Get un canal par ID
    */
   static async getChannelById(channelId: string, userId: string) {
     try {
@@ -118,7 +116,7 @@ export class ChannelService {
       if (!channel) {
         throw new AppError(
           "CHANNEL_NOT_FOUND",
-          "Canal non trouvé ou accès refusé",
+          "Channel not found or access denied",
           403
         );
       }
@@ -130,14 +128,14 @@ export class ChannelService {
       console.error("[ChannelService] Error fetching channel:", error);
       throw new AppError(
         "CHANNEL_FETCH_ERROR",
-        "Erreur lors de la récupération du canal",
+        "Error fetching channel",
         500
       );
     }
   }
 
   /**
-   * Récupère tous les canaux d'une organisation
+   * Get all organization channels
    */
   static async getOrganizationChannels(organizationId: string, userId: string) {
     try {
@@ -173,7 +171,7 @@ export class ChannelService {
       console.error("[ChannelService] Error fetching organization channels:", error);
       throw new AppError(
         "CHANNELS_FETCH_ERROR",
-        "Erreur lors de la récupération des canaux",
+        "Error fetching channels",
         500
       );
     }
@@ -233,7 +231,7 @@ export class ChannelService {
       console.error("[ChannelService] Error adding member:", error);
       throw new AppError(
         "MEMBER_ADD_ERROR",
-        "Erreur lors de l'ajout du membre au canal",
+        "Error adding member au canal",
         500
       );
     }
@@ -293,7 +291,7 @@ export class ChannelService {
       console.error("[ChannelService] Error removing member:", error);
       throw new AppError(
         "MEMBER_REMOVE_ERROR",
-        "Erreur lors de la suppression du membre du canal",
+        "Error removing member du canal",
         500
       );
     }

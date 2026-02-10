@@ -1,14 +1,12 @@
 /**
- * MIDDLEWARE DE SÉCURITÉ
- * 
- * Headers de sécurité, rate limiting, CORS, etc.
+ * Security middleware - Headers, rate limiting, CORS
  */
 
 import { Request, Response, NextFunction } from "express";
 import helmet from "helmet";
 import cors from "cors";
 
-// Helmet pour les headers de sécurité
+// Helmet security headers
 export const securityHeaders = helmet({
   contentSecurityPolicy: {
     directives: {
@@ -19,7 +17,7 @@ export const securityHeaders = helmet({
     },
   },
   hsts: {
-    maxAge: 31536000, // 1 an
+    maxAge: 31536000, // 1 year
     includeSubDomains: true,
     preload: true,
   },
@@ -31,10 +29,10 @@ export const corsConfig = cors({
   credentials: true,
   methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
-  maxAge: 86400, // 24 heures
+  maxAge: 86400, // 24 hours
 });
 
-// Middleware pour logger les requêtes sensibles
+// Audit logging middleware
 export const auditLog = (
   req: Request,
   res: Response,
@@ -45,7 +43,7 @@ export const auditLog = (
   res.on("finish", () => {
     const duration = Date.now() - start;
     
-    // Log les opérations sensibles
+    // Log sensitive operations
     if (["POST", "PUT", "DELETE", "PATCH"].includes(req.method)) {
       console.log(
         `[AUDIT] ${req.method} ${req.path} - User: ${req.auth?.userId || "UNAUTHENTICATED"} - Status: ${res.statusCode} - Duration: ${duration}ms`
@@ -56,7 +54,7 @@ export const auditLog = (
   next();
 };
 
-// Middleware pour limiter la taille des payloads
+// Payload size limiter
 export const limitPayloadSize = (
   req: Request,
   res: Response,
@@ -69,7 +67,7 @@ export const limitPayloadSize = (
       success: false,
       error: {
         code: "PAYLOAD_TOO_LARGE",
-        message: "Payload trop volumineux (max 10 MB)",
+        message: "Payload too large (max 10 MB)",
         statusCode: 413,
       },
     });

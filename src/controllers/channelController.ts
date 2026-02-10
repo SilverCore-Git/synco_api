@@ -1,5 +1,5 @@
 /**
- * CONTRÔLEURS DE CANAL
+ * Channel controller - Presentation layer
  */
 
 import { Request, Response } from "express";
@@ -10,13 +10,13 @@ import { AppError } from "@/middlewares/error";
 export class ChannelController {
   /**
    * POST /channels
-   * Crée un nouveau canal
+   * Create new channel
    */
   static async createChannel(req: Request, res: Response) {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const payload: CreateChannelPayload = req.body;
@@ -55,7 +55,7 @@ export class ChannelController {
         success: false,
         error: {
           code: "CHANNEL_CREATION_ERROR",
-          message: "Erreur lors de la création du canal",
+          message: "Error creating channel",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -65,13 +65,13 @@ export class ChannelController {
 
   /**
    * GET /channels/:channelId
-   * Récupère les détails d'un canal
+   * Get channel details
    */
   static async getChannel(req: Request, res: Response) {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const { channelId } = req.params;
@@ -100,7 +100,7 @@ export class ChannelController {
         success: false,
         error: {
           code: "FETCH_ERROR",
-          message: "Erreur lors de la récupération du canal",
+          message: "Error fetching channel",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -110,13 +110,13 @@ export class ChannelController {
 
   /**
    * GET /organizations/:organizationId/channels
-   * Récupère tous les canaux d'une organisation
+   * Get all organization channels
    */
   static async getOrganizationChannels(req: Request, res: Response) {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const { organizationId } = req.params;
@@ -148,7 +148,7 @@ export class ChannelController {
         success: false,
         error: {
           code: "FETCH_ERROR",
-          message: "Erreur lors de la récupération des canaux",
+          message: "Error fetching channels",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -164,7 +164,7 @@ export class ChannelController {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const { channelId } = req.params;
@@ -198,7 +198,7 @@ export class ChannelController {
         success: false,
         error: {
           code: "MEMBER_ADD_ERROR",
-          message: "Erreur lors de l'ajout du membre",
+          message: "Error adding member",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -214,7 +214,7 @@ export class ChannelController {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const { channelId, userId: memberUserId } = req.params;
@@ -247,7 +247,7 @@ export class ChannelController {
         success: false,
         error: {
           code: "MEMBER_REMOVE_ERROR",
-          message: "Erreur lors de la suppression du membre",
+          message: "Error removing member",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),

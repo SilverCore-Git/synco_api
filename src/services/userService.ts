@@ -1,7 +1,5 @@
 /**
- * SERVICE D'UTILISATEUR
- * 
- * Gère les utilisateurs, clés publiques, et profils.
+ * User service - Manages profiles, public keys, and user data
  */
 
 import { PrismaClient } from "@prisma/client";
@@ -11,7 +9,7 @@ const prisma = new PrismaClient();
 
 export class UserService {
   /**
-   * Crée ou met à jour un profil utilisateur (intégration Clerk)
+   * Create or update user profile (intégration Clerk)
    */
   static async createOrUpdateUser(
     clerkId: string,
@@ -37,7 +35,7 @@ export class UserService {
         );
       }
 
-      // Créer ou mettre à jour l'utilisateur
+      // Create or update user
       const user = await prisma.user.upsert({
         where: { id: clerkId },
         create: {
@@ -63,14 +61,14 @@ export class UserService {
       console.error("[UserService] Error creating/updating user:", error);
       throw new AppError(
         "USER_OPERATION_ERROR",
-        "Erreur lors de la création/mise à jour de l'utilisateur",
+        "Error creating or updating user",
         500
       );
     }
   }
 
   /**
-   * Récupère un utilisateur par ID Clerk
+   * Get user by ID Clerk
    */
   static async getUserById(clerkId: string) {
     try {
@@ -92,7 +90,7 @@ export class UserService {
       if (!user) {
         throw new AppError(
           "USER_NOT_FOUND",
-          "Utilisateur non trouvé",
+          "User not found",
           404
         );
       }
@@ -104,14 +102,14 @@ export class UserService {
       console.error("[UserService] Error fetching user:", error);
       throw new AppError(
         "USER_FETCH_ERROR",
-        "Erreur lors de la récupération de l'utilisateur",
+        "Error fetching user",
         500
       );
     }
   }
 
   /**
-   * Récupère la clé publique d'un utilisateur (pour E2EE)
+   * Get user public key (pour E2EE)
    */
   static async getUserPublicKey(userId: string) {
     try {
@@ -127,7 +125,7 @@ export class UserService {
       if (!user) {
         throw new AppError(
           "USER_NOT_FOUND",
-          "Utilisateur non trouvé",
+          "User not found",
           404
         );
       }
@@ -139,7 +137,7 @@ export class UserService {
       console.error("[UserService] Error fetching public key:", error);
       throw new AppError(
         "PUBLIC_KEY_FETCH_ERROR",
-        "Erreur lors de la récupération de la clé publique",
+        "Error fetching public key",
         500
       );
     }
@@ -171,7 +169,7 @@ export class UserService {
       console.error("[UserService] Error updating profile:", error);
       throw new AppError(
         "PROFILE_UPDATE_ERROR",
-        "Erreur lors de la mise à jour du profil",
+        "Error updating profile",
         500
       );
     }

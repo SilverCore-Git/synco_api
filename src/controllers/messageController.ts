@@ -1,7 +1,5 @@
 /**
- * CONTRÔLEURS - COUCHE DE PRÉSENTATION
- * 
- * Les contrôleurs délèguent la logique métier aux services.
+ * Message controller - Presentation layer
  */
 
 import { Request, Response } from "express";
@@ -11,14 +9,13 @@ import { AppError } from "@/middlewares/error";
 
 export class MessageController {
   /**
-   * POST /messages
-   * Crée un nouveau message chiffré
+   * Create encrypted message
    */
   static async createMessage(req: Request, res: Response) {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const payload: CreateMessagePayload = req.body;
@@ -58,7 +55,7 @@ export class MessageController {
         success: false,
         error: {
           code: "MESSAGE_CREATION_ERROR",
-          message: "Erreur lors de la création du message",
+          message: "Error creating message",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -67,14 +64,13 @@ export class MessageController {
   }
 
   /**
-   * GET /channels/:channelId/messages
-   * Récupère les messages d'un canal
+   * Get channel messages (encrypted content remains opaque)
    */
   static async getChannelMessages(req: Request, res: Response) {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const { channelId } = req.params;
@@ -110,7 +106,7 @@ export class MessageController {
         success: false,
         error: {
           code: "FETCH_ERROR",
-          message: "Erreur lors de la récupération des messages",
+          message: "Error fetching messages",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),
@@ -119,14 +115,13 @@ export class MessageController {
   }
 
   /**
-   * DELETE /messages/:messageId
-   * Supprime un message
+   * Delete message (soft delete)
    */
   static async deleteMessage(req: Request, res: Response) {
     try {
       const userId = req.auth?.userId;
       if (!userId) {
-        throw new AppError("UNAUTHORIZED", "Utilisateur non authentifié", 401);
+        throw new AppError("UNAUTHORIZED", "User not authenticated", 401);
       }
 
       const { messageId } = req.params;
@@ -158,7 +153,7 @@ export class MessageController {
         success: false,
         error: {
           code: "DELETE_ERROR",
-          message: "Erreur lors de la suppression du message",
+          message: "Error deleting message",
           statusCode: 500,
         },
         timestamp: new Date().toISOString(),

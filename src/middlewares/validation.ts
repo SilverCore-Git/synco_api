@@ -1,13 +1,11 @@
 /**
- * MIDDLEWARE DE VALIDATION AVEC ZOD
- * 
- * Valide les payloads avec Zod pour assurer la sécurité et l'intégrité des données.
+ * Zod-based validation middleware
  */
 
 import { Request, Response, NextFunction } from "express";
 import { ZodSchema, ZodError } from "zod";
 
-// Validation du body
+// Body validation
 export const validateBody = (schema: ZodSchema) => {
   return (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -20,7 +18,7 @@ export const validateBody = (schema: ZodSchema) => {
           success: false,
           error: {
             code: "VALIDATION_ERROR",
-            message: "Données invalides",
+            message: "Invalid data",
             statusCode: 400,
             details: error.errors.map((e) => ({
               path: e.path.join("."),
@@ -34,7 +32,7 @@ export const validateBody = (schema: ZodSchema) => {
   };
 };
 
-// Validation des query parameters
+// Query parameters validation
 export const validateQuery = (schema: ZodSchema) => {
   return (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -47,7 +45,7 @@ export const validateQuery = (schema: ZodSchema) => {
           success: false,
           error: {
             code: "QUERY_VALIDATION_ERROR",
-            message: "Paramètres de requête invalides",
+            message: "Invalid query parameters",
             statusCode: 400,
             details: error.errors.map((e) => ({
               path: e.path.join("."),
@@ -61,7 +59,7 @@ export const validateQuery = (schema: ZodSchema) => {
   };
 };
 
-// Validation des params
+// Route parameters validation
 export const validateParams = (schema: ZodSchema) => {
   return (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -74,7 +72,7 @@ export const validateParams = (schema: ZodSchema) => {
           success: false,
           error: {
             code: "PARAMS_VALIDATION_ERROR",
-            message: "Paramètres de route invalides",
+            message: "Invalid route parameters",
             statusCode: 400,
             details: error.errors.map((e) => ({
               path: e.path.join("."),

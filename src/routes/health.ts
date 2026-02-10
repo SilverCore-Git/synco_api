@@ -1,5 +1,5 @@
 /**
- * ROUTES - SANTÉ ET STATUT
+ * Health check routes
  */
 
 import { Router } from "express";

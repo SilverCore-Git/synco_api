@@ -1,7 +1,5 @@
 /**
- * MIDDLEWARE DE GESTION DES ERREURS
- * 
- * Gère les erreurs de manière centralisée et cohérente.
+ * Centralized error handling middleware
  */
 
 import { Request, Response, NextFunction } from "express";
@@ -19,7 +17,7 @@ export class AppError extends Error {
   }
 }
 
-// Middleware global de gestion des erreurs
+// Global error handler
 export const errorHandler = (
   error: Error | AppError,
   req: Request,
@@ -41,19 +39,19 @@ export const errorHandler = (
     });
   }
 
-  // Erreur générique
+  // Generic error
   res.status(500).json({
     success: false,
     error: {
       code: "INTERNAL_SERVER_ERROR",
-      message: "Une erreur serveur est survenue",
+      message: "An internal server error occurred",
       statusCode: 500,
     },
     timestamp: new Date().toISOString(),
   });
 };
 
-// Middleware pour les routes non trouvées
+// 404 handler
 export const notFoundHandler = (
   req: Request,
   res: Response,
@@ -63,7 +61,7 @@ export const notFoundHandler = (
     success: false,
     error: {
       code: "NOT_FOUND",
-      message: `Route ${req.method} ${req.path} non trouvée`,
+      message: `Route ${req.method} ${req.path} not found`,
       statusCode: 404,
     },
     timestamp: new Date().toISOString(),
