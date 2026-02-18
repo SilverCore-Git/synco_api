@@ -1,11 +1,10 @@
 import { Router, Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import { Message } from '../types';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // GET /api/threads/:threadId/messages - Get messages from thread (paginated)
 router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {

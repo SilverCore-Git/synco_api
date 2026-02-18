@@ -1,5 +1,6 @@
 {
   "jsc": {
+    "baseUrl": "./",
     "parser": {
       "syntax": "typescript",
       "tsx": false,
@@ -9,7 +10,10 @@
     "target": "es2022",
     "loose": false,
     "externalHelpers": false,
-    "keepClassNames": true
+    "keepClassNames": true,
+    "paths": {
+      "@/*": ["src/*"]
+    }
   },
   "module": {
     "type": "commonjs"

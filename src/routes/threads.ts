@@ -1,11 +1,10 @@
 import { Router, Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
 import * as validators from '../validators/index';
+import { prisma } from '@/lib/prisma';
 import { validateRequest } from '../middleware/validation';
 import { Thread } from '../types';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // GET /api/threads/org/:orgId - Get threads in organization home
 router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => {

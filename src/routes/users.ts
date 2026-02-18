@@ -1,11 +1,10 @@
 import { Router, Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import { User } from '../types';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // GET /api/users/me - Get current user profile
 router.get('/me', async (req: Request, res: Response): Promise<void> => {

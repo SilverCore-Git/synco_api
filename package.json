@@ -2,11 +2,11 @@
   "name": "silverteams-api",
   "version": "1.0.0",
   "description": "REST API for SilverTeams - Secure Collaboration Platform",
-  "main": "dist/index.js",
+  "main": "dist/src/index.js",
   "scripts": {
     "dev": "npm run build && npm run start",
     "build": "swc src -d dist",
-    "start": "node dist/index.js",
+    "start": "node dist/src/index.js",
     "prisma:migrate": "prisma migrate dev",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
@@ -23,7 +23,8 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@clerk/clerk-sdk-node": "^5.1.6",
+    "@clerk/express": "^1.7.71",
+    "@prisma/adapter-pg": "^7.4.0",
     "@prisma/client": "^7.4.0",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",

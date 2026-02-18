@@ -1,11 +1,10 @@
 import { Router, Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import { WorkSpace } from '../types';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // GET /api/spaces/:spaceId - Get workspace with categories and threads
 router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
