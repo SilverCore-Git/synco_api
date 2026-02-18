@@ -1,5 +1,5 @@
 import express from 'express';
-import dotenv from 'dotenv';
+import 'dotenv/config';
 import { authMiddleware, handleErrors } from './middleware/auth';
 import orgsRouter from './routes/orgs';
 import spacesRouter from './routes/spaces';
@@ -8,8 +8,6 @@ import threadsRouter from './routes/threads';
 import messagesRouter from './routes/messages';
 import usersRouter from './routes/users';
 
-dotenv.config();
-
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -17,7 +15,7 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json());
 
 // Health check (no auth required)
-app.get('/health', (req, res) => {
+app.get('/health', (_req, res) => {
   res.json({ status: 'OK' });
 });
 
