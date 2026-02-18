@@ -1,74 +1,64 @@
+export type ThreadType = 'text' | 'vocal';
 
-// Interface pour les données utilisateur Clerk
-export interface ClerkUser {
+export interface Thread {
   id: string;
-  email: string | null;
-  emailAddresses: Array<{ emailAddress: string }>;
-  firstName: string | null;
-  lastName: string | null;
-  publicMetadata: Record<string, unknown>;
+  categoryId: string;
+  index: number;
+  name: string;
+  type: ThreadType;
 }
 
-// Extension de Express.Request
-declare global {
-  namespace Express {
-    interface Request {
-      auth?: {
-        userId: string;
-        sessionId: string;
-      };
-      user?: ClerkUser;
-    }
-  }
-}
-
-// Types pour les erreurs API
-export interface ApiError {
-  code: string;
-  message: string;
-  statusCode: number;
-  details?: Record<string, unknown>;
-}
-
-// Types pour les réponses API
-export interface ApiResponse<T> {
-  success: boolean;
-  data?: T;
-  error?: ApiError;
-  timestamp: string;
-}
-
-// Types Socket.io
-export interface SocketUser {
+export interface Category {
   id: string;
+  index: number;
+  name: string;
+}
+
+export interface Org {
+  id: string;
+  name: string;
+  logo?: string;
+  stats: {
+    memberCount: number;
+    onlineCount: number;
+  };
+  config: {
+    maxNotesPerSpace: number;
+    maxFileStoragePerSpace: number;
+    maxUsersPerSpace: number;
+    maxTotalUsers: number;
+  };
+  home: {
+    categories: Category[];
+    threads: Thread[];
+  };
+}
+
+export interface WorkSpace {
+  id: string;
+  org_id: string;
+  name: string;
+  logo?: string;
+  categories: Category[];
+  threads: Thread[];
+}
+
+export interface User {
+  id: string;
+  clerkId: string;
   email: string;
-  username: string;
-  publicKey: string;
-}
-
-export interface MessagePayload {
-  channelId: string;
-  encryptedContent: string;
-  encryptionIV: string;
-  nonce?: string;
-  authTag?: string;
-  contentType: string;
-}
-
-export interface DecryptedMessage {
-  id: string;
-  channelId: string;
-  senderId: string;
-  sender: SocketUser;
-  encryptedContent: string;
-  encryptionIV: string;
-  nonce?: string;
-  authTag?: string;
+  name?: string;
+  publicKey?: string;
   createdAt: Date;
+  updatedAt: Date;
 }
 
-export enum ChannelType {
-  TEXT = "TEXT",
-  VOICE = "VOICE",
-  VIDEO = "VIDEO",
+export interface Message {
+  id: string;
+  threadId: string;
+  senderId: string;
+  content: string; // Encrypted
+  nonce: string;
+  createdAt: Date;
+  updatedAt: Date;
 }

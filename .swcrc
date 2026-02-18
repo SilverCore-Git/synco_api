@@ -1,27 +1,26 @@
 {
   "jsc": {
+    "baseUrl": "./",
     "parser": {
       "syntax": "typescript",
       "tsx": false,
-      "decorators": false,
+      "decorators": true,
       "dynamicImport": true
     },
-    "transform": {},
-    "target": "es2020",
-    "baseUrl": ".",
+    "target": "es2022",
+    "loose": false,
+    "externalHelpers": false,
+    "keepClassNames": true,
     "paths": {
       "@/*": ["src/*"]
     }
   },
-  "minify": false,
   "module": {
-    "type": "es6",
-    "strict": false,
-    "strictMode": true,
-    "lazy": false,
-    "noInterop": false
+    "type": "commonjs"
   },
   "sourceMaps": true,
-  "inlineSourcesContent": true,
-  "isModule": true
+  "exclude": [
+    "node_modules",
+    "dist"
+  ]
 }

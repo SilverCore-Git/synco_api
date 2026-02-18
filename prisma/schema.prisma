@@ -1,4 +1,5 @@
-// docs: https://pris.ly/d/prisma-schema
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
 
 generator client {
   provider = "prisma-client-js"
@@ -6,182 +7,154 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
-// ============================================================================
-// USER MODEL
-// ============================================================================
+// User model for Clerk integration
 model User {
-  id            String  @id @default(cuid())
-  email         String  @unique
-  username      String  @unique
-  publicKey     String
-  displayName   String?
-  avatarUrl     String?
-  statusMessage String?
-  isVerified    Boolean @default(false)
-  isBlocked     Boolean @default(false)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id        String   @id @default(cuid())
+  clerkId   String   @unique
+  email     String   @unique
+  name      String?
+  publicKey String?  // For E2EE
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  // Relations corrigées avec des noms uniques
-  ownedOrganizations Organization[] @relation("OrgOwner")
-  organizations      Organization[] @relation("OrgMembers")
-  
-  createdChannels    Channel[]      @relation("ChannelCreator")
-  channels           Channel[]      @relation("ChannelMembers")
-  
-  messages           Message[]
-  sessions           Session[]
+  // Relations
+  messages  Message[]
+  orgMembers OrgMember[]
 
   @@map("users")
 }
 
-// ============================================================================
-// SESSION MODEL
-// ============================================================================
-model Session {
-  id           String   @id @default(cuid())
-  userId       String
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  sessionToken String   @unique @db.VarChar(500)
-  ipAddress    String?
-  userAgent    String?
-  isActive     Boolean  @default(true)
-  expiresAt    DateTime
-  lastActivity DateTime @default(now()) @updatedAt
-  createdAt    DateTime @default(now())
-
-  @@index([userId])
-  @@index([sessionToken])
-  @@map("sessions")
-}
-
-// ============================================================================
-// ORGANIZATION MODEL
-// ============================================================================
+// Organization model
 model Organization {
-  id           String   @id @default(cuid())
-  name         String
-  description  String?
-  slug         String   @unique
-  logoUrl      String?
+  id        String   @id @default(cuid())
+  name      String
+  logo      String?
   
-  ownerId      String
-  owner        User     @relation("OrgOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  // Stats
+  memberCount Int @default(0)
+  onlineCount Int @default(0)
   
-  isPrivate    Boolean  @default(true)
-  enforceE2EE  Boolean  @default(true)
-  dataLocation String   @default("EU")
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  // Config
+  maxNotesPerSpace     Int @default(1000)
+  maxFileStoragePerSpace Int @default(5368709120) // 5GB in bytes
+  maxUsersPerSpace     Int @default(100)
+  maxTotalUsers        Int @default(10000)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  members      User[]   @relation("OrgMembers")
-  channels     Channel[]
-  roles        Role[]
+  // Relations
+  homeCategories Category[] @relation("OrganizationHomeCategories")
+  homeThreads    Thread[]   @relation("OrganizationHomeThreads")
+  workspaces     WorkSpace[]
+  members        OrgMember[]
 
-  @@index([ownerId])
   @@map("organizations")
 }
 
-// ============================================================================
-// ROLE MODEL
-// ============================================================================
-model Role {
-  id             String   @id @default(cuid())
+// Organization Member (for roles and permissions)
+model OrgMember {
+  id String @id @default(cuid())
+  
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  name           String
-  description    String?
-  permissions    String[] @default([]) 
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  
+  userId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  role String @default("member") // admin, moderator, member
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  @@unique([organizationId, name])
-  @@index([organizationId])
-  @@map("roles")
+  @@unique([organizationId, userId])
+  @@map("org_members")
 }
 
-// ============================================================================
-// CHANNEL MODEL
-// ============================================================================
-model Channel {
-  id              String      @id @default(cuid())
-  organizationId  String
-  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  name            String
-  description     String?
-  type            ChannelType @default(TEXT)
-  isPrivate       Boolean     @default(false)
+// WorkSpace model
+model WorkSpace {
+  id        String   @id @default(cuid())
+  orgId     String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   
-  createdByUserId String
-  createdByUser   User        @relation("ChannelCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  name      String
+  logo      String?
   
-  enforceE2EE     Boolean     @default(true)
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  members         User[]      @relation("ChannelMembers")
-  messages        Message[]
+  // Relations
+  categories Category[] @relation("WorkSpaceCategories")
+  threads    Thread[]   @relation("WorkSpaceThreads")
 
-  @@index([organizationId])
-  @@index([createdByUserId])
-  @@map("channels")
+  @@map("workspaces")
 }
 
-// ============================================================================
-// MESSAGE MODEL
-// ============================================================================
+// Category model
+model Category {
+  id    String @id @default(cuid())
+  index Int
+  name  String
+
+  // Can be in Organization home or WorkSpace
+  organizationId String?
+  organization   Organization? @relation("OrganizationHomeCategories", fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  workspaceId String?
+  workspace   WorkSpace? @relation("WorkSpaceCategories", fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  // Relations
+  threads Thread[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("categories")
+}
+
+// Thread model (text or vocal)
+model Thread {
+  id        String   @id @default(cuid())
+  categoryId String
+  category  Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  
+  index     Int
+  name      String
+  type      String   @default("text") // 'text' or 'vocal'
+
+  // Can be in Organization home or WorkSpace
+  organizationId String?
+  organization   Organization? @relation("OrganizationHomeThreads", fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  workspaceId String?
+  workspace   WorkSpace? @relation("WorkSpaceThreads", fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  // Relations
+  messages Message[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("threads")
+}
+
+// Message model with E2EE support
 model Message {
-  id                  String   @id @default(cuid())
-  channelId           String
-  channel             Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
-  senderId            String
-  sender              User     @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  id        String   @id @default(cuid())
+  threadId  String
+  thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
   
-  encryptedContent    String   @db.Text
-  encryptionIV        String
-  encryptionAlgorithm String   @default("AES-256-GCM")
-  nonce               String?
-  authTag             String?
-  contentType         String   @default("text/plain")
+  senderId  String
+  sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
   
-  isEdited            Boolean   @default(false)
-  editedAt            DateTime?
-  isDeleted           Boolean   @default(false)
-  deletedAt           DateTime?
-  createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  // E2EE fields
+  content   String   // Encrypted content
+  nonce     String   // Nonce for encryption
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  attachments         Attachment[]
-
-  @@index([channelId])
-  @@index([senderId])
-  @@index([createdAt])
   @@map("messages")
-}
-
-// ============================================================================
-// ATTACHMENTS MODEL
-// ============================================================================
-model Attachment {
-  id          String   @id @default(cuid())
-  messageId   String
-  message     Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  filename    String
-  mimeType    String
-  size        Int
-  storageUrl  String
-  checksum    String   @unique
-  createdAt   DateTime @default(now())
-
-  @@index([messageId])
-  @@map("attachments")
-}
-
-enum ChannelType {
-  TEXT
-  VOICE
-  VIDEO
 }

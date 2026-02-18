@@ -1,0 +1,247 @@
+import { Router, Request, Response } from 'express';
+import * as validators from '../validators/index';
+import { prisma } from '@/lib/prisma';
+import { validateRequest } from '../middleware/validation';
+import { Thread } from '../types';
+
+const router = Router();
+
+// GET /api/threads/org/:orgId - Get threads in organization home
+router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { orgId } = req.params;
+
+    const threads = await prisma.thread.findMany({
+      where: { organizationId: orgId },
+      orderBy: { index: 'asc' },
+    });
+
+    const response: Thread[] = threads.map(thread => ({
+      id: thread.id,
+      categoryId: thread.categoryId,
+      index: thread.index,
+      name: thread.name,
+      type: thread.type as 'text' | 'vocal',
+    }));
+
+    res.json(response);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/threads/space/:spaceId - Get threads in workspace
+router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { spaceId } = req.params;
+
+    const threads = await prisma.thread.findMany({
+      where: { workspaceId: spaceId },
+      orderBy: { index: 'asc' },
+    });
+
+    const response: Thread[] = threads.map(thread => ({
+      id: thread.id,
+      categoryId: thread.categoryId,
+      index: thread.index,
+      name: thread.name,
+      type: thread.type as 'text' | 'vocal',
+    }));
+
+    res.json(response);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/threads/:threadId - Get thread details
+router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { threadId } = req.params;
+
+    const thread = await prisma.thread.findUnique({
+      where: { id: threadId },
+    });
+
+    if (!thread) {
+      res.status(404).json({ error: 'Thread not found' });
+      return;
+    }
+
+    const response: Thread = {
+      id: thread.id,
+      categoryId: thread.categoryId,
+      index: thread.index,
+      name: thread.name,
+      type: thread.type as 'text' | 'vocal',
+    };
+
+    res.json(response);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/threads/org/:orgId - Create thread in organization home
+router.post(
+  '/org/:orgId',
+  validateRequest(validators.createThreadSchema),
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { orgId } = req.params;
+      const { name, type, index, categoryId } = req.body;
+
+      // Check if org exists
+      const org = await prisma.organization.findUnique({ where: { id: orgId } });
+      if (!org) {
+        res.status(404).json({ error: 'Organization not found' });
+        return;
+      }
+
+      // Check if category exists and belongs to org
+      const category = await prisma.category.findFirst({
+        where: {
+          id: categoryId,
+          organizationId: orgId,
+        },
+      });
+      if (!category) {
+        res.status(404).json({ error: 'Category not found in this organization' });
+        return;
+      }
+
+      const thread = await prisma.thread.create({
+        data: {
+          name,
+          type,
+          index,
+          categoryId,
+          organizationId: orgId,
+        },
+      });
+
+      const response: Thread = {
+        id: thread.id,
+        categoryId: thread.categoryId,
+        index: thread.index,
+        name: thread.name,
+        type: thread.type as 'text' | 'vocal',
+      };
+
+      res.status(201).json(response);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Internal Server Error' });
+    }
+  }
+);
+
+// POST /api/threads/space/:spaceId - Create thread in workspace
+router.post(
+  '/space/:spaceId',
+  validateRequest(validators.createThreadSchema),
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { spaceId } = req.params;
+      const { name, type, index, categoryId } = req.body;
+
+      // Check if space exists
+      const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
+      if (!space) {
+        res.status(404).json({ error: 'WorkSpace not found' });
+        return;
+      }
+
+      // Check if category exists and belongs to space
+      const category = await prisma.category.findFirst({
+        where: {
+          id: categoryId,
+          workspaceId: spaceId,
+        },
+      });
+      if (!category) {
+        res.status(404).json({ error: 'Category not found in this space' });
+        return;
+      }
+
+      const thread = await prisma.thread.create({
+        data: {
+          name,
+          type,
+          index,
+          categoryId,
+          workspaceId: spaceId,
+        },
+      });
+
+      const response: Thread = {
+        id: thread.id,
+        categoryId: thread.categoryId,
+        index: thread.index,
+        name: thread.name,
+        type: thread.type as 'text' | 'vocal',
+      };
+
+      res.status(201).json(response);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Internal Server Error' });
+    }
+  }
+);
+
+// PATCH /api/threads/:threadId - Update thread
+router.patch(
+  '/:threadId',
+  validateRequest(validators.updateThreadSchema),
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { threadId } = req.params;
+      const { name, type, index, categoryId } = req.body;
+
+      const thread = await prisma.thread.update({
+        where: { id: threadId },
+        data: {
+          ...(name && { name }),
+          ...(type && { type }),
+          ...(index !== undefined && { index }),
+          ...(categoryId && { categoryId }),
+        },
+      });
+
+      const response: Thread = {
+        id: thread.id,
+        categoryId: thread.categoryId,
+        index: thread.index,
+        name: thread.name,
+        type: thread.type as 'text' | 'vocal',
+      };
+
+      res.json(response);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Internal Server Error' });
+    }
+  }
+);
+
+// DELETE /api/threads/:threadId - Delete thread
+router.delete('/:threadId', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { threadId } = req.params;
+
+    await prisma.thread.delete({
+      where: { id: threadId },
+    });
+
+    res.status(204).send();
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+export default router;
