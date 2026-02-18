@@ -1,0 +1,161 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// User model for Clerk integration
+model User {
+  id        String   @id @default(cuid())
+  clerkId   String   @unique
+  email     String   @unique
+  name      String?
+  publicKey String?  // For E2EE
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  messages  Message[]
+  orgMembers OrgMember[]
+
+  @@map("users")
+}
+
+// Organization model
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  logo      String?
+  
+  // Stats
+  memberCount Int @default(0)
+  onlineCount Int @default(0)
+  
+  // Config
+  maxNotesPerSpace     Int @default(1000)
+  maxFileStoragePerSpace Int @default(5368709120) // 5GB in bytes
+  maxUsersPerSpace     Int @default(100)
+  maxTotalUsers        Int @default(10000)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  homeCategories Category[] @relation("OrganizationHomeCategories")
+  homeThreads    Thread[]   @relation("OrganizationHomeThreads")
+  workspaces     WorkSpace[]
+  members        OrgMember[]
+
+  @@map("organizations")
+}
+
+// Organization Member (for roles and permissions)
+model OrgMember {
+  id String @id @default(cuid())
+  
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  userId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  role String @default("member") // admin, moderator, member
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, userId])
+  @@map("org_members")
+}
+
+// WorkSpace model
+model WorkSpace {
+  id        String   @id @default(cuid())
+  orgId     String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  
+  name      String
+  logo      String?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  categories Category[] @relation("WorkSpaceCategories")
+  threads    Thread[]   @relation("WorkSpaceThreads")
+
+  @@map("workspaces")
+}
+
+// Category model
+model Category {
+  id    String @id @default(cuid())
+  index Int
+  name  String
+
+  // Can be in Organization home or WorkSpace
+  organizationId String?
+  organization   Organization? @relation("OrganizationHomeCategories", fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  workspaceId String?
+  workspace   WorkSpace? @relation("WorkSpaceCategories", fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  // Relations
+  threads Thread[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("categories")
+}
+
+// Thread model (text or vocal)
+model Thread {
+  id        String   @id @default(cuid())
+  categoryId String
+  category  Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  
+  index     Int
+  name      String
+  type      String   @default("text") // 'text' or 'vocal'
+
+  // Can be in Organization home or WorkSpace
+  organizationId String?
+  organization   Organization? @relation("OrganizationHomeThreads", fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  workspaceId String?
+  workspace   WorkSpace? @relation("WorkSpaceThreads", fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  // Relations
+  messages Message[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("threads")
+}
+
+// Message model with E2EE support
+model Message {
+  id        String   @id @default(cuid())
+  threadId  String
+  thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  
+  senderId  String
+  sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  
+  // E2EE fields
+  content   String   // Encrypted content
+  nonce     String   // Nonce for encryption
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("messages")
+}
