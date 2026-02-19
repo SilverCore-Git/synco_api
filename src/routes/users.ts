@@ -3,13 +3,14 @@ import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import { User } from '@/types/types';
+import { clerkClient, getAuth } from '@clerk/express';
 
 const router = Router();
 
 // GET /api/users/me/organizations - Get all organizations for the current user
 router.get('/me/organizations', async (req: Request, res: Response): Promise<void> => {
   try {
-    const clerkId = req.userId;
+    const clerkId = getAuth(req).userId;
 
     if (!clerkId) {
       res.status(401).json({ error: 'Unauthorized' });
@@ -51,25 +52,29 @@ router.get('/me/organizations', async (req: Request, res: Response): Promise<voi
 
 // GET /api/users/me - Get or Create current user profile
 router.get('/me', async (req: Request, res: Response): Promise<void> => {
+
   try {
-    const clerkId = req.userId;
+
+    const clerkId = getAuth(req).userId;
 
     if (!clerkId) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
 
+    const clerkUser = await clerkClient.users.getUser(clerkId);
+
     // UPSERT : Trouve ou Crée
     const user = await prisma.user.upsert({
       where: { clerkId },
       update: {
-        email: req.user.emailAddresses[0].emailAddress || undefined,
-        name: req.user.fullname || undefined,
+        email: clerkUser.emailAddresses[0].emailAddress || undefined,
+        name: clerkUser.fullname || undefined,
       },
       create: {
         clerkId,
-        email: req.user.emailAddresses[0].emailAddress || '',
-        name: req.user.fullname || '',
+        email: clerkUser.emailAddresses[0].emailAddress || '',
+        name: clerkUser.fullname || '',
       },
     });
 
@@ -84,10 +89,13 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
     };
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error("Erreur dans /me:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+  
 });
 
 // GET /api/users/:userId - Get user profile
@@ -127,7 +135,7 @@ router.patch(
   validateRequest(validators.updateUserPublicKeySchema),
   async (req: Request, res: Response): Promise<void> => {
     try {
-      const clerkId = req.userId;
+      const clerkId = getAuth(req).userId;
       const { publicKey } = req.body;
 
       if (!clerkId) {

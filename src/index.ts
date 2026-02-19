@@ -4,7 +4,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import morgan from 'morgan';
 
-import { authMiddleware, handleErrors } from './middleware/auth';
+import { handleErrors } from './middleware/auth';
 
 import orgsRouter from './routes/orgs';
 import spacesRouter from './routes/spaces';
@@ -12,6 +12,7 @@ import categoriesRouter from './routes/categories';
 import threadsRouter from './routes/threads';
 import messagesRouter from './routes/messages';
 import usersRouter from './routes/users';
+import { clerkMiddleware, requireAuth } from '@clerk/express';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -27,6 +28,8 @@ app.use(cors({
 }));
 app.use(express.json());
 
+app.use(clerkMiddleware())
+
 
 // Health check
 app.get('/health', (_req, res) => {
@@ -34,7 +37,7 @@ app.get('/health', (_req, res) => {
 });
 
 // Auth middleware for all /api routes
-app.use('/api', authMiddleware);
+app.use('/api', requireAuth());
 
 // Routes
 app.use('/api/orgs', orgsRouter);
