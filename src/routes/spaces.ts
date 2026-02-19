@@ -75,11 +75,12 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 
 });
 
+
 // POST /api/spaces/org/:orgId/ - Create workspace
 router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
-
+    
     const { orgId } = req.params;
     const { name, logo } = req.body;
 
@@ -89,51 +90,66 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
       return;
     }
 
-    const workspace = await prisma.workSpace.create({
-      data: {
-        orgId,
-        name,
-        logo: logo || '',
-        categories: {
-          create: [
-            {
-              name: 'Salons textuels',
-              index: 0,
-              threads: {
-                create: {
-                  name: 'général',
-                  index: 0,
-                  type: 'text',
-                  organizationId: orgId,
-                  workspaceId: undefined
-                }
-              }
-            },
-            {
-              name: 'Salons vocaux',
-              index: 1,
-              threads: {
-                create: {
-                  name: 'Général',
-                  index: 0,
-                  type: 'vocal',
-                  organizationId: orgId,
-                  workspaceId: undefined
-                }
-              }
-            }
-          ]
+    const workspace = await prisma.$transaction(async (tx: any) => {
+
+      // create workspace and base catégories
+      const newWorkspace = await tx.workSpace.create({
+        data: {
+          orgId,
+          name,
+          logo: logo || '',
+          categories: {
+            create: [
+              { name: 'Salons textuels', index: 0 },
+              { name: 'Salons vocaux', index: 1 }
+            ]
+          }
+        },
+        include: { categories: true }
+      });
+
+      const textCat = newWorkspace.categories.find((c: any) => c.name === 'Salons textuels');
+      const vocalCat = newWorkspace.categories.find((c: any) => c.name === 'Salons vocaux');
+
+      // create default threads
+      await tx.thread.createMany({
+        data: [
+          {
+            name: 'général',
+            index: 0,
+            type: 'text',
+            organizationId: orgId,
+            workspaceId: newWorkspace.id,
+            categoryId: textCat!.id
+          },
+          {
+            name: 'Général',
+            index: 0,
+            type: 'vocal',
+            organizationId: orgId,
+            workspaceId: newWorkspace.id,
+            categoryId: vocalCat!.id
+          }
+        ]
+      });
+
+      // get object with good relations
+      return await tx.workSpace.findUnique({
+        where: { id: newWorkspace.id },
+        include: {
+          categories: {
+            include: { threads: true },
+            orderBy: { index: 'asc' }
+          },
+          threads: {
+            orderBy: { index: 'asc' }
+          }
         }
-      },
-      include: {
-        categories: {
-          orderBy: { index: 'asc' },
-        },
-        threads: {
-          orderBy: { index: 'asc' },
-        },
-      },
+      });
+
     });
+
+    if (!workspace) throw new Error("Workspace creation failed");
 
     const response: WorkSpace = parsePrismaWorkSpace(workspace);
     res.status(201).json(response);
@@ -143,8 +159,9 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
     console.error("Erreur création Workspace:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
-
+  
 });
+
 
 // PATCH /api/spaces/:spaceId - Update workspace
 router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
