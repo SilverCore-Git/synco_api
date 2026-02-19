@@ -1,11 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
-import { clerkClient } from '@clerk/express';
+import { type User, clerkClient } from '@clerk/express';
 
 declare global {
   namespace Express {
     interface Request {
       userId?: string;
-      user?: any;
+      user?: User;
     }
   }
 }
@@ -24,8 +24,13 @@ export const authMiddleware = async (
     }
 
     const decoded = await clerkClient.verifyToken(token);
+    const user = await clerkClient.users.getUser(decoded.sub);
+
     req.userId = decoded.sub;
+    req.user = user;
+
     next();
+    
   } catch (error) {
     res.status(401).json({ error: 'Unauthorized: Invalid token' });
   }

@@ -6,7 +6,50 @@ import { User } from '../types';
 
 const router = Router();
 
-// GET /api/users/me - Get current user profile
+// GET /api/users/me/organizations - Get all organizations for the current user
+router.get('/me/organizations', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const clerkId = req.userId;
+
+    if (!clerkId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // On cherche l'utilisateur et on inclut ses memberships + les détails de chaque org
+    const userWithOrgs = await prisma.user.findUnique({
+      where: { clerkId },
+      include: {
+        orgMembers: {
+          include: {
+            organization: true // On récupère les détails de l'organisation liée
+          }
+        }
+      }
+    });
+
+    if (!userWithOrgs) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    // On transforme le résultat pour ne renvoyer qu'une liste d'organisations propre
+    const organizations = userWithOrgs.orgMembers.map(membership => ({
+      id: membership.organization.id,
+      name: membership.organization.name,
+      logo: membership.organization.logo,
+      role: membership.role, // On inclut son rôle (admin/member) dans cette org
+      memberCount: membership.organization.memberCount,
+    }));
+
+    res.json(organizations);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/users/me - Get or Create current user profile
 router.get('/me', async (req: Request, res: Response): Promise<void> => {
   try {
     const clerkId = req.userId;
@@ -16,14 +59,19 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const user = await prisma.user.findUnique({
+    // UPSERT : Trouve ou Crée
+    const user = await prisma.user.upsert({
       where: { clerkId },
+      update: {
+        email: req.user.emailAddresses[0].emailAddress || undefined,
+        name: req.user.fullname || undefined,
+      },
+      create: {
+        clerkId,
+        email: req.user.emailAddresses[0].emailAddress || '',
+        name: req.user.fullname || '',
+      },
     });
-
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
 
     const response: User = {
       id: user.id,
@@ -37,7 +85,7 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
 
     res.json(response);
   } catch (error) {
-    console.error(error);
+    console.error("Erreur dans /me:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });

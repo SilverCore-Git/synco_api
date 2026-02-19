@@ -1,6 +1,8 @@
 import express from 'express';
 import 'dotenv/config';
+
 import { authMiddleware, handleErrors } from './middleware/auth';
+
 import orgsRouter from './routes/orgs';
 import spacesRouter from './routes/spaces';
 import categoriesRouter from './routes/categories';
@@ -14,7 +16,7 @@ const PORT = process.env.PORT || 3000;
 // Middleware
 app.use(express.json());
 
-// Health check (no auth required)
+// Health check
 app.get('/health', (_req, res) => {
   res.json({ status: 'OK' });
 });
