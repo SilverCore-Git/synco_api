@@ -1,4 +1,6 @@
-export default function (cat: any)
+import { Category } from "@/types/types";
+
+export default function (cat: any): Category
 {
     return {
       id: cat.id,

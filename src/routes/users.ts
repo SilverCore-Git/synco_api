@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
-import { User } from '../types';
+import { User } from '@/types/types';
 
 const router = Router();
 
@@ -34,7 +34,7 @@ router.get('/me/organizations', async (req: Request, res: Response): Promise<voi
     }
 
     // On transforme le résultat pour ne renvoyer qu'une liste d'organisations propre
-    const organizations = userWithOrgs.orgMembers.map(membership => ({
+    const organizations = userWithOrgs.orgMembers.map((membership: any) => ({
       id: membership.organization.id,
       name: membership.organization.name,
       logo: membership.organization.logo,

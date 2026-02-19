@@ -1,14 +1,19 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma';
-import * as validators from '../validators/index';
-import { validateRequest } from '../middleware/validation';
-import { Message } from '../types';
+import * as validators from '@/validators/index';
+import { validateRequest } from '@/middleware/validation';
+import type { Message } from '@/types/types';
+import parsePrismaMessage from '@/utils/parsePrismaMessage';
+
 
 const router = Router();
 
-// GET /api/threads/:threadId/messages - Get messages from thread (paginated)
-router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
+
+// GET /api/messages/threads/:threadId - Get messages from thread
+router.get('/threads/:threadId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { threadId } = req.params;
     const { limit = '50', offset = '0' } = req.query;
 
@@ -26,15 +31,7 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
     ]);
 
     const response = {
-      messages: messages.reverse().map(msg => ({
-        id: msg.id,
-        threadId: msg.threadId,
-        senderId: msg.senderId,
-        content: msg.content,
-        nonce: msg.nonce,
-        createdAt: msg.createdAt,
-        updatedAt: msg.updatedAt,
-      })) as Message[],
+      messages: messages.reverse().map((msg: any) => parsePrismaMessage(msg)),
       pagination: {
         total,
         limit: limitNum,
@@ -43,18 +40,20 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
     };
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // POST /api/messages - Send message
-router.post(
-  '/',
-  validateRequest(validators.createMessageSchema),
-  async (req: Request, res: Response): Promise<void> => {
+router.post('/', validateRequest(validators.createMessageSchema), async (req: Request, res: Response): Promise<void> => {
+
     try {
+
       const { threadId, content, nonce } = req.body;
       const senderId = req.userId;
 
@@ -88,27 +87,25 @@ router.post(
         },
       });
 
-      const response: Message = {
-        id: message.id,
-        threadId: message.threadId,
-        senderId: message.senderId,
-        content: message.content,
-        nonce: message.nonce,
-        createdAt: message.createdAt,
-        updatedAt: message.updatedAt,
-      };
+      const response: Message = parsePrismaMessage(message);
 
       res.status(201).json(response);
-    } catch (error) {
+
+    }
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+
 );
 
 // GET /api/messages/:messageId - Get single message
 router.get('/message/:messageId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { messageId } = req.params;
 
     const message = await prisma.message.findUnique({
@@ -120,29 +117,23 @@ router.get('/message/:messageId', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const response: Message = {
-      id: message.id,
-      threadId: message.threadId,
-      senderId: message.senderId,
-      content: message.content,
-      nonce: message.nonce,
-      createdAt: message.createdAt,
-      updatedAt: message.updatedAt,
-    };
+    const response: Message = parsePrismaMessage(message);
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // PATCH /api/messages/:messageId - Update message
-router.patch(
-  '/message/:messageId',
-  validateRequest(validators.updateMessageSchema),
-  async (req: Request, res: Response): Promise<void> => {
+router.patch('/message/:messageId', validateRequest(validators.updateMessageSchema), async (req: Request, res: Response): Promise<void> => {
+
     try {
+
       const { messageId } = req.params;
       const { content, nonce } = req.body;
       const userId = req.userId;
@@ -175,27 +166,25 @@ router.patch(
         },
       });
 
-      const response: Message = {
-        id: updated.id,
-        threadId: updated.threadId,
-        senderId: updated.senderId,
-        content: updated.content,
-        nonce: updated.nonce,
-        createdAt: updated.createdAt,
-        updatedAt: updated.updatedAt,
-      };
+      const response: Message = parsePrismaMessage(updated);
 
       res.json(response);
-    } catch (error) {
+
+    } 
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+
 );
 
 // DELETE /api/messages/:messageId - Delete message
 router.delete('/message/:messageId', async (req: Request, res: Response): Promise<void> => {
+  
   try {
+
     const { messageId } = req.params;
     const userId = req.userId;
 
@@ -224,10 +213,13 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
     });
 
     res.status(204).send();
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+  
 });
 
 export default router;

@@ -2,7 +2,8 @@ import { Router, Request, Response } from 'express';
 import * as validators from '../validators/index';
 import { prisma } from '@/lib/prisma';
 import { validateRequest } from '../middleware/validation';
-import { Thread } from '../types';
+import { Thread } from '@/types/types';
+import parsePrismaThread from '@/utils/parsePrismaThread';
 
 const router = Router();
 
@@ -16,13 +17,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
       orderBy: { index: 'asc' },
     });
 
-    const response: Thread[] = threads.map(thread => ({
-      id: thread.id,
-      categoryId: thread.categoryId,
-      index: thread.index,
-      name: thread.name,
-      type: thread.type as 'text' | 'vocal',
-    }));
+    const response: Thread[] = threads.map((thread: any) => parsePrismaThread(thread));
 
     res.json(response);
   } catch (error) {
@@ -41,13 +36,7 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
       orderBy: { index: 'asc' },
     });
 
-    const response: Thread[] = threads.map(thread => ({
-      id: thread.id,
-      categoryId: thread.categoryId,
-      index: thread.index,
-      name: thread.name,
-      type: thread.type as 'text' | 'vocal',
-    }));
+    const response: Thread[] = threads.map((thread: any) => parsePrismaThread(thread));
 
     res.json(response);
   } catch (error) {

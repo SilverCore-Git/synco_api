@@ -2,13 +2,16 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
-import { WorkSpace } from '../types';
+import { WorkSpace } from '@/types/types';
+import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace';
 
 const router = Router();
 
 // GET /api/spaces/:spaceId - Get workspace with categories and threads
 router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { spaceId } = req.params;
 
     const workspace = await prisma.workSpace.findUnique({
@@ -28,35 +31,24 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const response: WorkSpace = {
-      id: workspace.id,
-      org_id: workspace.orgId,
-      name: workspace.name,
-      logo: workspace.logo || '',
-      categories: workspace.categories.map(cat => ({
-        id: cat.id,
-        index: cat.index,
-        name: cat.name,
-      })),
-      threads: workspace.threads.map(thread => ({
-        id: thread.id,
-        categoryId: thread.categoryId,
-        index: thread.index,
-        name: thread.name,
-        type: thread.type as 'text' | 'vocal',
-      })),
-    };
+    const response: WorkSpace = parsePrismaWorkSpace(workspace);
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) 
+  {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // GET /api/orgs/:orgId/spaces - Get all workspaces for organization
 router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { orgId } = req.params;
 
     const workspaces = await prisma.workSpace.findMany({
@@ -71,38 +63,23 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
       },
     });
 
-    const response: WorkSpace[] = workspaces.map(workspace => ({
-      id: workspace.id,
-      org_id: workspace.orgId,
-      name: workspace.name,
-      logo: workspace.logo || '',
-      categories: workspace.categories.map(cat => ({
-        id: cat.id,
-        index: cat.index,
-        name: cat.name,
-      })),
-      threads: workspace.threads.map(thread => ({
-        id: thread.id,
-        categoryId: thread.categoryId,
-        index: thread.index,
-        name: thread.name,
-        type: thread.type as 'text' | 'vocal',
-      })),
-    }));
+    const response: WorkSpace[] = workspaces.map((workspace: any) => parsePrismaWorkSpace(workspace));
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // POST /api/orgs/:orgId/spaces - Create workspace
-router.post(
-  '/org/:orgId',
-  validateRequest(validators.createWorkSpaceSchema),
-  async (req: Request, res: Response): Promise<void> => {
+router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
+
     try {
+
       const { orgId } = req.params;
       const { name, logo } = req.body;
 
@@ -129,39 +106,25 @@ router.post(
         },
       });
 
-      const response: WorkSpace = {
-        id: workspace.id,
-        org_id: workspace.orgId,
-        name: workspace.name,
-        logo: workspace.logo || '',
-        categories: workspace.categories.map(cat => ({
-          id: cat.id,
-          index: cat.index,
-          name: cat.name,
-        })),
-        threads: workspace.threads.map(thread => ({
-          id: thread.id,
-          categoryId: thread.categoryId,
-          index: thread.index,
-          name: thread.name,
-          type: thread.type as 'text' | 'vocal',
-        })),
-      };
+      const response: WorkSpace = parsePrismaWorkSpace(workspace);
 
       res.status(201).json(response);
-    } catch (error) {
+
+    }
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+
 );
 
 // PATCH /api/spaces/:spaceId - Update workspace
-router.patch(
-  '/:spaceId',
-  validateRequest(validators.updateWorkSpaceSchema),
-  async (req: Request, res: Response): Promise<void> => {
+router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
+
     try {
+
       const { spaceId } = req.params;
       const { name, logo } = req.body;
 
@@ -181,36 +144,25 @@ router.patch(
         },
       });
 
-      const response: WorkSpace = {
-        id: workspace.id,
-        org_id: workspace.orgId,
-        name: workspace.name,
-        logo: workspace.logo || '',
-        categories: workspace.categories.map(cat => ({
-          id: cat.id,
-          index: cat.index,
-          name: cat.name,
-        })),
-        threads: workspace.threads.map(thread => ({
-          id: thread.id,
-          categoryId: thread.categoryId,
-          index: thread.index,
-          name: thread.name,
-          type: thread.type as 'text' | 'vocal',
-        })),
-      };
+      const response: WorkSpace = parsePrismaWorkSpace(workspace);
 
       res.json(response);
-    } catch (error) {
+
+    } 
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+
 );
 
 // DELETE /api/spaces/:spaceId - Delete workspace
 router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { spaceId } = req.params;
 
     await prisma.workSpace.delete({
@@ -218,10 +170,13 @@ router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> =>
     });
 
     res.status(204).send();
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+  
 });
 
 export default router;
