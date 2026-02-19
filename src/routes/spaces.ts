@@ -75,7 +75,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 
 });
 
-// POST /api/orgs/:orgId/spaces - Create workspace
+// POST /api/spaces/org/:orgId/ - Create workspace
 router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
@@ -142,7 +142,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
     console.error("Erreur création Workspace:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
-  
+
 });
 
 // PATCH /api/spaces/:spaceId - Update workspace
