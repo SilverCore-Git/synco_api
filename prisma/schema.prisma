@@ -1,3 +1,6 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
 generator client {
   provider = "prisma-client-js"
 }
@@ -6,64 +9,63 @@ datasource db {
   provider = "postgresql"
 }
 
-// --- USER ---
+// User model for Clerk integration
 model User {
   id        String   @id @default(cuid())
   clerkId   String   @unique
   email     String   @unique
   name      String?
-  publicKey String? // For E2EE
+  publicKey String?  // For E2EE
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   // Relations
-  messages   Message[]
+  messages  Message[]
   orgMembers OrgMember[]
 
   @@map("users")
 }
 
-// --- ORGANIZATION ---
+// Organization model
 model Organization {
-  id      String  @id @default(cuid())
-  name    String
-  logo    String  @default("")
-  ownerId String // Le créateur / propriétaire de l'organisation
-
+  id        String   @id @default(cuid())
+  name      String
+  logo      String?
+  
   // Stats
   memberCount Int @default(0)
   onlineCount Int @default(0)
-
+  
   // Config
-  maxNotesPerSpace       Int @default(1000)
-  maxFileStoragePerSpace BigInt @default(5368709120) // 5GB
-  maxUsersPerSpace       Int @default(100)
-  maxTotalUsers          Int @default(10000)
-
+  maxNotesPerSpace     Int @default(1000)
+  maxFileStoragePerSpace Int @default(5368709120) // 5GB in bytes
+  maxUsersPerSpace     Int @default(100)
+  maxTotalUsers        Int @default(10000)
+  
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   // Relations
-  homeCategories Category[]  @relation("OrganizationHomeCategories")
-  homeThreads    Thread[]    @relation("OrganizationHomeThreads")
+  homeCategories Category[] @relation("OrganizationHomeCategories")
+  homeThreads    Thread[]   @relation("OrganizationHomeThreads")
   workspaces     WorkSpace[]
   members        OrgMember[]
 
   @@map("organizations")
 }
 
-// --- ORG MEMBER (Relation Table) ---
+// Organization Member (for roles and permissions)
 model OrgMember {
   id String @id @default(cuid())
-
+  
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-
+  
   userId String
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
   role String @default("member") // admin, moderator, member
-
+  
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -71,15 +73,15 @@ model OrgMember {
   @@map("org_members")
 }
 
-// --- WORKSPACE ---
+// WorkSpace model
 model WorkSpace {
-  id    String @id @default(cuid())
-  orgId String
+  id        String   @id @default(cuid())
+  orgId     String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-
-  name String
-  logo String @default("") // bi | http
-
+  
+  name      String
+  logo      String?
+  
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -90,18 +92,20 @@ model WorkSpace {
   @@map("workspaces")
 }
 
-// --- CATEGORY ---
+// Category model
 model Category {
   id    String @id @default(cuid())
   index Int
   name  String
 
+  // Can be in Organization home or WorkSpace
   organizationId String?
   organization   Organization? @relation("OrganizationHomeCategories", fields: [organizationId], references: [id], onDelete: Cascade)
-
+  
   workspaceId String?
   workspace   WorkSpace? @relation("WorkSpaceCategories", fields: [workspaceId], references: [id], onDelete: Cascade)
 
+  // Relations
   threads Thread[]
 
   createdAt DateTime @default(now())
@@ -110,22 +114,24 @@ model Category {
   @@map("categories")
 }
 
-// --- THREAD ---
+// Thread model (text or vocal)
 model Thread {
-  id         String @id @default(cuid())
+  id        String   @id @default(cuid())
   categoryId String
-  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  category  Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  
+  index     Int
+  name      String
+  type      String   @default("text") // 'text' or 'vocal'
 
-  index Int
-  name  String
-  type  String @default("text") // 'text' | 'vocal'
-
+  // Can be in Organization home or WorkSpace
   organizationId String?
   organization   Organization? @relation("OrganizationHomeThreads", fields: [organizationId], references: [id], onDelete: Cascade)
-
+  
   workspaceId String?
   workspace   WorkSpace? @relation("WorkSpaceThreads", fields: [workspaceId], references: [id], onDelete: Cascade)
 
+  // Relations
   messages Message[]
 
   createdAt DateTime @default(now())
@@ -134,20 +140,19 @@ model Thread {
   @@map("threads")
 }
 
-// --- MESSAGE (E2EE) ---
+// Message model with E2EE support
 model Message {
-  id       String @id @default(cuid())
-  threadId String
-  thread   Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
-
-  senderId String
-  sender   User   @relation(fields: [senderId], references: [id], onDelete: Cascade)
-
-  context String @default("home") // 'home' | 'workspace' | 'dm'
-
-  content String // Encrypted content
-  nonce   String // Nonce for decryption
-
+  id        String   @id @default(cuid())
+  threadId  String
+  thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  
+  senderId  String
+  sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  
+  // E2EE fields
+  content   String   // Encrypted content
+  nonce     String   // Nonce for encryption
+  
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

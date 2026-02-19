@@ -9,7 +9,7 @@ export const validateRequest = (schema: ZodSchema) => {
     } catch (error: any) {
       res.status(400).json({
         error: 'Validation Error',
-        details: error.errors,
+        details: error,
       });
     }
   };

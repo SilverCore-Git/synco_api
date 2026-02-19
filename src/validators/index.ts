@@ -26,7 +26,7 @@ export const updateOrgConfigSchema = z.object({
 // WorkSpace validators
 export const createWorkSpaceSchema = z.object({
   name: z.string().min(1).max(255),
-  logo: z.string().url().optional(),
+  logo: z.string().max(255),
 });
 
 export const updateWorkSpaceSchema = z.object({

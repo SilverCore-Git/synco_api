@@ -32,7 +32,12 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
         },
         workspaces: {
           include: {
-            categories: { orderBy: { index: 'asc' } },
+            categories: { 
+              orderBy: { index: 'asc' },
+              include: { 
+                threads: { orderBy: { index: 'asc' } } 
+              }
+            },
             threads: { orderBy: { index: 'asc' } }
           }
         }

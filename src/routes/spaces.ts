@@ -105,6 +105,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
                   index: 0,
                   type: 'text',
                   organizationId: orgId,
+                  workspaceId: undefined
                 }
               }
             },
@@ -117,6 +118,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
                   index: 0,
                   type: 'vocal',
                   organizationId: orgId,
+                  workspaceId: undefined
                 }
               }
             }
@@ -125,7 +127,6 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
       },
       include: {
         categories: {
-          include: { threads: true },
           orderBy: { index: 'asc' },
         },
         threads: {

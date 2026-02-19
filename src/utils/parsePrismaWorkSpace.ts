@@ -2,14 +2,24 @@ import parsePrismaCategory from "./parsePrismaCategory";
 import { WorkSpace } from "@/types/types";
 import parsePrismaThread from "./parsePrismaThread";
 
-export default function (workspace: any): WorkSpace
+export default function (workspace: any): WorkSpace 
 {
-    return {
-      id: workspace.id,
-      orgId: workspace.orgId,
-      name: workspace.name,
-      logo: workspace.logo || '',
-      categories: workspace.categories.map((cat: any) => parsePrismaCategory(cat)),
-      threads: workspace.threads.map((thread: any)  => parsePrismaThread(thread)),
-    }
+
+  const categories = (workspace.categories || []).map((cat: any) => parsePrismaCategory(cat));
+
+  const directThreads = (workspace.threads || []).map((thread: any) => parsePrismaThread(thread));
+
+  const allCategoryThreads = (workspace.categories || []).flatMap((cat: any) => 
+    (cat.threads || []).map((t: any) => parsePrismaThread(t))
+  );
+
+  return {
+    id: workspace.id,
+    orgId: workspace.orgId,
+    name: workspace.name,
+    logo: workspace.logo || '',
+    categories: categories,
+    threads: directThreads.length > 0 ? directThreads : allCategoryThreads
+  };
+
 }
