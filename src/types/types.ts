@@ -12,12 +12,14 @@ export interface Category {
   id: string;
   index: number;
   name: string;
+  threads?: Thread[]; 
 }
 
 export interface Org {
   id: string;
   name: string;
-  logo?: string;
+  logo: string;
+  ownerId: string;
   stats: {
     memberCount: number;
     onlineCount: number;
@@ -32,15 +34,28 @@ export interface Org {
     categories: Category[];
     threads: Thread[];
   };
+  members?: OrgMember[];
+  spaces?: WorkSpace[];
+  createdAt: string | Date;
 }
 
 export interface WorkSpace {
+    id: string;
+    orgId: string;
+    name: string;
+    logo: string; // bi | http
+    categories: Category[];
+    threads: Thread[];
+}
+
+export interface OrgMember {
   id: string;
-  org_id: string;
-  name: string;
-  logo?: string;
-  categories: Category[];
-  threads: Thread[];
+  orgId: string;
+  userId: string;
+  user?: User;
+  role: 'admin' | 'member' | string;
+  createdAt: string | Date;
+  updatedAt: string | Date;
 }
 
 export interface User {
@@ -49,16 +64,17 @@ export interface User {
   email: string;
   name?: string;
   publicKey?: string;
-  createdAt: Date;
-  updatedAt: Date;
+  organizations?: string[];
+  createdAt: string | Date;
+  updatedAt: string | Date;
 }
 
 export interface Message {
   id: string;
   threadId: string;
+  context: 'home' | 'workspace' | 'dm';
   senderId: string;
-  content: string; // Encrypted
+  content: string; 
   nonce: string;
-  createdAt: Date;
-  updatedAt: Date;
+  createdAt: string | Date;
 }
