@@ -30,8 +30,8 @@ export const createWorkSpaceSchema = z.object({
 });
 
 export const updateWorkSpaceSchema = z.object({
-  name: z.string().min(1).max(255).optional(),
-  logo: z.string().url().optional(),
+  name: z.string().min(1).max(255),
+  logo: z.string().max(255),
 });
 
 // Category validators
