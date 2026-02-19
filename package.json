@@ -23,18 +23,24 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@clerk/express": "^1.7.71",
+    "@clerk/express": "^1.7.72",
     "@prisma/adapter-pg": "^7.4.0",
     "@prisma/client": "^7.4.0",
+    "cors": "^2.8.6",
+    "cros": "^1.1.0",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
+    "helmet": "^8.1.0",
+    "morgan": "^1.10.1",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@swc/cli": "^0.8.0",
-    "@swc/core": "^1.3.100",
+    "@swc/core": "^1.15.11",
+    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
-    "@types/node": "^25.2.3",
+    "@types/morgan": "^1.9.10",
+    "@types/node": "^25.3.0",
     "prisma": "^7.4.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.3.3"
