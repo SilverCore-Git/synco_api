@@ -1,5 +1,8 @@
 import express from 'express';
 import 'dotenv/config';
+import helmet from 'helmet';
+import cors from 'cors';
+import morgan from 'morgan';
 
 import { authMiddleware, handleErrors } from './middleware/auth';
 
@@ -14,7 +17,16 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Middleware
+app.use(morgan('dev'));
+app.use(helmet());
+app.use(cors({
+  origin: process.env.FRONTEND_URL || 'http://localhost:5174',
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  credentials: true
+}));
 app.use(express.json());
+
 
 // Health check
 app.get('/health', (_req, res) => {
