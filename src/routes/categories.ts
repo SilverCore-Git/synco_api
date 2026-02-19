@@ -2,13 +2,16 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
-import { Category } from '../types';
+import type { Category } from '@/types/types';
+import parsePrismaCategory from '@/utils/parsePrismaCategory';
 
 const router = Router();
 
 // GET /api/categories/org/:orgId - Get categories in organization home
 router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { orgId } = req.params;
 
     const categories = await prisma.category.findMany({
@@ -16,22 +19,23 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
       orderBy: { index: 'asc' },
     });
 
-    const response: Category[] = categories.map(cat => ({
-      id: cat.id,
-      index: cat.index,
-      name: cat.name,
-    }));
+    const response: Category[] = categories.map((cat: any) => parsePrismaCategory(cat));
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // GET /api/categories/space/:spaceId - Get categories in workspace
 router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { spaceId } = req.params;
 
     const categories = await prisma.category.findMany({
@@ -39,25 +43,23 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
       orderBy: { index: 'asc' },
     });
 
-    const response: Category[] = categories.map(cat => ({
-      id: cat.id,
-      index: cat.index,
-      name: cat.name,
-    }));
+    const response: Category[] = categories.map((cat: any) => parsePrismaCategory(cat));
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // POST /api/categories/org/:orgId - Create category in organization home
-router.post(
-  '/org/:orgId',
-  validateRequest(validators.createCategorySchema),
-  async (req: Request, res: Response): Promise<void> => {
+router.post('/org/:orgId', validateRequest(validators.createCategorySchema), async (req: Request, res: Response): Promise<void> => {
+
     try {
+
       const { orgId } = req.params;
       const { name, index } = req.body;
 
@@ -76,26 +78,25 @@ router.post(
         },
       });
 
-      const response: Category = {
-        id: category.id,
-        index: category.index,
-        name: category.name,
-      };
+      const response: Category = parsePrismaCategory(category);
 
       res.status(201).json(response);
-    } catch (error) {
+
+    } 
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+
 );
 
 // POST /api/categories/space/:spaceId - Create category in workspace
-router.post(
-  '/space/:spaceId',
-  validateRequest(validators.createCategorySchema),
-  async (req: Request, res: Response): Promise<void> => {
+router.post('/space/:spaceId', validateRequest(validators.createCategorySchema), async (req: Request, res: Response): Promise<void> => {
+
     try {
+
       const { spaceId } = req.params;
       const { name, index } = req.body;
 
@@ -114,26 +115,25 @@ router.post(
         },
       });
 
-      const response: Category = {
-        id: category.id,
-        index: category.index,
-        name: category.name,
-      };
+      const response: Category = parsePrismaCategory(category);
 
       res.status(201).json(response);
-    } catch (error) {
+
+    } 
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+
 );
 
 // PATCH /api/categories/:catId - Update category
-router.patch(
-  '/:catId',
-  validateRequest(validators.updateCategorySchema),
-  async (req: Request, res: Response): Promise<void> => {
+router.patch('/:catId', validateRequest(validators.updateCategorySchema), async (req: Request, res: Response): Promise<void> => {
+
     try {
+
       const { catId } = req.params;
       const { name, index } = req.body;
 
@@ -145,23 +145,25 @@ router.patch(
         },
       });
 
-      const response: Category = {
-        id: category.id,
-        index: category.index,
-        name: category.name,
-      };
+      const response: Category = parsePrismaCategory(category);
 
       res.json(response);
-    } catch (error) {
+
+    } 
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+
 );
 
 // DELETE /api/categories/:catId - Delete category
 router.delete('/:catId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { catId } = req.params;
 
     await prisma.category.delete({
@@ -169,10 +171,14 @@ router.delete('/:catId', async (req: Request, res: Response): Promise<void> => {
     });
 
     res.status(204).send();
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
+
 
 export default router;
