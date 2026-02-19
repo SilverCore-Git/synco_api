@@ -2,88 +2,11 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
-import type { Category, Org, Thread, ThreadType, WorkSpace } from '@/types/types';
+import parsePrismaOrg from '@/utils/parsePrismaOrg';
+
 
 const router = Router();
 
-function parseOrgRes(org: any): Org
-{
-  return {
-    id: org.id,
-    name: org.name,
-    logo: org.logo || '',
-    ownerId: org.ownerId,
-    stats: {
-      memberCount: org.members.length,
-      onlineCount: org.onlineCount,
-    },
-    config: {
-      maxNotesPerSpace: org.maxNotesPerSpace,
-      maxFileStoragePerSpace: Number(org.maxFileStoragePerSpace),
-      maxUsersPerSpace: org.maxUsersPerSpace,
-      maxTotalUsers: org.maxTotalUsers,
-    },
-    home: {
-      categories: org.homeCategories.map((cat: Category) => ({
-        id: cat.id,
-        index: cat.index,
-        name: cat.name,
-        threads: org.homeThreads
-          .filter((t: Thread) => t.categoryId === cat.id)
-          .map((t: Thread) => ({
-            id: t.id,
-            categoryId: t.categoryId,
-            index: t.index,
-            name: t.name,
-            type: t.type as ThreadType,
-          }))
-      })),
-      threads: org.homeThreads.map((t: Thread) => ({
-        id: t.id,
-        categoryId: t.categoryId,
-        index: t.index,
-        name: t.name,
-        type: t.type as ThreadType,
-      })),
-    },
-    members: org.members.map((m: any) => ({
-      id: m.id,
-      orgId: m.organizationId,
-      userId: m.userId,
-      role: m.role,
-      createdAt: m.createdAt,
-      updatedAt: m.updatedAt,
-      user: {
-        id: m.user.id,
-        clerkId: m.user.clerkId,
-        email: m.user.email,
-        name: m.user.name || undefined,
-        publicKey: m.user.publicKey || undefined,
-        createdAt: m.user.createdAt,
-        updatedAt: m.user.updatedAt
-      }
-    })),
-    spaces: org.workspaces.map((space: WorkSpace) => ({
-      id: space.id,
-      orgId: space.orgId,
-      name: space.name,
-      logo: space.logo || '',
-      categories: space.categories.map(c => ({
-        id: c.id,
-        index: c.index,
-        name: c.name
-      })),
-      threads: space.threads.map(t => ({
-        id: t.id,
-        categoryId: t.categoryId,
-        index: t.index,
-        name: t.name,
-        type: t.type as ThreadType
-      }))
-    })),
-    createdAt: org.createdAt,
-  };
-}
 
 // GET /api/orgs/:orgId - Get organization
 router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
@@ -120,7 +43,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    res.json(parseOrgRes(org));
+    res.json(parsePrismaOrg(org));
 
   } 
   catch (error) {
@@ -149,7 +72,7 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
         },
       });
 
-      res.status(201).json(parseOrgRes(org));
+      res.status(201).json(parsePrismaOrg(org));
 
     } 
     catch (error) {
@@ -185,7 +108,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         },
       });
 
-      res.json(parseOrgRes(org));
+      res.json(parsePrismaOrg(org));
 
     } 
     catch (error) {
@@ -221,7 +144,7 @@ router.patch('/:orgId/stats', validateRequest(validators.updateOrgStatsSchema), 
         },
       });
 
-      res.json(parseOrgRes(org));
+      res.json(parsePrismaOrg(org));
 
     } 
     catch (error) {
@@ -266,7 +189,7 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
         },
       });
 
-      res.json(parseOrgRes(org));
+      res.json(parsePrismaOrg(org));
 
     } 
     catch (error) {
