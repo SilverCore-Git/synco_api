@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import parsePrismaOrg from '@/utils/parsePrismaOrg';
+import { getAuth } from '@clerk/express';
 
 
 const router = Router();
@@ -59,18 +60,54 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
 
     try {
 
+      const userId = getAuth(req).userId;
       const { name, logo } = req.body;
 
-      const org = await prisma.organization.create({
-        data: {
-          name,
-          logo: logo || '',
+      if (!userId) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      };
+
+    const user = await prisma.user.findUnique({ where: { userId } });
+    if (!user) {
+      res.status(404).json({ error: 'User not found in database' });
+      return;
+    }
+
+    const org = await prisma.organization.create({
+      data: {
+        name,
+        logo: logo || '',
+        ownerId: user.id,
+        members: {
+          create: {
+            userId: user.id,
+            role: 'admin'
+          }
         },
-        include: {
-          homeCategories: true,
-          homeThreads: true,
-        },
-      });
+        homeCategories: {
+          create: {
+            name: 'Général',
+            index: 1,
+            threads: {
+              create: {
+                name: 'annonces',
+                index: 1,
+                type: 'text',
+                organizationId: undefined
+              }
+            }
+          }
+        }
+      },
+      include: {
+        homeCategories: true,
+        homeThreads: true,
+        members: {
+          include: { user: true }
+        }
+      },
+    });
 
       res.status(201).json(parsePrismaOrg(org));
 

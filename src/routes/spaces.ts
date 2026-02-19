@@ -78,47 +78,72 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 // POST /api/orgs/:orgId/spaces - Create workspace
 router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
 
-    try {
+  try {
 
-      const { orgId } = req.params;
-      const { name, logo } = req.body;
+    const { orgId } = req.params;
+    const { name, logo } = req.body;
 
-      // Check if org exists
-      const org = await prisma.organization.findUnique({ where: { id: orgId } });
-      if (!org) {
-        res.status(404).json({ error: 'Organization not found' });
-        return;
-      }
-
-      const workspace = await prisma.workSpace.create({
-        data: {
-          orgId,
-          name,
-          logo: logo || null,
-        },
-        include: {
-          categories: {
-            orderBy: { index: 'asc' },
-          },
-          threads: {
-            orderBy: { index: 'asc' },
-          },
-        },
-      });
-
-      const response: WorkSpace = parsePrismaWorkSpace(workspace);
-
-      res.status(201).json(response);
-
-    }
-    catch (error) {
-      console.error(error);
-      res.status(500).json({ error: 'Internal Server Error' });
+    const org = await prisma.organization.findUnique({ where: { id: orgId } });
+    if (!org) {
+      res.status(404).json({ error: 'Organization not found' });
+      return;
     }
 
+    const workspace = await prisma.workSpace.create({
+      data: {
+        orgId,
+        name,
+        logo: logo || '',
+        categories: {
+          create: [
+            {
+              name: 'Salons textuels',
+              index: 0,
+              threads: {
+                create: {
+                  name: 'général',
+                  index: 0,
+                  type: 'text',
+                  organizationId: orgId,
+                }
+              }
+            },
+            {
+              name: 'Salons vocaux',
+              index: 1,
+              threads: {
+                create: {
+                  name: 'Général',
+                  index: 0,
+                  type: 'vocal',
+                  organizationId: orgId,
+                }
+              }
+            }
+          ]
+        }
+      },
+      include: {
+        categories: {
+          include: { threads: true },
+          orderBy: { index: 'asc' },
+        },
+        threads: {
+          orderBy: { index: 'asc' },
+        },
+      },
+    });
+
+    const response: WorkSpace = parsePrismaWorkSpace(workspace);
+    res.status(201).json(response);
+
+  } 
+  catch (error) {
+    console.error("Erreur création Workspace:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
   }
-
-);
+  
+});
 
 // PATCH /api/spaces/:spaceId - Update workspace
 router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
