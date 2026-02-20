@@ -9,7 +9,9 @@ const router = Router();
 
 // GET /api/threads/org/:orgId - Get threads in organization home
 router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { orgId } = req.params;
 
     const threads = await prisma.thread.findMany({
@@ -20,15 +22,20 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
     const response: Thread[] = threads.map((thread: any) => parsePrismaThread(thread));
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // GET /api/threads/space/:spaceId - Get threads in workspace
 router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { spaceId } = req.params;
 
     const threads = await prisma.thread.findMany({
@@ -39,15 +46,20 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
     const response: Thread[] = threads.map((thread: any) => parsePrismaThread(thread));
 
     res.json(response);
-  } catch (error) {
+    
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // GET /api/threads/:threadId - Get thread details
 router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
+
   try {
+
     const { threadId } = req.params;
 
     const thread = await prisma.thread.findUnique({
@@ -68,18 +80,20 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
     };
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // POST /api/threads/org/:orgId - Create thread in organization home
-router.post(
-  '/org/:orgId',
-  validateRequest(validators.createThreadSchema),
-  async (req: Request, res: Response): Promise<void> => {
+router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async (req: Request, res: Response): Promise<void> => {
+
     try {
+
       const { orgId } = req.params;
       const { name, type, index, categoryId } = req.body;
 
@@ -121,19 +135,24 @@ router.post(
       };
 
       res.status(201).json(response);
-    } catch (error) {
+
+    } 
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+
 );
 
 // POST /api/threads/space/:spaceId - Create thread in workspace
-router.post(
-  '/space/:spaceId',
-  validateRequest(validators.createThreadSchema),
+router.post('/space/:spaceId', validateRequest(validators.createThreadSchema),
+
   async (req: Request, res: Response): Promise<void> => {
+
     try {
+
       const { spaceId } = req.params;
       const { name, type, index, categoryId } = req.body;
 
@@ -175,11 +194,15 @@ router.post(
       };
 
       res.status(201).json(response);
-    } catch (error) {
+      
+    } 
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+
 );
 
 // PATCH /api/threads/:threadId - Update thread
