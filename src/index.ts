@@ -14,6 +14,8 @@ import messagesRouter from './routes/messages';
 import usersRouter from './routes/users';
 import { clerkMiddleware, requireAuth } from '@clerk/express';
 
+import './websocket/ws';
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -21,7 +23,7 @@ const PORT = process.env.PORT || 3000;
 app.use(morgan('dev'));
 app.use(helmet());
 app.use(cors({
-  origin: process.env.FRONTEND_URL || 'http://localhost:5174',
+  origin: process.env.FRONTEND_URL || 'http://localhost:5173',
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization'],
   credentials: true

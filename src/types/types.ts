@@ -70,6 +70,8 @@ export interface User {
   updatedAt: string | Date;
 }
 
+export type UserStatus = 'online' | 'dnd' | 'idle' | 'offline';
+
 export interface Message {
   id: string;
   threadId: string;
@@ -79,3 +81,4 @@ export interface Message {
   nonce: string;
   createdAt: string | Date;
 }
+
