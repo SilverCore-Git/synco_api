@@ -6,9 +6,9 @@ const httpServer = createServer();
 
 
 const io = new Server(httpServer, {
-  cors: { origin: '*' },
-  path: "/socket.io/share",
-  transports: ["websocket", "polling"]
+    cors: { origin: '*' },
+    path: "/socket/space",
+    transports: ["websocket", "polling"]
 });
 
 
