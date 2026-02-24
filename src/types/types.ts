@@ -64,6 +64,7 @@ export interface User {
   email: string;
   name?: string;
   publicKey?: string;
+  data?: any; // { status: 'online' | 'dnd  | 'idle' | 'offline' }
   organizations?: string[];
   createdAt: string | Date;
   updatedAt: string | Date;
