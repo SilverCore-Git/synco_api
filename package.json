@@ -23,6 +23,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@clerk/backend": "^2.32.1",
     "@clerk/express": "^1.7.72",
     "@prisma/adapter-pg": "^7.4.0",
     "@prisma/client": "^7.4.0",

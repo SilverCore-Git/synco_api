@@ -98,35 +98,41 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
   
 });
 
-// GET /api/users/:userId - Get user profile
+// GET /api/users/:userId - Get user profile with steams user id
 router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
+ 
   try {
+
     const { userId } = req.params;
 
-    const user = await prisma.user.findUnique({
+    const clerkId = await prisma.user.findUnique({
       where: { id: userId },
-    });
+      select: { clerkId: true },
+    }).then((user: User) => user?.clerkId);
+
+    const user = await clerkClient.users.getUser(clerkId);
 
     if (!user) {
       res.status(404).json({ error: 'User not found' });
       return;
     }
 
-    const response: User = {
+    const response = {
       id: user.id,
-      clerkId: user.clerkId,
-      email: user.email,
-      name: user.name || undefined,
-      publicKey: user.publicKey || undefined,
-      createdAt: user.createdAt,
-      updatedAt: user.updatedAt,
+      email: user.emailAddresses[0].emailAddress,
+      name: user?.username || user?.fullName,
+      avatarUrl: user._raw.profile_image_url,
     };
 
     res.json(response);
-  } catch (error) {
+
+  } 
+  catch (error) 
+  {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
+
 });
 
 // PATCH /api/users/me/publicKey - Update current user's public key

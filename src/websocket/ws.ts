@@ -1,14 +1,15 @@
 import { Server } from "socket.io";
 import { createServer } from 'http';
 import routes from "./routes/index";
-import { clerkClient } from "@clerk/express";
+import { verifyToken } from "@clerk/backend";
+import { prisma } from "@/lib/prisma";
 
 
 const httpServer = createServer();
 
 
 const io = new Server(httpServer, {
-    cors: { origin: '*' },
+    cors: { origin: process.env.FRONTEND_URL || 'http://localhost:5173' },
     path: "/socket/space",
     transports: ["websocket", "polling"]
 });
@@ -26,9 +27,12 @@ io.use(async (socket, next) => {
 
     try {
         
-        const sessionClaims = await clerkClient.verifyToken(token);
+        const sessionClaims = await verifyToken(token, {
+            jwtKey: process.env.CLERK_JWT_KEY as string
+        });
         
-        socket.data.userId = sessionClaims.sub;
+        const dbUser = await prisma.user.findUnique({ where: { clerkId: sessionClaims.sub } });
+        socket.data.userId = dbUser.id;
 
         next();
 

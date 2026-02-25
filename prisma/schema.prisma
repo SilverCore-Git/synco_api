@@ -9,6 +9,13 @@ datasource db {
   provider = "postgresql"
 }
 
+enum MemberRole {
+  OWNER
+  ADMIN
+  MODERATOR
+  MEMBER
+}
+
 // User model for Clerk integration
 model User {
   id        String   @id @default(cuid())
@@ -16,7 +23,7 @@ model User {
   email     String   @unique
   name      String?
   publicKey String?
-  data      Json?    @default("{}") // Champ flexible (any)
+  data      Json?    @default("{}")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -29,7 +36,7 @@ model User {
 // Organization model
 model Organization {
   id        String   @id @default(cuid())
-  ownerId String
+  ownerId   String
   name      String
   logo      String?
   
@@ -38,17 +45,17 @@ model Organization {
   onlineCount Int @default(0)
   
   // Config
-  maxNotesPerSpace     Int @default(1000)
+  maxNotesPerSpace       Int @default(1000)
   maxFileStoragePerSpace BigInt @default(5368709120) // 5GB in bytes
-  maxUsersPerSpace     Int @default(100)
-  maxTotalUsers        Int @default(10000)
+  maxUsersPerSpace       Int @default(100)
+  maxTotalUsers          Int @default(10000)
   
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   // Relations
-  homeCategories Category[] @relation("OrganizationHomeCategories")
-  homeThreads    Thread[]   @relation("OrganizationHomeThreads")
+  homeCategories Category[]  @relation("OrganizationHomeCategories")
+  homeThreads    Thread[]    @relation("OrganizationHomeThreads")
   workspaces     WorkSpace[]
   members        OrgMember[]
 
@@ -65,7 +72,7 @@ model OrgMember {
   userId String
   user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
   
-  role String @default("member") // admin, moderator, member
+  role MemberRole @default(MEMBER)
   
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -76,67 +83,67 @@ model OrgMember {
 
 // WorkSpace model
 model WorkSpace {
-  id        String   @id @default(cuid())
-  orgId     String
+  id           String       @id @default(cuid())
+  orgId        String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   
-  name      String
-  logo      String?
+  name         String
+  logo         String?
   
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
 
   // Relations
-  categories Category[] @relation("WorkSpaceCategories")
-  threads    Thread[]   @relation("WorkSpaceThreads")
+  categories   Category[]   @relation("WorkSpaceCategories")
+  threads      Thread[]     @relation("WorkSpaceThreads")
 
   @@map("workspaces")
 }
 
 // Category model
 model Category {
-  id    String @id @default(cuid())
-  index Int
-  name  String
+  id             String        @id @default(cuid())
+  index          Int
+  name           String
 
   // Can be in Organization home or WorkSpace
   organizationId String?
   organization   Organization? @relation("OrganizationHomeCategories", fields: [organizationId], references: [id], onDelete: Cascade)
   
-  workspaceId String?
-  workspace   WorkSpace? @relation("WorkSpaceCategories", fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId    String?
+  workspace      WorkSpace?    @relation("WorkSpaceCategories", fields: [workspaceId], references: [id], onDelete: Cascade)
 
   // Relations
-  threads Thread[]
+  threads        Thread[]
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   @@map("categories")
 }
 
 // Thread model (text or vocal)
 model Thread {
-  id        String   @id @default(cuid())
-  categoryId String
-  category  Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  id             String        @id @default(cuid())
+  categoryId     String
+  category       Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   
-  index     Int
-  name      String
-  type      String   @default("text") // 'text' or 'vocal'
+  index          Int
+  name           String
+  type           String        @default("text") // 'text' or 'vocal'
 
   // Can be in Organization home or WorkSpace
   organizationId String?
   organization   Organization? @relation("OrganizationHomeThreads", fields: [organizationId], references: [id], onDelete: Cascade)
   
-  workspaceId String?
-  workspace   WorkSpace? @relation("WorkSpaceThreads", fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId    String?
+  workspace      WorkSpace?    @relation("WorkSpaceThreads", fields: [workspaceId], references: [id], onDelete: Cascade)
 
   // Relations
-  messages Message[]
+  messages       Message[]
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   @@map("threads")
 }
