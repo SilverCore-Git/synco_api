@@ -63,18 +63,28 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
     }
 
     const clerkUser = await clerkClient.users.getUser(clerkId);
+    const fullName = clerkUser._raw.first_name + ' ' + clerkUser._raw.last_name;
+    const username = clerkUser._raw.username;
+    const name = username || fullName;
+
 
     // UPSERT : Trouve ou Crée
     const user = await prisma.user.upsert({
       where: { clerkId },
       update: {
         email: clerkUser.emailAddresses[0].emailAddress || undefined,
-        name: clerkUser.fullname || undefined,
+        name: name,
+        data: {
+          status: 'offline'
+        }
       },
       create: {
         clerkId,
         email: clerkUser.emailAddresses[0].emailAddress || '',
-        name: clerkUser.fullname || '',
+        name: name,
+        data: {
+          status: 'offline'
+        }
       },
     });
 
@@ -82,10 +92,12 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
       id: user.id,
       clerkId: user.clerkId,
       email: user.email,
-      name: user.name || undefined,
+      name: user.name || name || undefined,
+      avatarUrl: user.avatarUrl || clerkUser._raw.profile_image_url || undefined,
+      data: user.data,
       publicKey: user.publicKey || undefined,
       createdAt: user.createdAt,
-      updatedAt: user.updatedAt,
+      updatedAt: user.updatedAt
     };
 
     res.json(response);

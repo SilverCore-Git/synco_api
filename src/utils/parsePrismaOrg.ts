@@ -51,7 +51,9 @@ export default function parsePrismaOrg(org: any): Org
         id: m.user.id,
         clerkId: m.user.clerkId,
         email: m.user.email,
-        name: m.user.name || undefined,
+        name: m.user.name || m.name || undefined,
+        avatarUrl: m.user.avatarUrl || m.avatarUrl || undefined,
+        status: m.user.data?.status || 'offline',
         publicKey: m.user.publicKey || undefined,
         createdAt: m.user.createdAt,
         updatedAt: m.user.updatedAt

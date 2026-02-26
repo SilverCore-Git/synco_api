@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import parsePrismaOrg from '@/utils/parsePrismaOrg';
-import { getAuth } from '@clerk/express';
+import { getAuth, clerkClient } from '@clerk/express';
 
 
 const router = Router();
@@ -48,6 +48,22 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
       res.status(404).json({ error: 'Organization not found' });
       return;
     }
+
+    const clerkUsers = await clerkClient.users.getUserList({
+      userId: org.members.map((member: any) => member.user.clerkId)
+    });
+
+    org.members = org.members.map((member: any) => {
+
+      const user = clerkUsers.data.find((u: any) => u.id === member.user.clerkId);
+
+      return {
+        ...member,
+        avatarUrl: user?.imageUrl,
+        name: user?.username || user?.fullName || 'Membre inconnu'
+      };
+
+    });
 
     res.json(parsePrismaOrg(org));
 
