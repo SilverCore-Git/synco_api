@@ -94,7 +94,7 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
       email: user.email,
       name: user.name || name || undefined,
       avatarUrl: user.avatarUrl || clerkUser._raw.profile_image_url || undefined,
-      data: user.data,
+      data: { ...user.data, username },
       publicKey: user.publicKey || undefined,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt
