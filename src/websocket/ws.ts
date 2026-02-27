@@ -10,7 +10,7 @@ const httpServer = createServer();
 
 const io = new Server(httpServer, {
     cors: { origin: process.env.FRONTEND_URL || 'http://localhost:5173' },
-    path: "/socket/space",
+    path: "/socket",
     transports: ["websocket", "polling"]
 });
 
