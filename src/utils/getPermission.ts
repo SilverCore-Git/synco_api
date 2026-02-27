@@ -1,12 +1,15 @@
 import { prisma } from "@/lib/prisma";
 
-async function getPermission(userId: string, target: { spaceId?: string, threadId?: string }) {
+async function getPermission(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string}) {
     
     const member = await prisma.orgMember.findFirst({
         where: {
             userId: userId,
             organization: {
                 AND: [
+                    // Si on cible une Organisation précis
+                    target.orgId ? { id: target.orgId } : {},
+
                     // Si on cible un Space précis
                     target.spaceId ? {
                         workspaces: { some: { id: target.spaceId } }
@@ -34,7 +37,6 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
     return {
         role: member.role,
         isOwner: member.userId === member.organization.ownerId,
-        // Utilisation de l'Enum MemberRole si tu l'as ajouté, sinon reste en string
         canDelete: ['OWNER', 'ADMIN'].includes(member.role),
         canWrite: ['OWNER', 'ADMIN', 'MODERATOR', 'MEMBER'].includes(member.role)
     };
