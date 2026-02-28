@@ -64,21 +64,36 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
 
     const perm = await getPermission(inviterUserId, { orgId });
 
-    if (!perm || perm.role !== 'OWNER' || perm.role !== 'ADMIN')
+    if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN'))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
 
-    await prisma.organizationMember.create({
-      data: {
+    const existingMember = await prisma.OrgMember.findFirst({
+      where: {
         organizationId: orgId,
-        userId: userId,
-        role: 'member'
+        userId
       }
     });
 
-    res.status(204).send();
+    if (existingMember) 
+    {
+      res.status(409).json({ 
+        error: "Cet utilisateur est déjà membre de l'organisation." 
+      });
+      return;
+    }
+
+    await prisma.OrgMember.create({
+      data: {
+        organizationId: orgId,
+        userId: userId,
+        role: 'MEMBER'
+      }
+    });
+
+    res.status(204).json({ success: true });
 
   } 
   catch (error) {

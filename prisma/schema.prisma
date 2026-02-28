@@ -9,13 +9,6 @@ datasource db {
   provider = "postgresql"
 }
 
-enum MemberRole {
-  OWNER
-  ADMIN
-  MODERATOR
-  MEMBER
-}
-
 // User model for Clerk integration
 model User {
   id        String   @id @default(cuid())
@@ -72,7 +65,7 @@ model OrgMember {
   userId String
   user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
   
-  role MemberRole @default(MEMBER)
+  role String
   
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
