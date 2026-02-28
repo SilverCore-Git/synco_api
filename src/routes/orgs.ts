@@ -154,7 +154,15 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
       const orgId = String(req.params.orgId);
       const { name, logo } = req.body;
       const clerkId = await getAuth(req).userId;
-      const userId = await prisma.user.findUnique({ where: { clerkId } });
+      const userId = (await prisma.user.findUnique({
+        where: { clerkId }, 
+        select: { 
+          orgMembers: {
+            where: { organizationId: orgId },
+            select: { userId: true }
+          }
+        } 
+      })).orgMembers[0].userId;
 
       const perm = await getPermission(userId, { orgId });
 
@@ -164,7 +172,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         return;
       }
 
-      if (perm.role !== 'OWNER' || perm.role !== 'ADMIN')
+      if (perm.role !== 'OWNER' && perm.role !== 'ADMIN')
       {
         res.status(403).json({ error: 'Unauthorized' });
         return;
@@ -302,9 +310,12 @@ router.delete('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
     const orgId = String(req.params.orgId);
     const clerkId = await getAuth(req).userId;
-    const userId = await prisma.user.findUnique({ where: { clerkId } }).then((user: any) => user.id);
+    const user = await prisma.user.findUnique({
+      where: { clerkId }, 
+      select: { id: true } 
+    });
 
-    const perm = await getPermission(userId, { orgId });
+    const perm = await getPermission(user.id, { orgId });
 
     if (!perm || perm.role !== 'OWNER')
     {
