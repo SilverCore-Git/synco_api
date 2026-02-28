@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 
-async function getPermission(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string}) {
+async function getPermission(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string }) 
+{
     
     const member = await prisma.orgMember.findFirst({
         where: {
