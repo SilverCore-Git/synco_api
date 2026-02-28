@@ -14,14 +14,20 @@ export default (io: Server, socket: Socket) => {
         
         socket.join(`org:${orgId}`);
 
+        const user = await prisma.user.findUnique({
+            where: { id: userId },
+            select: { data: { select: { lastStatus: true } } }
+        });
+
+
         await prisma.user.update({
             where: { id: userId },
-            data: { data: { status: 'online' } }
+            data: { data: { status: user.data.lastStatus || 'online' } }
         });
 
         io.to(`org:${orgId}`).emit('user-status-changed', {
             userId: userId,
-            status: 'online'
+            status: user.data.lastStatus || 'online'
         });
 
         console.log(`[WS] User ${userId} joined org ${orgId} and is online`);
@@ -50,9 +56,14 @@ export default (io: Server, socket: Socket) => {
         
         const rooms = Array.from(socket.rooms).filter((r: any) => r.startsWith('org:'));
 
+        const user = await prisma.user.findUnique({
+            where: { id: userId },
+            select: { data: { select: { status: true } } }
+        });
+
         await prisma.user.update({
             where: { id: userId },
-            data: { data: { status: 'offline' } }
+            data: { data: { status: 'offline', lastStatus: user.data.status || 'online' } }
         });
 
         rooms.forEach(orgRoom => {
