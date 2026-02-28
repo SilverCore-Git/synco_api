@@ -8,7 +8,7 @@ export const createOrgSchema = z.object({
 
 export const updateOrgSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  logo: z.string().url().optional(),
+  logo: z.string().optional(),
 });
 
 export const updateOrgStatsSchema = z.object({
