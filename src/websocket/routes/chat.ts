@@ -75,7 +75,6 @@ export default (io: Server, socket: Socket) => {
             take: 20,
             skip: 1,
             cursor: { id: before },
-            //orderBy: { createdAt: 'asc' }
         });
 
         const msgsPromises = messages.reverse().map(async (msg) => ({
@@ -85,7 +84,6 @@ export default (io: Server, socket: Socket) => {
 
         const msgs = await Promise.all(msgsPromises);
 
-        console.log(messages)
         socket.emit("more-messages", msgs);
 
     });
