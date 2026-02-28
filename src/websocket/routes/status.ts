@@ -16,21 +16,30 @@ export default (io: Server, socket: Socket) => {
 
         const user = await prisma.user.findUnique({
             where: { id: userId },
-            select: { data: { select: { lastStatus: true } } }
+            select: { data: true }
         });
 
+        if (!user) return;
+
+        console.log(user.data)
+        const lastStatus = user.data?.lastStatus || 'online';
 
         await prisma.user.update({
             where: { id: userId },
-            data: { data: { status: user.data.lastStatus || 'online' } }
+            data: { 
+                data: { 
+                    ...user.data, 
+                    status: lastStatus
+                } 
+            }
         });
 
         io.to(`org:${orgId}`).emit('user-status-changed', {
             userId: userId,
-            status: user.data.lastStatus || 'online'
+            status: lastStatus
         });
 
-        console.log(`[WS] User ${userId} joined org ${orgId} and is online`);
+        console.log(`[WS] User ${userId} joined org ${orgId}`);
 
     });
 
@@ -38,9 +47,22 @@ export default (io: Server, socket: Socket) => {
 
         const userId = socket.data.userId;
 
+        const user = await prisma.user.findUnique({
+            where: { id: userId },
+            select: { data: true }
+        });
+
+        if (!user) return;
+
         await prisma.user.update({
             where: { id: userId },
-            data: { data: { status: status } }
+            data: { 
+                data: { 
+                    ...user.data, 
+                    status: status,
+                    lastStatus: status
+                } 
+            }
         });
 
         io.to(`org:${orgId}`).emit('user-status-changed', {
@@ -53,24 +75,41 @@ export default (io: Server, socket: Socket) => {
     socket.on('disconnecting', async () => {
 
         const userId = socket.data.userId;
-        
-        const rooms = Array.from(socket.rooms).filter((r: any) => r.startsWith('org:'));
+        if (!userId) return;
 
-        const user = await prisma.user.findUnique({
+        const orgRoom = Array.from(socket.rooms).find((r: any) => r.startsWith('org:'));
+
+        const userData = await prisma.user.findUnique({
             where: { id: userId },
-            select: { data: { select: { status: true } } }
+            select: { data: true }
         });
+
+        if (!userData) return;
 
         await prisma.user.update({
             where: { id: userId },
-            data: { data: { status: 'offline', lastStatus: user.data.status || 'online' } }
+            data: {
+                data: {
+                    ...userData.data,
+                    status: 'offline',
+                    lastStatus: userData.data?.status || 'online'
+                }
+            }
         });
 
+        const rooms = Array.from(socket.rooms).filter((r: any) => r.startsWith('org:'));
         rooms.forEach(orgRoom => {
             socket.to(orgRoom).emit('user-status-changed', {
                 userId: userId,
                 status: 'offline'
             });
+        });
+
+        console.log(`[WS] User ${userId} disconnected.`);
+
+        io.to(orgRoom).emit('user-status-changed', {
+            userId: userId,
+            status: 'offline'
         });
 
     });

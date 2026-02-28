@@ -62,25 +62,28 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const clerkUser = await clerkClient.users.getUser(clerkId);
-    const fullName = clerkUser._raw.first_name + ' ' + clerkUser._raw.last_name;
-    const username = clerkUser._raw.username;
+const clerkUser = await clerkClient.users.getUser(clerkId);
+    const fullName = clerkUser.firstName + ' ' + clerkUser.lastName;
+    const username = clerkUser.username;
     const name = username || fullName;
-
+    const email = clerkUser.emailAddresses[0].emailAddress;
+    const existingUser = await prisma.user.findUnique({ where: { clerkId } });
+    const newStatus = existingUser?.data?.status || 'offline';
 
     // UPSERT : Trouve ou Crée
     const user = await prisma.user.upsert({
       where: { clerkId },
       update: {
-        email: clerkUser.emailAddresses[0].emailAddress || undefined,
+        email: email,
         name: name,
-        data: {
-          status: 'offline'
+        data: { 
+            ...(existingUser?.data as any),
+            status: newStatus 
         }
       },
       create: {
         clerkId,
-        email: clerkUser.emailAddresses[0].emailAddress || '',
+        email: email,
         name: name,
         data: {
           status: 'offline'
