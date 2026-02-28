@@ -59,8 +59,11 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
       return {
         ...member,
-        avatarUrl: user?.imageUrl,
-        name: user?.username || user?.fullName || 'Membre inconnu'
+        user: {
+          ...member.user,
+          avatarUrl: user?.imageUrl,
+          name: user?.username || user?.fullName || 'Membre inconnu'
+        }
       };
 
     });
@@ -158,12 +161,28 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         },
         include: {
           homeCategories: {
-            orderBy: { index: 'asc' },
+            orderBy: { index: 'asc' }
           },
           homeThreads: {
-            orderBy: { index: 'asc' },
+            orderBy: { index: 'asc' }
           },
-        },
+          members: {
+            include: {
+              user: true
+            }
+          },
+          workspaces: {
+            include: {
+              categories: { 
+                orderBy: { index: 'asc' },
+                include: { 
+                  threads: { orderBy: { index: 'asc' } } 
+                }
+              },
+              threads: { orderBy: { index: 'asc' } }
+            }
+          }
+        }
       });
 
       res.json(parsePrismaOrg(org));
