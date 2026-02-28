@@ -7,6 +7,7 @@ import morgan from 'morgan';
 import { handleErrors } from './middleware/auth';
 
 import orgsRouter from './routes/orgs';
+import orgsUsersRouter from './routes/orgs.users';
 import spacesRouter from './routes/spaces';
 import categoriesRouter from './routes/categories';
 import threadsRouter from './routes/threads';
@@ -45,6 +46,7 @@ app.use('/api', requireAuth());
 
 // Routes
 app.use('/api/orgs', orgsRouter);
+app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);
 app.use('/api/categories', categoriesRouter);
 app.use('/api/threads', threadsRouter);
