@@ -210,10 +210,7 @@ router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<
     const clerkId = getAuth(req).userId;
 
     const invite = await prisma.OrgInvite.findUnique({
-      where: { code },
-      include: {
-        creator: true
-      }
+      where: { code }
     });
 
     const user = await prisma.user.findUnique({
