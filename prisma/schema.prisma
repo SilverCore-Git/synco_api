@@ -51,6 +51,7 @@ model Organization {
   homeThreads    Thread[]    @relation("OrganizationHomeThreads")
   workspaces     WorkSpace[]
   members        OrgMember[]
+  invites OrgInvite[]
 
   @@map("organizations")
 }
@@ -65,7 +66,7 @@ model OrgMember {
   userId String
   user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
   
-  role String
+  role String?
   
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -73,6 +74,29 @@ model OrgMember {
   @@unique([organizationId, userId])
   @@map("org_members")
 }
+
+
+// Invitation Link model
+model OrgInvite {
+  id             String       @id @default(cuid())
+  code           String       @unique
+  
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  creatorId      String
+
+  maxUses        Int?         // Nombre max d'utilisations (null = infini)
+  uses           Int          @default(0)
+  
+  expiresAt      DateTime?    // Date d'expiration (null = jamais)
+  
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@map("org_invites")
+}
+
 
 // WorkSpace model
 model WorkSpace {

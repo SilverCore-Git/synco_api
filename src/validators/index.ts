@@ -76,3 +76,18 @@ export const updateMessageSchema = z.object({
 export const updateUserPublicKeySchema = z.object({
   publicKey: z.string().min(1),
 });
+
+
+// invit link
+export const CreateInviteSchema = z.object({
+  organizationId: z.string(), // .cuid({ message: "ID d'organisation invalide" })
+  maxUses: z.number().int().positive().optional().nullable(),
+  expiresInHours: z.number().positive().optional(),
+});
+
+export const InviteCheckResponseSchema = z.object({
+  valid: z.boolean(),
+  organizationName: z.string().optional(),
+  organizationLogo: z.string().url().optional().nullable(),
+  error: z.enum(['EXPIRED', 'MAX_USES_REACHED', 'NOT_FOUND']).optional(),
+});

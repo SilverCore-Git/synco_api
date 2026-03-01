@@ -58,6 +58,24 @@ export interface OrgMember {
   updatedAt: string | Date;
 }
 
+export interface OrgInvite {
+  id: string;
+  code: string;
+  
+  organizationId: string;
+  organization?: Org;
+  
+  creatorId: string;
+  
+  maxUses: number | null; // null = utilisations illimitées
+  uses: number;           // Nombre actuel d'utilisations
+  
+  expiresAt: Date | null; // null = n'expire jamais
+  
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface User {
   id: string;
   clerkId: string;
