@@ -62,7 +62,7 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-const clerkUser = await clerkClient.users.getUser(clerkId);
+    const clerkUser = await clerkClient.users.getUser(clerkId);
     const fullName = clerkUser.firstName + ' ' + clerkUser.lastName;
     const username = clerkUser.username;
     const name = username || fullName;
