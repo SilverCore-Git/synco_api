@@ -1,0 +1,98 @@
+import { Server, Socket } from "socket.io";
+import { prisma } from "@/lib/prisma";
+import { getUser } from "../utils/userCache";
+
+export default (io: Server, socket: Socket) => {
+
+    socket.on("join-dm", async ({ recipientId }: { recipientId: string }) => {
+
+        const userId = socket.data.userId;
+        
+        const dmRoomId = `dm:${[userId, recipientId].sort().join('_')}`;
+
+        socket.rooms.forEach((room: string) => {
+            if (room.startsWith("dm:")) socket.leave(room);
+        });
+
+        socket.join(dmRoomId);
+        
+        try {
+            
+            const lastMessages = await prisma.dMMessage.findMany({
+                where: {
+                    OR: [
+                        { senderId: userId, recipientId: recipientId },
+                        { senderId: recipientId, recipientId: userId }
+                    ]
+                },
+                take: 25,
+                orderBy: { createdAt: 'desc' },
+            });
+
+            const history = await Promise.all(
+                lastMessages.reverse().map(async (msg: any) => ({
+                    ...msg,
+                    sender: await getUser(msg.senderId)
+                }))
+            );
+
+            socket.emit("dm:history", history);
+
+        } 
+        catch (error) {
+            console.error("Erreur History DM:", error);
+            socket.emit("error", "Impossible de charger l'historique.");
+        }
+
+    });
+
+    socket.on("dm:send-message", async (payload: { 
+        recipientId: string,
+        content: string, 
+        nonce: string
+    }) => {
+
+        const userId = socket.data.userId;
+        const dmRoomId = `dm:${[userId, payload.recipientId].sort().join('_')}`;
+
+        try {
+            
+            const newMessage = await prisma.dMMessage.create({
+                data: {
+                    recipientId: payload.recipientId,
+                    senderId: userId,
+                    content: payload.content,
+                    nonce: payload.nonce,
+                }
+            });
+
+            const senderInfo = await getUser(userId);
+
+            const messageWithSender = {
+                ...newMessage,
+                sender: senderInfo
+            };
+
+            io.to(dmRoomId).emit("dm:new-message", messageWithSender);
+
+        }
+        catch (error) {
+            console.error("Erreur Create DM:", error);
+            socket.emit("error", "Erreur d'envoi du message chiffré.");
+        }
+
+    });
+
+    socket.on("dm:typing", async ({ recipientId, isTyping }: { recipientId: string, isTyping: boolean }) => {
+       
+        const userId = socket.data.userId;
+        const dmRoomId = `dm:${[userId, recipientId].sort().join('_')}`;
+        
+        socket.to(dmRoomId).emit("dm:user-typing", {
+            userId: userId,
+            isTyping
+        });
+
+    });
+
+};

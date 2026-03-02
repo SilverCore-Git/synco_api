@@ -21,6 +21,8 @@ model User {
   updatedAt DateTime @updatedAt
 
   messages   Message[]
+  sentMessages     DMMessage[] @relation("SentMessages")
+  receivedMessages DMMessage[] @relation("ReceivedMessages")
   orgMembers OrgMember[]
 
   @@map("users")
@@ -182,4 +184,27 @@ model Message {
   updatedAt DateTime @updatedAt
 
   @@map("messages")
+}
+
+
+// Message model with E2EE support
+model DMMessage {
+  
+  id          String   @id @default(cuid())
+
+  recipientId String
+  recipient   User     @relation("ReceivedMessages", fields: [recipientId], references: [id], onDelete: Cascade)
+  
+  senderId    String
+  sender      User     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  
+  content     String
+  nonce       String 
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([senderId, recipientId])
+  @@map("dmmessages")
+
 }
