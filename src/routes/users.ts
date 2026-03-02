@@ -151,15 +151,15 @@ router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
 });
 
 // PATCH /api/users/me/publicKey - Update current user's public key
-router.patch(
-  '/me/publicKey',
-  validateRequest(validators.updateUserPublicKeySchema),
-  async (req: Request, res: Response): Promise<void> => {
-    try {
+router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySchema), async (req: Request, res: Response): Promise<void> => {
+    
+  try {
+
       const clerkId = getAuth(req).userId;
       const { publicKey } = req.body;
 
-      if (!clerkId) {
+      if (!clerkId) 
+      {
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -167,9 +167,8 @@ router.patch(
       // Find or create user
       let user = await prisma.user.findUnique({ where: { clerkId } });
 
-      if (!user) {
-        // Create new user if doesn't exist
-        // Note: In production, this might be done via a webhook from Clerk
+      if (!user) 
+      {
         res.status(404).json({ error: 'User not found' });
         return;
       }
@@ -190,11 +189,15 @@ router.patch(
       };
 
       res.json(response);
-    } catch (error) {
+
+    } 
+    catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
+
   }
+  
 );
 
 export default router;

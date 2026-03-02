@@ -81,7 +81,7 @@ export interface User {
   clerkId: string;
   email: string;
   name?: string;
-  publicKey?: string;
+  publicKey?: string; // ECDH public key for E2EE
   avatarUrl?: string;
   data?: any; // { status: 'online' | 'dnd  | 'idle' | 'offline' }
   organizations?: string[];

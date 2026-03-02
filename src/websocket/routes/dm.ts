@@ -48,6 +48,7 @@ export default (io: Server, socket: Socket) => {
 
     socket.on("dm:send-message", async (payload: { 
         recipientId: string,
+        isE2EE: boolean,
         content: string, 
         nonce: string
     }) => {
@@ -62,6 +63,7 @@ export default (io: Server, socket: Socket) => {
                     recipientId: payload.recipientId,
                     senderId: userId,
                     content: payload.content,
+                    isE2EE: payload.isE2EE,
                     nonce: payload.nonce,
                 }
             });

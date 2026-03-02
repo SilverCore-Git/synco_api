@@ -15,7 +15,7 @@ model User {
   clerkId   String   @unique
   email     String   @unique
   name      String?
-  publicKey String?
+  publicKey String? // ECDH public key for E2EE
   data      Json?    @default("{}")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -198,6 +198,8 @@ model DMMessage {
   senderId    String
   sender      User     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
   
+  isE2EE      Boolean  @default(false)
+
   content     String
   nonce       String 
   
