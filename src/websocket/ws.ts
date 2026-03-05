@@ -56,6 +56,6 @@ io.on("connection", (socket) => {
 
 console.log("Socket.IO server running...");
 
-httpServer.listen('3434', () => {
-  console.log(`Serveur WebSocket sur le port 3434`);
+httpServer.listen(process.env.SOCKETIO_PORT || 3434, () => {
+  console.log(`WebSocket server is running on port ${process.env.SOCKETIO_PORT || 3434}`);
 });

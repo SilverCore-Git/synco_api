@@ -16,6 +16,7 @@ import usersRouter from './routes/users';
 import { clerkMiddleware, requireAuth } from '@clerk/express';
 
 import './websocket/ws';
+import './peer-server/peer';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
