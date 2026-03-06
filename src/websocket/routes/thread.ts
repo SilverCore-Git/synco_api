@@ -120,7 +120,13 @@ export default (io: Server, socket: Socket) => {
 
             newMessage.sender = await getUser(newMessage.senderId);
 
+            const spaceId = await prisma.thread.findUnique({
+                where: { id: payload.threadId },
+                select: { workspaceId: true }
+            }).then((thread: any) => thread?.workspaceId);
+
             io.to(`thread:${payload.threadId}`).emit("new-message", newMessage);
+            if (spaceId) io.to(`space:${spaceId}`).emit("notif:new-message", { message: newMessage, spaceId });
 
         } 
         catch (error) 
