@@ -45,7 +45,7 @@
     "@types/express": "^5.0.6",
     "@types/morgan": "^1.9.10",
     "@types/node": "^25.3.0",
-    "prisma": "^6.19.2",
+    "prisma": "^7.6.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.3.3"
   }
