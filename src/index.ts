@@ -4,6 +4,8 @@ import helmet from 'helmet';
 import cors from 'cors';
 import morgan from 'morgan';
 
+import { clerkMiddleware, requireAuth } from '@clerk/express';
+
 import { handleErrors } from './middleware/auth';
 
 import orgsRouter from './routes/orgs';
@@ -13,7 +15,7 @@ import categoriesRouter from './routes/categories';
 import threadsRouter from './routes/threads';
 import messagesRouter from './routes/messages';
 import usersRouter from './routes/users';
-import { clerkMiddleware, requireAuth } from '@clerk/express';
+import LiveKitRouter from './LiveKitServer/LiveKitRouter';
 
 import './websocket/ws';
 import './peer-server/peer';
@@ -53,6 +55,7 @@ app.use('/api/categories', categoriesRouter);
 app.use('/api/threads', threadsRouter);
 app.use('/api/messages', messagesRouter);
 app.use('/api/users', usersRouter);
+app.use('/api/livekit', LiveKitRouter);
 
 // Error handling
 app.use(handleErrors);
