@@ -35,7 +35,9 @@ router.post('/token', async (req: Request, res: Response) => {
 
         const at = new AccessToken(API_KEY, API_SECRET, { 
             identity: userProfile.id,
-            name: userProfile.name,
+            metadata: JSON.stringify({
+                ...userProfile
+            }),
             ttl: '2h' 
         });
 
