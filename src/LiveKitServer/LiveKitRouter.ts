@@ -1,12 +1,14 @@
+import getUserProfile from '@/utils/getUserProfile';
 import { Router, Request, Response } from 'express';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
+import { getAuth } from '@clerk/express';
 
-const API_KEY = process.env.LIVEKIT_API_KEY || 'SILVER_KEY_123';
-const API_SECRET = process.env.LIVEKIT_API_SECRET || 'TON_SECRET_TRES_SECURISE_ICI';
-const LIVEKIT_HOST = process.env.LIVEKIT_HOST || 'http://localhost:7880';
+const API_KEY = process.env.LIVEKIT_API_KEY;
+const API_SECRET = process.env.LIVEKIT_API_SECRET;
+const LIVEKIT_HOST = process.env.LIVEKIT_HOST;
 
 const router = Router();
-const roomService = new RoomServiceClient(LIVEKIT_HOST, API_KEY, API_SECRET);
+const roomService = new RoomServiceClient(`http://${LIVEKIT_HOST}`, API_KEY, API_SECRET);
 
 /**
  * GÉNÉRATION DE TOKEN
@@ -16,28 +18,38 @@ router.post('/token', async (req: Request, res: Response) => {
 
     try {
 
-        const { roomName, identity, username } = req.body;
+        const { threadId } = req.body;
+        const userId = getAuth(req).userId;
 
-        if (!roomName || !identity) 
+        if (!threadId || !userId) 
         {
-            return res.status(400).json({ error: "roomName et identity sont requis." });
+            return res.status(400).json({ error: "threadId et userId sont requis." });
+        }
+
+        const userProfile = await getUserProfile(userId);
+
+        if (!userProfile) 
+        {
+            return res.status(404).json({ error: "Utilisateur non trouvé." });
         }
 
         const at = new AccessToken(API_KEY, API_SECRET, { 
-            identity: identity,
-            name: username || identity, // Le nom affiché dans le salon
+            identity: userProfile.id,
+            name: userProfile.name,
             ttl: '2h' 
         });
 
+        at.metadata = JSON.stringify({ ...userProfile });
+
         at.addGrant({ 
             roomJoin: true, 
-            room: roomName, 
+            room: threadId, 
             canPublish: true, 
             canSubscribe: true 
         });
 
-        const token = at.toJwt();
-        return res.json({ token });
+        const token = await at.toJwt();
+        return res.json({ url: `ws://${LIVEKIT_HOST}`, token });
 
     } 
     catch (error) 
@@ -50,14 +62,14 @@ router.post('/token', async (req: Request, res: Response) => {
 
 /**
  * EXPULSION D'UN UTILISATEUR
- * DELETE /api/livekit/rooms/:roomName/participants/:identity
+ * DELETE /api/livekit/rooms/:threadId/participants/:identity
  */
-router.delete('/rooms/:roomName/participants/:identity', async (req: Request, res: Response) => {
+router.delete('/rooms/:threadId/participants/:identity', async (req: Request, res: Response) => {
 
     try {
 
-        const { roomName, identity } = req.params;
-        await roomService.removeParticipant(roomName, identity);
+        const { threadId, identity } = req.params;
+        await roomService.removeParticipant(threadId, identity);
         return res.json({ success: true });
 
     } 
