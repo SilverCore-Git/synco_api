@@ -18,7 +18,7 @@ export default function parsePrismaOrg(org: any): Org
       maxTotalUsers: org.maxTotalUsers,
     },
     home: {
-      categories: org.homeCategories.map((cat: Category) => ({
+      categories: (org.homeCategories || []).map((cat: Category) => ({
         id: cat.id,
         index: cat.index,
         name: cat.name,
@@ -32,7 +32,7 @@ export default function parsePrismaOrg(org: any): Org
             type: t.type as ThreadType,
           }))
       })),
-      threads: org.homeThreads.map((t: Thread) => ({
+      threads: (org.homeThreads || []).map((t: Thread) => ({
         id: t.id,
         categoryId: t.categoryId,
         index: t.index,
@@ -40,7 +40,7 @@ export default function parsePrismaOrg(org: any): Org
         type: t.type as ThreadType,
       })),
     },
-    members: org.members.map((m: any) => ({
+    members: (org.members || []).map((m: any) => ({
       id: m.id,
       orgId: m.organizationId,
       userId: m.userId,
@@ -59,7 +59,7 @@ export default function parsePrismaOrg(org: any): Org
         updatedAt: m.user.updatedAt
       }
     })),
-    spaces: org.workspaces.map((space: WorkSpace) => ({
+    spaces: (org.workspaces || []).map((space: WorkSpace) => ({
       id: space.id,
       orgId: space.orgId,
       name: space.name,
@@ -69,7 +69,7 @@ export default function parsePrismaOrg(org: any): Org
         index: c.index,
         name: c.name
       })),
-      threads: space.threads.map(t => ({
+      threads: (space.threads || []).map(t => ({
         id: t.id,
         categoryId: t.categoryId,
         index: t.index,

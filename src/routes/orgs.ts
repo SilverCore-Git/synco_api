@@ -93,46 +93,46 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
         return;
       };
 
-    const user = await prisma.user.findUnique({ where: { userId } });
-    if (!user) {
-      res.status(404).json({ error: 'User not found in database' });
-      return;
-    }
+      const user = await prisma.user.findUnique({ where: { clerkId: userId } });
+      if (!user) {
+        res.status(404).json({ error: 'User not found in database' });
+        return;
+      }
 
-    const org = await prisma.organization.create({
-      data: {
-        name,
-        logo: logo || '',
-        ownerId: user.id,
-        members: {
-          create: {
-            userId: user.id,
-            role: 'admin'
-          }
-        },
-        homeCategories: {
-          create: {
-            name: 'Général',
-            index: 1,
-            threads: {
-              create: {
-                name: 'annonces',
-                index: 1,
-                type: 'text',
-                organizationId: undefined
+      const org = await prisma.organization.create({
+        data: {
+          name,
+          logo: logo || '',
+          ownerId: user.id,
+          members: {
+            create: {
+              userId: user.id,
+              role: 'admin'
+            }
+          },
+          homeCategories: {
+            create: {
+              name: 'Général',
+              index: 1,
+              threads: {
+                create: {
+                  name: 'annonces',
+                  index: 1,
+                  type: 'text',
+                  organizationId: undefined
+                }
               }
             }
           }
-        }
-      },
-      include: {
-        homeCategories: true,
-        homeThreads: true,
-        members: {
-          include: { user: true }
-        }
-      },
-    });
+        },
+        include: {
+          homeCategories: true,
+          homeThreads: true,
+          members: {
+            include: { user: true }
+          }
+        },
+      });
 
       res.status(201).json(parsePrismaOrg(org));
 

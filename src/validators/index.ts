@@ -3,7 +3,7 @@ import { z } from 'zod';
 // Organization validators
 export const createOrgSchema = z.object({
   name: z.string().min(1).max(255),
-  logo: z.string().url().optional(),
+  logo: z.string().optional(),
 });
 
 export const updateOrgSchema = z.object({
