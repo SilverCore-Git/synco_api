@@ -2,23 +2,40 @@ import { Server, Socket } from "socket.io";
 import getPermission from "@/utils/getPermission";
 import { prisma } from "@/lib/prisma";
 import { clerkClient } from "@clerk/express";
-import { User } from "@/types/types";
+
+
+const globalUserCache = new Map<string, any>();
 
 const getUser = async (userId: string) => {
-
-    const clerkId = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { clerkId: true },
-    }).then((user: User) => user?.clerkId);
     
-    const user = await clerkClient.users.getUser(clerkId);
+    if (globalUserCache.has(userId)) return globalUserCache.get(userId);
 
-    return {
-        id: user.id,
-        email: user.emailAddresses[0].emailAddress,
-        name: user?.username || user?.fullName,
-        avatarUrl: user._raw.profile_image_url,
-    };
+    try {
+
+        const userRecord = await prisma.user.findUnique({
+            where: { id: userId },
+            select: { clerkId: true },
+        });
+
+        if (!userRecord?.clerkId) return null;
+        
+        const user = await clerkClient.users.getUser(userRecord.clerkId);
+        
+        const userData = {
+            id: user.id,
+            email: user.emailAddresses[0]?.emailAddress,
+            name: user.username || user.fullName || "Anonyme",
+            avatarUrl: user.imageUrl,
+        };
+
+        globalUserCache.set(userId, userData);
+        return userData;
+
+    } 
+    catch (e)
+    {
+        return { id: userId, name: "Utilisateur inconnu", avatarUrl: "" };
+    }
 
 };
 
@@ -29,65 +46,70 @@ export default (io: Server, socket: Socket) => {
         const userId = socket.data.userId;
 
         const perms = await getPermission(userId, { threadId, spaceId });
-        
-        if (!perms) {
-            return socket.emit("error", "Accès refusé à ce salon.");
-        }
+        if (!perms) return socket.emit("error", "Accès refusé.");
 
-        socket.rooms.forEach(room => {
-            if (room.startsWith("thread:")) socket.leave(room);
+        socket.rooms.forEach((room: any) => {
+            if (room.startsWith("thread:") && room !== `thread:${threadId}`) 
+            {
+                socket.leave(room);
+            }
         });
 
         socket.join(`thread:${threadId}`);
         
         try {
-            
+
             const lastMessages = await prisma.message.findMany({
                 where: { threadId },
-                take: 15,
+                take: 40,
                 orderBy: { createdAt: 'desc' },
             });
 
-            const historyPromises = lastMessages.reverse().map(async (msg) => ({
-                ...msg,
-                sender: await getUser(msg.senderId)
-            }));
+            const history = await Promise.all(
+                lastMessages.map(async (msg: any) => ({
+                    ...msg,
+                    sender: await getUser(msg.senderId)
+                }))
+            );
 
-            const history = await Promise.all(historyPromises);
-
-            socket.emit("thread-history", history);
-
-            console.log(`[WS] User ${userId} joined thread ${threadId} (History: ${history.length} msgs)`);
+            socket.emit("thread-history", history.reverse());
         
         } 
         catch (error) 
         {
-            console.error("Failed to fetch history:", error);
-            socket.emit("error", "Impossible de charger l'historique.");
+            socket.emit("error", "Erreur lors du chargement de l'historique.");
         }
 
     });
 
     socket.on("load-more", async ({ threadId, before }: { threadId: string, before: string }) => {
-       
-        const messages = await prisma.message.findMany({
-            where: { threadId },
-            take: 20,
-            skip: 1,
-            cursor: { id: before },
-        });
+        
+        try {
 
-        const msgsPromises = messages.reverse().map(async (msg) => ({
-            ...msg,
-            sender: await getUser(msg.senderId)
-        }));
+            const messages = await prisma.message.findMany({
+                where: { threadId },
+                take: 20,
+                skip: 1,
+                cursor: { id: before },
+                orderBy: { createdAt: 'desc' },
+            });
 
-        const msgs = await Promise.all(msgsPromises);
+            const msgs = await Promise.all(
+                messages.map(async (msg: any) => ({
+                    ...msg,
+                    sender: await getUser(msg.senderId)
+                }))
+            );
 
-        socket.emit("more-messages", msgs);
+            socket.emit("more-messages", msgs.reverse());
+            
+        } 
+        catch (e)
+        {
+            socket.emit("error", "Erreur lors du chargement.");
+        }
 
     });
-
 
     socket.on("send-message", async (payload: { 
         threadId: string, 
@@ -99,40 +121,41 @@ export default (io: Server, socket: Socket) => {
         const userId = socket.data.userId;
 
         try {
-            
-            const perms = await getPermission(userId, { threadId: payload.threadId });
-            if (!perms) return socket.emit("error", "Tu n'as pas le droit d'écrire ici.");
 
-            
+            const perms = await getPermission(userId, { threadId: payload.threadId });
+            if (!perms) return socket.emit("error", "Interdit.");
+
             const newMessage = await prisma.message.create({
                 data: {
                     threadId: payload.threadId,
                     senderId: userId,
                     content: payload.content,
                     nonce: payload.nonce,
-                },
-                include: {
-                    sender: {
-                        select: { id: true, name: true, data: true }
-                    }
                 }
             });
 
-            newMessage.sender = await getUser(newMessage.senderId);
+            const sender = await getUser(userId);
+            const messageWithSender = { ...newMessage, sender };
 
-            const spaceId = await prisma.thread.findUnique({
+            const threadData = await prisma.thread.findUnique({
                 where: { id: payload.threadId },
                 select: { workspaceId: true }
-            }).then((thread: any) => thread?.workspaceId);
+            });
 
-            io.to(`thread:${payload.threadId}`).emit("new-message", newMessage);
-            if (spaceId) io.to(`space:${spaceId}`).emit("notif:new-message", { message: newMessage, spaceId });
+            io.to(`thread:${payload.threadId}`).emit("new-message", messageWithSender);
+            
+            if (threadData?.workspaceId) 
+            {
+                io.to(`space:${threadData.workspaceId}`).emit("notif:new-message", { 
+                    message: messageWithSender, 
+                    spaceId: threadData.workspaceId 
+                });
+            }
 
         } 
         catch (error) 
         {
-            console.error("Failed to send message:", error);
-            socket.emit("error", "Erreur lors de l'envoi du message.");
+            socket.emit("error", "Erreur envoi.");
         }
 
     });
@@ -149,5 +172,5 @@ export default (io: Server, socket: Socket) => {
     socket.on("leave-thread", (threadId: string) => {
         socket.leave(`thread:${threadId}`);
     });
-
+    
 };
