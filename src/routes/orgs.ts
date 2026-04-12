@@ -107,7 +107,7 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
           members: {
             create: {
               userId: user.id,
-              role: 'admin'
+              role: 'OWNER'
             }
           },
           homeCategories: {
@@ -324,7 +324,7 @@ router.delete('/:orgId', async (req: Request, res: Response): Promise<void> => {
     }
 
     await prisma.organization.delete({
-      where: { id: orgId, ownerId: userId },
+      where: { id: orgId },
     });
 
     res.status(204).send();
