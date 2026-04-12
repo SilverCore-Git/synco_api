@@ -4,6 +4,16 @@ import { prisma } from "@/lib/prisma";
 import { Category } from "@/types/types";
 
 
+interface VoiceParticipant {
+    identity: string;
+    isSpeaking: boolean;
+    isMicrophoneEnabled: boolean;
+    metadata: string;
+}
+
+const globalVoiceState = new Map<string, VoiceParticipant[]>();
+
+
 export default (io: Server, socket: Socket) => {
 
 
@@ -57,5 +67,56 @@ export default (io: Server, socket: Socket) => {
         }
 
     })
+
+
+    socket.on('voc:update', async ({ participants, threadId, orgId, spaceId }: { 
+        participants: VoiceParticipant[], 
+        threadId: string, 
+        orgId: string, 
+        spaceId: string 
+    }) => {
+
+        const userId = socket.data.userId;
+        const perm = await getPermission(userId, { orgId, spaceId });
+        if (!perm) return;
+
+        if (participants.length == 0) 
+        {
+            globalVoiceState.delete(threadId);
+        } 
+        else 
+        {
+            globalVoiceState.set(threadId, participants);
+        }
+        
+        io.to(`space:${spaceId}`).emit('voc:update', { participants, threadId, orgId, spaceId });
+
+    });
+
+    socket.on('voc:get-update', async ({ threadId, orgId, spaceId }: { 
+        threadId: string, 
+        orgId: string, 
+        spaceId: string 
+    }) => {
+
+        const userId = socket.data.userId;
+        const perm = await getPermission(userId, { orgId, spaceId });
+        if (!perm) return;
+
+        const cachedParticipants = globalVoiceState.get(threadId);
+        
+        if (cachedParticipants) 
+        {
+            socket.emit('voc:update', { 
+                participants: cachedParticipants, 
+                threadId, 
+                orgId, 
+                spaceId 
+            });
+        }
+
+        socket.to(`space:${spaceId}`).emit('voc:get-update', { threadId, orgId, spaceId });
+
+    });
     
 };

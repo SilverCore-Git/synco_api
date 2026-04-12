@@ -15,7 +15,7 @@ import categoriesRouter from './routes/categories';
 import threadsRouter from './routes/threads';
 import messagesRouter from './routes/messages';
 import usersRouter from './routes/users';
-import LiveKitRouter from './LiveKitServer/LiveKitRouter';
+import LiveKitRouter from './routes/LiveKit';
 
 import './websocket/ws';
 import './peer-server/peer';
