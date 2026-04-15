@@ -1,6 +1,8 @@
 import { Server } from "socket.io";
 import { createServer } from 'http';
 import routes from "./routes/index";
+import jwt from 'jsonwebtoken';
+import jwksClient from 'jwks-rsa';
 import { prisma } from "@/lib/prisma";
 
 
@@ -12,24 +14,6 @@ const io = new Server(httpServer, {
     path: "/socket",
     transports: ["websocket", "polling"]
 });
-
-
-Pour porter ton middleware Socket.io de Clerk vers Keycloak, on va utiliser la même logique que pour ton middleware Express : valider le jeton avec jsonwebtoken et jwks-rsa.
-
-Voici la version TypeScript adaptée pour ton serveur de sockets.
-1. Installation des outils
-
-Assure-toi d'avoir ces paquets (ce sont les mêmes que pour l'API) :
-Bash
-
-npm install jsonwebtoken jwks-rsa
-
-2. Le middleware Socket.io pour Keycloak
-TypeScript
-
-import jwt from 'jsonwebtoken';
-import jwksClient from 'jwks-rsa';
-import { Socket } from 'socket.io';
 
 const client = jwksClient({
   jwksUri: 'https://auth.silvercore.fr/realms/SilverTeams/protocol/openid-connect/certs'
@@ -43,7 +27,7 @@ const getKey = (header: any, callback: any) => {
     });
 };
 
-io.use(async (socket: Socket, next: any) => {
+io.use(async (socket: any, next: any) => {
     
     const token = socket.handshake.auth.token;
 
