@@ -3,8 +3,8 @@ import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import parsePrismaOrg from '@/utils/parsePrismaOrg';
-import { getAuth, clerkClient } from '@clerk/express';
 import getPermission from '@/utils/getPermission';
+import { kcAdminClient } from '@/lib/keycloak';
 
 
 const router = Router();
@@ -50,8 +50,8 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const clerkUsers = await clerkClient.users.getUserList({
-      userId: org.members.map((member: any) => member.user.clerkId)
+    const clerkUsers = await kcAdminClient.users.getUserList({
+      userId: org.members.map((member: any) => member.user.userId)
     });
 
     org.members = org.members.map((member: any) => {
@@ -85,7 +85,7 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
 
     try {
 
-      const userId = getAuth(req).userId;
+      const userId = req.user.sub;
       const { name, logo } = req.body;
 
       if (!userId) {
@@ -153,16 +153,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
 
       const orgId = String(req.params.orgId);
       const { name, logo } = req.body;
-      const clerkId = await getAuth(req).userId;
-      const userId = (await prisma.user.findUnique({
-        where: { clerkId }, 
-        select: { 
-          orgMembers: {
-            where: { organizationId: orgId },
-            select: { userId: true }
-          }
-        } 
-      })).orgMembers[0].userId;
+      const userId = req.user.sub;
 
       const perm = await getPermission(userId, { orgId });
 
@@ -309,13 +300,9 @@ router.delete('/:orgId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const orgId = String(req.params.orgId);
-    const clerkId = await getAuth(req).userId;
-    const user = await prisma.user.findUnique({
-      where: { clerkId }, 
-      select: { id: true } 
-    });
+    const userId = req.user.sub;
 
-    const perm = await getPermission(user.id, { orgId });
+    const perm = await getPermission(userId, { orgId });
 
     if (!perm || perm.role !== 'OWNER')
     {

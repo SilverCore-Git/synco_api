@@ -3,24 +3,27 @@ import { prisma } from '@/lib/prisma';
 import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import { User } from '@/types/types';
-import { clerkClient, getAuth } from '@clerk/express';
 import getUserProfile from '@/utils/getUserProfile';
+import { updateUserSettings } from '@/lib/keycloak';
 
 const router = Router();
 
 // GET /api/users/me/organizations - Get all organizations for the current user
 router.get('/me/organizations', async (req: Request, res: Response): Promise<void> => {
-  try {
-    const clerkId = getAuth(req).userId;
 
-    if (!clerkId) {
+  try {
+
+    const userId = req.user.sub;
+
+    if (!userId)
+    {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
 
     // On cherche l'utilisateur et on inclut ses memberships + les détails de chaque org
     const userWithOrgs = await prisma.user.findUnique({
-      where: { clerkId },
+      where: { userId },
       include: {
         orgMembers: {
           include: {
@@ -56,49 +59,59 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const clerkId = getAuth(req).userId;
+    const userId = req.user.sub;
 
-    if (!clerkId) {
+    if (!userId) 
+    {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
 
-    const userProfile = await getUserProfile(clerkId);
+    const userProfile = await getUserProfile(userId);
     res.json(userProfile);
 
   } 
-  catch (error) {
+  catch (error) 
+  {
     console.error("Erreur dans /me:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
   
 });
 
+
+// POST /api/users/me/update-attr - update keycloak attributs
+router.post('/me/update-attr', async (req: Request, res: Response): Promise<void> => {
+
+  const userId = req.user.sub;
+  const { attributs } = req.body;
+
+  try {
+    await updateUserSettings(userId, attributs);
+    res.status(201).json({ success: true });
+  }
+  catch (err)
+  {
+    console.log('An error occured on update attributs : ', err);
+    res.status(500).json({ error: err });
+  }
+
+})
+
+
 // GET /api/users/:userId - Get user profile with steams user id
 router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
  
   try {
 
-    const { userId } = req.params;
+    const userId = String(req.params.userId);
 
-    const clerkId = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { clerkId: true },
-    }).then((user: User) => user?.clerkId);
+    const response = await getUserProfile(userId);
 
-    const user = await clerkClient.users.getUser(clerkId);
-
-    if (!user) {
+    if (!response) {
       res.status(404).json({ error: 'User not found' });
       return;
     }
-
-    const response = {
-      id: user.id,
-      email: user.emailAddresses[0].emailAddress,
-      name: user?.username || user?.fullName,
-      avatarUrl: user._raw.profile_image_url,
-    };
 
     res.json(response);
 
@@ -116,17 +129,16 @@ router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySche
     
   try {
 
-      const clerkId = getAuth(req).userId;
+      const userId = req.user.sub;
       const { publicKey } = req.body;
 
-      if (!clerkId) 
+      if (!userId) 
       {
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
 
-      // Find or create user
-      let user = await prisma.user.findUnique({ where: { clerkId } });
+      let user = await prisma.user.findUnique({ where: { userId } });
 
       if (!user) 
       {

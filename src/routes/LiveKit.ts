@@ -1,7 +1,6 @@
 import getUserProfile from '@/utils/getUserProfile';
 import { Router, Request, Response } from 'express';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
-import { getAuth } from '@clerk/express';
 
 const API_KEY = process.env.LIVEKIT_API_KEY;
 const API_SECRET = process.env.LIVEKIT_API_SECRET;
@@ -20,7 +19,7 @@ router.post('/token', async (req: Request, res: Response) => {
     try {
 
         const { threadId } = req.body;
-        const userId = getAuth(req).userId;
+        const userId = req.user.sub;
 
         if (!threadId || !userId) 
         {

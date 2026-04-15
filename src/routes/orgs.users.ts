@@ -2,7 +2,6 @@ import { prisma } from '@/lib/prisma';
 import { User } from '@/types/types';
 import getPermission from '@/utils/getPermission';
 import { Router, Request, Response } from 'express';
-import { getAuth } from '@clerk/express';
 import { validateRequest } from '@/middleware/validation';
 import { CreateInviteSchema } from '@/validators/index';
 import crypto from 'crypto';
@@ -16,7 +15,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const clerkId = getAuth(req).userId;
+    const clerkId = req.user.sub;
     const { orgId } = req.params;
 
     const users = await prisma.user.findMany({
@@ -51,7 +50,7 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
 
   try {
 
-    const clerkId = getAuth(req).userId;
+    const clerkId = req.user.sub;
     const { orgId, userId } = req.params as { orgId: string, userId: string };
 
     const inviterUserId = (await prisma.user.findUnique({
@@ -114,7 +113,7 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
   
   try {
 
-    const clerkId = getAuth(req).userId;
+    const clerkId = req.user.sub;
 
     const user = await prisma.user.findUnique({
       where: { clerkId }, 
@@ -207,7 +206,7 @@ router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<
 
   try {
 
-    const clerkId = getAuth(req).userId;
+    const clerkId = req.user.sub;
 
     const invite = await prisma.OrgInvite.findUnique({
       where: { code }
@@ -258,7 +257,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
 
   try { 
 
-    const clerkId = getAuth(req).userId;
+    const clerkId = req.user.sub;
     if (!clerkId) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
@@ -338,7 +337,7 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
 
   try {
 
-    const clerkId = getAuth(req).userId;
+    const clerkId = req.user.sub;
 
     const user = await prisma.user.findUnique({
       where: { clerkId }, 

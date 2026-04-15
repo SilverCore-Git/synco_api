@@ -4,8 +4,6 @@ import helmet from 'helmet';
 import cors from 'cors';
 import morgan from 'morgan';
 
-import { clerkMiddleware, requireAuth } from '@clerk/express';
-
 import { handleErrors } from './middleware/auth';
 
 import orgsRouter from './routes/orgs';
@@ -19,6 +17,7 @@ import LiveKitRouter from './routes/LiveKit';
 
 import './websocket/ws';
 import './peer-server/peer';
+import authMiddleware from './middleware/authMiddleware';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -36,7 +35,6 @@ app.use(cors({
 app.use(express.json()); 
 app.use(express.urlencoded({ extended: true }));
 
-app.use(clerkMiddleware())
 
 
 // Health check
@@ -45,7 +43,7 @@ app.get('/health', (_req, res) => {
 });
 
 // Auth middleware for all /api routes
-app.use('/api', requireAuth());
+app.use('/api', authMiddleware);
 
 // Routes
 app.use('/api/orgs', orgsRouter);

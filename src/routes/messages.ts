@@ -55,7 +55,7 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
     try {
 
       const { threadId, content, nonce } = req.body;
-      const senderId = req.userId;
+      const senderId = req.user.sub;
 
       if (!senderId) {
         res.status(401).json({ error: 'Unauthorized' });
@@ -136,7 +136,7 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
       const { messageId } = req.params;
       const { content, nonce } = req.body;
-      const userId = req.userId;
+      const userId = req.user.sub;
 
       if (!userId) {
         res.status(401).json({ error: 'Unauthorized' });
@@ -186,7 +186,7 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
   try {
 
     const { messageId } = req.params;
-    const userId = req.userId;
+    const userId = req.user.sub;
 
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });

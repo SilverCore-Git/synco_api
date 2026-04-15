@@ -1,21 +1,22 @@
+import { kcAdminClient } from "@/lib/keycloak";
 import { prisma } from "@/lib/prisma";
 import { User } from "@/types/types";
-import { clerkClient } from "@clerk/express";
 
 
-export default async function getUserProfile(clerkId: string) 
+export default async function getUserProfile(userId: string) 
 {
 
-    const clerkUser = await clerkClient.users.getUser(clerkId);
-    const fullName = clerkUser.firstName + ' ' + clerkUser.lastName;
-    const username = clerkUser.username;
-    const name = username || fullName;
-    const email = clerkUser.emailAddresses[0].emailAddress;
-    const existingUser = await prisma.user.findUnique({ where: { clerkId } });
+    const kcUser = await kcAdminClient.users.findOne({ id: userId });
+
+    const fullName = `${kcUser.firstName || ''} ${kcUser.lastName || ''}`.trim();
+    const username = kcUser.username;
+    const name = username || fullName || kcUser.email;
+    const email = kcUser.email;
+    const existingUser = await prisma.user.findUnique({ where: { userId } });
     const newStatus = existingUser?.data?.status || 'offline';
 
     const user = await prisma.user.upsert({
-      where: { clerkId },
+      where: { userId },
       update: {
         email: email,
         name: name,
@@ -25,7 +26,7 @@ export default async function getUserProfile(clerkId: string)
         }
       },
       create: {
-        clerkId,
+        userId,
         email: email,
         name: name,
         data: {
@@ -39,7 +40,7 @@ export default async function getUserProfile(clerkId: string)
       clerkId: user.clerkId,
       email: user.email,
       name: user.name || name || undefined,
-      avatarUrl: user.avatarUrl || clerkUser._raw.profile_image_url || undefined,
+      avatarUrl: user.avatarUrl || undefined,
       data: { ...user.data, username },
       publicKey: user.publicKey || undefined,
       createdAt: user.createdAt,
@@ -47,4 +48,5 @@ export default async function getUserProfile(clerkId: string)
     };
 
     return response;
+    
 }
