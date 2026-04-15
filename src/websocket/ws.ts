@@ -10,7 +10,7 @@ const httpServer = createServer();
 
 
 const io = new Server(httpServer, {
-    cors: { origin: process.env.FRONTEND_URL || 'http://localhost:5174' },
+    cors: { origin: process.env.FRONTEND_URL || 'https://192.168.1.73:5174' },
     path: "/socket",
     transports: ["websocket", "polling"]
 });
@@ -53,7 +53,7 @@ io.use(async (socket: any, next: any) => {
             const keycloakId = decoded.sub;
 
             const dbUser = await prisma.user.findUnique({ 
-                where: { keycloakId: keycloakId } 
+                where: { id: keycloakId } 
             });
 
             if (!dbUser) 

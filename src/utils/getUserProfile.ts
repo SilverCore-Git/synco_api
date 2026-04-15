@@ -18,7 +18,9 @@ export default async function getUserProfile(userId: string)
     const newStatus = existingUser?.data?.status || 'offline';
 
     const user = await prisma.user.upsert({
-      where: { id: userId },
+      where: {
+        id: kcUser.id
+      },
       update: {
         email: email,
         name: name,
