@@ -34,8 +34,17 @@ async function updateUserSettings(userId: string, attributes: any)
     
 }
 
+async function getAdminClient()
+{
+    await kcAdminClient.auth({
+        grantType: 'client_credentials',
+        clientId: 'silverteams_api',
+        clientSecret: KEYCLOAK_ADMIN_CLIENT_SECRET,
+    });
+    return kcAdminClient;
+}
 
 export {
-    kcAdminClient,
-    updateUserSettings  
+    updateUserSettings,
+    getAdminClient
 }

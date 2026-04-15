@@ -1,10 +1,12 @@
-import { kcAdminClient } from "@/lib/keycloak";
+import { getAdminClient } from "@/lib/keycloak";
 import { prisma } from "@/lib/prisma";
 import { User } from "@/types/types";
 
 
 export default async function getUserProfile(userId: string) 
 {
+
+    const kcAdminClient = await getAdminClient();
 
     const kcUser = await kcAdminClient.users.findOne({ id: userId });
 

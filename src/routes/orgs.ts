@@ -4,7 +4,7 @@ import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import parsePrismaOrg from '@/utils/parsePrismaOrg';
 import getPermission from '@/utils/getPermission';
-import { kcAdminClient } from '@/lib/keycloak';
+import { getAdminClient } from '@/lib/keycloak';
 
 
 const router = Router();
@@ -16,6 +16,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const { orgId } = req.params;
+    const kcAdminClient = await getAdminClient();
 
     const org = await prisma.organization.findUnique({
       where: { id: orgId },
@@ -70,7 +71,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
     console.error("Erreur lors de la récupération de l'organisation:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
-  
+
 });
 
 
