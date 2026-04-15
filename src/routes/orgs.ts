@@ -20,24 +20,14 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
     const org = await prisma.organization.findUnique({
       where: { id: orgId },
       include: {
-        homeCategories: {
-          orderBy: { index: 'asc' }
-        },
-        homeThreads: {
-          orderBy: { index: 'asc' }
-        },
-        members: {
-          include: {
-            user: true
-          }
-        },
+        homeCategories: { orderBy: { index: 'asc' } },
+        homeThreads: { orderBy: { index: 'asc' } },
+        members: { include: { user: true } },
         workspaces: {
           include: {
             categories: { 
               orderBy: { index: 'asc' },
-              include: { 
-                threads: { orderBy: { index: 'asc' } } 
-              }
+              include: { threads: { orderBy: { index: 'asc' } } }
             },
             threads: { orderBy: { index: 'asc' } }
           }
@@ -45,38 +35,42 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
       }
     });
 
-    if (!org) {
+    if (!org) 
+    {
       res.status(404).json({ error: 'Organization not found' });
       return;
     }
 
-    const clerkUsers = await kcAdminClient.users.getUserList({
-      userId: org.members.map((member: any) => member.user.userId)
-    });
+    const keycloakUsers = await kcAdminClient.users.find();
 
-    org.members = org.members.map((member: any) => {
+    const mappedMembers = org.members.map((member: any) => {
+      
+      const kcUser = keycloakUsers.find((u: any) => u.id === member.user.id);
 
-      const user = clerkUsers.data.find((u: any) => u.id === member.user.clerkId);
+      const avatarUrl = kcUser?.attributes?.avatar?.[0] || null;
 
       return {
         ...member,
         user: {
           ...member.user,
-          avatarUrl: user?.imageUrl,
-          name: user?.username || user?.fullName || 'Membre inconnu'
+          avatarUrl: avatarUrl,
+          name: kcUser ? `${kcUser.firstName || ''} ${kcUser.lastName || ''}`.trim() || kcUser.username : 'Membre inconnu'
         }
       };
 
     });
 
-    res.json(parsePrismaOrg(org));
+    const finalOrg = { ...org, members: mappedMembers };
+
+    res.json(parsePrismaOrg(finalOrg));
 
   } 
-  catch (error) {
-    console.error(error);
+  catch (error) 
+  {
+    console.error("Erreur lors de la récupération de l'organisation:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
-
+  
 });
 
 
