@@ -12,11 +12,11 @@ export default async function getUserProfile(userId: string)
     const username = kcUser.username;
     const name = username || fullName || kcUser.email;
     const email = kcUser.email;
-    const existingUser = await prisma.user.findUnique({ where: { userId } });
+    const existingUser = await prisma.user.findUnique({ where: { id: userId } });
     const newStatus = existingUser?.data?.status || 'offline';
 
     const user = await prisma.user.upsert({
-      where: { userId },
+      where: { id: userId },
       update: {
         email: email,
         name: name,
@@ -26,7 +26,7 @@ export default async function getUserProfile(userId: string)
         }
       },
       create: {
-        userId,
+        id: userId,
         email: email,
         name: name,
         data: {

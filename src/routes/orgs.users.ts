@@ -15,7 +15,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const clerkId = req.user.sub;
+    const userId = req.user.sub;
     const { orgId } = req.params;
 
     const users = await prisma.user.findMany({
@@ -28,7 +28,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
       },
     });
 
-    if (users.find((user: User) => user.clerkId === clerkId))
+    if (users.find((user: User) => user.id === userId))
     {
       res.json(users);
     }
@@ -50,11 +50,11 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
 
   try {
 
-    const clerkId = req.user.sub;
+    const senderUserId = req.user.sub;
     const { orgId, userId } = req.params as { orgId: string, userId: string };
 
     const inviterUserId = (await prisma.user.findUnique({
-      where: { clerkId }, 
+      where: { id: senderUserId }, 
       select: { 
         orgMembers: {
           where: { organizationId: orgId },
@@ -113,10 +113,10 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
   
   try {
 
-    const clerkId = req.user.sub;
+    const userId = req.user.sub;
 
     const user = await prisma.user.findUnique({
-      where: { clerkId }, 
+      where: { id: userId }, 
       select: { 
         orgMembers: {
           where: { organizationId },
@@ -206,14 +206,14 @@ router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<
 
   try {
 
-    const clerkId = req.user.sub;
+    const userId = req.user.sub;
 
     const invite = await prisma.OrgInvite.findUnique({
       where: { code }
     });
 
     const user = await prisma.user.findUnique({
-      where: { clerkId }, 
+      where: { id: userId }, 
       select: { 
         orgMembers: {
           where: { organizationId: invite.organizationId },
@@ -257,14 +257,14 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
 
   try { 
 
-    const clerkId = req.user.sub;
-    if (!clerkId) {
+    const userId = req.user.sub;
+    if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
 
     const user = await prisma.user.findUnique({
-      where: { clerkId },
+      where: { id: userId },
       select: { id: true }
     });
 
@@ -337,10 +337,10 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
 
   try {
 
-    const clerkId = req.user.sub;
+    const userId = req.user.sub;
 
     const user = await prisma.user.findUnique({
-      where: { clerkId }, 
+      where: { id: userId }, 
       select: { 
         orgMembers: {
           where: { organizationId: orgId},

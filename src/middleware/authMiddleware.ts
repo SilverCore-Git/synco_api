@@ -61,7 +61,7 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
 
             if (err) 
             {
-                console.error('[AuthMiddleware] Erreur JWT : ', err.message);
+                console.error('[AuthMiddleware] Erreur JWT : ', err);
                 return res.status(403).json({ error: 'Accès refusé : Token invalide ou expiré' });
             }
 

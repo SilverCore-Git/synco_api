@@ -4,18 +4,18 @@ const KEYCLOAK_ADMIN_CLIENT_SECRET: string = process.env.KEYCLOAK_ADMIN_CLIENT_S
 
 const kcAdminClient = new KcAdminClient({ 
     baseUrl: 'https://auth.silvercore.fr', 
-    realmName: 'silverteams_api',
+    realmName: 'SilverTeams',
+});
+
+kcAdminClient.auth({
+    grantType: 'client_credentials',
+    clientId: 'silverteams_api',
+    clientSecret: KEYCLOAK_ADMIN_CLIENT_SECRET,
 });
 
 
 async function updateUserSettings(userId: string, attributes: any) 
 {
-
-    await kcAdminClient.auth({
-        grantType: 'client_credentials',
-        clientId: 'backend-admin-client',
-        clientSecret: KEYCLOAK_ADMIN_CLIENT_SECRET,
-    });
 
     await kcAdminClient.users.update(
         { id: userId },

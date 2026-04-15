@@ -23,7 +23,7 @@ router.get('/me/organizations', async (req: Request, res: Response): Promise<voi
 
     // On cherche l'utilisateur et on inclut ses memberships + les détails de chaque org
     const userWithOrgs = await prisma.user.findUnique({
-      where: { userId },
+      where: { id: userId },
       include: {
         orgMembers: {
           include: {
@@ -138,7 +138,7 @@ router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySche
         return;
       }
 
-      let user = await prisma.user.findUnique({ where: { userId } });
+      let user = await prisma.user.findUnique({ where: { id: userId } });
 
       if (!user) 
       {

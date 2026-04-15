@@ -145,7 +145,7 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
       const message = await prisma.message.findUnique({
         where: { id: messageId },
-        include: { sender: { where: { clerkId: userId } } },
+        include: { sender: { where: { id: userId } } },
       });
 
       if (!message) {
@@ -195,7 +195,7 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
 
     const message = await prisma.message.findUnique({
       where: { id: messageId },
-      include: { sender: { where: { clerkId: userId } } },
+      include: { sender: { where: { id: userId } } },
     });
 
     if (!message) {
