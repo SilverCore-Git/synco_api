@@ -33,8 +33,12 @@ app.use(cors({
   credentials: true
 }));
 
-app.use(express.json()); 
 app.use(express.urlencoded({ extended: true }));
+
+
+app.use('/api/cdn', CDNRouter);
+
+app.use(express.json()); 
 
 
 
@@ -55,7 +59,6 @@ app.use('/api/threads', threadsRouter);
 app.use('/api/messages', messagesRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/livekit', LiveKitRouter);
-app.use('/api/cdn', CDNRouter);
 
 // Error handling
 app.use(handleErrors);
