@@ -14,6 +14,7 @@ import threadsRouter from './routes/threads';
 import messagesRouter from './routes/messages';
 import usersRouter from './routes/users';
 import LiveKitRouter from './routes/LiveKit';
+import CDNRouter from './routes/cdn';
 
 import './websocket/ws';
 import './peer-server/peer';
@@ -54,6 +55,7 @@ app.use('/api/threads', threadsRouter);
 app.use('/api/messages', messagesRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/livekit', LiveKitRouter);
+app.use('/api/cdn', CDNRouter);
 
 // Error handling
 app.use(handleErrors);
