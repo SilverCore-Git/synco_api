@@ -29,15 +29,18 @@ class SCoreCDN
     }
 
 
-    public async upload({ file, collection }: { file: File, collection: string }) 
+    public async upload({ file, collection }: { file: any, collection: string }) 
     {
         
         const formData = new FormData();
-        formData.append('file', file);
+        
+        const blob = new Blob([file.buffer], { type: file.mimetype });
+        
+        formData.append('file', blob, file.originalname);
         formData.append('collection', collection);
 
         try {
-
+            
             const response = await this.CDNFetch('/upload', {
                 method: 'POST',
                 body: formData
@@ -45,7 +48,8 @@ class SCoreCDN
 
             if (!response.ok) 
             {
-                throw new Error(`[SCoreCDN] Erreur upload : ${response.statusText}`);
+                const errorText = await response.text();
+                throw new Error(`[SCoreCDN] Erreur upload : ${response.statusText} - ${errorText}`);
             }
 
             return await response.json();
@@ -54,8 +58,9 @@ class SCoreCDN
         catch (error) 
         {
             console.error("[SCoreCDN] Erreur lors de l'envoi : ", error);
+            throw error;
         }
-
+        
     }
 
 }

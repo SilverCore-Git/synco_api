@@ -26,7 +26,8 @@ router.post('/upload/:collection', upload.single('file'), async (req: Request, r
             message: 'Upload successful',
             collection,
             filename: file.originalname,
-            cdnResult: result
+            cdnResult: { ...result, iv: undefined, authTag: undefined },
+            url: `https://cdn.silvercore.fr${result.downloadUrl.replace('api/v1', 'static')}`
         });
 
     } 
