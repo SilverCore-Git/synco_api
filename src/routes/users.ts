@@ -173,4 +173,57 @@ router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySche
   
 );
 
+
+
+// PATCH /api/users/me - Update current user
+router.patch('/me', async (req: Request, res: Response): Promise<void> => {
+    
+  try {
+
+      const userId = req.user.sub;
+      const update = req.body;
+
+      if (!userId) 
+      {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      let user = await prisma.user.findUnique({ where: { id: userId } });
+
+      if (!user) 
+      {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: { ...user, ...update },
+      });
+
+      const response: User = {
+        id: user.id,
+        clerkId: user.clerkId,
+        email: user.email,
+        name: user.name || undefined,
+        publicKey: user.publicKey || undefined,
+        createdAt: user.createdAt,
+        updatedAt: user.updatedAt,
+      };
+
+      res.json(response);
+
+    } 
+    catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Internal Server Error' });
+    }
+
+  }
+  
+);
+
+
+
 export default router;
