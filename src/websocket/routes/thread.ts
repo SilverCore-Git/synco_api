@@ -1,7 +1,7 @@
 import { Server, Socket } from "socket.io";
 import getPermission from "@/utils/getPermission";
 import { prisma } from "@/lib/prisma";
-import { clerkClient } from "@clerk/express";
+import getUserProfile from "@/utils/getUserProfile";
 
 
 const globalUserCache = new Map<string, any>();
@@ -12,20 +12,13 @@ const getUser = async (userId: string) => {
 
     try {
 
-        const userRecord = await prisma.user.findUnique({
-            where: { id: userId },
-            select: { clerkId: true },
-        });
-
-        if (!userRecord?.clerkId) return null;
-        
-        const user = await clerkClient.users.getUser(userRecord.clerkId);
+        const user = await getUserProfile(userId);
         
         const userData = {
             id: user.id,
-            email: user.emailAddresses[0]?.emailAddress,
-            name: user.username || user.fullName || "Anonyme",
-            avatarUrl: user.imageUrl,
+            email: user.email,
+            name: user.name,
+            avatarUrl: user.avatarUrl,
         };
 
         globalUserCache.set(userId, userData);
@@ -34,6 +27,7 @@ const getUser = async (userId: string) => {
     } 
     catch (e)
     {
+        console.error("Erreur getUser : ", e);
         return { id: userId, name: "Utilisateur inconnu", avatarUrl: "" };
     }
 

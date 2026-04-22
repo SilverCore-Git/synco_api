@@ -48,13 +48,10 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
       
       const kcUser = keycloakUsers.find((u: any) => u.id === member.user.id);
 
-      const avatarUrl = kcUser?.attributes?.avatar?.[0] || null;
-
       return {
         ...member,
         user: {
           ...member.user,
-          avatarUrl: avatarUrl,
           name: kcUser ? `${kcUser.firstName || ''} ${kcUser.lastName || ''}`.trim() || kcUser.username : 'Membre inconnu'
         }
       };
