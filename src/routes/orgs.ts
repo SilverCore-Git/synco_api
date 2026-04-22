@@ -111,9 +111,12 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
                   name: 'annonces',
                   index: 1,
                   type: 'text',
-                  organizationId: undefined
+                  ownerId: user.id,
+                  membersId: [user.id],
                 }
-              }
+              },
+              ownerId: user.id,
+              membersId: [user.id],
             }
           }
         },
