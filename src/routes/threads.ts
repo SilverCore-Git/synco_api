@@ -75,6 +75,8 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
       id: thread.id,
       categoryId: thread.categoryId,
       index: thread.index,
+      membersId: thread.membersId,
+      ownerId: thread.ownerId,
       name: thread.name,
       type: thread.type as 'text' | 'vocal',
     };
@@ -96,6 +98,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
 
       const { orgId } = req.params;
       const { name, type, index, categoryId } = req.body;
+      const userId = req.user.sub;
 
       // Check if org exists
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -122,6 +125,8 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
           type,
           index,
           categoryId,
+          ownerId: userId,
+          membersId: [userId],
           organizationId: orgId,
         },
       });
@@ -131,6 +136,8 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
         categoryId: thread.categoryId,
         index: thread.index,
         name: thread.name,
+        membersId: thread.membersId,
+        ownerId: thread.ownerId,
         type: thread.type as 'text' | 'vocal',
       };
 
@@ -155,6 +162,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema),
 
       const { spaceId } = req.params;
       const { name, type, index, categoryId } = req.body;
+      const userId = req.user.sub;
 
       // Check if space exists
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
@@ -181,6 +189,8 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema),
           type,
           index,
           categoryId,
+          ownerId: userId,
+          membersId: [userId],
           workspaceId: spaceId,
         },
       });
@@ -190,6 +200,8 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema),
         categoryId: thread.categoryId,
         index: thread.index,
         name: thread.name,
+        membersId: thread.membersId,
+        ownerId: thread.ownerId,
         type: thread.type as 'text' | 'vocal',
       };
 
@@ -229,6 +241,8 @@ router.patch(
         categoryId: thread.categoryId,
         index: thread.index,
         name: thread.name,
+        membersId: thread.membersId,
+        ownerId: thread.ownerId,
         type: thread.type as 'text' | 'vocal',
       };
 

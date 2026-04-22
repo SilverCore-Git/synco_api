@@ -5,6 +5,8 @@ export interface Thread {
   categoryId: string;
   index: number;
   name: string;
+    ownerId: String;
+    membersId: String[];
   type: ThreadType;
 }
 
@@ -12,6 +14,8 @@ export interface Category {
   id: string;
   index: number;
   name: string;
+    ownerId: String;
+    membersId: String[];
   threads?: Thread[]; 
 }
 
@@ -44,6 +48,8 @@ export interface WorkSpace {
     orgId: string;
     name: string;
     logo: string; // bi | http
+    ownerId: String;
+    membersId: String[];
     categories: Category[];
     threads: Thread[];
 }

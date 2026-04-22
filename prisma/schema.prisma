@@ -108,6 +108,9 @@ model WorkSpace {
   
   name         String
   logo         String?
+
+  ownerId     String
+  membersId   String[]
   
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
@@ -135,6 +138,9 @@ model Category {
   // Relations
   threads        Thread[]
 
+  ownerId     String
+  membersId   String[]
+
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
@@ -157,6 +163,9 @@ model Thread {
   
   workspaceId    String?
   workspace      WorkSpace?    @relation("WorkSpaceThreads", fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  ownerId     String
+  membersId   String[]
 
   // Relations
   messages       Message[]

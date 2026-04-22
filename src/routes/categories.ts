@@ -62,6 +62,7 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
 
       const { orgId } = req.params;
       const { name, index } = req.body;
+      const userId = req.user.sub;
 
       // Check if org exists
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -74,6 +75,8 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
         data: {
           name,
           index,
+          ownerId: userId,
+          membersId: [userId],
           organizationId: orgId,
         },
       });
@@ -99,6 +102,7 @@ router.post('/space/:spaceId', validateRequest(validators.createCategorySchema),
 
       const { spaceId } = req.params;
       const { name, index } = req.body;
+      const userId = req.user.sub;
 
       // Check if space exists
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
@@ -112,6 +116,8 @@ router.post('/space/:spaceId', validateRequest(validators.createCategorySchema),
           name,
           index,
           workspaceId: spaceId,
+          ownerId: userId,
+          membersId: [userId],
         },
       });
 

@@ -83,6 +83,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
     
     const { orgId } = req.params;
     const { name, logo } = req.body;
+    const userId = req.user.sub;
 
     const org = await prisma.organization.findUnique({ where: { id: orgId } });
     if (!org) {
@@ -97,6 +98,8 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
         data: {
           orgId,
           name,
+          ownerId: userId,
+          membersId: [userId],
           logo: logo || '',
           categories: {
             create: [
