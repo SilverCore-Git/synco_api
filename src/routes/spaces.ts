@@ -105,8 +105,18 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
           logo: logo || '',
           categories: {
             create: [
-              { name: 'Salons textuels', index: 0 },
-              { name: 'Salons vocaux', index: 1 }
+              { 
+                name: 'Salons textuels',
+                index: 0,
+                ownerId: userId,
+                membersId: [userId], 
+              },
+              { 
+                name: 'Salons vocaux',
+                index: 1,
+                ownerId: userId,
+                membersId: [userId], 
+              }
             ]
           }
         },
@@ -125,7 +135,9 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
             type: 'text',
             organizationId: orgId,
             workspaceId: newWorkspace.id,
-            categoryId: textCat!.id
+            categoryId: textCat!.id,
+            ownerId: userId,
+            membersId: [userId],
           },
           {
             name: 'Général',
@@ -133,7 +145,9 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
             type: 'vocal',
             organizationId: orgId,
             workspaceId: newWorkspace.id,
-            categoryId: vocalCat!.id
+            categoryId: vocalCat!.id,
+            ownerId: userId,
+            membersId: [userId],
           }
         ]
       });
