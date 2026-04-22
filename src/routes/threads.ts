@@ -37,9 +37,10 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
   try {
 
     const { spaceId } = req.params;
+    const userId = req.user.sub;
 
     const threads = await prisma.thread.findMany({
-      where: { workspaceId: spaceId },
+      where: { workspaceId: spaceId, membersId: { has: userId } },
       orderBy: { index: 'asc' },
     });
 
@@ -61,9 +62,10 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const { threadId } = req.params;
+    const userId = req.user.sub;
 
     const thread = await prisma.thread.findUnique({
-      where: { id: threadId },
+      where: { id: threadId, membersId: { has: userId } },
     });
 
     if (!thread) {

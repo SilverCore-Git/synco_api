@@ -13,9 +13,10 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const { spaceId } = req.params;
+    const userId = req.user.sub;
 
     const workspace = await prisma.workSpace.findUnique({
-      where: { id: spaceId },
+      where: { id: spaceId, membersId: { has: userId } },
       include: {
         categories: {
           orderBy: { index: 'asc' },
@@ -50,9 +51,10 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
   try {
 
     const { orgId } = req.params;
+    const userId = req.user.sub;
 
     const workspaces = await prisma.workSpace.findMany({
-      where: { orgId },
+      where: { orgId, membersId: { has: userId } },
       include: {
         categories: {
           orderBy: { index: 'asc' },

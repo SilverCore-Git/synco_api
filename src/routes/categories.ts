@@ -37,9 +37,10 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
   try {
 
     const { spaceId } = req.params;
+    const userId = req.user.sub;
 
     const categories = await prisma.category.findMany({
-      where: { workspaceId: spaceId },
+      where: { workspaceId: spaceId, membersId: { has: userId } },
       orderBy: { index: 'asc' },
     });
 
