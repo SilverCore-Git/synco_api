@@ -19,6 +19,8 @@ export default function (workspace: any): WorkSpace
     name: workspace.name,
     logo: workspace.logo || '',
     categories: categories,
+    ownerId: workspace.ownerId,
+    membersId: workspace.membersId,
     threads: directThreads.length > 0 ? directThreads : allCategoryThreads
   };
 

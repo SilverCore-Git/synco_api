@@ -7,6 +7,8 @@ export default function (thread: any): Thread
       categoryId: thread.categoryId,
       index: thread.index,
       name: thread.name,
+      ownerId: thread.ownerId,
+      membersId: thread.membersId,
       type: thread.type as 'text' | 'vocal',
     };
 }

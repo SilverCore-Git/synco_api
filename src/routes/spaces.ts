@@ -220,7 +220,7 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 
 );
 
-// PATCH /api/spaces/:spaceId/members - Update workspace
+// PATCH /api/spaces/:spaceId/members - Update workspace members
 router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<void> => {
 
     try {
