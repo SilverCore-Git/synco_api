@@ -220,6 +220,48 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 
 );
 
+// PATCH /api/spaces/:spaceId/members - Update workspace
+router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<void> => {
+
+    try {
+
+      const userId = req.user.sub;
+      const { spaceId } = req.params;
+      const { membersId } = req.body;
+
+      const workspace = await prisma.workSpace.findUnique({ where: { id: spaceId } });
+      if (!workspace) 
+      {
+        res.status(404).json({ error: 'WorkSpace not found' });
+        return;
+      }
+
+      if (workspace.ownerId !== userId) 
+      {
+        res.status(403).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      const updatedWorkspace = await prisma.workSpace.update({
+        where: { id: spaceId },
+        data: {
+          membersId,
+        }
+      });
+
+      res.status(200).json({ success: true, membersId: updatedWorkspace.membersId });
+
+    } 
+    catch (error) {
+      console.error(error);
+      res.status(500).json({ error: 'Internal Server Error' });
+    }
+
+  }
+
+);
+
+
 // DELETE /api/spaces/:spaceId - Delete workspace
 router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> => {
 
