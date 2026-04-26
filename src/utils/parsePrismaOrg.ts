@@ -1,4 +1,7 @@
-import type { Org, ThreadType, Category, Thread, WorkSpace } from "@/types/types";
+import type { Org, Category, Thread, WorkSpace } from "@/types/types";
+import parsePrismaWorkSpace from "./parsePrismaWorkSpace";
+import getUserProfile from "./getUserProfile";
+import parsePrismaThread from "./parsePrismaThread";
 
 export default function parsePrismaOrg(org: any): Org
 {
@@ -24,21 +27,9 @@ export default function parsePrismaOrg(org: any): Org
         name: cat.name,
         threads: org.homeThreads
           .filter((t: Thread) => t.categoryId === cat.id)
-          .map((t: Thread) => ({
-            id: t.id,
-            categoryId: t.categoryId,
-            index: t.index,
-            name: t.name,
-            type: t.type as ThreadType,
-          }))
+          .map((t: Thread) => parsePrismaThread(t))
       })),
-      threads: (org.homeThreads || []).map((t: Thread) => ({
-        id: t.id,
-        categoryId: t.categoryId,
-        index: t.index,
-        name: t.name,
-        type: t.type as ThreadType,
-      })),
+      threads: (org.homeThreads || []).map((t: Thread) => parsePrismaThread(t)),
     },
     members: (org.members || []).map((m: any) => ({
       id: m.id,
@@ -47,36 +38,9 @@ export default function parsePrismaOrg(org: any): Org
       role: m.role,
       createdAt: m.createdAt,
       updatedAt: m.updatedAt,
-      user: {
-        id: m.user.id,
-        clerkId: m.user.clerkId,
-        email: m.user.email,
-        name: m.user.name || m.name || undefined,
-        avatarUrl: m.user.avatarUrl || m.avatarUrl || undefined,
-        data: { status: m.user.data?.status || 'offline' },
-        publicKey: m.user.publicKey || undefined,
-        createdAt: m.user.createdAt,
-        updatedAt: m.user.updatedAt
-      }
+      user: getUserProfile(m.userId)
     })),
-    spaces: (org.workspaces || []).map((space: WorkSpace) => ({
-      id: space.id,
-      orgId: space.orgId,
-      name: space.name,
-      logo: space.logo || '',
-      categories: space.categories.map(c => ({
-        id: c.id,
-        index: c.index,
-        name: c.name
-      })),
-      threads: (space.threads || []).map(t => ({
-        id: t.id,
-        categoryId: t.categoryId,
-        index: t.index,
-        name: t.name,
-        type: t.type as ThreadType
-      }))
-    })),
+    spaces: (org.workspaces || []).map((space: WorkSpace) => parsePrismaWorkSpace(space)),
     createdAt: org.createdAt,
   };
 }
