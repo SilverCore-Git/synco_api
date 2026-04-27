@@ -27,12 +27,10 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
         homeCategories: { 
           orderBy: { index: 'asc' }, 
-          where: { membersId: { has: userId } }
         },
 
         homeThreads: { 
           orderBy: { index: 'asc' }, 
-          where: { membersId: { has: userId } }
         },
 
         members: { include: { user: true } },
