@@ -84,7 +84,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
   try {
     
     const { orgId } = req.params;
-    const { name, logo } = req.body;
+    const { name, logo, membersId } = req.body;
     const userId = req.user.sub;
 
     const org = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -101,7 +101,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
           orgId,
           name,
           ownerId: userId,
-          membersId: [userId],
+          membersId: membersId,
           logo: logo || '',
           categories: {
             create: [
@@ -109,13 +109,13 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
                 name: 'Salons textuels',
                 index: 0,
                 ownerId: userId,
-                membersId: [userId], 
+                membersId: membersId, 
               },
               { 
                 name: 'Salons vocaux',
                 index: 1,
                 ownerId: userId,
-                membersId: [userId], 
+                membersId: membersId, 
               }
             ]
           }
@@ -137,7 +137,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
             workspaceId: newWorkspace.id,
             categoryId: textCat!.id,
             ownerId: userId,
-            membersId: [userId],
+            membersId: membersId,
           },
           {
             name: 'Général',
@@ -147,7 +147,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
             workspaceId: newWorkspace.id,
             categoryId: vocalCat!.id,
             ownerId: userId,
-            membersId: [userId],
+            membersId: membersId,
           }
         ]
       });
