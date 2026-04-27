@@ -1,6 +1,5 @@
 import type { Org, Category, Thread, WorkSpace } from "@/types/types";
 import parsePrismaWorkSpace from "./parsePrismaWorkSpace";
-import getUserProfile from "./getUserProfile";
 import parsePrismaThread from "./parsePrismaThread";
 
 export default function parsePrismaOrg(org: any): Org
@@ -38,7 +37,17 @@ export default function parsePrismaOrg(org: any): Org
       role: m.role,
       createdAt: m.createdAt,
       updatedAt: m.updatedAt,
-      user: getUserProfile(m.userId)
+      user: {
+        id: m.user.id,
+        clerkId: m.user.clerkId,
+        email: m.user.email,
+        name: m.user.name || m.name || undefined,
+        avatarUrl: m.user.avatarUrl || m.avatarUrl || undefined,
+        data: { status: m.user.data?.status || 'offline' },
+        publicKey: m.user.publicKey || undefined,
+        createdAt: m.user.createdAt,
+        updatedAt: m.user.updatedAt
+      }
     })),
     spaces: (org.workspaces || []).map((space: WorkSpace) => parsePrismaWorkSpace(space)),
     createdAt: org.createdAt,
