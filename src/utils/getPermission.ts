@@ -7,25 +7,8 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
         where: {
             userId: userId,
             organization: {
-                AND: [
-                    // Si on cible une Organisation précis
-                    target.orgId ? { id: target.orgId } : {},
-
-                    // Si on cible un Space précis
-                    target.spaceId ? {
-                        workspaces: { some: { id: target.spaceId } }
-                    } : {},
-                    
-                    // Si on cible un Thread précis
-                    target.threadId ? {
-                        OR: [
-                            // Cas 1 : Le thread est dans la "Home" de l'organisation
-                            { homeThreads: { some: { id: target.threadId } } },
-                            // Cas 2 : Le thread est à l'intérieur d'un workspace de l'organisation
-                            { workspaces: { some: { threads: { some: { id: target.threadId } } } } }
-                        ]
-                    } : {}
-                ]
+                id: target.orgId || undefined,
+                workspaces: target.spaceId ? { some: { id: target.spaceId } } : undefined,
             }
         },
         include: { 
@@ -35,12 +18,43 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
 
     if (!member) return null;
 
+    let hasAccess = true;
+
+    if (target.threadId) 
+    {
+
+        const thread = await prisma.thread.findUnique({
+            where: { id: target.threadId },
+            select: { membersId: true, ownerId: true }
+        });
+        
+        hasAccess = thread?.membersId.includes(userId) || thread?.ownerId === userId || member.organization.ownerId === userId;
+
+    } 
+    else if (target.spaceId) 
+    {
+
+        const space = await prisma.workSpace.findUnique({
+            where: { id: target.spaceId },
+            select: { membersId: true, ownerId: true }
+        });
+
+        hasAccess = space?.membersId.includes(userId) || space?.ownerId === userId || member.organization.ownerId === userId;
+
+    }
+
+    if (!hasAccess) return null;
+
+    const isOrgOwner = member.userId === member.organization.ownerId;
+    
     return {
         role: member.role,
-        isOwner: member.userId === member.organization.ownerId,
-        canDelete: ['OWNER', 'ADMIN'].includes(member.role),
-        canWrite: ['OWNER', 'ADMIN', 'MODERATOR', 'MEMBER'].includes(member.role)
+        isOwner: isOrgOwner,
+        canDelete: isOrgOwner || ['OWNER', 'ADMIN'].includes(member.role),
+        canWrite: isOrgOwner || ['OWNER', 'ADMIN', 'MODERATOR', 'MEMBER'].includes(member.role),
+        isTargetOwner: false
     };
+    
 }
 
 export default getPermission;
