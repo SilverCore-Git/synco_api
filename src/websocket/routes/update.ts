@@ -1,6 +1,5 @@
 import getPermission from "@/utils/getPermission";
 import { Server, Socket } from "socket.io";
-import { prisma } from "@/lib/prisma";
 
 
 export default (io: Server, socket: Socket) => {

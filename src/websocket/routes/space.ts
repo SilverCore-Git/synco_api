@@ -2,7 +2,6 @@ import getPermission from "@/utils/getPermission";
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma";
 import { Category } from "@/types/types";
-import parsePrismaWorkSpace from "@/utils/parsePrismaWorkSpace";
 
 
 interface VoiceParticipant {
@@ -128,35 +127,7 @@ export default (io: Server, socket: Socket) => {
         
         if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
-        try {
-
-            const space = await prisma.workSpace.update({
-                where: { id: spaceId },
-                data: {
-                    name: data.name,
-                    logo: data.logo,
-                    membersId: data.members,
-                },
-                include: {
-                    categories: {
-                        orderBy: { index: 'asc' },
-                    },
-                    threads: {
-                        orderBy: { index: 'asc' },
-                    },
-                },
-            });
-
-            if (!space) return socket.emit('error', 'Espace introuvable.');
-
-            io.to(`space:${spaceId}`).emit('space:updated', { space: parsePrismaWorkSpace(space), orgId, spaceId });
-
-        }
-        catch (err) 
-        {
-            console.error("[WS] Erreur space:update:", err);
-            socket.emit('error', 'Erreur lors de la mise à jour de l\'espace.');
-        }
+        io.to(`space:${spaceId}`).emit('space:updated', { data, orgId, spaceId });
 
     })
     
