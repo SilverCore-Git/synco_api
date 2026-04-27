@@ -15,25 +15,55 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
+    const userId = req.user.sub;
     const { orgId } = req.params;
     const kcAdminClient = await getAdminClient();
 
     const org = await prisma.organization.findUnique({
+
       where: { id: orgId },
+
       include: {
-        homeCategories: { orderBy: { index: 'asc' } },
-        homeThreads: { orderBy: { index: 'asc' } },
+
+        homeCategories: { 
+          orderBy: { index: 'asc' }, 
+          where: { membersId: { has: userId } }
+        },
+
+        homeThreads: { 
+          orderBy: { index: 'asc' }, 
+          where: { membersId: { has: userId } }
+        },
+
         members: { include: { user: true } },
+
         workspaces: {
+
+          where: { membersId: { has: userId } },
           include: {
+
             categories: { 
+              where: { membersId: { has: userId } },
               orderBy: { index: 'asc' },
-              include: { threads: { orderBy: { index: 'asc' } } }
+              include: { 
+                threads: { 
+                  where: { membersId: { has: userId } },
+                  orderBy: { index: 'asc' }
+                }
+              },
             },
-            threads: { orderBy: { index: 'asc' } }
+
+            threads: { 
+              where: { membersId: { has: userId } },
+              orderBy: { index: 'asc' }
+            }
+
           }
+
         }
+
       }
+
     });
 
     if (!org) 

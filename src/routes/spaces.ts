@@ -242,12 +242,24 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
         return;
       }
 
-      const updatedWorkspace = await prisma.workSpace.update({
-        where: { id: spaceId },
-        data: {
-          membersId,
-        }
-      });
+      const [updatedWorkspace, _updatedCategories, _updatedThreads] = await prisma.$transaction([
+        
+        prisma.workSpace.update({
+          where: { id: spaceId },
+          data: { membersId }
+        }),
+
+        prisma.category.updateMany({
+          where: { workspaceId: spaceId },
+          data: { membersId }
+        }),
+
+        prisma.thread.updateMany({
+          where: { workspaceId: spaceId },
+          data: { membersId }
+        })
+
+      ]);
 
       res.status(200).json({ success: true, membersId: updatedWorkspace.membersId });
 
