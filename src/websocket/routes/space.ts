@@ -127,7 +127,7 @@ export default (io: Server, socket: Socket) => {
         
         if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
-        io.to(`org:${orgId}`).emit('space:updated', { data, orgId, spaceId });
+        io.to(`space:${orgId}`).emit('space:updated', { data, orgId, spaceId });
 
     })
     
