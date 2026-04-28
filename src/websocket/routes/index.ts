@@ -4,6 +4,7 @@ import org from './org';
 import update from './update';
 import dm from './dm';
 import space from './space';
+import privateMeet from './privateMeet';
 
 export default [
     thread,
@@ -11,5 +12,6 @@ export default [
     org,
     update,
     dm,
-    space
+    space,
+    privateMeet
 ]
