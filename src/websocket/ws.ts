@@ -78,6 +78,13 @@ io.use(async (socket: any, next: any) => {
 
 io.on("connection", (socket) => {
 
+    const userId = socket.data.userId;
+
+    if (userId) 
+    {
+        socket.join(`user:${userId}`);
+    }
+
     routes.forEach((registerRoutes) => {
         registerRoutes(io, socket);
     });

@@ -1,6 +1,6 @@
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma";
-import { getUser } from "../utils/userCache";
+import getUserProfile from "@/utils/getUserProfile";
 
 export default (io: Server, socket: Socket) => {
 
@@ -32,7 +32,7 @@ export default (io: Server, socket: Socket) => {
             const history = await Promise.all(
                 lastMessages.reverse().map(async (msg: any) => ({
                     ...msg,
-                    sender: await getUser(msg.senderId)
+                    sender: await getUserProfile(msg.senderId)
                 }))
             );
 
@@ -68,7 +68,7 @@ export default (io: Server, socket: Socket) => {
                 }
             });
 
-            const senderInfo = await getUser(userId);
+            const senderInfo = await getUserProfile(userId);
 
             const messageWithSender = {
                 ...newMessage,

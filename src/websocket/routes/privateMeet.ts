@@ -4,6 +4,7 @@ export default (io: Server, socket: Socket) => {
 
     socket.on('privateMeet:call', async ({ recipientId }: { recipientId: string }) => {
 
+        console.log(`[WS] privateMeet:call from ${socket.data.userId} to ${recipientId}`);
         socket.to(`user:${recipientId}`).emit('privateMeet:incomingCall', {
             callerId: socket.data.userId,
         });
