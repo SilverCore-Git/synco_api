@@ -10,9 +10,9 @@ const httpServer = createServer();
 
 
 const io = new Server(httpServer, {
-    cors: { origin: process.env.FRONTEND_URL || 'https://192.168.1.73:5174' },
+    cors: { origin: process.env.FRONTEND_URL || 'http://localhost:5174' },
     path: "/socket",
-    transports: ["websocket", "polling"]
+    transports: process.env.DEV === 'true' ? ["websocket", "polling"] : ["websocket"]
 });
 
 const client = jwksClient({
