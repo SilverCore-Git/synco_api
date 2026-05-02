@@ -27,7 +27,7 @@ const PORT = process.env.PORT || 3000;
 app.use(morgan('dev'));
 app.use(helmet());
 app.use(cors({
-  origin: process.env.FRONTEND_URL || 'https://192.168.1.73:5174',
+  origin: process.env.FRONTEND_URL || 'http://192.168.1.73:5174',
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization'],
   credentials: true
