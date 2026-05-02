@@ -3,13 +3,13 @@ import KcAdminClient from '@keycloak/keycloak-admin-client';
 const KEYCLOAK_ADMIN_CLIENT_SECRET: string = process.env.KEYCLOAK_ADMIN_CLIENT_SECRET || '';
 
 const kcAdminClient = new KcAdminClient({ 
-    baseUrl: 'https://auth.silvercore.fr', 
-    realmName: 'SilverTeams',
+    baseUrl: process.env.KEYCLOAK_BASE_URL || 'http://localhost:8080/auth', 
+    realmName: process.env.KEYCLOAK_REALM_NAME || 'master-dev',
 });
 
 kcAdminClient.auth({
     grantType: 'client_credentials',
-    clientId: 'silverteams_api',
+    clientId: process.env.KEYCLOAK_ADMIN_CLIENT_ID || '',
     clientSecret: KEYCLOAK_ADMIN_CLIENT_SECRET,
 });
 
