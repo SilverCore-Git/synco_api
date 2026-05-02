@@ -3,8 +3,8 @@ import KcAdminClient from '@keycloak/keycloak-admin-client';
 const KEYCLOAK_ADMIN_CLIENT_SECRET: string = process.env.KEYCLOAK_ADMIN_CLIENT_SECRET || '';
 
 const kcAdminClient = new KcAdminClient({ 
-    baseUrl: process.env.KEYCLOAK_BASE_URL || 'http://localhost:8080/auth', 
-    realmName: process.env.KEYCLOAK_REALM_NAME || 'master-dev',
+    baseUrl: process.env.KEYCLOAK_URL || 'http://localhost:8080/auth', 
+    realmName: process.env.KEYCLOAK_REALM || 'master-dev',
 });
 
 kcAdminClient.auth({
