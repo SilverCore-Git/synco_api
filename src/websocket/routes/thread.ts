@@ -109,6 +109,7 @@ export default (io: Server, socket: Socket) => {
         threadId: string, 
         content: string, 
         nonce: string,
+        replyToId?: string,
         context: 'home' | 'workspace' | 'dm' 
     }) => {
 
@@ -124,6 +125,7 @@ export default (io: Server, socket: Socket) => {
                     threadId: payload.threadId,
                     senderId: userId,
                     content: payload.content,
+                    replyToId: payload.replyToId,
                     nonce: payload.nonce,
                 }
             });

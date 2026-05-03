@@ -184,6 +184,7 @@ model Message {
   
   senderId  String
   sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  replyToId String?
   
   // E2EE fields
   content   String   // Encrypted content
