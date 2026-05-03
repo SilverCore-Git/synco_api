@@ -41,18 +41,15 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
           include: {
 
             categories: { 
-              where: { membersId: { has: userId } },
               orderBy: { index: 'asc' },
               include: { 
                 threads: { 
-                  where: { membersId: { has: userId } },
                   orderBy: { index: 'asc' }
                 }
               },
             },
 
             threads: { 
-              where: { membersId: { has: userId } },
               orderBy: { index: 'asc' }
             }
 
