@@ -206,18 +206,18 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on('thread:delete', async ({ threadId }: { threadId: string }) => {
+    socket.on('thread:delete', async ({ orgId, threadId }: { orgId: string, threadId: string }) => {
 
         const userId = socket.data.userId;
 
         try {
 
-            const perms = await getPermission(userId, { threadId: threadId });
+            const perms = await getPermission(userId, { threadId: threadId, orgId });
             if (!perms) return socket.emit("error", "Interdit.");
 
-            await prisma.thread.delete({ where: { id: threadId } });
+            await prisma.thread.delete({ where: { id: threadId, organizationId: orgId } });
 
-            io.to(`thread:${threadId}`).emit("thread:deleted", threadId);
+            io.to(`thread:${threadId}`).emit("thread:deleted", { threadId, orgId });
 
         } 
         catch (error) 
@@ -227,21 +227,21 @@ export default (io: Server, socket: Socket) => {
 
     })
 
-    socket.on('thread:update', async ({ threadId, name }: { threadId: string, name: string }) => {
+    socket.on('thread:update', async ({ orgId, threadId, name }: { orgId: string, threadId: string, name: string }) => {
 
         const userId = socket.data.userId;
 
         try {
 
-            const perms = await getPermission(userId, { threadId: threadId });
+            const perms = await getPermission(userId, { threadId: threadId, orgId });
             if (!perms) return socket.emit("error", "Interdit.");
 
             const thread = await prisma.thread.update({ 
-                where: { id: threadId },
+                where: { id: threadId, organizationId: orgId },
                 data: { name }
             });
 
-            io.to(`thread:${threadId}`).emit("thread:updated", { threadId, name: thread.name });
+            io.to(`thread:${threadId}`).emit("thread:updated", thread);
 
         } 
         catch (error) 
