@@ -206,6 +206,51 @@ export default (io: Server, socket: Socket) => {
 
     });
 
+    socket.on('thread:delete', async ({ threadId }: { threadId: string }) => {
+
+        const userId = socket.data.userId;
+
+        try {
+
+            const perms = await getPermission(userId, { threadId: threadId });
+            if (!perms) return socket.emit("error", "Interdit.");
+
+            await prisma.thread.delete({ where: { id: threadId } });
+
+            io.to(`thread:${threadId}`).emit("thread:deleted", threadId);
+
+        } 
+        catch (error) 
+        {
+            socket.emit("error", "Erreur envoi.");
+        }
+
+    })
+
+    socket.on('thread:update', async ({ threadId, name }: { threadId: string, name: string }) => {
+
+        const userId = socket.data.userId;
+
+        try {
+
+            const perms = await getPermission(userId, { threadId: threadId });
+            if (!perms) return socket.emit("error", "Interdit.");
+
+            const thread = await prisma.thread.update({ 
+                where: { id: threadId },
+                data: { name }
+            });
+
+            io.to(`thread:${threadId}`).emit("thread:updated", { threadId, name: thread.name });
+
+        } 
+        catch (error) 
+        {
+            socket.emit("error", "Erreur envoi.");
+        }
+
+    })
+
     socket.on("typing", ({ threadId, isTyping }: { threadId: string, isTyping: boolean }) => {
 
         socket.to(`thread:${threadId}`).emit("user-typing", {
