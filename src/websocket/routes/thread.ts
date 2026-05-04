@@ -179,18 +179,18 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on("edit-message", async ({ messageId, newContent }: { messageId: string, newContent: string }) => {
+    socket.on("edit-message", async ({ id, newContent }: { id: string, newContent: string }) => {
 
         const userId = socket.data.userId;
 
         try {
 
-            const message = await prisma.message.findUnique({ where: { id: messageId } });
+            const message = await prisma.message.findUnique({ where: { id } });
             if (!message) return socket.emit("error", "Message non trouvé.");
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
 
             const updatedMessage = await prisma.message.update({
-                where: { id: messageId },
+                where: { id },
                 data: { content: newContent }
             });
 
