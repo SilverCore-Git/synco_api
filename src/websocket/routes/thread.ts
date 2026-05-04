@@ -179,6 +179,32 @@ export default (io: Server, socket: Socket) => {
 
     });
 
+    socket.on("edit-message", async ({ messageId, newContent }: { messageId: string, newContent: string }) => {
+
+        const userId = socket.data.userId;
+
+        try {
+
+            const message = await prisma.message.findUnique({ where: { id: messageId } });
+            if (!message) return socket.emit("error", "Message non trouvé.");
+            if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+
+            const updatedMessage = await prisma.message.update({
+                where: { id: messageId },
+                data: { content: newContent }
+            });
+
+            io.to(`thread:${message.threadId}`).emit("edit-message", updatedMessage);
+
+        } 
+        catch (e)
+        {
+            socket.emit("error", "Erreur lors de la modification.");
+            console.error("Erreur edit-message : ", e);
+        }
+
+    });
+
     socket.on("typing", ({ threadId, isTyping }: { threadId: string, isTyping: boolean }) => {
 
         socket.to(`thread:${threadId}`).emit("user-typing", {
