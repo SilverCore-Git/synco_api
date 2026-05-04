@@ -191,7 +191,8 @@ export default (io: Server, socket: Socket) => {
 
             const updatedMessage = await prisma.message.update({
                 where: { id },
-                data: { content: newContent }
+                data: { content: newContent, edited: true },
+                include: { sender: true }
             });
 
             io.to(`thread:${message.threadId}`).emit("edit-message", updatedMessage);

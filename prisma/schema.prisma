@@ -189,6 +189,7 @@ model Message {
   // E2EE fields
   content   String   // Encrypted content
   nonce     String   // Nonce for encryption
+  edited    Boolean?
   
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
