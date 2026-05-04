@@ -105,6 +105,29 @@ export default (io: Server, socket: Socket) => {
 
     });
 
+    socket.on('delete-message', async (messageId: string) => {
+
+        const userId = socket.data.userId;
+
+        try {
+
+            const message = await prisma.message.findUnique({ where: { id: messageId } });
+            if (!message) return socket.emit("error", "Message non trouvé.");
+            if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+
+            await prisma.message.delete({ where: { id: messageId } });
+
+            io.to(`thread:${message.threadId}`).emit("delete-message", messageId);
+
+        } 
+        catch (e)
+        {
+            socket.emit("error", "Erreur lors de la suppression.");
+            console.error("Erreur delete-message : ", e);
+        }
+
+    });
+
     socket.on("send-message", async (payload: { 
         threadId: string, 
         content: string, 
