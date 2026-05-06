@@ -1,7 +1,8 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
+import crypto from 'crypto';
 import { encryptFile, decryptFile } from './FileCrypto';
+import { createReadStream } from 'fs';
 
 
 export interface FileMetadata {
@@ -40,7 +41,7 @@ class FileManager
     public async storeFile(sourceFilePath: string, originalName: string, mimeType: string): Promise<FileMetadata> 
     {
     
-        const id = randomUUID();
+        const id = crypto.randomUUID();
         const encryptedFilePath = this.getEncryptedPath(id);
         const metadataFilePath = this.getMetadataPath(id);
 
@@ -110,6 +111,36 @@ class FileManager
 
     }
 
+
+    public async getDownloadStream(id: string) 
+    {
+
+        const metadata = await this.getMetadata(id);
+        const encryptedPath = this.getEncryptedPath(id);
+
+        const fd = await fs.open(encryptedPath, 'r');
+        const iv = Buffer.alloc(16);
+        await fd.read(iv, 0, 16, 0);
+        await fd.close();
+
+        const decipher = crypto.createDecipheriv('aes-256-cbc', this.encryptionKey, iv);
+
+        const readStream = createReadStream(encryptedPath, { 
+            start: 16,
+            highWaterMark: 1024 * 1024
+        });
+
+        const decryptedStream = readStream.pipe(decipher);
+
+        return { 
+            decryptedStream, 
+            originalName: metadata.originalName, 
+            mimeType: metadata.mimeType,
+            size: metadata.size 
+        };
+        
+    }
+
     
     private getEncryptedPath(id: string): string 
     {
@@ -123,4 +154,4 @@ class FileManager
 
 }
 
-export new FileManager(process.env.FM_DATA_DIR, process.env.FM_ENCRYPT_KEY);
+export default new FileManager(process.env.FM_DATA_DIR!, Buffer.from(process.env.FM_ENCRYPT_KEY!));

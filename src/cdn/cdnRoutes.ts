@@ -1,12 +1,134 @@
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
+import * as path from 'path';
+import * as fs from 'fs/promises';
+import fileManager from './FileManager';
 
+const tempDir = process.env?.FM_TEMP_DIR || './temp';
 
-const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } })
+const upload = multer({ 
+    dest: tempDir, 
+    limits: { fileSize: 10 * 1024 * 1024 * 1024 } // Limite à 10 GB
+});
+
 const router = Router();
 
 
+router.post('/upload', upload.single('file'), async (req: Request, res: Response): Promise<void> => {
+
+    try {
+
+        if (!req.file) 
+        {
+            res.status(400).json({ error: "Aucun fichier n'a été fourni." });
+            return;
+        }
+
+        const metadata = await fileManager.storeFile(
+            req.file.path,
+            req.file.originalname,
+            req.file.mimetype
+        );
+
+        await fs.unlink(req.file.path).catch(console.error);
+
+        res.status(201).json({
+            message: "Fichier uploadé et sécurisé avec succès.",
+            data: metadata
+        });
+
+    } 
+    catch (error: any) 
+    {
+        if (req.file) await fs.unlink(req.file.path).catch(() => {});
+        res.status(500).json({ error: error.message || "Erreur lors de l'upload." });
+    }
+
+});
 
 
+router.get('/download/:id', async (req: Request, res: Response): Promise<void> => {
+
+    const fileId = String(req.params.id);
+    
+    const tempDecryptPath = path.join(tempDir, `${fileId}-decrypted`);
+
+    try {
+        
+        const metadata = await fileManager.getMetadata(fileId);
+
+        await fileManager.retrieveFile(fileId, tempDecryptPath);
+
+        res.download(tempDecryptPath, metadata.originalName, async (err) => {
+            if (err) 
+            {
+                console.error(`[CDN] Erreur lors du transfert du fichier ${fileId}:`, err);
+            }
+            await fs.unlink(tempDecryptPath).catch(console.error);
+        });
+
+    } catch (error: any) {
+        res.status(404).json({ error: error.message || "Fichier introuvable." });
+    }
+
+});
+
+router.get('/download-stream/:id', async (req: Request, res: Response) => {
+
+    try {
+
+        const fileId = String(req.params.id);
+        
+        const { 
+            decryptedStream, 
+            originalName, 
+            mimeType, 
+            size 
+        } = await fileManager.getDownloadStream(fileId);
+
+        
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Content-Disposition', `attachment; filename="${originalName}"`);
+        res.setHeader('Content-Length', size);
+
+        decryptedStream.pipe(res);
+
+        decryptedStream.on('error', (err) => {
+            console.error("Erreur de streaming:", err);
+            if (!res.headersSent)
+            {
+                res.status(500).send("Erreur pendant le téléchargement.");
+            }
+        });
+
+        res.on('finish', () => {
+            console.log(`Transfert terminé pour le fichier : ${fileId}`);
+        });
+
+    } catch (error: any) {
+        console.error(error);
+        res.status(404).json({ error: "Fichier introuvable ou erreur de clé." });
+    }
+    
+});
+
+
+router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const metadata = await fileManager.getMetadata(String(req.params.id));
+        res.status(200).json(metadata);
+    } catch (error: any) {
+        res.status(404).json({ error: error.message || "Métadonnées introuvables." });
+    }
+});
+
+router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
+    try {
+        await fileManager.deleteFile(String(req.params.id));
+        res.status(200).json({ message: `Fichier ${req.params.id} supprimé avec succès.` });
+    } catch (error: any) {
+        res.status(500).json({ error: error.message || "Erreur lors de la suppression." });
+    }
+});
 
 export default router;
