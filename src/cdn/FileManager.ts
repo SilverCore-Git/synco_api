@@ -138,7 +138,7 @@ class FileManager
             mimeType: metadata.mimeType,
             size: metadata.size 
         };
-        
+
     }
 
     
@@ -154,4 +154,4 @@ class FileManager
 
 }
 
-export default new FileManager(process.env.FM_DATA_DIR!, Buffer.from(process.env.FM_ENCRYPT_KEY!));
+export default new FileManager(process.env.FM_DATA_DIR!, Buffer.from(process.env.FM_ENCRYPT_KEY!, 'hex'));
