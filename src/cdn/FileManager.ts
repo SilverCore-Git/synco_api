@@ -85,6 +85,24 @@ class FileManager
 
     }
 
+    public async updateMetadata (id: string, update: any)
+    {
+
+        const metadata = await prisma.storedFile.update({
+            where: { id },
+            data: {
+                ...update
+            }
+        });
+
+        if (!metadata) {
+            throw new Error(`[FileManager] Fichier introuvable en base de données : ${id}`);
+        }
+
+        return metadata;
+
+    }
+
     public async getDownloadStream(id: string) 
     {
 
