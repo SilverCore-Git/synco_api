@@ -14,7 +14,7 @@ import threadsRouter from './routes/threads';
 import messagesRouter from './routes/messages';
 import usersRouter from './routes/users';
 import LiveKitRouter from './routes/LiveKit';
-import CDNRouter from './routes/cdn';
+import CDNRouter from './cdn/cdnRoutes';
 
 import './websocket/ws';
 import './peer-server/peer';
