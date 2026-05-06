@@ -3,10 +3,8 @@ import * as path from 'path';
 import crypto from 'crypto';
 import { encryptFile } from './FileCrypto';
 import { createReadStream } from 'fs';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
 
-
-const prisma = new PrismaClient();
 
 export interface FileContext {
     ownerId: string;
