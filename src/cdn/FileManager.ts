@@ -13,7 +13,7 @@ export interface FileMetadata {
 }
 
 
-export class FileManager 
+class FileManager 
 {
 
     private storageDir: string;
@@ -122,3 +122,5 @@ export class FileManager
     }
 
 }
+
+export new FileManager(process.env.FM_DATA_DIR, process.env.FM_ENCRYPT_KEY);
