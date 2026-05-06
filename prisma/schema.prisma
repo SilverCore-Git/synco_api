@@ -24,6 +24,7 @@ model User {
   sentMessages     DMMessage[] @relation("SentMessages")
   receivedMessages DMMessage[] @relation("ReceivedMessages")
   orgMembers OrgMember[]
+  files StoredFile[]
 
   @@map("users")
 }
@@ -54,6 +55,7 @@ model Organization {
   workspaces     WorkSpace[]
   members        OrgMember[]
   invites OrgInvite[]
+  files StoredFile[]
 
   @@map("organizations")
 }
@@ -118,6 +120,7 @@ model WorkSpace {
   // Relations
   categories   Category[]   @relation("WorkSpaceCategories")
   threads      Thread[]     @relation("WorkSpaceThreads")
+  files StoredFile[]
 
   @@map("workspaces")
 }
@@ -194,6 +197,8 @@ model Message {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  files StoredFile[]
+
   @@map("messages")
 }
 
@@ -217,7 +222,47 @@ model DMMessage {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  files StoredFile[]
+
   @@index([senderId, recipientId])
   @@map("dmmessages")
+
+}
+
+
+model StoredFile {
+
+  id           String   @id @default(cuid())
+  originalName String
+  encoding     String?  // ex: 7bit, utf8
+  mimeType     String   // ex: application/pdf
+  size         BigInt   // Taille en octets (BigInt pour les fichiers > 2GB)
+  
+  // Sécurité & Intégrité
+  hash         String
+  isEncrypted  Boolean  @default(true)
+
+  ownerId      String
+  owner        User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  
+  orgId        String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  
+  workspaceId  String?
+  workspace    WorkSpace?   @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  messageId    String?
+  message      Message?     @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  
+  dmMessageId  String?
+  dmMessage    DMMessage?   @relation(fields: [dmMessageId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([ownerId])
+  @@index([orgId])
+  @@index([messageId])
+  @@map("files")
 
 }
