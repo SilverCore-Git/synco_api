@@ -1,16 +1,19 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import crypto from 'crypto';
-import { encryptFile, decryptFile } from './FileCrypto';
+import { encryptFile } from './FileCrypto';
 import { createReadStream } from 'fs';
+import { PrismaClient } from '@prisma/client';
 
 
-export interface FileMetadata {
-    id: string;
-    originalName: string;
-    mimeType: string;
-    size: number;
-    createdAt: string;
+const prisma = new PrismaClient();
+
+export interface FileContext {
+    ownerId: string;
+    orgId: string;
+    workspaceId?: string;
+    messageId?: string;
+    dmMessageId?: string;
 }
 
 
@@ -20,8 +23,7 @@ class FileManager
     private storageDir: string;
     private encryptionKey: Buffer;
 
-
-    constructor (storageDir: string, encryptionKey: Buffer) 
+    constructor(storageDir: string, encryptionKey: Buffer) 
     {
         if (encryptionKey.length !== 32) 
         {
@@ -31,92 +33,67 @@ class FileManager
         this.encryptionKey = encryptionKey;
     }
 
-    
     public async init(): Promise<void> 
     {
         await fs.mkdir(this.storageDir, { recursive: true });
-        console.log(`[FileManager] FileManager initialisé dans : ${this.storageDir}`);
+        console.log(`[FileManager] Initialisé (Storage: ${this.storageDir})`);
     }
 
-    public async storeFile(sourceFilePath: string, originalName: string, mimeType: string): Promise<FileMetadata> 
+
+    public async storeFile(
+        sourceFilePath: string, 
+        originalName: string, 
+        mimeType: string,
+        context: FileContext
+    ) 
     {
-    
         const id = crypto.randomUUID();
         const encryptedFilePath = this.getEncryptedPath(id);
-        const metadataFilePath = this.getMetadataPath(id);
-
         const stats = await fs.stat(sourceFilePath);
 
         await encryptFile(sourceFilePath, encryptedFilePath, this.encryptionKey);
 
-        const metadata: FileMetadata = {
-            id,
-            originalName,
-            mimeType,
-            size: stats.size,
-            createdAt: new Date().toISOString()
-        };
+        const fileRecord = await prisma.storedFile.create({
+            data: {
+                id,
+                originalName,
+                mimeType,
+                size: BigInt(stats.size),
+                ownerId: context.ownerId,
+                orgId: context.orgId,
+                workspaceId: context.workspaceId,
+                messageId: context.messageId,
+                dmMessageId: context.dmMessageId,
+                isEncrypted: true
+            }
+        });
 
-        await fs.writeFile(metadataFilePath, JSON.stringify(metadata, null, 2), 'utf8');
-        
+        return fileRecord;
+
+    }
+
+    public async getMetadata(id: string) 
+    {
+
+        const metadata = await prisma.storedFile.findUnique({
+            where: { id }
+        });
+
+        if (!metadata) {
+            throw new Error(`[FileManager] Fichier introuvable en base de données : ${id}`);
+        }
+
         return metadata;
-    
-    }
-
-    public async retrieveFile(id: string, destinationPath: string): Promise<void> 
-    {
-    
-        const encryptedFilePath = this.getEncryptedPath(id);
-        
-        try {
-            await fs.access(encryptedFilePath); 
-        } catch {
-            throw new Error(`[FileManager] Fichier chiffré introuvable pour l'ID : ${id}`);
-        }
-
-        await decryptFile(encryptedFilePath, destinationPath, this.encryptionKey);
 
     }
-
-    public async getMetadata(id: string): Promise<FileMetadata> 
-    {
-    
-        const metadataFilePath = this.getMetadataPath(id);
-        
-        try {
-            const data = await fs.readFile(metadataFilePath, 'utf8');
-            return JSON.parse(data) as FileMetadata;
-        } catch (error) {
-            throw new Error(`[FileManager] Métadonnées introuvables ou corrompues pour l'ID : ${id}`);
-        }
-    
-    }
-
-    public async deleteFile(id: string): Promise<void> 
-    {
-    
-        const encryptedFilePath = this.getEncryptedPath(id);
-        const metadataFilePath = this.getMetadataPath(id);
-
-        const results = await Promise.allSettled([
-            fs.unlink(encryptedFilePath),
-            fs.unlink(metadataFilePath)
-        ]);
-
-        const failed = results.filter(r => r.status === 'rejected');
-        if (failed.length === 2) 
-        {
-            throw new Error(`[FileManager] Impossible de supprimer les fichiers pour l'ID : ${id}. Ils n'existent peut-être plus.`);
-        }
-
-    }
-
 
     public async getDownloadStream(id: string) 
     {
 
         const metadata = await this.getMetadata(id);
         const encryptedPath = this.getEncryptedPath(id);
+
+        await fs.access(encryptedPath);
 
         const fd = await fs.open(encryptedPath, 'r');
         const iv = Buffer.alloc(16);
@@ -127,31 +104,40 @@ class FileManager
 
         const readStream = createReadStream(encryptedPath, { 
             start: 16,
-            highWaterMark: 1024 * 1024
+            highWaterMark: 1024 * 1024 // Chunk de 1Mo
         });
 
-        const decryptedStream = readStream.pipe(decipher);
-
         return { 
-            decryptedStream, 
+            decryptedStream: readStream.pipe(decipher), 
             originalName: metadata.originalName, 
             mimeType: metadata.mimeType,
-            size: metadata.size 
+            size: Number(metadata.size) // Conversion BigInt -> number pour les headers
         };
+    }
+
+    public async deleteFile(id: string): Promise<void> 
+    {
+
+        const encryptedFilePath = this.getEncryptedPath(id);
+
+        await prisma.storedFile.delete({ where: { id } });
+
+        try {
+            await fs.unlink(encryptedFilePath);
+        } catch (err) {
+            console.warn(`[FileManager] Le fichier ${id} était déjà absent du disque.`);
+        }
 
     }
 
-    
-    private getEncryptedPath(id: string): string 
-    {
+    private getEncryptedPath(id: string): string {
         return path.join(this.storageDir, `${id}.enc`);
-    }
-
-    private getMetadataPath(id: string): string 
-    {
-        return path.join(this.storageDir, `${id}.meta.json`);
     }
 
 }
 
-export default new FileManager(process.env.FM_DATA_DIR!, Buffer.from(process.env.FM_ENCRYPT_KEY!, 'hex'));
+
+export const fileManager = new FileManager(
+    process.env.FM_DATA_DIR || './storage', 
+    Buffer.from(process.env.FM_ENCRYPT_KEY!, 'hex')
+);
