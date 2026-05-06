@@ -50,10 +50,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
         await fs.unlink(req.file.path).catch(console.error);
 
-        res.status(201).json({
-            message: "Fichier uploadé et sécurisé avec succès.",
-            data: metadata
-        });
+        res.status(201).json(metadata);
 
     } 
     catch (error: any) 
@@ -111,6 +108,31 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
     } catch (error: any) {
         res.status(404).json({ error: error.message || "Métadonnées introuvables." });
     }
+});
+
+router.patch('/meta/:id', async (req: Request, res: Response): Promise<void> => {
+
+    const userId = req.user.sub;
+    const id = String(req.params.id);
+    const update = req.body.update;
+
+    try {
+
+        const metadata = await fileManager.getMetadata(id);
+
+        if (metadata.ownerId !== userId)
+        {
+            res.status(403).json({ error: "Unauthorized" });
+            return;
+        }
+
+        const updatedMetadata = await fileManager.updateMetadata(id, update);
+        res.status(200).json(updatedMetadata);
+    
+    } catch (error: any) {
+        res.status(404).json({ error: error.message || "Métadonnées introuvables." });
+    }
+
 });
 
 router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
