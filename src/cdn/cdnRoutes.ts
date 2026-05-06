@@ -1,8 +1,8 @@
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
-import * as path from 'path';
 import * as fs from 'fs/promises';
-import fileManager from './FileManager';
+import { fileManager } from './FileManager';
+import getPermission from '@/utils/getPermission';
 
 const tempDir = process.env?.FM_TEMP_DIR || './temp';
 
@@ -16,6 +16,17 @@ const router = Router();
 
 router.post('/upload', upload.single('file'), async (req: Request, res: Response): Promise<void> => {
 
+    const ownerId = req.user.sub;
+
+    const { orgId, workspaceId, messageId, dmMessageId } = req.body;
+
+    const perm = getPermission(ownerId, { orgId, spaceId: workspaceId });
+    if (!perm)
+    {
+        res.status(403).json({ error: "Unauthorized" });
+        return;
+    }
+
     try {
 
         if (!req.file) 
@@ -27,7 +38,14 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
         const metadata = await fileManager.storeFile(
             req.file.path,
             req.file.originalname,
-            req.file.mimetype
+            req.file.mimetype,
+            {
+                ownerId,
+                orgId,
+                workspaceId,
+                messageId,
+                dmMessageId,
+            }
         );
 
         await fs.unlink(req.file.path).catch(console.error);
@@ -46,34 +64,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
 });
 
-
-router.get('/download/:id', async (req: Request, res: Response): Promise<void> => {
-
-    const fileId = String(req.params.id);
-    
-    const tempDecryptPath = path.join(tempDir, `${fileId}-decrypted`);
-
-    try {
-        
-        const metadata = await fileManager.getMetadata(fileId);
-
-        await fileManager.retrieveFile(fileId, tempDecryptPath);
-
-        res.download(tempDecryptPath, metadata.originalName, async (err) => {
-            if (err) 
-            {
-                console.error(`[CDN] Erreur lors du transfert du fichier ${fileId}:`, err);
-            }
-            await fs.unlink(tempDecryptPath).catch(console.error);
-        });
-
-    } catch (error: any) {
-        res.status(404).json({ error: error.message || "Fichier introuvable." });
-    }
-
-});
-
-router.get('/download-stream/:id', async (req: Request, res: Response) => {
+router.get('/download/:id', async (req: Request, res: Response) => {
 
     try {
 
