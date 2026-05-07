@@ -90,18 +90,26 @@ class FileManager
     public async updateMetadata (id: string, update: any)
     {
 
-        const metadata = await prisma.storedFile.update({
-            where: { id },
+        const updatedMessage = await prisma.message.update({
+            where: {
+                id: id
+            },
             data: {
-                ...update
+                files: {
+                    set: update.files.map((file: any) => ({ id: file.id }))
+                }
+            },
+            include: {
+                sender: true,
+                files: true 
             }
         });
 
-        if (!metadata) {
+        if (!updatedMessage) {
             throw new Error(`[FileManager] Fichier introuvable en base de données : ${id}`);
         }
 
-        return metadata;
+        return updatedMessage;
 
     }
 
