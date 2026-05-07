@@ -2,6 +2,7 @@ import { Server, Socket } from "socket.io";
 import getPermission from "@/utils/getPermission";
 import { prisma } from "@/lib/prisma";
 import getUserProfile from "@/utils/getUserProfile";
+import { StoredFile } from "@/types/types";
 
 
 const globalUserCache = new Map<string, any>();
@@ -196,6 +197,33 @@ export default (io: Server, socket: Socket) => {
             });
 
             io.to(`thread:${message.threadId}`).emit("edit-message", updatedMessage);
+
+        } 
+        catch (e)
+        {
+            socket.emit("error", "Erreur lors de la modification.");
+            console.error("Erreur edit-message : ", e);
+        }
+
+    });
+
+    socket.on("edit-message-files", async ({ id, files }: { id: string, files: StoredFile[] }) => {
+
+        const userId = socket.data.userId;
+
+        try {
+
+            const message = await prisma.message.findUnique({ where: { id } });
+            if (!message) return socket.emit("error", "Message non trouvé.");
+            if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+
+            const updatedMessage = await prisma.message.update({
+                where: { id },
+                data: { files },
+                include: { sender: true }
+            });
+
+            io.to(`thread:${message.threadId}`).emit("edit-message-files", updatedMessage);
 
         } 
         catch (e)
