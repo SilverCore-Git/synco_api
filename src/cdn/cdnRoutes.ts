@@ -118,6 +118,7 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
         res.status(200).json(metadata);
     } catch (error: any) {
         res.status(404).json({ error: error.message || "Métadonnées introuvables." });
+        console.error('[CDNRoutes] ' + error);
     }
 });
 
@@ -142,6 +143,7 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
     
     } catch (error: any) {
         res.status(404).json({ error: error.message || "Métadonnées introuvables." });
+        console.error('[CDNRoutes] ' + error);
     }
 
 });
@@ -152,6 +154,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
         res.status(200).json({ message: `Fichier ${req.params.id} supprimé avec succès.` });
     } catch (error: any) {
         res.status(500).json({ error: error.message || "Erreur lors de la suppression." });
+        console.error('[CDNRoutes] ' + error);
     }
 });
 

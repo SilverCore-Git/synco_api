@@ -135,14 +135,19 @@ export default (io: Server, socket: Socket) => {
         nonce: string,
         replyToId?: string,
         context: 'home' | 'workspace' | 'dm' 
-    }) => {
+    }, callback?: (res: any) => void) => {
 
         const userId = socket.data.userId;
 
         try {
 
             const perms = await getPermission(userId, { threadId: payload.threadId });
-            if (!perms) return socket.emit("error", "Interdit.");
+
+            if (!perms) 
+            {
+                if (callback) callback({ error: "Interdit" });
+                return socket.emit("error", "Interdit.");
+            }
 
             const newMessage = await prisma.message.create({
                 data: {
@@ -156,6 +161,11 @@ export default (io: Server, socket: Socket) => {
 
             const sender = await getUser(userId);
             const messageWithSender = { ...newMessage, sender };
+
+            if (callback) 
+            {
+                callback(messageWithSender);
+            }
 
             const threadData = await prisma.thread.findUnique({
                 where: { id: payload.threadId },
@@ -175,9 +185,13 @@ export default (io: Server, socket: Socket) => {
         } 
         catch (error) 
         {
+
+            console.error("[Socket] SendMessage Error:", error);
+            
+            if (callback) callback({ error: "Erreur lors de la création en base." });
             socket.emit("error", "Erreur envoi.");
         }
-
+        
     });
 
     socket.on("edit-message", async ({ id, newContent }: { id: string, newContent: string }) => {
