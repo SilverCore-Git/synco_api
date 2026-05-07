@@ -9,3 +9,4 @@ dist/
 .idea/
 .prisma/
 migration_lock.toml
+/cdn

@@ -19,6 +19,7 @@ import CDNRouter from './cdn/cdnRoutes';
 import './websocket/ws';
 import './peer-server/peer';
 import authMiddleware from './middleware/authMiddleware';
+import { fileManager } from './cdn/FileManager';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -35,8 +36,7 @@ app.use(cors({
 
 app.use(express.urlencoded({ extended: true }));
 
-
-app.use('/api/cdn', CDNRouter);
+app.use('/api/cdn', authMiddleware, CDNRouter);
 
 app.use(express.json()); 
 
@@ -64,7 +64,10 @@ app.use('/api/livekit', LiveKitRouter);
 app.use(handleErrors);
 
 // Start server
-app.listen(PORT, () => {
+app.listen(PORT, async () => {
+
+  await fileManager.init();
+
   console.log(`🚀 Server running on http://localhost:${PORT}`);
 });
 

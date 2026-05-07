@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import express from 'express';
 import multer from 'multer';
 import * as fs from 'fs/promises';
 import { fileManager } from './FileManager';
@@ -50,13 +51,23 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
         await fs.unlink(req.file.path).catch(console.error);
 
-        res.status(201).json(metadata);
+        res.status(201).json({ ...metadata, size: Number(metadata.size) });
 
     } 
     catch (error: any) 
     {
-        if (req.file) await fs.unlink(req.file.path).catch(() => {});
-        res.status(500).json({ error: error.message || "Erreur lors de l'upload." });
+        console.error(`[CDNRoutes] Error during upload:`, error);
+        res.status(500).json({ error: "Internal error." });
+    } 
+    finally {
+        
+        if (req.file && req.file.path) 
+        {
+            try {
+                await fs.access(req.file.path);
+                await fs.unlink(req.file.path);
+            } catch {}
+        }
     }
 
 });
@@ -110,7 +121,7 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
     }
 });
 
-router.patch('/meta/:id', async (req: Request, res: Response): Promise<void> => {
+router.patch('/meta/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
 
     const userId = req.user.sub;
     const id = String(req.params.id);

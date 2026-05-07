@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { encryptFile } from './FileCrypto';
 import { createReadStream } from 'fs';
 import { prisma } from '@/lib/prisma';
+import { calculateFileHash, hash } from '@/utils/hash';
 
 
 export interface FileContext {
@@ -59,10 +60,11 @@ class FileManager
                 size: BigInt(stats.size),
                 ownerId: context.ownerId,
                 orgId: context.orgId,
-                workspaceId: context.workspaceId,
-                messageId: context.messageId,
-                dmMessageId: context.dmMessageId,
-                isEncrypted: true
+                workspaceId: context?.workspaceId || undefined,
+                messageId: context?.messageId || undefined,
+                dmMessageId: context?.dmMessageId || undefined,
+                isEncrypted: true,
+                hash: await calculateFileHash(sourceFilePath)
             }
         });
 
