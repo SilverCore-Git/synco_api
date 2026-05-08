@@ -56,6 +56,7 @@ model Organization {
   members        OrgMember[]
   invites OrgInvite[]
   files StoredFile[]
+  folders Folder[]
 
   @@map("organizations")
 }
@@ -121,6 +122,7 @@ model WorkSpace {
   categories   Category[]   @relation("WorkSpaceCategories")
   threads      Thread[]     @relation("WorkSpaceThreads")
   files StoredFile[]
+  folders Folder[]
 
   @@map("workspaces")
 }
@@ -257,6 +259,9 @@ model StoredFile {
   dmMessageId  String?
   dmMessage    DMMessage?   @relation(fields: [dmMessageId], references: [id], onDelete: Cascade)
 
+  folderId     String?
+  folder       Folder?  @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -265,4 +270,30 @@ model StoredFile {
   @@index([messageId])
   @@map("files")
 
+}
+
+model Folder {
+
+  id           String   @id @default(cuid())
+  name         String
+  
+  orgId        String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  
+  workspaceId  String?
+  workspace    WorkSpace?   @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  // Arborescence (Optionnel : permet des sous-dossiers)
+  parentId     String?
+  parent       Folder?      @relation("SubFolders", fields: [parentId], references: [id], onDelete: Cascade)
+  subFolders   Folder[]     @relation("SubFolders")
+
+  // Contenu
+  files        StoredFile[]
+
+  ownerId      String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("folders")
 }
