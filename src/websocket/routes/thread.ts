@@ -191,7 +191,7 @@ export default (io: Server, socket: Socket) => {
             if (callback) callback({ error: "Erreur lors de la création en base." });
             socket.emit("error", "Erreur envoi.");
         }
-        
+
     });
 
     socket.on("edit-message", async ({ id, newContent }: { id: string, newContent: string }) => {
@@ -210,7 +210,11 @@ export default (io: Server, socket: Socket) => {
                 include: { sender: true }
             });
 
-            io.to(`thread:${message.threadId}`).emit("edit-message", updatedMessage);
+            const messageToEmit = JSON.parse(JSON.stringify(updatedMessage, (_key, value) =>
+                typeof value === 'bigint' ? Number(value) : value
+            ));
+
+            io.to(`thread:${message.threadId}`).emit("edit-message", messageToEmit);
 
         } 
         catch (e)
@@ -232,18 +236,29 @@ export default (io: Server, socket: Socket) => {
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
 
             const updatedMessage = await prisma.message.update({
-                where: { id },
-                data: { files },
-                include: { sender: true }
+                where: { id: id },
+                data: {
+                    files: {
+                        set: files.map((f) => ({ id: f.id }))
+                    }
+                },
+                include: {
+                    sender: true,
+                    files: true
+                }
             });
 
-            io.to(`thread:${message.threadId}`).emit("edit-message-files", updatedMessage);
+            const messageToEmit = JSON.parse(JSON.stringify(updatedMessage, (_key, value) =>
+                typeof value === 'bigint' ? Number(value) : value
+            ));
+
+            io.to(`thread:${message.threadId}`).emit("edit-message", messageToEmit);
 
         } 
         catch (e)
         {
             socket.emit("error", "Erreur lors de la modification.");
-            console.error("Erreur edit-message : ", e);
+            console.error("Erreur edit-message-files : ", e);
         }
 
     });

@@ -138,8 +138,8 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
             return;
         }
 
-        const updatedMetadata = await fileManager.updateMetadata(id, update);
-        res.status(200).json(updatedMetadata);
+        const updatedMetadata = await fileManager.updateMetadata(id, metadata, update);
+        res.status(200).json({ ...updatedMetadata, size: Number(updatedMetadata.size) });
     
     } catch (error: any) {
         res.status(404).json({ error: error.message || "Métadonnées introuvables." });
