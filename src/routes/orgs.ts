@@ -215,7 +215,8 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
                   threads: { orderBy: { index: 'asc' } } 
                 }
               },
-              threads: { orderBy: { index: 'asc' } }
+              threads: { orderBy: { index: 'asc' } },
+              files: true
             }
           }
         }

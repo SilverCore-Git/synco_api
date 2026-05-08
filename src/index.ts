@@ -36,6 +36,7 @@ app.use(cors({
 
 app.use(express.urlencoded({ extended: true }));
 
+app.use('/cdn', authMiddleware, CDNRouter);
 app.use('/api/cdn', authMiddleware, CDNRouter);
 
 app.use(express.json()); 
