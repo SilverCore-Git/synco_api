@@ -4,6 +4,7 @@ import * as validators from '../validators/index';
 import { validateRequest } from '../middleware/validation';
 import { WorkSpace } from '@/types/types';
 import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace';
+import getPermission from '@/utils/getPermission';
 
 const router = Router();
 
@@ -35,6 +36,47 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
     const response: WorkSpace = parsePrismaWorkSpace(workspace);
 
     res.json(response);
+
+  } 
+  catch (error) 
+  {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
+// GET /api/spaces/:spaceId/files - Get workspace folders and files
+router.get('/:spaceId/files', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user.sub;
+
+    const perm = await getPermission(userId, { spaceId });
+
+    if (!perm)
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const folders = await prisma.folder.findMany({
+      where: { workspaceId: spaceId },
+      include: {
+        files: true
+      },
+    });
+
+    const files = await prisma.storedfile.findMany({
+      where: { workspaceId: spaceId }
+    });
+
+    res.json({
+      folders,
+      files
+    });
 
   } 
   catch (error) 
