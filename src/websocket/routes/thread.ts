@@ -58,16 +58,17 @@ export default (io: Server, socket: Socket) => {
                 where: { threadId },
                 take: 40,
                 orderBy: { createdAt: 'desc' },
+                include: {
+                    files: true,
+                    sender: true,
+                },
             });
 
-            const history = await Promise.all(
-                lastMessages.map(async (msg: any) => ({
-                    ...msg,
-                    sender: await getUser(msg.senderId)
-                }))
-            );
+            const historyToEmit = JSON.parse(JSON.stringify(lastMessages, (_key, value) =>
+                typeof value === 'bigint' ? Number(value) : value
+            ));
 
-            socket.emit("thread-history", history.reverse());
+            socket.emit("thread-history", historyToEmit);
         
         } 
         catch (error) 
