@@ -41,7 +41,7 @@ const getKey = (header: JwtHeader, callback: SigningKeyCallback) => {
 
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
         
-    const authHeader = req.headers.authorization;
+    const authHeader = req.headers?.authorization || String(req.query.token);
 
     if (!authHeader?.startsWith('Bearer ')) 
     {
