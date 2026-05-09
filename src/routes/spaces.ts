@@ -139,6 +139,46 @@ router.patch('/:spaceId/files/move', async (req: Request, res: Response): Promis
 
 });
 
+// PATCH /api/spaces/:spaceId/folders/move - déplacer un dossier dans un dossier
+router.patch('/:spaceId/folders/move', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user.sub;
+    const { folderId, parentId } = req.body;
+
+    if (folderId === parentId) 
+    {
+      res.status(400).json({ error: "Cannot move folder into itself" });
+      return;
+    }
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm) 
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const updatedFolder = await prisma.folder.update({
+      where: { 
+        id: folderId,
+        workspaceId: spaceId 
+      },
+      data: {
+        parentId: parentId === 'root' ? null : parentId
+      }
+    });
+
+    res.json(updatedFolder);
+
+  } catch (error) {
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
 // POST /api/spaces/:spaceId/folders - Create new folder
 router.post('/:spaceId/folders', async (req: Request, res: Response): Promise<void> => {
 
