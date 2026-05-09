@@ -94,6 +94,49 @@ router.get('/:spaceId/files', async (req: Request, res: Response): Promise<void>
 
 });
 
+// POST /api/spaces/:spaceId/folders - Create new folder
+router.post('/:spaceId/folders', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user.sub;
+    
+    const { name, parentId, orgId } = req.body;
+
+    if (!name) 
+    {
+      res.status(400).json({ error: 'Folder name required' });
+      return;
+    }
+
+    const perm = await getPermission(userId, { spaceId, orgId });
+
+    if (!perm) 
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const newFolder = await prisma.folder.create({
+      data: {
+        name: name,
+        workspaceId: spaceId,
+        parentId: parentId || null,
+        ownerId: userId,
+        orgId
+      }
+    });
+
+    res.status(201).json(newFolder);
+
+  } catch (error) {
+    console.error("Erreur création dossier:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+  
+});
+
 // GET /api/orgs/:orgId/spaces - Get all workspaces for organization
 router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
 
