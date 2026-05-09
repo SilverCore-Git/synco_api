@@ -62,20 +62,27 @@ router.get('/:spaceId/files', async (req: Request, res: Response): Promise<void>
       return;
     }
 
-    const folders = await prisma.folder.findMany({
-      where: { workspaceId: spaceId },
-      include: {
-        files: true
-      },
-    });
+    const [folders, files] = await Promise.all([
+      prisma.folder.findMany({
+        where: { workspaceId: spaceId },
+        orderBy: { name: 'asc' }
+      }),
+      prisma.storedFile.findMany({
+        where: { workspaceId: spaceId },
+        orderBy: { createdAt: 'desc' }
+      })
+    ]);
 
-    const files = await prisma.storedfile.findMany({
-      where: { workspaceId: spaceId }
-    });
+    const formatFiles = (files: any[]) => {
+      return files.map((file) => ({
+        ...file,
+        size: typeof file.size === 'bigint' ? Number(file.size) : file.size,
+      }));
+    };
 
     res.json({
       folders,
-      files
+      files: formatFiles(files)
     });
 
   } 
