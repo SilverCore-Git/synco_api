@@ -19,7 +19,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
     const ownerId = req.user.sub;
 
-    const { orgId, workspaceId, messageId, dmMessageId } = req.body;
+    const { orgId, workspaceId, messageId, dmMessageId, folderId } = req.body;
 
     const perm = getPermission(ownerId, { orgId, spaceId: workspaceId });
     if (!perm)
@@ -45,6 +45,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 orgId,
                 workspaceId,
                 messageId,
+                folderId,
                 dmMessageId,
             }
         );
