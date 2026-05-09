@@ -94,6 +94,51 @@ router.get('/:spaceId/files', async (req: Request, res: Response): Promise<void>
 
 });
 
+// PATCH /api/spaces/:spaceId/files/move - move file on a folder
+router.patch('/:spaceId/files/move', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+  
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user.sub;
+    
+    const { fileId, folderId } = req.body;
+
+    if (!fileId) 
+    {
+      res.status(400).json({ error: 'fileId is required' });
+      return;
+    }
+
+    const perm = await getPermission(userId, { spaceId });
+
+    if (!perm) 
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const updatedFile = await prisma.storedFile.update({
+      where: { 
+        id: fileId,
+        workspaceId: spaceId
+      },
+      data: {
+        folderId: folderId === 'root' ? null : folderId
+      }
+    });
+
+    res.json({ ...updatedFile, size: typeof updatedFile.size === 'bigint' ? Number(updatedFile.size) : updatedFile.size, });
+
+  } 
+  catch (error) 
+  {
+    console.error("Move File Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
 // POST /api/spaces/:spaceId/folders - Create new folder
 router.post('/:spaceId/folders', async (req: Request, res: Response): Promise<void> => {
 
@@ -134,7 +179,7 @@ router.post('/:spaceId/folders', async (req: Request, res: Response): Promise<vo
     console.error("Erreur création dossier:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
-  
+
 });
 
 // GET /api/orgs/:orgId/spaces - Get all workspaces for organization
