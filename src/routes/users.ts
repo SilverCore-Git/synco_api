@@ -79,6 +79,46 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
   
 });
 
+// POST /api/users/me/initE2EE - save E2EE things
+router.post('/me/initE2EE', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user.sub;
+    const { iv, pinSalt, publicKey, encryptedPrivateKey } = req.body;
+
+    if (!userId) 
+    {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    if (!iv || !pinSalt || !publicKey || !encryptedPrivateKey)
+    {
+      res.status(400).json({ error: 'Missing security parameters' });
+      return;
+    }
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        keyIv: iv,
+        pinSalt: pinSalt,
+        publicKey: publicKey,
+        encryptedPrivateKey: encryptedPrivateKey
+      }
+    });
+
+    res.status(200).json({ message: 'Security setup completed' });
+    
+  } 
+  catch (error) {
+    console.error("Erreur dans /me/initE2EE:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+  
+});
+
 
 // POST /api/users/me/update-attr - update keycloak attributs
 router.post('/me/update-attr', async (req: Request, res: Response): Promise<void> => {
