@@ -15,11 +15,15 @@ model User {
   email     String
   name      String
   avatarUrl String?
-  publicKey String? // ECDH public key for E2EE
   data      Json?    @default("{}")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  publicKey           String? @db.Text  // Format JWK (string JSON)
+  encryptedPrivateKey String? @db.Text  // Base64
+  keyIv               String?           // Base64
+  pinSalt             String?           // String aléatoire
+  
   messages   Message[]
   sentMessages     DMMessage[] @relation("SentMessages")
   receivedMessages DMMessage[] @relation("ReceivedMessages")

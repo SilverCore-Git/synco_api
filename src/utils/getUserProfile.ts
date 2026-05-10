@@ -41,7 +41,6 @@ export default async function getUserProfile(userId: string)
 
     const response: User = {
       id: user.id,
-      clerkId: user?.clerkId,
       email: user.email,
       name: user.name || name || undefined,
       avatarUrl: user.avatarUrl || undefined,
