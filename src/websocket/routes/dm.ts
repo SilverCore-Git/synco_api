@@ -50,6 +50,7 @@ export default (io: Server, socket: Socket) => {
         recipientId: string,
         isE2EE: boolean,
         content: string, 
+        encryptedAesKey: string,
         nonce: string
     }) => {
 
@@ -65,17 +66,14 @@ export default (io: Server, socket: Socket) => {
                     content: payload.content,
                     isE2EE: payload.isE2EE,
                     nonce: payload.nonce,
+                    encryptedAesKey: payload.encryptedAesKey
+                },
+                include: {
+                    sender: true
                 }
             });
 
-            const senderInfo = await getUserProfile(userId);
-
-            const messageWithSender = {
-                ...newMessage,
-                sender: senderInfo
-            };
-
-            io.to(dmRoomId).emit("dm:new-message", messageWithSender);
+            io.to(dmRoomId).emit("dm:new-message", newMessage);
 
         }
         catch (error) {

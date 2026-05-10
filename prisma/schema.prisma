@@ -224,6 +224,7 @@ model DMMessage {
 
   content     String
   nonce       String 
+  encryptedAesKey String?
   
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
