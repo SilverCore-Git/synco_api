@@ -51,6 +51,7 @@ export default (io: Server, socket: Socket) => {
         isE2EE: boolean,
         content: string, 
         encryptedAesKey: string,
+        selfEncryptedAesKey: string,
         nonce: string
     }) => {
 
@@ -66,7 +67,8 @@ export default (io: Server, socket: Socket) => {
                     content: payload.content,
                     isE2EE: payload.isE2EE,
                     nonce: payload.nonce,
-                    encryptedAesKey: payload.encryptedAesKey
+                    encryptedAesKey: payload.encryptedAesKey,
+                    selfEncryptedAesKey: payload.selfEncryptedAesKey
                 },
                 include: {
                     sender: true
