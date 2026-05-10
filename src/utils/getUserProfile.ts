@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { User } from "@/types/types";
 
 
-export default async function getUserProfile(userId: string) 
+export default async function getUserProfile(userId: string, p?: { withE2EE?: boolean }) 
 {
 
     const kcAdminClient = await getAdminClient();
@@ -47,7 +47,12 @@ export default async function getUserProfile(userId: string)
       data: { ...user.data, username },
       publicKey: user.publicKey || undefined,
       createdAt: user.createdAt,
-      updatedAt: user.updatedAt
+      updatedAt: user.updatedAt,
+
+      keyIv: p?.withE2EE ? user?.keyIv : undefined,
+      pinSalt: p?.withE2EE ? user?.pinSalt : undefined,
+      encryptedPrivateKey: p?.withE2EE ? user?.encryptedPrivateKey : undefined
+
     };
 
     return response;

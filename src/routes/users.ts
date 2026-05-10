@@ -67,7 +67,7 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const userProfile = await getUserProfile(userId);
+    const userProfile = await getUserProfile(userId, { withE2EE: true });
     res.json(userProfile);
 
   } 
@@ -116,7 +116,7 @@ router.post('/me/initE2EE', async (req: Request, res: Response): Promise<void> =
     console.error("Erreur dans /me/initE2EE:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
-  
+
 });
 
 
