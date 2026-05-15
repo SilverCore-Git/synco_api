@@ -77,6 +77,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
         ...member,
         user: {
           ...member.user,
+          publicKey: member.user.publicKey || undefined,
           name: kcUser ? `${kcUser.firstName || ''} ${kcUser.lastName || ''}`.trim() || kcUser.username : 'Membre inconnu'
         }
       };
