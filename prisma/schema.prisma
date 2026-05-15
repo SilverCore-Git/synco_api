@@ -165,6 +165,7 @@ model Thread {
   index          Int
   name           String
   type           String        @default("text") // 'text' or 'vocal'
+  e2eeKeys       ThreadKey[]
 
   // Can be in Organization home or WorkSpace
   organizationId String?
@@ -183,6 +184,20 @@ model Thread {
   updatedAt      DateTime      @updatedAt
 
   @@map("threads")
+}
+
+model ThreadKey {
+  
+  id           String @id @default(uuid())
+  threadId     String
+  userId       String
+  encryptedKey String @db.Text
+
+  // Relations
+  thread       Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  @@unique([threadId, userId])
+
 }
 
 // Message model with E2EE support
