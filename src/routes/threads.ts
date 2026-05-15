@@ -99,28 +99,33 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
     try {
 
       const { orgId } = req.params;
-      const { name, type, index, categoryId } = req.body;
+      const { name, type, index, categoryId, keys } = req.body;
       const userId = req.user.sub;
 
-      // Check if org exists
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
       if (!org) {
         res.status(404).json({ error: 'Organization not found' });
         return;
       }
 
-      // Check if category exists and belongs to org
       const category = await prisma.category.findFirst({
-        where: {
-          id: categoryId,
-          organizationId: orgId,
-        },
+        where: { id: categoryId, organizationId: orgId },
       });
-      if (!category) {
+      if (!category) 
+      {
         res.status(404).json({ error: 'Category not found in this organization' });
         return;
       }
 
+      const calculatedMembers: string[] = keys && keys.length > 0 
+        ? keys.map((k: any) => k.userId) 
+        : [userId];
+
+      if (!calculatedMembers.includes(userId)) 
+      {
+        calculatedMembers.push(userId);
+      }
+
       const thread = await prisma.thread.create({
         data: {
           name,
@@ -128,8 +133,14 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
           index,
           categoryId,
           ownerId: userId,
-          membersId: [userId],
+          membersId: calculatedMembers,
           organizationId: orgId,
+          e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
+            create: keys.map((k: { userId: string; encryptedKey: string }) => ({
+              userId: k.userId,
+              encryptedKey: k.encryptedKey
+            }))
+          } : undefined
         },
       });
 
@@ -151,38 +162,40 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
       res.status(500).json({ error: 'Internal Server Error' });
     }
 
-  }
-
-);
+});
 
 // POST /api/threads/space/:spaceId - Create thread in workspace
-router.post('/space/:spaceId', validateRequest(validators.createThreadSchema),
-
-  async (req: Request, res: Response): Promise<void> => {
-
-    try {
+router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), async (req: Request, res: Response): Promise<void> => {
+    
+  try {
 
       const { spaceId } = req.params;
-      const { name, type, index, categoryId } = req.body;
+      const { name, type, index, categoryId, keys } = req.body;
       const userId = req.user.sub;
 
-      // Check if space exists
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
-      if (!space) {
+      if (!space) 
+      {
         res.status(404).json({ error: 'WorkSpace not found' });
         return;
       }
 
-      // Check if category exists and belongs to space
       const category = await prisma.category.findFirst({
-        where: {
-          id: categoryId,
-          workspaceId: spaceId,
-        },
+        where: { id: categoryId, workspaceId: spaceId },
       });
-      if (!category) {
+      if (!category) 
+      {
         res.status(404).json({ error: 'Category not found in this space' });
         return;
+      }
+
+      const calculatedMembers: string[] = keys && keys.length > 0 
+        ? keys.map((k: any) => k.userId) 
+        : [userId];
+
+      if (!calculatedMembers.includes(userId)) 
+      {
+        calculatedMembers.push(userId);
       }
 
       const thread = await prisma.thread.create({
@@ -192,8 +205,14 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema),
           index,
           categoryId,
           ownerId: userId,
-          membersId: [userId],
+          membersId: calculatedMembers,
           workspaceId: spaceId,
+          e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
+            create: keys.map((k: { userId: string; encryptedKey: string }) => ({
+              userId: k.userId,
+              encryptedKey: k.encryptedKey
+            }))
+          } : undefined
         },
       });
 
@@ -208,16 +227,14 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema),
       };
 
       res.status(201).json(response);
-      
+
     } 
     catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
     }
-
-  }
-
-);
+    
+});
 
 // PATCH /api/threads/:threadId - Update thread
 router.patch(
