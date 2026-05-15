@@ -64,6 +64,9 @@ export interface Org {
   spaces?: WorkSpace[];
   files?: StoredFile[];
   createdAt: string | Date;
+  maxFileStoragePerSpace: number;
+  maxUsersPerSpace: number;
+  maxTotalUsers: number;
 }
 
 export interface WorkSpace {

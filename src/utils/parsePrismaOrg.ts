@@ -51,5 +51,8 @@ export default function parsePrismaOrg(org: any): Org
     })),
     spaces: (org.workspaces || []).map((space: WorkSpace) => parsePrismaWorkSpace(space)),
     createdAt: org.createdAt,
+    maxFileStoragePerSpace: Number(org.maxFileStoragePerSpace),
+    maxUsersPerSpace: Number(org.maxUsersPerSpace),
+    maxTotalUsers: Number(org.maxTotalUsers),
   };
 }

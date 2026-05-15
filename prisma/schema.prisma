@@ -46,7 +46,7 @@ model Organization {
   
   // Config
   maxNotesPerSpace       Int @default(1000)
-  maxFileStoragePerSpace BigInt @default(5368709120) // 5GB in bytes
+  maxFileStoragePerSpace BigInt @default(5368709120)
   maxUsersPerSpace       Int @default(100)
   maxTotalUsers          Int @default(10000)
   
