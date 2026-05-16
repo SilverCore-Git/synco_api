@@ -207,7 +207,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           ownerId: userId,
           membersId: calculatedMembers,
           workspaceId: spaceId,
-          e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
+          e2eeKeys: type === 'text' ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
               encryptedKey: k.encryptedKey

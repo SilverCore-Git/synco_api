@@ -200,7 +200,6 @@ model ThreadKey {
 
 }
 
-// Message model with E2EE support
 model Message {
   id        String   @id @default(cuid())
   threadId  String
@@ -210,9 +209,10 @@ model Message {
   sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
   replyToId String?
   
-  // E2EE fields
-  content   String   // Encrypted content
-  nonce     String   // Nonce for encryption
+  content   String
+  nonce     String
+  iv        String?
+
   edited    Boolean?
   
   createdAt DateTime @default(now())
@@ -224,7 +224,6 @@ model Message {
 }
 
 
-// Message model with E2EE support
 model DMMessage {
   
   id          String   @id @default(cuid())

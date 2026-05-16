@@ -4,30 +4,24 @@ import { prisma } from "@/lib/prisma";
 import getUserProfile from "@/utils/getUserProfile";
 import { StoredFile } from "@/types/types";
 
-
 const globalUserCache = new Map<string, any>();
 
 const getUser = async (userId: string) => {
-    
+
     if (globalUserCache.has(userId)) return globalUserCache.get(userId);
 
     try {
-
         const user = await getUserProfile(userId);
-        
         const userData = {
             id: user.id,
             email: user.email,
             name: user.name,
             avatarUrl: user.avatarUrl,
         };
-
         globalUserCache.set(userId, userData);
         return userData;
-
     } 
-    catch (e)
-    {
+    catch (e) {
         console.error("Erreur getUser : ", e);
         return { id: userId, name: "Utilisateur inconnu", avatarUrl: "" };
     }
@@ -36,50 +30,97 @@ const getUser = async (userId: string) => {
 
 export default (io: Server, socket: Socket) => {
 
-    socket.on("join-thread", async ({ threadId, spaceId }: { threadId: string, spaceId?: string }) => {
+    socket.on("get-thread-access", async ({ threadId }: { threadId: string }, callback: (res: any) => void) => {
 
-        const userId = socket.data.userId;
-
-        const perms = await getPermission(userId, { threadId, spaceId });
-        if (!perms) return socket.emit("error", "Accès refusé.");
-
-        socket.rooms.forEach((room: any) => {
-            if (room.startsWith("thread:") && room !== `thread:${threadId}`) 
-            {
-                socket.leave(room);
-            }
-        });
-
-        socket.join(`thread:${threadId}`);
-        
         try {
 
-            const lastMessages = await prisma.message.findMany({
-                where: { threadId },
-                take: 40,
-                orderBy: { createdAt: 'desc' },
-                include: {
-                    files: true,
-                    sender: true,
-                },
+            const userId = socket.data.userId;
+
+            if (!userId) {
+                return callback({ error: "Non autorisé. Session manquante." });
+            }
+
+            const thread = await prisma.thread.findUnique({
+                where: { id: threadId },
+                select: { workspaceId: true }
             });
 
-            const historyToEmit = JSON.parse(JSON.stringify(lastMessages, (_key, value) =>
-                typeof value === 'bigint' ? Number(value) : value
-            ));
+            if (!thread) {
+                return callback({ error: "Salon introuvable." });
+            }
 
-            socket.emit("thread-history", historyToEmit);
-        
-        } 
-        catch (error) 
-        {
-            socket.emit("error", "Erreur lors du chargement de l'historique.");
+            if (thread.workspaceId) 
+            {
+                const perm = getPermission(userId, { spaceId: thread.workspaceId });
+                if (!perm) {
+                    return callback({ error: "Accès refusé à cet espace." });
+                }
+            }
+
+            const cleanUserId = userId.trim();
+            const cleanThreadId = threadId.trim();
+
+            const userThreadKey = await prisma.threadKey.findUnique({
+                where: {
+                    threadId_userId: {
+                        threadId: cleanThreadId,
+                        userId: cleanUserId
+                    }
+                }
+            });
+
+            if (!userThreadKey) {
+                return callback({ error: "Clé de chiffrement introuvable pour votre profil." });
+            }
+
+            callback({ encryptedKey: userThreadKey.encryptedKey });
+
+        } catch (error) {
+            console.error("Erreur dans get-thread-access:", error);
+            callback({ error: "Erreur interne du serveur de sécurité." });
         }
 
     });
 
+    socket.on("join-thread", async ({ threadId }: { threadId: string }) => {
+
+        try {
+
+            const userId = socket.data.userId;
+            if (!userId) return;
+
+            socket.join(`thread:${threadId}`);
+
+            const messages = await prisma.message.findMany({
+                where: { threadId: threadId },
+                take: 15,
+                orderBy: { createdAt: "desc" },
+            });
+
+            const historyPayload = await Promise.all(
+                messages.reverse().map(async (m: any) => {
+                    const senderData = await getUser(m.senderId);
+                    return {
+                        id: m.id,
+                        content: m.content, // Contenu AES brut
+                        nonce: m.nonce,
+                        iv: m.iv,
+                        createdAt: m.createdAt,
+                        replyToId: m.replyToId,
+                        sender: senderData
+                    };
+                })
+            );
+
+            socket.emit("thread-history", historyPayload);
+
+        } catch (error) {
+            console.error("Erreur dans join-thread:", error);
+        }
+    });
+
     socket.on("load-more", async ({ threadId, before }: { threadId: string, before: string }) => {
-        
+
         try {
 
             const messages = await prisma.message.findMany({
@@ -92,7 +133,12 @@ export default (io: Server, socket: Socket) => {
 
             const msgs = await Promise.all(
                 messages.map(async (msg: any) => ({
-                    ...msg,
+                    id: msg.id,
+                    content: msg.content,
+                    nonce: msg.nonce,
+                    iv: msg.iv,
+                    createdAt: msg.createdAt,
+                    replyToId: msg.replyToId,
                     sender: await getUser(msg.senderId)
                 }))
             );
@@ -100,8 +146,7 @@ export default (io: Server, socket: Socket) => {
             socket.emit("more-messages", msgs.reverse());
             
         } 
-        catch (e)
-        {
+        catch (e) {
             socket.emit("error", "Erreur lors du chargement.");
         }
 
@@ -122,8 +167,7 @@ export default (io: Server, socket: Socket) => {
             io.to(`thread:${message.threadId}`).emit("delete-message", messageId);
 
         } 
-        catch (e)
-        {
+        catch (e) {
             socket.emit("error", "Erreur lors de la suppression.");
             console.error("Erreur delete-message : ", e);
         }
@@ -133,6 +177,7 @@ export default (io: Server, socket: Socket) => {
     socket.on("send-message", async (payload: { 
         threadId: string, 
         content: string, 
+        iv: string,
         nonce: string,
         replyToId?: string,
         context: 'home' | 'workspace' | 'dm' 
@@ -144,8 +189,7 @@ export default (io: Server, socket: Socket) => {
 
             const perms = await getPermission(userId, { threadId: payload.threadId });
 
-            if (!perms) 
-            {
+            if (!perms) {
                 if (callback) callback({ error: "Interdit" });
                 return socket.emit("error", "Interdit.");
             }
@@ -155,16 +199,25 @@ export default (io: Server, socket: Socket) => {
                     threadId: payload.threadId,
                     senderId: userId,
                     content: payload.content,
+                    iv: payload.iv,
                     replyToId: payload.replyToId,
                     nonce: payload.nonce,
                 }
             });
 
             const sender = await getUser(userId);
-            const messageWithSender = { ...newMessage, sender };
+            const messageWithSender = { 
+                id: newMessage.id,
+                threadId: newMessage.threadId,
+                content: newMessage.content,
+                iv: newMessage.iv,
+                nonce: newMessage.nonce,
+                replyToId: newMessage.replyToId,
+                createdAt: newMessage.createdAt,
+                sender 
+            };
 
-            if (callback) 
-            {
+            if (callback) {
                 callback(messageWithSender);
             }
 
@@ -184,11 +237,8 @@ export default (io: Server, socket: Socket) => {
             }
 
         } 
-        catch (error) 
-        {
-
+        catch (error) {
             console.error("[Socket] SendMessage Error:", error);
-            
             if (callback) callback({ error: "Erreur lors de la création en base." });
             socket.emit("error", "Erreur envoi.");
         }
@@ -207,19 +257,16 @@ export default (io: Server, socket: Socket) => {
 
             const updatedMessage = await prisma.message.update({
                 where: { id },
-                data: { content: newContent, edited: true },
-                include: { sender: true }
+                data: { content: newContent, edited: true }
             });
 
-            const messageToEmit = JSON.parse(JSON.stringify(updatedMessage, (_key, value) =>
-                typeof value === 'bigint' ? Number(value) : value
-            ));
+            const sender = await getUser(userId);
+            const messageToEmit = { ...updatedMessage, sender };
 
             io.to(`thread:${message.threadId}`).emit("edit-message", messageToEmit);
 
         } 
-        catch (e)
-        {
+        catch (e) {
             socket.emit("error", "Erreur lors de la modification.");
             console.error("Erreur edit-message : ", e);
         }
@@ -244,20 +291,17 @@ export default (io: Server, socket: Socket) => {
                     }
                 },
                 include: {
-                    sender: true,
                     files: true
                 }
             });
 
-            const messageToEmit = JSON.parse(JSON.stringify(updatedMessage, (_key, value) =>
-                typeof value === 'bigint' ? Number(value) : value
-            ));
+            const sender = await getUser(userId);
+            const messageToEmit = { ...updatedMessage, sender };
 
             io.to(`thread:${message.threadId}`).emit("edit-message", messageToEmit);
 
         } 
-        catch (e)
-        {
+        catch (e) {
             socket.emit("error", "Erreur lors de la modification.");
             console.error("Erreur edit-message-files : ", e);
         }
@@ -274,16 +318,14 @@ export default (io: Server, socket: Socket) => {
             if (!perms) return socket.emit("error", "Interdit.");
 
             await prisma.thread.delete({ where: { id: threadId, organizationId: orgId } });
-
             io.to(`thread:${threadId}`).emit("thread:deleted", { threadId, orgId });
 
         } 
-        catch (error) 
-        {
+        catch (error) {
             socket.emit("error", "Erreur envoi.");
         }
 
-    })
+    });
 
     socket.on('thread:update', async ({ orgId, threadId, name }: { orgId: string, threadId: string, name: string }) => {
 
@@ -302,20 +344,17 @@ export default (io: Server, socket: Socket) => {
             io.to(`thread:${threadId}`).emit("thread:updated", thread);
 
         } 
-        catch (error) 
-        {
+        catch (error) {
             socket.emit("error", "Erreur envoi.");
         }
 
-    })
+    });
 
     socket.on("typing", ({ threadId, isTyping }: { threadId: string, isTyping: boolean }) => {
-
         socket.to(`thread:${threadId}`).emit("user-typing", {
             userId: socket.data.userId,
             isTyping
         });
-
     });
 
     socket.on("leave-thread", (threadId: string) => {
