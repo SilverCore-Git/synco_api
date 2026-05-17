@@ -1,3 +1,9 @@
+BigInt.prototype.toJSON = function () {
+  const num = Number(this);
+  return Number.isSafeInteger(num) ? num : this.toString();
+};
+
+
 import express from 'express';
 import 'dotenv/config';
 import helmet from 'helmet';
@@ -20,6 +26,7 @@ import './websocket/ws';
 import './peer-server/peer';
 import authMiddleware from './middleware/authMiddleware';
 import { fileManager } from './cdn/FileManager';
+
 
 const app = express();
 const PORT = process.env.PORT || 3000;
