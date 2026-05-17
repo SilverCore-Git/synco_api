@@ -193,7 +193,6 @@ router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySche
 
       const response: User = {
         id: user.id,
-        clerkId: user.clerkId,
         email: user.email,
         name: user.name || undefined,
         publicKey: user.publicKey || undefined,
@@ -221,7 +220,7 @@ router.patch('/me', async (req: Request, res: Response): Promise<void> => {
   try {
 
       const userId = req.user.sub;
-      const update = req.body;
+      const { name, email, avatarUrl } = req.body;
 
       if (!userId) 
       {
@@ -239,12 +238,11 @@ router.patch('/me', async (req: Request, res: Response): Promise<void> => {
 
       user = await prisma.user.update({
         where: { id: user.id },
-        data: { ...user, ...update },
+        data: { ...user, name, email, avatarUrl },
       });
 
       const response: User = {
         id: user.id,
-        clerkId: user.clerkId,
         email: user.email,
         name: user.name || undefined,
         publicKey: user.publicKey || undefined,

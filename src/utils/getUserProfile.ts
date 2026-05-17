@@ -33,6 +33,7 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
         id: userId,
         email: email,
         name: name,
+        avatarUrl: "",
         data: {
           status: 'offline'
         }
