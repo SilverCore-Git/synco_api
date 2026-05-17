@@ -201,19 +201,28 @@ model ThreadKey {
 }
 
 model Message {
+
   id        String   @id @default(cuid())
+
   threadId  String
   thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
   
   senderId  String
   sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
-  replyToId String?
-  
+
+  replyToId    String?
+  replyMessage Message?   @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      Message[]  @relation("MessageReplies")
+
+  transferId      String?
+  transferMessage Message?  @relation("MessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
+  transferredIn   Message[] @relation("MessageTransfers")
+
   content   String
   nonce     String
   iv        String?
 
-  edited    Boolean?
+  edited    Boolean? @default(false)
   
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

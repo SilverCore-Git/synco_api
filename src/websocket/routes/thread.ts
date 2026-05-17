@@ -95,24 +95,27 @@ export default (io: Server, socket: Socket) => {
                 where: { threadId: threadId },
                 take: 15,
                 orderBy: { createdAt: "desc" },
+                include: {
+
+                    sender: true,
+                    files: true,
+
+                    replyMessage: {
+                        include: {
+                            sender: true
+                        }
+                    },
+
+                    transferMessage: {
+                        include: {
+                            sender: true
+                        }
+                    }
+
+                }
             });
 
-            const historyPayload = await Promise.all(
-                messages.reverse().map(async (m: any) => {
-                    const senderData = await getUser(m.senderId);
-                    return {
-                        id: m.id,
-                        content: m.content, // Contenu AES brut
-                        nonce: m.nonce,
-                        iv: m.iv,
-                        createdAt: m.createdAt,
-                        replyToId: m.replyToId,
-                        sender: senderData
-                    };
-                })
-            );
-
-            socket.emit("thread-history", historyPayload);
+            socket.emit("thread-history", messages);
 
         } catch (error) {
             console.error("Erreur dans join-thread:", error);
