@@ -256,7 +256,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 
 
 // POST /api/spaces/org/:orgId/ - Create workspace
-router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
+router.post('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
 
   try {
     
