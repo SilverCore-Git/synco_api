@@ -391,7 +391,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       })
     ]);
 
-    io.to(`org:${invite.organizationId}`).emit('new-member', { member });
+    io.to(`org:${invite.organizationId}`).emit('member:new', { member });
     res.status(200).json({ success: true, organizationId: invite.organizationId });
 
   }
