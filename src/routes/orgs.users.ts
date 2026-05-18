@@ -61,9 +61,9 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       return;
     }
 
-    const requesterMember = await prisma.organizationMember.findUnique({
+    const requesterMember = await prisma.OrgMember.findUnique({
       where: {
-        userId_organizationId: {
+        organizationId_userId: {
           userId: userId,
           organizationId: orgId
         }
@@ -78,10 +78,7 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
 
     const targetMember = await prisma.OrgMember.findUnique({
       where: {
-        userId_organizationId: {
-          userId: kickedId,
-          organizationId: orgId
-        }
+        id: kickedId,
       }
     });
 
@@ -97,16 +94,13 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       return;
     }
 
-    await prisma.organizationMember.delete({
+    await prisma.OrgMember.delete({
       where: {
-        userId_organizationId: {
-          userId: kickedId,
-          organizationId: orgId
-        }
+        id: kickedId,
       }
     });
 
-    io.to(`org:${orgId}`).emit('member:kicked', { orgId, userId: kickedId });
+    io.to(`org:${orgId}`).emit('member:kicked', { orgId, memberId: kickedId });
 
     res.status(200).json({ message: "L'utilisateur a été expulsé avec succès." });
 
