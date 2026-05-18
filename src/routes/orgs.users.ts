@@ -5,6 +5,7 @@ import { Router, Request, Response } from 'express';
 import { validateRequest } from '@/middleware/validation';
 import { CreateInviteSchema } from '@/validators/index';
 import crypto from 'crypto';
+import { io } from '@/websocket/ws';
 
 
 const router = Router();
@@ -44,6 +45,77 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
   }
 
 })
+
+
+// POST /api/orgs/users/:orgId/kick/:kickedId => kick a user on an org
+router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user.sub;
+    const { orgId, kickedId } = req.params;
+
+    if (userId === kickedId) 
+    {
+      res.status(400).json({ error: "Vous ne pouvez pas vous expulser vous-même." });
+      return;
+    }
+
+    const requesterMember = await prisma.organizationMember.findUnique({
+      where: {
+        userId_organizationId: {
+          userId: userId,
+          organizationId: orgId
+        }
+      }
+    });
+
+    if (!requesterMember || (requesterMember.role !== 'ADMIN' && requesterMember.role !== 'OWNER'))
+    {
+      res.status(403).json({ error: "Interdit. Vous devez être administrateur pour expulser un membre." });
+      return;
+    }
+
+    const targetMember = await prisma.OrgMember.findUnique({
+      where: {
+        userId_organizationId: {
+          userId: kickedId,
+          organizationId: orgId
+        }
+      }
+    });
+
+    if (!targetMember) 
+    {
+      res.status(444).json({ error: "L'utilisateur ciblé n'est pas ou plus membre de cette organisation." });
+      return;
+    }
+
+    if (targetMember.role === 'OWNER') 
+    {
+      res.status(403).json({ error: "Impossible d'expulser le propriétaire de l'organisation." });
+      return;
+    }
+
+    await prisma.organizationMember.delete({
+      where: {
+        userId_organizationId: {
+          userId: kickedId,
+          organizationId: orgId
+        }
+      }
+    });
+
+    io.to(`org:${orgId}`).emit('member:kicked', { orgId, userId: kickedId });
+
+    res.status(200).json({ message: "L'utilisateur a été expulsé avec succès." });
+
+  } catch (error) {
+    console.error("[KICK_USER_ERROR]", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
 
 // /api/orgs/users/:orgId/invite/:userId invite a user
 router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promise<void> => {
@@ -305,7 +377,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    await prisma.$transaction([
+    const [member, _resInvite] = await prisma.$transaction([
       prisma.orgMember.create({
         data: {
           organizationId: invite.organizationId,
@@ -319,6 +391,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       })
     ]);
 
+    io.to(`org:${invite.organizationId}`).emit('new-member', { member });
     res.status(200).json({ success: true, organizationId: invite.organizationId });
 
   }

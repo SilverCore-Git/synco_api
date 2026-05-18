@@ -8,7 +8,6 @@ import { prisma } from "@/lib/prisma";
 
 const httpServer = createServer();
 
-
 const io = new Server(httpServer, {
     cors: { origin: process.env.FRONTEND_URL || 'http://localhost:5174' },
     path: "/socket",
@@ -97,3 +96,5 @@ console.log("Socket.IO server running...");
 httpServer.listen(process.env.SOCKETIO_PORT || 3434, () => {
   console.log(`WebSocket server is running on port ${process.env.SOCKETIO_PORT || 3434}`);
 });
+
+export { io };
