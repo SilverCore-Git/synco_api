@@ -76,6 +76,7 @@ export default (io: Server, socket: Socket) => {
             });
 
             io.to(dmRoomId).emit("dm:new-message", newMessage);
+            io.to(`user:${payload.recipientId}`).emit("notif:dm:new-message", newMessage);
 
         }
         catch (error) {
