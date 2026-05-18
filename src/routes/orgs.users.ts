@@ -377,6 +377,9 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
           organizationId: invite.organizationId,
           userId: user.id,
           role: 'MEMBER'
+        },
+        include: {
+          user: true
         }
       }),
       prisma.orgInvite.update({
