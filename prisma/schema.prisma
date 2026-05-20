@@ -7,6 +7,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 model User {
@@ -87,7 +88,7 @@ model OrgMember {
 // Invitation Link model
 model OrgInvite {
   id             String       @id @default(cuid())
-  code           String       @unique   /// @encrypted
+  code           String       @unique
   
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)

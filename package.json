@@ -25,9 +25,9 @@
   "dependencies": {
     "@clerk/backend": "^2.32.1",
     "@clerk/express": "^1.7.72",
-    "@keycloak/keycloak-admin-client": "^25.0.6",
+    "@keycloak/keycloak-admin-client": "^26.6.2",
     "@prisma/adapter-pg": "^7.4.0",
-    "@prisma/client": "^7.4.0",
+    "@prisma/client": "^6.19.3",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/multer": "^2.1.0",
     "@types/node-fetch": "^2.6.13",
@@ -55,7 +55,7 @@
     "@types/express": "^5.0.6",
     "@types/morgan": "^1.9.10",
     "@types/node": "^25.3.0",
-    "prisma": "^7.6.0",
+    "prisma": "6.19.3",
     "ts-node": "^10.9.2",
     "typescript": "^5.3.3"
   }
