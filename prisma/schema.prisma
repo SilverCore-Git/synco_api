@@ -11,17 +11,17 @@ datasource db {
 
 model User {
   id        String   @id
-  email     String
-  name      String
-  avatarUrl String?
+  email     String   /// @encrypted
+  name      String   /// @encrypted
+  avatarUrl String?  /// @encrypted
   data      Json?    @default("{}")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  publicKey           String? @db.Text  // Format JWK (string JSON)
-  encryptedPrivateKey String? @db.Text  // Base64
-  keyIv               String?           // Base64
-  pinSalt             String?           // String aléatoire
+  publicKey           String? @db.Text   /// @encrypted  // Format JWK (string JSON)
+  encryptedPrivateKey String? @db.Text   /// @encrypted  // Base64
+  keyIv               String?            /// @encrypted  // Base64
+  pinSalt             String?            /// @encrypted  // String aléatoire
   
   messages   Message[]
   sentMessages     DMMessage[] @relation("SentMessages")
@@ -36,8 +36,8 @@ model User {
 model Organization {
   id        String   @id @default(cuid())
   ownerId   String
-  name      String
-  logo      String?
+  name      String   /// @encrypted
+  logo      String?  /// @encrypted
   
   // Stats
   memberCount Int @default(0)
@@ -87,7 +87,7 @@ model OrgMember {
 // Invitation Link model
 model OrgInvite {
   id             String       @id @default(cuid())
-  code           String       @unique
+  code           String       @unique   /// @encrypted
   
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -112,8 +112,8 @@ model WorkSpace {
   orgId        String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   
-  name         String
-  logo         String?
+  name         String   /// @encrypted
+  logo         String?  /// @encrypted
 
   ownerId     String
   membersId   String[]
@@ -134,7 +134,7 @@ model WorkSpace {
 model Category {
   id             String        @id @default(cuid())
   index          Int
-  name           String
+  name           String   /// @encrypted
 
   // Can be in Organization home or WorkSpace
   organizationId String?
@@ -162,7 +162,7 @@ model Thread {
   category       Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   
   index          Int
-  name           String
+  name           String        /// @encrypted
   type           String        @default("text") // 'text' or 'vocal'
   e2eeKeys       ThreadKey[]
 
@@ -190,7 +190,7 @@ model ThreadKey {
   id           String @id @default(uuid())
   threadId     String
   userId       String
-  encryptedKey String @db.Text
+  encryptedKey String @db.Text    /// @encrypted
 
   // Relations
   thread       Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
@@ -217,9 +217,9 @@ model Message {
   transferMessage Message?  @relation("MessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
   transferredIn   Message[] @relation("MessageTransfers")
 
-  content   String
-  nonce     String
-  iv        String?
+  content   String    /// @encrypted
+  nonce     String    /// @encrypted
+  iv        String?   /// @encrypted
 
   edited    Boolean? @default(false)
   
@@ -244,10 +244,10 @@ model DMMessage {
   
   isE2EE      Boolean  @default(false)
 
-  content     String
-  nonce       String 
-  encryptedAesKey String?
-  selfEncryptedAesKey String?
+  content     String             /// @encrypted
+  nonce       String             /// @encrypted
+  encryptedAesKey String?        /// @encrypted
+  selfEncryptedAesKey String?    /// @encrypted
   
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -263,13 +263,13 @@ model DMMessage {
 model StoredFile {
 
   id           String   @id @default(cuid())
-  originalName String
+  originalName String   /// @encrypted
   encoding     String?  // ex: 7bit, utf8
   mimeType     String   // ex: application/pdf
   size         BigInt   // Taille en octets (BigInt pour les fichiers > 2GB)
   
   // Sécurité & Intégrité
-  hash         String
+  hash         String   /// @encrypted
   isEncrypted  Boolean  @default(true)
 
   ownerId      String
@@ -303,7 +303,7 @@ model StoredFile {
 model Folder {
 
   id           String   @id @default(cuid())
-  name         String
+  name         String   /// @encrypted
   
   orgId        String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)

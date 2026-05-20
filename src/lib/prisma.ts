@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { fieldEncryptionExtension } from 'prisma-field-encryption';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
 
@@ -11,7 +12,11 @@ if (!connectionString) {
 const pool = new pg.Pool({ connectionString });
 const adapter = new PrismaPg(pool);
 
-export const prisma = new PrismaClient({ adapter });
+const globalClient = new PrismaClient({ adapter });
+
+export const prisma = globalClient.$extends(
+  fieldEncryptionExtension()
+)
 
 pool.on('error', (err: any) => {
     console.error('Unexpected error on idle client', err);
