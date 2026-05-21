@@ -243,12 +243,18 @@ model DMMessage {
   senderId    String
   sender      User     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
   
+  replyToId    String?
+  replyMessage DMMessage?  @relation("DMMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      DMMessage[] @relation("DMMessageReplies")
+
   isE2EE      Boolean  @default(false)
 
   content     String             /// @encrypted
   nonce       String             /// @encrypted
   encryptedAesKey String?        /// @encrypted
   selfEncryptedAesKey String?    /// @encrypted
+
+  edited    Boolean? @default(false)
   
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
