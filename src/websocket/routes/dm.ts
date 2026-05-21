@@ -86,6 +86,58 @@ export default (io: Server, socket: Socket) => {
 
     });
 
+    socket.on('dm:delete-message', async (messageId: string) => {
+
+        const userId = socket.data.userId;
+
+        try {
+
+            const message = await prisma.dmmessage.findUnique({ where: { id: messageId } });
+            if (!message) return socket.emit("error", "Message non trouvé.");
+            if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+
+            const dmRoomId = `dm:${[userId, message.recipientId].sort().join('_')}`;
+
+            await prisma.dmmessage.delete({ where: { id: messageId } });
+
+            io.to(dmRoomId).emit("dm:delete-message", messageId);
+
+        } 
+        catch (e) {
+            socket.emit("error", "Erreur lors de la suppression.");
+            console.error("Erreur dm:delete-message : ", e);
+        }
+
+    });
+
+    socket.on("dm:edit-message", async ({ id, newContent }: { id: string, newContent: string }) => {
+
+        const userId = socket.data.userId;
+
+        try {
+
+            const message = await prisma.dmmessage.findUnique({ where: { id } });
+            if (!message) return socket.emit("error", "Message non trouvé.");
+            if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+
+            const dmRoomId = `dm:${[userId, message.recipientId].sort().join('_')}`;
+
+            const updatedMessage = await prisma.dmmessage.update({
+                where: { id },
+                data: { content: newContent, edited: true },
+                include: { sender: true }
+            });
+
+            io.to(dmRoomId).emit("dm:edit-message", updatedMessage);
+
+        } 
+        catch (e) {
+            socket.emit("error", "Erreur lors de la modification.");
+            console.error("Erreur edit-message : ", e);
+        }
+
+    });
+
     socket.on("dm:typing", async ({ recipientId, isTyping }: { recipientId: string, isTyping: boolean }) => {
        
         const userId = socket.data.userId;
