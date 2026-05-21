@@ -32,7 +32,8 @@ export default (io: Server, socket: Socket) => {
             const history = await Promise.all(
                 lastMessages.reverse().map(async (msg: any) => ({
                     ...msg,
-                    sender: await getUserProfile(msg.senderId)
+                    sender: await getUserProfile(msg.senderId),
+                    recipient: await getUserProfile(msg.recipientId)
                 }))
             );
 
@@ -92,13 +93,13 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const message = await prisma.dmmessage.findUnique({ where: { id: messageId } });
+            const message = await prisma.dMMessage.findUnique({ where: { id: messageId } });
             if (!message) return socket.emit("error", "Message non trouvé.");
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
 
             const dmRoomId = `dm:${[userId, message.recipientId].sort().join('_')}`;
 
-            await prisma.dmmessage.delete({ where: { id: messageId } });
+            await prisma.dMMessage.delete({ where: { id: messageId } });
 
             io.to(dmRoomId).emit("dm:delete-message", messageId);
 
@@ -110,21 +111,33 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on("dm:edit-message", async ({ id, newContent }: { id: string, newContent: string }) => {
+    socket.on("dm:edit-message", async (payload: { 
+        id: string,
+        newContent: string, 
+        encryptedAesKey: string,
+        selfEncryptedAesKey: string,
+        nonce: string
+    }) => {
 
         const userId = socket.data.userId;
 
         try {
 
-            const message = await prisma.dmmessage.findUnique({ where: { id } });
+            const message = await prisma.dMMessage.findUnique({ where: { id: payload.id } });
             if (!message) return socket.emit("error", "Message non trouvé.");
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
 
             const dmRoomId = `dm:${[userId, message.recipientId].sort().join('_')}`;
 
-            const updatedMessage = await prisma.dmmessage.update({
-                where: { id },
-                data: { content: newContent, edited: true },
+            const updatedMessage = await prisma.dMMessage.update({
+                where: { id: payload.id },
+                data: { 
+                    content: payload.newContent, 
+                    encryptedAesKey: payload.encryptedAesKey,
+                    selfEncryptedAesKey: payload.selfEncryptedAesKey,
+                    nonce: payload.nonce,
+                    edited: true 
+                },
                 include: { sender: true }
             });
 
