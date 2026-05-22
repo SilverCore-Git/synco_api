@@ -2,7 +2,8 @@ import { Server, Socket } from "socket.io";
 import getPermission from "@/utils/getPermission";
 import { prisma } from "@/lib/prisma";
 import getUserProfile from "@/utils/getUserProfile";
-import { StoredFile } from "@/types/types";
+import { Folder, Message, StoredFile, Thread } from "@/types/types";
+import space from "./space";
 
 const globalUserCache = new Map<string, any>();
 
@@ -280,7 +281,7 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const message = await prisma.message.findUnique({ where: { id } });
+            const message: Message = await prisma.message.findUnique({ where: { id } });
             if (!message) return socket.emit("error", "Message non trouvé.");
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
 
@@ -295,6 +296,52 @@ export default (io: Server, socket: Socket) => {
                     files: true
                 }
             });
+
+            const thread: Thread = await prisma.thread.findUnique({ where: { id: message.threadId } });
+
+            const folders = await prisma.Folder.findMany({
+                where: {
+                    workspaceId: thread.workspaceId || undefined,
+                }
+            });
+
+            if (folders.find((f: Folder) => f.name == thread?.name)) 
+            {
+
+                const folderId = folders.find((f: Folder) => f.name == thread?.name)?.id;
+
+                await prisma.storedFile.updateMany({
+                    where: {
+                        id: { in: files.map((f) => f.id) }
+                    },
+                    data: {
+                        folderId: folderId
+                    }
+                });
+
+            }
+            else
+            {
+
+                const newFolder = await prisma.folder.create({
+                    data: {
+                        name: '#' + thread.name,
+                        orgId: files[0].orgId,
+                        workspaceId: thread.workspaceId || null,
+                        ownerId: userId
+                    }
+                });
+
+                await prisma.storedFile.updateMany({
+                    where: {
+                        id: { in: files.map((f) => f.id) }
+                    },
+                    data: {
+                        folderId: newFolder.id
+                    }
+                });
+
+            }
 
             const sender = await getUser(userId);
             const messageToEmit = { ...updatedMessage, sender };

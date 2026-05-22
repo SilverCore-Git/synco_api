@@ -30,6 +30,7 @@ export interface Thread {
   membersId: string[];
   type: ThreadType;
   messages?: Message[];
+  workspaceId?: string;
 }
 
 export interface Category {
