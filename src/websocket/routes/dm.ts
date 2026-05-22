@@ -1,6 +1,5 @@
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma";
-import getUserProfile from "@/utils/getUserProfile";
 
 export default (io: Server, socket: Socket) => {
 
@@ -27,17 +26,15 @@ export default (io: Server, socket: Socket) => {
                 },
                 take: 25,
                 orderBy: { createdAt: 'desc' },
+                include: { 
+                    sender: true, 
+                    recipient: true, 
+                    replyMessage: true,
+                    files: true
+                }
             });
 
-            const history = await Promise.all(
-                lastMessages.reverse().map(async (msg: any) => ({
-                    ...msg,
-                    sender: await getUserProfile(msg.senderId),
-                    recipient: await getUserProfile(msg.recipientId)
-                }))
-            );
-
-            socket.emit("dm:history", history);
+            socket.emit("dm:history", lastMessages.reverse());
 
         } 
         catch (error) {
@@ -53,7 +50,8 @@ export default (io: Server, socket: Socket) => {
         content: string, 
         encryptedAesKey: string,
         selfEncryptedAesKey: string,
-        nonce: string
+        nonce: string,
+        replyToId?: string
     }) => {
 
         const userId = socket.data.userId;
@@ -69,10 +67,14 @@ export default (io: Server, socket: Socket) => {
                     isE2EE: payload.isE2EE,
                     nonce: payload.nonce,
                     encryptedAesKey: payload.encryptedAesKey,
-                    selfEncryptedAesKey: payload.selfEncryptedAesKey
+                    selfEncryptedAesKey: payload.selfEncryptedAesKey,
+                    replyToId: payload.replyToId || null
                 },
-                include: {
-                    sender: true
+                include: { 
+                    sender: true, 
+                    recipient: true, 
+                    replyMessage: true,
+                    files: true
                 }
             });
 
@@ -138,7 +140,7 @@ export default (io: Server, socket: Socket) => {
                     nonce: payload.nonce,
                     edited: true 
                 },
-                include: { sender: true }
+                include: { sender: true, recipient: true, replyMessage: true, files: true }
             });
 
             io.to(dmRoomId).emit("dm:edit-message", updatedMessage);
