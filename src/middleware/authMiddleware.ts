@@ -11,7 +11,7 @@ declare global {
 }
 
 const client = jwksClient({
-    jwksUri: `https://auth.silvercore.fr/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}/protocol/openid-connect/certs`
+    jwksUri: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}/protocol/openid-connect/certs`
 });
 
 
@@ -54,7 +54,7 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
         token,
         getKey,
         {
-            issuer: 'https://auth.silvercore.fr/realms/' + (process.env.KEYCLOAK_REALM || 'master-dev'),
+            issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
             algorithms: ['RS256']
         },
         (err, decoded) => {

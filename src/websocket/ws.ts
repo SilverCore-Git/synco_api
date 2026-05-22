@@ -15,7 +15,7 @@ const io = new Server(httpServer, {
 });
 
 const client = jwksClient({
-  jwksUri: 'https://auth.silvercore.fr/realms/SilverTeams/protocol/openid-connect/certs'
+    jwksUri: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}/protocol/openid-connect/certs`
 });
 
 
@@ -40,7 +40,7 @@ io.use(async (socket: any, next: any) => {
     try {
         
         jwt.verify(cleanToken, getKey, {
-            issuer: 'https://auth.silvercore.fr/realms/SilverTeams',
+            issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
             algorithms: ['RS256']
         }, async (err, decoded: any) => {
 
