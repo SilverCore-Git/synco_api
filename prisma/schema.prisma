@@ -311,6 +311,7 @@ model Folder {
 
   id           String   @id @default(cuid())
   name         String   /// @encrypted
+  color        String?   /// @encrypted
   
   orgId        String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)

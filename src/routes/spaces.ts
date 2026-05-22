@@ -222,6 +222,48 @@ router.post('/:spaceId/folders', async (req: Request, res: Response): Promise<vo
 
 });
 
+// PATCH /api/spaces/:spaceId/folders/:folderId - Update folder
+router.patch('/:spaceId/folders/:folderId', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const spaceId = String(req.params.spaceId);
+    const folderId = String(req.params.folderId);
+    const userId = req.user.sub;
+    
+    const { name, color, orgId } = req.body;
+
+    if (!name || !color) 
+    {
+      res.status(400).json({ error: 'Folder name and color required' });
+      return;
+    }
+
+    const perm = await getPermission(userId, { spaceId, orgId });
+
+    if (!perm) 
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const newFolder = await prisma.folder.update({
+      where: { id: folderId },
+      data: {
+        name: name,
+        color: color,
+      }
+    });
+
+    res.status(201).json(newFolder);
+
+  } catch (error) {
+    console.error("Erreur création dossier:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
 // GET /api/orgs/:orgId/spaces - Get all workspaces for organization
 router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
 
