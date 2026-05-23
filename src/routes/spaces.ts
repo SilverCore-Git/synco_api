@@ -312,10 +312,7 @@ router.post('/org/:orgId', async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    const workspace = await prisma.$transaction(async (tx: any) => {
-
-      // create workspace and base catégories
-      const newWorkspace = await tx.workSpace.create({
+    const workspace = await prisma.workSpace.create({
         data: {
           orgId,
           name,
@@ -341,51 +338,6 @@ router.post('/org/:orgId', async (req: Request, res: Response): Promise<void> =>
         },
         include: { categories: true }
       });
-
-      const textCat = newWorkspace.categories.find((c: any) => c.name === 'Salons textuels');
-      const vocalCat = newWorkspace.categories.find((c: any) => c.name === 'Salons vocaux');
-
-      // create default threads
-      await tx.thread.createMany({
-        data: [
-          {
-            name: 'général',
-            index: 0,
-            type: 'text',
-            organizationId: orgId,
-            workspaceId: newWorkspace.id,
-            categoryId: textCat!.id,
-            ownerId: userId,
-            membersId: membersId,
-          },
-          {
-            name: 'Général',
-            index: 0,
-            type: 'vocal',
-            organizationId: orgId,
-            workspaceId: newWorkspace.id,
-            categoryId: vocalCat!.id,
-            ownerId: userId,
-            membersId: membersId,
-          }
-        ]
-      });
-
-      // get object with good relations
-      return await tx.workSpace.findUnique({
-        where: { id: newWorkspace.id },
-        include: {
-          categories: {
-            include: { threads: true },
-            orderBy: { index: 'asc' }
-          },
-          threads: {
-            orderBy: { index: 'asc' }
-          }
-        }
-      });
-
-    });
 
     if (!workspace) throw new Error("Workspace creation failed");
 
