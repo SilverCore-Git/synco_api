@@ -398,7 +398,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
 
       const userId = req.user.sub;
       const { spaceId } = req.params;
-      const { membersId } = req.body;
+      const { membersId, keys } = req.body;
 
       const workspace = await prisma.workSpace.findUnique({ where: { id: spaceId } });
       if (!workspace) 
@@ -427,7 +427,15 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
 
         prisma.thread.updateMany({
           where: { workspaceId: spaceId },
-          data: { membersId }
+          data: { 
+            membersId,
+            e2eeKeys: {
+              create: keys.map((k: { userId: string; encryptedKey: string }) => ({
+                userId: k.userId,
+                encryptedKey: k.encryptedKey
+              }))
+            }
+          }
         })
 
       ]);
