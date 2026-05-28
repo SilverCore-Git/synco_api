@@ -1,5 +1,5 @@
 import { Server, Socket } from "socket.io";
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.js";
 
 
 export default (io: Server, socket: Socket) => {
@@ -19,7 +19,7 @@ export default (io: Server, socket: Socket) => {
             where: { id: userId },
             data: { 
                 data: { 
-                    ...user.data, 
+                    ...user.data as Object, 
                     status: status,
                     lastStatus: status
                 } 

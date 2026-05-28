@@ -1,11 +1,11 @@
-import { prisma } from '@/lib/prisma';
-import { User } from '@/types/types';
-import getPermission from '@/utils/getPermission';
+import { prisma } from '@/lib/prisma.js';
+import { User } from '@/types/types.js';
+import getPermission from '@/utils/getPermission.js';
 import { Router, Request, Response } from 'express';
-import { validateRequest } from '@/middleware/validation';
-import { CreateInviteSchema } from '@/validators/index';
+import { validateRequest } from '@/middleware/validation.js';
+import { CreateInviteSchema } from '@/validators/index.js';
 import crypto from 'crypto';
-import { io } from '@/websocket/ws';
+import { io } from '@/websocket/ws.js';
 
 
 const router = Router();
@@ -16,8 +16,8 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const userId = req.user.sub;
-    const { orgId } = req.params;
+    const userId: string = req.user.sub;
+    const orgId = String(req.params.orgId);
 
     const users = await prisma.user.findMany({
       where: {
@@ -53,7 +53,8 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
   try {
 
     const userId = req.user.sub;
-    const { orgId, kickedId } = req.params;
+    const orgId = String(req.params.orgId);
+    const kickedId = String(req.params.kickedId);
 
     if (userId === kickedId) 
     {
@@ -61,7 +62,7 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       return;
     }
 
-    const requesterMember = await prisma.OrgMember.findUnique({
+    const requesterMember = await prisma.orgMember.findUnique({
       where: {
         organizationId_userId: {
           userId: userId,
@@ -76,7 +77,7 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       return;
     }
 
-    const targetMember = await prisma.OrgMember.findUnique({
+    const targetMember = await prisma.orgMember.findUnique({
       where: {
         id: kickedId,
       }
@@ -94,7 +95,7 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       return;
     }
 
-    await prisma.OrgMember.delete({
+    await prisma.orgMember.delete({
       where: {
         id: kickedId,
       }
@@ -117,7 +118,8 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
   try {
 
     const senderUserId = req.user.sub;
-    const { orgId, userId } = req.params as { orgId: string, userId: string };
+    const orgId = String(req.params.orgId);
+    const userId = String(req.params.userId);
 
     const inviterUserId = (await prisma.user.findUnique({
       where: { id: senderUserId }, 
@@ -127,7 +129,7 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
           select: { userId: true }
         }
       } 
-    })).orgMembers[0].userId;
+    }))!.orgMembers[0].userId;
 
     const perm = await getPermission(inviterUserId, { orgId });
 
@@ -137,7 +139,7 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
       return;
     }
 
-    const existingMember = await prisma.OrgMember.findFirst({
+    const existingMember = await prisma.orgMember.findFirst({
       where: {
         organizationId: orgId,
         userId
@@ -152,7 +154,7 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
       return;
     }
 
-    await prisma.OrgMember.create({
+    await prisma.orgMember.create({
       data: {
         organizationId: orgId,
         userId: userId,
@@ -191,6 +193,11 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
       } 
     });
 
+    if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
     const perm = await getPermission(user.orgMembers[0].userId, { orgId: organizationId });
 
     if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN'))
@@ -201,7 +208,7 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
 
     const code = crypto.randomUUID().replace(/-/g, '');
 
-    const invite = await prisma.OrgInvite.create({
+    const invite = await prisma.orgInvite.create({
       data: {
         code,
         organizationId,
@@ -229,7 +236,7 @@ router.post('/inviteLink/check', async (req: Request, res: Response): Promise<vo
 
   try {
 
-    const invite = await prisma.OrgInvite.findUnique({
+    const invite = await prisma.orgInvite.findUnique({
       where: { code },
       include: {
         organization: true
@@ -241,7 +248,7 @@ router.post('/inviteLink/check', async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    if (invite.expiresAt < new Date()) {
+    if (invite.expiresAt! < new Date()) {
       res.json({ valid: false, error: 'EXPIRED' });
       return;
     }
@@ -268,15 +275,20 @@ router.post('/inviteLink/check', async (req: Request, res: Response): Promise<vo
 // /api/orgs/users/inviteLink/:code delete an invite link
 router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<void> => {
 
-  const { code } = req.params;
+  const code = String(req.params.code);
 
   try {
 
     const userId = req.user.sub;
 
-    const invite = await prisma.OrgInvite.findUnique({
+    const invite = await prisma.orgInvite.findUnique({
       where: { code }
     });
+
+    if (!invite) {
+      res.status(404).json({ error: 'Invite not found' });
+      return;
+    }
 
     const user = await prisma.user.findUnique({
       where: { id: userId }, 
@@ -287,6 +299,11 @@ router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<
         }
       } 
     });
+
+    if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
 
     const perm = await getPermission(user.orgMembers[0].userId, { orgId: invite.organizationId });
 
@@ -349,7 +366,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    if (invite.expiresAt < new Date()) {
+    if (invite.expiresAt! < new Date()) {
       res.status(410).json({ error: 'Invite expired' });
       return;
     }
@@ -419,6 +436,10 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
       } 
     });
 
+    if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
     const perm = await getPermission(user.orgMembers[0].userId, { orgId });
 
     if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN'))
@@ -427,7 +448,7 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    const inviteLinks = await prisma.OrgInvite.findMany({
+    const inviteLinks = await prisma.orgInvite.findMany({
       where: { organizationId: orgId },
       orderBy: { createdAt: 'desc' }
     });

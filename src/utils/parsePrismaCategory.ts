@@ -1,4 +1,4 @@
-import { Category } from "@/types/types";
+import { Category } from "@/types/types.js";
 
 export default function (cat: any): Category
 {

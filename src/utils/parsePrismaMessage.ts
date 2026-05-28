@@ -9,6 +9,10 @@ export default function (msg: any): Message
         content: msg.content,
         nonce: msg.nonce,
         context: msg.context,
-        createdAt: msg.createdAt
+        createdAt: msg.createdAt,
+        updatedAt: msg.updatedAt,
+        replyToId: msg.replyToId || undefined,
+        edited: msg.edited || false,
+        files: msg.files || []
     }
 }

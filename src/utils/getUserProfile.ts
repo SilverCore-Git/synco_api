@@ -1,6 +1,6 @@
-import { getAdminClient } from "@/lib/keycloak";
-import { prisma } from "@/lib/prisma";
-import { User } from "@/types/types";
+import { getAdminClient } from "@/lib/keycloak.js";
+import { prisma } from "@/lib/prisma.js";
+import { User } from "@/types/types.js";
 
 
 export default async function getUserProfile(userId: string, p?: { withE2EE?: boolean }) 
@@ -8,14 +8,14 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
 
     const kcAdminClient = await getAdminClient();
 
-    const kcUser = await kcAdminClient.users.findOne({ id: userId });
+    const kcUser: any = await kcAdminClient.users.findOne({ id: userId });
 
     const fullName = `${kcUser.firstName || ''} ${kcUser.lastName || ''}`.trim();
     const username = kcUser.username;
     const name = username || fullName || kcUser.email;
     const email = kcUser.email || '';
     const existingUser = await prisma.user.findUnique({ where: { id: userId } });
-    const newStatus = existingUser?.data?.status || 'offline';
+    const newStatus = (existingUser?.data as { status?: string })?.status || 'offline';
 
     const user = await prisma.user.upsert({
       where: {
@@ -45,14 +45,14 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
       email: user.email,
       name: user.name || name || undefined,
       avatarUrl: user.avatarUrl || undefined,
-      data: { ...user.data, username },
+      data: { ...user.data as Object, username },
       publicKey: user.publicKey || undefined,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
 
-      keyIv: p?.withE2EE ? user?.keyIv : undefined,
-      pinSalt: p?.withE2EE ? user?.pinSalt : undefined,
-      encryptedPrivateKey: p?.withE2EE ? user?.encryptedPrivateKey : undefined
+      keyIv: p?.withE2EE ? user?.keyIv || undefined : undefined,
+      pinSalt: p?.withE2EE ? user?.pinSalt || undefined : undefined,
+      encryptedPrivateKey: p?.withE2EE ? user?.encryptedPrivateKey || undefined : undefined
 
     };
 

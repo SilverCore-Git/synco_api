@@ -1,10 +1,10 @@
 import { Router, Request, Response } from 'express';
-import { prisma } from '@/lib/prisma';
-import * as validators from '../validators/index';
-import { validateRequest } from '../middleware/validation';
-import { WorkSpace } from '@/types/types';
-import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace';
-import getPermission from '@/utils/getPermission';
+import { prisma } from '@/lib/prisma.js';
+import * as validators from '../validators/index.js';
+import { validateRequest } from '../middleware/validation.js';
+import { WorkSpace } from '@/types/types.js';
+import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
+import getPermission from '@/utils/getPermission.js';
 
 const router = Router();
 
@@ -13,7 +13,7 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const { spaceId } = req.params;
+    const spaceId = String(req.params.spaceId);
     const userId = req.user.sub;
 
     const workspace = await prisma.workSpace.findUnique({
@@ -269,7 +269,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 
   try {
 
-    const { orgId } = req.params;
+    const orgId = String(req.params.orgId);
     const userId = req.user.sub;
 
     const workspaces = await prisma.workSpace.findMany({
@@ -302,7 +302,7 @@ router.post('/org/:orgId', async (req: Request, res: Response): Promise<void> =>
 
   try {
     
-    const { orgId } = req.params;
+    const orgId = String(req.params.orgId);
     const { name, logo, membersId } = req.body;
     const userId = req.user.sub;
 
@@ -358,7 +358,7 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 
     try {
 
-      const { spaceId } = req.params;
+      const spaceId = String(req.params.spaceId);
       const { name, logo } = req.body;
 
       const workspace = await prisma.workSpace.update({
@@ -397,7 +397,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
     try {
 
       const userId = req.user.sub;
-      const { spaceId } = req.params;
+      const spaceId = String(req.params.spaceId);
       const { membersId, keys } = req.body;
 
       const workspace = await prisma.workSpace.findUnique({ where: { id: spaceId } });
@@ -458,7 +458,7 @@ router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> =>
 
   try {
 
-    const { spaceId } = req.params;
+    const spaceId = String(req.params.spaceId);
 
     await prisma.workSpace.delete({
       where: { id: spaceId },

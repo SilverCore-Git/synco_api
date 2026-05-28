@@ -1,9 +1,9 @@
 import { Router, Request, Response } from 'express';
-import * as validators from '../validators/index';
-import { prisma } from '@/lib/prisma';
-import { validateRequest } from '../middleware/validation';
-import { Thread } from '@/types/types';
-import parsePrismaThread from '@/utils/parsePrismaThread';
+import * as validators from '../validators/index.js';
+import { prisma } from '@/lib/prisma.js';
+import { validateRequest } from '../middleware/validation.js';
+import { Thread } from '@/types/types.js';
+import parsePrismaThread from '@/utils/parsePrismaThread.js';
 
 const router = Router();
 
@@ -12,7 +12,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 
   try {
 
-    const { orgId } = req.params;
+    const orgId = String(req.params.orgId);
 
     const threads = await prisma.thread.findMany({
       where: { organizationId: orgId },
@@ -36,7 +36,7 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
 
   try {
 
-    const { spaceId } = req.params;
+    const spaceId = String(req.params.spaceId);
     const userId = req.user.sub;
 
     const threads = await prisma.thread.findMany({
@@ -61,7 +61,7 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const { threadId } = req.params;
+    const threadId = String(req.params.threadId);
     const userId = req.user.sub;
 
     const thread = await prisma.thread.findUnique({
@@ -98,7 +98,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
 
     try {
 
-      const { orgId } = req.params;
+      const orgId = String(req.params.orgId);
       const { name, type, index, categoryId, keys } = req.body;
       const userId = req.user.sub;
 
@@ -169,7 +169,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
     
   try {
 
-      const { spaceId } = req.params;
+      const spaceId = String(req.params.spaceId);
       const { name, type, index, categoryId, keys } = req.body;
       const userId = req.user.sub;
 
@@ -242,7 +242,7 @@ router.patch(
   validateRequest(validators.updateThreadSchema),
   async (req: Request, res: Response): Promise<void> => {
     try {
-      const { threadId } = req.params;
+      const threadId = String(req.params.threadId);
       const { name, type, index, categoryId } = req.body;
 
       const thread = await prisma.thread.update({
@@ -276,7 +276,8 @@ router.patch(
 // DELETE /api/threads/:threadId - Delete thread
 router.delete('/:threadId', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { threadId } = req.params;
+
+    const threadId = String(req.params.threadId);
 
     await prisma.thread.delete({
       where: { id: threadId },

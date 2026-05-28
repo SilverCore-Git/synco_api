@@ -2,7 +2,7 @@ import { Server, Socket } from "socket.io";
 import getPermission from "@/utils/getPermission.js";
 import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
-import { Folder, Message, StoredFile, Thread } from "@/types/types.js";
+import { Folder, StoredFile } from "@/types/types.js";
 
 const globalUserCache = new Map<string, any>();
 

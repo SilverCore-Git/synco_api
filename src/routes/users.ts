@@ -1,10 +1,10 @@
 import { Router, Request, Response } from 'express';
-import { prisma } from '@/lib/prisma';
-import * as validators from '../validators/index';
-import { validateRequest } from '../middleware/validation';
-import { User } from '@/types/types';
-import getUserProfile from '@/utils/getUserProfile';
-import { updateUserSettings } from '@/lib/keycloak';
+import { prisma } from '@/lib/prisma.js';
+import * as validators from '../validators/index.js';
+import { validateRequest } from '../middleware/validation.js';
+import { User } from '@/types/types.js';
+import getUserProfile from '@/utils/getUserProfile.js';
+import { updateUserSettings } from '@/lib/keycloak.js';
 
 const router = Router();
 
@@ -194,7 +194,7 @@ router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySche
       const response: User = {
         id: user.id,
         email: user.email,
-        name: user.name || undefined,
+        name: user.name || 'Inconnu',
         publicKey: user.publicKey || undefined,
         createdAt: user.createdAt,
         updatedAt: user.updatedAt,
@@ -238,13 +238,13 @@ router.patch('/me', async (req: Request, res: Response): Promise<void> => {
 
       user = await prisma.user.update({
         where: { id: user.id },
-        data: { ...user, name, email, avatarUrl },
+        data: { ...user as Object, name, email, avatarUrl },
       });
 
       const response: User = {
         id: user.id,
         email: user.email,
-        name: user.name || undefined,
+        name: user.name || 'Inconnu',
         publicKey: user.publicKey || undefined,
         createdAt: user.createdAt,
         updatedAt: user.updatedAt,
