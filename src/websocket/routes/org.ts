@@ -21,13 +21,13 @@ export default (io: Server, socket: Socket) => {
 
         if (!user) return;
 
-        const lastStatus = user.data?.lastStatus || 'online';
+        const lastStatus = (user.data as { lastStatus?: string }).lastStatus || 'online';
 
         await prisma.user.update({
             where: { id: userId },
             data: { 
                 data: { 
-                    ...user.data, 
+                    ...user.data as Object, 
                     status: lastStatus
                 } 
             }
@@ -63,9 +63,9 @@ export default (io: Server, socket: Socket) => {
             where: { id: userId },
             data: {
                 data: {
-                    ...userData.data,
+                    ...userData.data as Object,
                     status: 'offline',
-                    lastStatus: userData.data?.status || 'online'
+                    lastStatus: (userData.data as { status?: string }).status || 'online'
                 }
             }
         });

@@ -1,6 +1,6 @@
-import type { Org, Category, Thread, WorkSpace } from "@/types/types";
-import parsePrismaWorkSpace from "./parsePrismaWorkSpace";
-import parsePrismaThread from "./parsePrismaThread";
+import type { Org, Category, Thread, WorkSpace } from "@/types/types.js";
+import parsePrismaWorkSpace from "./parsePrismaWorkSpace.js";
+import parsePrismaThread from "./parsePrismaThread.js";
 
 export default function parsePrismaOrg(org: any): Org
 {

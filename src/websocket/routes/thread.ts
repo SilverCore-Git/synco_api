@@ -286,7 +286,7 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const message: Message = await prisma.message.findUnique({ where: { id } });
+            const message = await prisma.message.findUnique({ where: { id } });
             if (!message) return socket.emit("error", "Message non trouvé.");
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
 
@@ -302,9 +302,11 @@ export default (io: Server, socket: Socket) => {
                 }
             });
 
-            const thread: Thread = await prisma.thread.findUnique({ where: { id: message.threadId } });
+            const thread = await prisma.thread.findUnique({ where: { id: message.threadId } });
 
-            const folders = await prisma.Folder.findMany({
+            if (!thread) return socket.emit("error", "Thread non trouvé.");
+
+            const folders = await prisma.folder.findMany({
                 where: {
                     workspaceId: thread.workspaceId || undefined,
                 }

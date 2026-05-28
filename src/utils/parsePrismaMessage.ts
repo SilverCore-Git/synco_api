@@ -1,4 +1,4 @@
-import { Message } from "@/types/types";
+import { Message } from "@/types/types.js";
 
 export default function (msg: any): Message
 {

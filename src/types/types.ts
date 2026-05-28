@@ -107,6 +107,7 @@ export interface Message {
   threadId: string;
   senderId: string;
   content: string; // Encrypted
+  context?: any;
   nonce: string;
   replyToId?: string;
   edited?: boolean;

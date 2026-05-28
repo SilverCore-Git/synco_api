@@ -1,4 +1,4 @@
-import { Thread } from "@/types/types";
+import { Thread } from "@/types/types.js";
 
 export default function (thread: any): Thread
 {
