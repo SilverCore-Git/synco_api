@@ -1,7 +1,7 @@
-import getPermission from "@/utils/getPermission";
+import getPermission from "@/utils/getPermission.js";
 import { Server, Socket } from "socket.io";
-import { prisma } from "@/lib/prisma";
-import { Category } from "@/types/types";
+import { prisma } from "@/lib/prisma.js";
+import { Category } from "@/types/types.js";
 
 
 interface VoiceParticipant {
@@ -25,6 +25,8 @@ export default (io: Server, socket: Socket) => {
         if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
         socket.join(`space:${spaceId}`);
+
+        return 0;
 
     })
 
@@ -65,6 +67,8 @@ export default (io: Server, socket: Socket) => {
             console.error("[WS] Erreur update-category:", err);
             socket.emit('error', 'Erreur lors de la mise à jour des threads.');
         }
+
+        return 0;
 
     })
 
@@ -128,6 +132,8 @@ export default (io: Server, socket: Socket) => {
         if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
         io.to(`space:${orgId}`).emit('space:updated', { data, orgId, spaceId });
+
+        return 0;
 
     })
     

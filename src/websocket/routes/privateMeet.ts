@@ -1,6 +1,6 @@
 import { Server, Socket } from "socket.io";
 
-export default (io: Server, socket: Socket) => {
+export default (_io: Server, socket: Socket) => {
 
     socket.on('privateMeet:call', async ({ recipientId }: { recipientId: string }) => {
 
@@ -8,6 +8,8 @@ export default (io: Server, socket: Socket) => {
         socket.to(`user:${recipientId}`).emit('privateMeet:incomingCall', {
             callerId: socket.data.userId,
         });
+
+        return 0;
 
     })
 
@@ -17,6 +19,8 @@ export default (io: Server, socket: Socket) => {
             recipientId: socket.data.userId
         });
 
+        return 0;
+
     })
 
     socket.on('privateMeet:decline', async ({ callerId }: { callerId: string }) => {
@@ -24,6 +28,8 @@ export default (io: Server, socket: Socket) => {
         socket.to(`user:${callerId}`).emit('privateMeet:declined', {
             recipientId: socket.data.userId
         });
+        
+        return 0;
 
     })
 

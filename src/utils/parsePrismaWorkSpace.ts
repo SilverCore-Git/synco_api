@@ -1,6 +1,6 @@
-import parsePrismaCategory from "./parsePrismaCategory";
-import { WorkSpace } from "@/types/types";
-import parsePrismaThread from "./parsePrismaThread";
+import parsePrismaCategory from "./parsePrismaCategory.js";
+import { WorkSpace } from "@/types/types.js";
+import parsePrismaThread from "./parsePrismaThread.js";
 
 export default function (workspace: any): WorkSpace 
 {

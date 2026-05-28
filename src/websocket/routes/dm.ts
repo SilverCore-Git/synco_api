@@ -1,5 +1,5 @@
 import { Server, Socket } from "socket.io";
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.js";
 
 export default (io: Server, socket: Socket) => {
 
@@ -41,6 +41,8 @@ export default (io: Server, socket: Socket) => {
             console.error("Erreur History DM:", error);
             socket.emit("error", "Impossible de charger l'historique.");
         }
+
+        return 0;
 
     });
 
@@ -87,6 +89,8 @@ export default (io: Server, socket: Socket) => {
             socket.emit("error", "Erreur d'envoi du message chiffré.");
         }
 
+        return 0;
+
     });
 
     socket.on('dm:delete-message', async (messageId: string) => {
@@ -110,6 +114,8 @@ export default (io: Server, socket: Socket) => {
             socket.emit("error", "Erreur lors de la suppression.");
             console.error("Erreur dm:delete-message : ", e);
         }
+
+        return 0;
 
     });
 
@@ -151,6 +157,8 @@ export default (io: Server, socket: Socket) => {
             console.error("Erreur edit-message : ", e);
         }
 
+        return 0;
+
     });
 
     socket.on("dm:typing", async ({ recipientId, isTyping }: { recipientId: string, isTyping: boolean }) => {
@@ -162,6 +170,8 @@ export default (io: Server, socket: Socket) => {
             userId: userId,
             isTyping
         });
+
+        return 0;
 
     });
 

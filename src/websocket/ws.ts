@@ -1,9 +1,9 @@
 import { Server } from "socket.io";
 import { createServer } from 'http';
-import routes from "./routes/index";
+import routes from "./routes/index.js";
 import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.js";
 
 
 const httpServer = createServer();
@@ -84,7 +84,7 @@ io.on("connection", (socket) => {
         socket.join(`user:${userId}`);
     }
 
-    routes.forEach((registerRoutes) => {
+    routes.forEach((registerRoutes: Function) => {
         registerRoutes(io, socket);
     });
 

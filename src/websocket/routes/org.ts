@@ -1,6 +1,6 @@
-import getPermission from "@/utils/getPermission";
+import getPermission from "@/utils/getPermission.js";
 import { Server, Socket } from "socket.io";
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.js";
 
 
 export default (io: Server, socket: Socket) => {
@@ -40,6 +40,8 @@ export default (io: Server, socket: Socket) => {
 
         console.log(`[WS] User ${userId} joined org ${orgId}`);
 
+        return 0;
+
     });
 
 
@@ -78,10 +80,13 @@ export default (io: Server, socket: Socket) => {
 
         console.log(`[WS] User ${userId} disconnected.`);
 
+        if (!orgRoom) return 404;
         io.to(orgRoom).emit('user-status-changed', {
             userId: userId,
             status: 'offline'
         });
+
+        return 0;
 
     });
     

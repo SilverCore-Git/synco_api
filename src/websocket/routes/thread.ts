@@ -1,9 +1,8 @@
 import { Server, Socket } from "socket.io";
-import getPermission from "@/utils/getPermission";
-import { prisma } from "@/lib/prisma";
-import getUserProfile from "@/utils/getUserProfile";
-import { Folder, Message, StoredFile, Thread } from "@/types/types";
-import space from "./space";
+import getPermission from "@/utils/getPermission.js";
+import { prisma } from "@/lib/prisma.js";
+import getUserProfile from "@/utils/getUserProfile.js";
+import { Folder, Message, StoredFile, Thread } from "@/types/types.js";
 
 const globalUserCache = new Map<string, any>();
 
@@ -176,6 +175,8 @@ export default (io: Server, socket: Socket) => {
             console.error("Erreur delete-message : ", e);
         }
 
+        return 0;
+
     });
 
     socket.on("send-message", async (payload: { 
@@ -247,6 +248,8 @@ export default (io: Server, socket: Socket) => {
             socket.emit("error", "Erreur envoi.");
         }
 
+        return 0;
+
     });
 
     socket.on("edit-message", async ({ id, newContent }: { id: string, newContent: string }) => {
@@ -272,6 +275,8 @@ export default (io: Server, socket: Socket) => {
             socket.emit("error", "Erreur lors de la modification.");
             console.error("Erreur edit-message : ", e);
         }
+
+        return 0;
 
     });
 
@@ -354,6 +359,8 @@ export default (io: Server, socket: Socket) => {
             console.error("Erreur edit-message-files : ", e);
         }
 
+        return 0;
+
     });
 
     socket.on('thread:delete', async ({ orgId, threadId }: { orgId: string, threadId: string }) => {
@@ -372,6 +379,8 @@ export default (io: Server, socket: Socket) => {
         catch (error) {
             socket.emit("error", "Erreur envoi.");
         }
+
+        return 0;
 
     });
 
@@ -395,6 +404,8 @@ export default (io: Server, socket: Socket) => {
         catch (error) {
             socket.emit("error", "Erreur envoi.");
         }
+
+        return 0;
 
     });
 

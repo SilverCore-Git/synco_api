@@ -1,10 +1,10 @@
-import thread from './thread';
-import status from './status';
-import org from './org';
-import update from './update';
-import dm from './dm';
-import space from './space';
-import privateMeet from './privateMeet';
+import thread from './thread.js';
+import status from './status.js';
+import org from './org.js';
+import update from './update.js';
+import dm from './dm.js';
+import space from './space.js';
+import privateMeet from './privateMeet.js';
 
 export default [
     thread,

@@ -1,8 +1,8 @@
-import getPermission from "@/utils/getPermission";
+import getPermission from "@/utils/getPermission.js";
 import { Server, Socket } from "socket.io";
 
 
-export default (io: Server, socket: Socket) => {
+export default (_io: Server, socket: Socket) => {
 
 
     socket.on('update-org-data', async ({ orgId, data }: { orgId: string, data: { logo: string, name: string } }) => {
@@ -16,6 +16,8 @@ export default (io: Server, socket: Socket) => {
             orgId,
             data
         });
+
+        return 0;
     
     })
     

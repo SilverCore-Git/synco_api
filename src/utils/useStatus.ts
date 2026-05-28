@@ -1,4 +1,4 @@
-import type { User, UserStatus } from "@/types/types";
+import type { User, UserStatus } from "@/types/types.js";
 import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
@@ -13,6 +13,8 @@ export class useStatus
             where: { id: user.id },
             select: { data: true }
         });
+
+        if (!currentUser) return 'offline';
 
         if (!currentUser.data || !(currentUser.data as any).status)
         {
