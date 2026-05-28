@@ -1,9 +1,9 @@
 import { Router, Request, Response } from 'express';
-import { prisma } from '@/lib/prisma';
-import * as validators from '../validators/index';
-import { validateRequest } from '../middleware/validation';
-import type { Category } from '@/types/types';
-import parsePrismaCategory from '@/utils/parsePrismaCategory';
+import { prisma } from '@/lib/prisma.js';
+import * as validators from '../validators/index.js';
+import { validateRequest } from '../middleware/validation.js';
+import type { Category } from '@/types/types.js';
+import parsePrismaCategory from '@/utils/parsePrismaCategory.js';
 
 const router = Router();
 
@@ -12,7 +12,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 
   try {
 
-    const { orgId } = req.params;
+    const orgId = String(req.params.orgId);
 
     const categories = await prisma.category.findMany({
       where: { organizationId: orgId },
@@ -36,7 +36,7 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
 
   try {
 
-    const { spaceId } = req.params;
+    const spaceId = String(req.params.spaceId);
     const userId = req.user.sub;
 
     const categories = await prisma.category.findMany({
@@ -61,7 +61,7 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
 
     try {
 
-      const { orgId } = req.params;
+      const orgId = String(req.params.orgId);
       const { name, index } = req.body;
       const userId = req.user.sub;
 
@@ -101,7 +101,7 @@ router.post('/space/:spaceId', validateRequest(validators.createCategorySchema),
 
     try {
 
-      const { spaceId } = req.params;
+      const spaceId = String(req.params.spaceId);
       const { name, index } = req.body;
       const userId = req.user.sub;
 
@@ -141,7 +141,7 @@ router.patch('/:catId', validateRequest(validators.updateCategorySchema), async 
 
     try {
 
-      const { catId } = req.params;
+      const catId = String(req.params.catId);
       const { name, index } = req.body;
 
       const category = await prisma.category.update({
@@ -171,7 +171,7 @@ router.delete('/:catId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const { catId } = req.params;
+    const catId = String(req.params.catId);
 
     await prisma.category.delete({
       where: { id: catId },

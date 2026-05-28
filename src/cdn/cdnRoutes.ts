@@ -2,8 +2,8 @@ import { Router, Request, Response } from 'express';
 import express from 'express';
 import multer from 'multer';
 import * as fs from 'fs/promises';
-import { fileManager } from './FileManager';
-import getPermission from '@/utils/getPermission';
+import { fileManager } from './FileManager.js';
+import getPermission from '@/utils/getPermission.js';
 
 const tempDir = process.env?.FM_TEMP_DIR || './temp';
 

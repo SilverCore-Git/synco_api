@@ -1,4 +1,4 @@
-import getUserProfile from '@/utils/getUserProfile';
+import getUserProfile from '@/utils/getUserProfile.js';
 import { Router, Request, Response } from 'express';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 
@@ -70,7 +70,9 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
 
     try {
 
-        const { threadId, identity } = req.params;
+        const identity = String(req.params.identity);
+        const threadId = String(req.params.threadId);
+
         await roomService.removeParticipant(threadId, identity);
         return res.json({ success: true });
 

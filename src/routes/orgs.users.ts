@@ -1,11 +1,11 @@
 import { prisma } from '@/lib/prisma.js';
-import { User } from '@/types/types.js';
 import getPermission from '@/utils/getPermission.js';
 import { Router, Request, Response } from 'express';
 import { validateRequest } from '@/middleware/validation.js';
 import { CreateInviteSchema } from '@/validators/index.js';
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
+import { User } from '@prisma/client';
 
 
 const router = Router();

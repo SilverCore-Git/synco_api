@@ -9,7 +9,7 @@ const kcAdminClient = new KcAdminClient({
 
 kcAdminClient.auth({
     grantType: 'client_credentials',
-    clientId: process.env.KEYCLOAK_ADMIN_CLIENT_ID,
+    clientId: process.env.KEYCLOAK_ADMIN_CLIENT_ID!,
     clientSecret: KEYCLOAK_ADMIN_CLIENT_SECRET,
 });
 
@@ -38,7 +38,7 @@ async function getAdminClient()
 {
     await kcAdminClient.auth({
         grantType: 'client_credentials',
-        clientId: process.env.KEYCLOAK_ADMIN_CLIENT_ID,
+        clientId: process.env.KEYCLOAK_ADMIN_CLIENT_ID!,
         clientSecret: KEYCLOAK_ADMIN_CLIENT_SECRET,
     });
     return kcAdminClient;

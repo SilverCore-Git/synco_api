@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.js";
 
 async function getPermission(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string }) 
 {
@@ -50,8 +50,8 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
     return {
         role: member.role,
         isOwner: isOrgOwner,
-        canDelete: isOrgOwner || ['OWNER', 'ADMIN'].includes(member.role),
-        canWrite: isOrgOwner || ['OWNER', 'ADMIN', 'MODERATOR', 'MEMBER'].includes(member.role),
+        canDelete: isOrgOwner || ['OWNER', 'ADMIN'].includes(member?.role || 'MEMBER'),
+        canWrite: isOrgOwner || ['OWNER', 'ADMIN', 'MODERATOR'].includes(member?.role || 'MEMBER'), // voir si faut pas mettre 'MEMBER' car jsp ou c utiliser
         isTargetOwner: false
     };
     

@@ -1,9 +1,9 @@
 import { Router, Request, Response } from 'express';
-import { prisma } from '@/lib/prisma';
-import * as validators from '@/validators/index';
-import { validateRequest } from '@/middleware/validation';
-import type { Message } from '@/types/types';
-import parsePrismaMessage from '@/utils/parsePrismaMessage';
+import { prisma } from '@/lib/prisma.js';
+import * as validators from '@/validators/index.js';
+import { validateRequest } from '@/middleware/validation.js';
+import type { Message } from '@/types/types.js';
+import parsePrismaMessage from '@/utils/parsePrismaMessage.js';
 
 
 const router = Router();
@@ -14,7 +14,7 @@ router.get('/threads/:threadId', async (req: Request, res: Response): Promise<vo
 
   try {
 
-    const { threadId } = req.params;
+    const threadId = String(req.params.threadId);
     const { limit = '50', offset = '0' } = req.query;
 
     const limitNum = Math.min(parseInt(limit as string) || 50, 100);
@@ -71,7 +71,7 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
 
       // Check if user exists
       const user = await prisma.user.findUnique({
-        where: { clerkId: senderId },
+        where: { id: senderId },
       });
       if (!user) {
         res.status(404).json({ error: 'User not found' });
@@ -106,7 +106,7 @@ router.get('/message/:messageId', async (req: Request, res: Response): Promise<v
 
   try {
 
-    const { messageId } = req.params;
+    const messageId = String(req.params.messageId);
 
     const message = await prisma.message.findUnique({
       where: { id: messageId },
@@ -134,7 +134,7 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
     try {
 
-      const { messageId } = req.params;
+      const messageId = String(req.params.messageId);
       const { content, nonce } = req.body;
       const userId = req.user.sub;
 
@@ -145,16 +145,11 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
       const message = await prisma.message.findUnique({
         where: { id: messageId },
-        include: { sender: { where: { id: userId } } },
+        include: { sender: true },
       });
 
       if (!message) {
         res.status(404).json({ error: 'Message not found' });
-        return;
-      }
-
-      if (message.sender.length === 0) {
-        res.status(403).json({ error: 'Forbidden: Cannot edit others messages' });
         return;
       }
 
@@ -185,7 +180,7 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
   
   try {
 
-    const { messageId } = req.params;
+    const messageId = String(req.params.messageId);
     const userId = req.user.sub;
 
     if (!userId) {
@@ -195,16 +190,11 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
 
     const message = await prisma.message.findUnique({
       where: { id: messageId },
-      include: { sender: { where: { id: userId } } },
+      include: { sender: true },
     });
 
     if (!message) {
       res.status(404).json({ error: 'Message not found' });
-      return;
-    }
-
-    if (message.sender.length === 0) {
-      res.status(403).json({ error: 'Forbidden: Cannot delete others messages' });
       return;
     }
 

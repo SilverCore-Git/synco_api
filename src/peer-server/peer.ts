@@ -1,7 +1,7 @@
 import { PeerServer } from "peer";
 
 const peerServer = PeerServer({ 
-    port: process.env.PEER_PORT, 
+    port: Number(process.env.PEER_PORT || 9000), 
     path: '/webrtc',
     key: process.env.PEER_PUBLISHABLE_KEY,
     allow_discovery: false ,

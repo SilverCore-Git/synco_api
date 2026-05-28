@@ -1,10 +1,10 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import crypto from 'crypto';
-import { encryptFile } from './FileCrypto';
+import { encryptFile } from './FileCrypto.js';
 import { createReadStream } from 'fs';
-import { prisma } from '@/lib/prisma';
-import { calculateFileHash } from '@/utils/hash';
+import { prisma } from '@/lib/prisma.js';
+import { calculateFileHash } from '@/utils/hash.js';
 
 
 export interface FileContext {
@@ -94,7 +94,7 @@ class FileManager
 
 
 
-        const updatedFiles = await prisma.StoredFile.update({
+        const updatedFiles = await prisma.storedFile.update({
             where: {
                 id
             },

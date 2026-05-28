@@ -1,4 +1,4 @@
-import { RoomServiceClient } from "node_modules/livekit-server-sdk/dist/RoomServiceClient";
+import { RoomServiceClient } from "node_modules/livekit-server-sdk/dist/RoomServiceClient.js";
 
 const API_KEY = process.env.LIVEKIT_API_KEY;
 const API_SECRET = process.env.LIVEKIT_API_SECRET;

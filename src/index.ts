@@ -1,4 +1,4 @@
-BigInt.prototype.toJSON = function () {
+(BigInt.prototype as any).toJSON = function () {
   const num = Number(this);
   return Number.isSafeInteger(num) ? num : this.toString();
 };
@@ -10,22 +10,22 @@ import helmet from 'helmet';
 import cors from 'cors';
 import morgan from 'morgan';
 
-import { handleErrors } from './middleware/auth';
+import { handleErrors } from './middleware/auth.js';
 
-import orgsRouter from './routes/orgs';
-import orgsUsersRouter from './routes/orgs.users';
-import spacesRouter from './routes/spaces';
-import categoriesRouter from './routes/categories';
-import threadsRouter from './routes/threads';
-import messagesRouter from './routes/messages';
-import usersRouter from './routes/users';
-import LiveKitRouter from './routes/LiveKit';
-import CDNRouter from './cdn/cdnRoutes';
+import orgsRouter from './routes/orgs.js';
+import orgsUsersRouter from './routes/orgs.users.js';
+import spacesRouter from './routes/spaces.js';
+import categoriesRouter from './routes/categories.js';
+import threadsRouter from './routes/threads.js';
+import messagesRouter from './routes/messages.js';
+import usersRouter from './routes/users.js';
+import LiveKitRouter from './routes/LiveKit.js';
+import CDNRouter from './cdn/cdnRoutes.js';
 
-import './websocket/ws';
-import './peer-server/peer';
-import authMiddleware from './middleware/authMiddleware';
-import { fileManager } from './cdn/FileManager';
+import './websocket/ws.js';
+import './peer-server/peer.js';
+import authMiddleware from './middleware/authMiddleware.js';
+import { fileManager } from './cdn/FileManager.js';
 
 
 const app = express();

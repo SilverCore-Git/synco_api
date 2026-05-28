@@ -394,63 +394,69 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 // PATCH /api/spaces/:spaceId/members - Update workspace members
 router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<void> => {
 
-    try {
+  try {
 
-      const userId = req.user.sub;
-      const spaceId = String(req.params.spaceId);
-      const { membersId, keys } = req.body;
+    const userId = req.user.sub;
+    const spaceId = String(req.params.spaceId);
+    const { membersId, keys } = req.body;
 
-      const workspace = await prisma.workSpace.findUnique({ where: { id: spaceId } });
-      if (!workspace) 
-      {
-        res.status(404).json({ error: 'WorkSpace not found' });
-        return;
-      }
-
-      if (workspace.ownerId !== userId) 
-      {
-        res.status(403).json({ error: 'Unauthorized' });
-        return;
-      }
-
-      const [updatedWorkspace, _updatedCategories, _updatedThreads] = await prisma.$transaction([
-        
-        prisma.workSpace.update({
-          where: { id: spaceId },
-          data: { membersId }
-        }),
-
-        prisma.category.updateMany({
-          where: { workspaceId: spaceId },
-          data: { membersId }
-        }),
-
-        prisma.thread.updateMany({
-          where: { workspaceId: spaceId },
-          data: { 
-            membersId,
-            e2eeKeys: {
-              create: keys.map((k: { userId: string; encryptedKey: string }) => ({
-                userId: k.userId,
-                encryptedKey: k.encryptedKey
-              }))
-            }
-          }
-        })
-
-      ]);
-
-      res.status(200).json({ success: true, membersId: updatedWorkspace.membersId });
-
-    } 
-    catch (error) {
-      console.error(error);
-      res.status(500).json({ error: 'Internal Server Error' });
+    const workspace = await prisma.workSpace.findUnique({ where: { id: spaceId } });
+    if (!workspace) 
+    {
+      res.status(404).json({ error: 'WorkSpace not found' });
+      return;
+    }
+    if (workspace.ownerId !== userId) 
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
     }
 
+    const threads = await prisma.thread.findMany({
+      where: { workspaceId: spaceId }
+    });
+
+    const operations = [
+      
+      prisma.workSpace.update({
+        where: { id: spaceId },
+        data: { membersId }
+      }),
+
+      prisma.category.updateMany({
+        where: { workspaceId: spaceId },
+        data: { membersId }
+      }),
+
+      prisma.thread.updateMany({
+        where: { workspaceId: spaceId },
+        data: { membersId }
+      }),
+
+      ...threads.flatMap(thread =>
+        keys.map((k: { userId: string; encryptedKey: string }) =>
+          prisma.threadKey.create({
+            data: {
+              userId: k.userId,
+              encryptedKey: k.encryptedKey,
+              threadId: thread.id
+            }
+          })
+        )
+      )
+    ];
+
+    await prisma.$transaction(operations);
+
+    res.status(200).json({ success: true, membersId });
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
   }
 
-);
+});
+
 
 
 // DELETE /api/spaces/:spaceId - Delete workspace

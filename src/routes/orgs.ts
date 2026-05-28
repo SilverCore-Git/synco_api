@@ -1,10 +1,10 @@
 import { Router, Request, Response } from 'express';
-import { prisma } from '@/lib/prisma';
-import * as validators from '../validators/index';
-import { validateRequest } from '../middleware/validation';
-import parsePrismaOrg from '@/utils/parsePrismaOrg';
-import getPermission from '@/utils/getPermission';
-import { getAdminClient } from '@/lib/keycloak';
+import { prisma } from '@/lib/prisma.js';
+import * as validators from '../validators/index.js';
+import { validateRequest } from '../middleware/validation.js';
+import parsePrismaOrg from '@/utils/parsePrismaOrg.js';
+import getPermission from '@/utils/getPermission.js';
+import { getAdminClient } from '@/lib/keycloak.js';
 
 
 const router = Router();
@@ -16,7 +16,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const userId = req.user.sub;
-    const { orgId } = req.params;
+    const orgId = String(req.params.orgId);
     const kcAdminClient = await getAdminClient();
 
     const org = await prisma.organization.findUnique({
@@ -239,7 +239,7 @@ router.patch('/:orgId/stats', validateRequest(validators.updateOrgStatsSchema), 
 
     try {
 
-      const { orgId } = req.params;
+      const orgId = String(req.params.orgId);
       const { memberCount, onlineCount } = req.body;
 
       const org = await prisma.organization.update({
@@ -275,7 +275,7 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
 
     try {
 
-      const { orgId } = req.params;
+      const orgId = String(req.params.orgId);
       const {
         maxNotesPerSpace,
         maxFileStoragePerSpace,

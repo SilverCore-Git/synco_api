@@ -68,8 +68,12 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
             req.user = decoded;
             next();
 
+            return 0;
+
         }
     );
+
+    return 0;
 
 };
 
