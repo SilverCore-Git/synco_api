@@ -16,7 +16,7 @@
     "type-check": "tsc --noEmit",
 
     "dev:bun": "bun run --hot src/index.ts",
-    "build:bun": "bunx tsc",
+    "build:bun": "bun build ./src/index.ts --outdir ./dist --minify --sourcemap=external --target=node --format=esm && NODE_ENV=production bun dist/index.js",
     "start:bun": "bun dist/index.js",
     "test:bun": "bun test"
 
