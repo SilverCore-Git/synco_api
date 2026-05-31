@@ -35,13 +35,11 @@ router.post('/token', async (req: Request, res: Response) => {
 
         const at = new AccessToken(API_KEY, API_SECRET, { 
             identity: userProfile.id,
-            metadata: JSON.stringify({
-                ...userProfile
-            }),
+            // metadata: JSON.stringify({
+            //     ...userProfile
+            // }),
             ttl: '2h' 
         });
-
-        at.metadata = JSON.stringify({ ...userProfile });
 
         at.addGrant({ 
             roomJoin: true, 
@@ -51,7 +49,7 @@ router.post('/token', async (req: Request, res: Response) => {
         });
 
         const token = await at.toJwt();
-        return res.json({ url: `ws://${LIVEKIT_HOST}`, token });
+        return res.json({ url: `wss://${LIVEKIT_HOST}`, token });
 
     } 
     catch (error) 

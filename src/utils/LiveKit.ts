@@ -3,7 +3,11 @@ import { RoomServiceClient } from "node_modules/livekit-server-sdk/dist/RoomServ
 const API_KEY = process.env.LIVEKIT_API_KEY;
 const API_SECRET = process.env.LIVEKIT_API_SECRET;
 const LIVEKIT_HOST = process.env.LIVEKIT_HOST;
-const roomService = new RoomServiceClient(`http://${LIVEKIT_HOST}`, API_KEY, API_SECRET);
+const roomService = new RoomServiceClient(
+    `http://${LIVEKIT_HOST}`, 
+    API_KEY, 
+    API_SECRET
+);
 
 
 async function getParticipants(room: string) 
