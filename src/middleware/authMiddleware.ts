@@ -41,11 +41,11 @@ const getKey = (header: JwtHeader, callback: SigningKeyCallback) => {
 
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
         
-    const authHeader = req.headers?.authorization || String(req.query.token);
+    const authHeader = req.headers?.authorization;
 
     if (!authHeader?.startsWith('Bearer ')) 
     {
-        return res.status(401).json({ error: 'Missing token' });
+        return res.status(401).json({ error: 'Missing or invalid authorization header. Token must be provided in the Authorization header as Bearer <token>.' });
     }
 
     const token = authHeader.split(' ')[1];

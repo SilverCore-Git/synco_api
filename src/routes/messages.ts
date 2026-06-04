@@ -4,6 +4,7 @@ import * as validators from '@/validators/index.js';
 import { validateRequest } from '@/middleware/validation.js';
 import type { Message } from '@/types/types.js';
 import parsePrismaMessage from '@/utils/parsePrismaMessage.js';
+import getPermission from '@/utils/getPermission.js';
 
 
 const router = Router();
@@ -190,11 +191,18 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
 
     const message = await prisma.message.findUnique({
       where: { id: messageId },
-      include: { sender: true },
+      include: { thread: true },
     });
 
     if (!message) {
       res.status(404).json({ error: 'Message not found' });
+      return;
+    }
+
+    // Vérifier que l'utilisateur est le propriétaire du message OU a les permissions d'admin sur le thread
+    const perm = await getPermission(userId, { threadId: message.threadId });
+    if (!perm || (message.senderId !== userId && !perm.canDelete)) {
+      res.status(403).json({ error: 'Forbidden: You do not have permission to delete this message' });
       return;
     }
 

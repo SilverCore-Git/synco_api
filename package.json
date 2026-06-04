@@ -4,7 +4,6 @@
   "description": "REST API for SilverTeams - Secure Collaboration Platform",
   "type": "module",
   "scripts": {
-
     "dev": "npm run build && npm run start",
     "build": "swc src -d dist",
     "start": "bun dist/src/index.js",
@@ -14,12 +13,10 @@
     "prisma:studio": "prisma studio",
     "lint": "eslint src --ext .ts",
     "type-check": "tsc --noEmit",
-
     "dev:bun": "bun run --hot src/index.ts",
     "build:bun": "bun build ./src/index.ts --outdir ./dist --minify --sourcemap=external --target=node --format=esm",
     "start:bun": "bun dist/index.js",
     "test:bun": "bun test"
-
   },
   "keywords": [
     "api",
@@ -43,6 +40,7 @@
     "crypto": "^1.0.1",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.5.2",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
     "jwks-rsa": "^4.0.1",

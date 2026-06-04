@@ -465,6 +465,14 @@ router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> =>
   try {
 
     const spaceId = String(req.params.spaceId);
+    const userId = req.user.sub;
+
+    // Vérifier les permissions de l'utilisateur
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm || !perm.canDelete) {
+      res.status(403).json({ error: 'Forbidden: You do not have permission to delete this workspace' });
+      return;
+    }
 
     await prisma.workSpace.delete({
       where: { id: spaceId },
