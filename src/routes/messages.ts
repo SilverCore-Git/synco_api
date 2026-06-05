@@ -5,6 +5,7 @@ import { validateRequest } from '@/middleware/validation.js';
 import type { Message } from '@/types/types.js';
 import parsePrismaMessage from '@/utils/parsePrismaMessage.js';
 import getPermission from '@/utils/getPermission.js';
+import { z } from 'zod';
 
 
 const router = Router();
@@ -18,8 +19,15 @@ router.get('/threads/:threadId', async (req: Request, res: Response): Promise<vo
     const threadId = String(req.params.threadId);
     const { limit = '50', offset = '0' } = req.query;
 
-    const limitNum = Math.min(parseInt(limit as string) || 50, 100);
-    const offsetNum = parseInt(offset as string) || 0;
+    // Validation des paramètres de pagination avec Zod
+    const paginationSchema = z.object({
+      limit: z.string().transform(Number).pipe(z.number().min(1).max(100)).optional(),
+      offset: z.string().transform(Number).pipe(z.number().min(0)).optional()
+    });
+
+    const validatedParams = paginationSchema.parse({ limit, offset });
+    const limitNum = validatedParams.limit || 50;
+    const offsetNum = validatedParams.offset || 0;
 
     const [messages, total] = await Promise.all([
       prisma.message.findMany({
