@@ -1,12 +1,27 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import crypto from 'crypto';
-import { encryptFile } from './FileCrypto.js';
+import {
+    encryptFile,
+    createDecryptStream,
+    verifyFileIntegrity,
+    hashFile,
+    EncryptionMetadata,
+    CryptoError,
+    IntegrityError
+} from './FileCrypto.js';
 import { createReadStream } from 'fs';
 import { prisma } from '@/lib/prisma.js';
 import { calculateFileHash } from '@/utils/hash.js';
 
 
+// ============================================================================
+// Types TypeScript Stricts
+// ============================================================================
+
+/**
+ * Contexte du fichier pour le stockage
+ */
 export interface FileContext {
     ownerId: string;
     orgId: string;
@@ -16,7 +31,64 @@ export interface FileContext {
     dmMessageId?: string;
 }
 
+/**
+ * Métadonnées d'un fichier stocké
+ */
+export interface StoredFileMetadata {
+    id: string;
+    originalName: string;
+    mimeType: string;
+    size: bigint;
+    ownerId: string;
+    orgId: string;
+    workspaceId?: string;
+    messageId?: string;
+    dmMessageId?: string;
+    folderId?: string;
+    isEncrypted: boolean;
+    hash: string;
+    createdAt: Date;
+    updatedAt: Date;
+}
 
+/**
+ * Résultat du stockage d'un fichier
+ */
+export interface StoreFileResult {
+    id: string;
+    originalName: string;
+    mimeType: string;
+    size: bigint;
+    hash: string;
+    isEncrypted: boolean;
+    encryptionMetadata?: EncryptionMetadata;
+}
+
+/**
+ * Résultat du stream de téléchargement
+ */
+export interface DownloadStreamResult {
+    decryptedStream: NodeJS.ReadableStream;
+    originalName: string;
+    mimeType: string;
+    size: number;
+}
+
+
+// ============================================================================
+// Classe FileManager - Gestion Sécurisée des Fichiers
+// ============================================================================
+
+/**
+ * Gestionnaire de fichiers avec chiffrement robuste
+ * 
+ * Fonctionnalités de sécurité:
+ * - Chiffrement AES-256-GCM (confidentialité + authentification)
+ * - HMAC-SHA512 pour vérification d'intégrité
+ * - Vérification d'intégrité avant déchiffrement
+ * - Stockage sécurisé des clés
+ * - Validation complète des entrées
+ */
 class FileManager 
 {
 
@@ -25,14 +97,18 @@ class FileManager
 
     constructor(storageDir: string, encryptionKey: Buffer) 
     {
-        if (encryptionKey.length !== 32) 
+        if (!crypto.timingSafeEqual(Buffer.from(encryptionKey), encryptionKey) || encryptionKey.length !== 32) 
         {
-            throw new Error("La clé de chiffrement doit faire exactement 32 octets.");
+            throw new CryptoError("La clé de chiffrement doit faire exactement 32 octets (64 caractères hex).");
         }
         this.storageDir = storageDir;
         this.encryptionKey = encryptionKey;
     }
 
+    /**
+     * Initialise le gestionnaire de fichiers
+     * Crée le répertoire de stockage si nécessaire
+     */
     public async init(): Promise<void> 
     {
         await fs.mkdir(this.storageDir, { recursive: true });
@@ -40,19 +116,65 @@ class FileManager
     }
 
 
+    /**
+     * Stocke un fichier de manière sécurisée
+     * 
+     * Processus:
+     * 1. Génère un ID unique (UUID v4)
+     * 2. Chiffre le fichier avec AES-256-GCM + HMAC-SHA512
+     * 3. Calcule le hash SHA-256 du fichier original pour intégrité
+     * 4. Stocke les métadonnées dans la base de données
+     * 
+     * @param sourceFilePath - Chemin du fichier source à stocker
+     * @param originalName - Nom original du fichier
+     * @param mimeType - Type MIME du fichier
+     * @param context - Contexte du fichier (propriétaire, organisation, etc.)
+     * @returns Promise<StoreFileResult> - Métadonnées du fichier stocké
+     * @throws Error si une étape échoue
+     */
     public async storeFile(
         sourceFilePath: string, 
         originalName: string, 
         mimeType: string,
         context: FileContext
-    ) 
+    ) : Promise<StoreFileResult> 
     {
+        // Validation des entrées
+        if (!sourceFilePath || !originalName || !mimeType) {
+            throw new CryptoError("Les paramètres sourceFilePath, originalName et mimeType sont requis");
+        }
+        
+        if (!context?.ownerId || !context?.orgId) {
+            throw new CryptoError("Le contexte doit contenir ownerId et orgId");
+        }
+
         const id = crypto.randomUUID();
         const encryptedFilePath = this.getEncryptedPath(id);
+        
+        // Vérifier que le fichier source existe
         const stats = await fs.stat(sourceFilePath);
+        
+        // Chiffrer le fichier avec vérification d'intégrité
+        const { metadata, encryptedDataSize } = await encryptFile(
+            sourceFilePath, 
+            encryptedFilePath, 
+            this.encryptionKey
+        );
 
-        await encryptFile(sourceFilePath, encryptedFilePath, this.encryptionKey);
+        // Vérifier que le fichier chiffré a bien été créé
+        await fs.access(encryptedFilePath);
+        
+        // Calculer le hash du fichier original (pour vérification future)
+        const fileHash = await calculateFileHash(sourceFilePath);
+        
+        // Nettoyer le fichier source temporaire
+        try {
+            await fs.unlink(sourceFilePath);
+        } catch (err) {
+            console.warn(`[FileManager] Impossible de supprimer le fichier temporaire: ${sourceFilePath}`);
+        }
 
+        // Stocker les métadonnées dans la base de données
         const fileRecord = await prisma.storedFile.create({
             data: {
                 id,
@@ -66,33 +188,56 @@ class FileManager
                 dmMessageId: context?.dmMessageId || undefined,
                 folderId: context?.folderId || undefined,
                 isEncrypted: true,
-                hash: await calculateFileHash(sourceFilePath)
+                hash: fileHash
             }
         });
 
-        return fileRecord;
+        console.log(`[FileManager] Fichier stocké: ${id} (${stats.size} octets -> ${encryptedDataSize} octets chiffrés)`);
 
+        return {
+            ...fileRecord,
+            encryptionMetadata: metadata
+        };
     }
 
-    public async getMetadata(id: string) 
+    /**
+     * Récupère les métadonnées d'un fichier
+     * 
+     * @param id - ID du fichier
+     * @returns Promise<StoredFileMetadata> - Métadonnées du fichier
+     * @throws Error si le fichier n'est pas trouvé
+     */
+    public async getMetadata(id: string) : Promise<StoredFileMetadata> 
     {
+        if (!id || typeof id !== 'string') {
+            throw new CryptoError("L'ID du fichier doit être une chaîne de caractères non vide");
+        }
 
         const metadata = await prisma.storedFile.findUnique({
             where: { id }
         });
 
         if (!metadata) {
-            throw new Error(`[FileManager] Fichier introuvable en base de données : ${id}`);
+            throw new CryptoError(`[FileManager] Fichier introuvable en base de données: ${id}`);
         }
 
-        return metadata;
-
+        return metadata as StoredFileMetadata;
     }
 
-    public async updateMetadata (id: string, metadata: any, update: any)
+    /**
+     * Met à jour les métadonnées d'un fichier
+     * 
+     * @param id - ID du fichier
+     * @param metadata - Métadonnées actuelles (pour validation)
+     * @param update - Données de mise à jour
+     * @returns Promise<StoredFileMetadata> - Métadonnées mises à jour
+     * @throws Error si le fichier n'est pas trouvé
+     */
+    public async updateMetadata (id: string, metadata: any, update: any) : Promise<StoredFileMetadata> 
     {
-
-
+        if (!id || typeof id !== 'string') {
+            throw new CryptoError("L'ID du fichier doit être une chaîne de caractères non vide");
+        }
 
         const updatedFiles = await prisma.storedFile.update({
             where: {
@@ -105,56 +250,109 @@ class FileManager
         });
 
         if (!updatedFiles) {
-            throw new Error(`[FileManager] Fichier introuvable en base de données : ${id}`);
+            throw new CryptoError(`[FileManager] Fichier introuvable en base de données: ${id}`);
         }
 
-        return updatedFiles;
-
+        return updatedFiles as StoredFileMetadata;
     }
 
-    public async getDownloadStream(id: string) 
+    /**
+     * Récupère un stream de déchiffrement pour télécharger un fichier
+     * 
+     * Processus de sécurité:
+     * 1. Vérifie que le fichier existe sur disque
+     * 2. Vérifie l'intégrité du fichier (HMAC + tag GCM)
+     * 3. Retourne un stream de déchiffrement
+     * 
+     * @param id - ID du fichier
+     * @returns Promise<DownloadStreamResult> - Stream de déchiffrement + métadonnées
+     * @throws IntegrityError si l'intégrité du fichier est compromise
+     * @throws Error si le fichier n'est pas trouvé
+     */
+    public async getDownloadStream(id: string) : Promise<DownloadStreamResult> 
     {
+        if (!id || typeof id !== 'string') {
+            throw new CryptoError("L'ID du fichier doit être une chaîne de caractères non vide");
+        }
 
         const metadata = await this.getMetadata(id);
         const encryptedPath = this.getEncryptedPath(id);
 
-        await fs.access(encryptedPath);
+        // Vérifier que le fichier existe sur disque
+        try {
+            await fs.access(encryptedPath);
+        } catch (err) {
+            throw new CryptoError(`[FileManager] Fichier non trouvé sur disque: ${id}`);
+        }
 
-        const fd = await fs.open(encryptedPath, 'r');
-        const iv = Buffer.alloc(16);
-        await fd.read(iv, 0, 16, 0);
-        await fd.close();
+        // Vérifier l'intégrité du fichier avant de le déchiffrer
+        const isIntegrityValid = await verifyFileIntegrity(encryptedPath, this.encryptionKey);
+        if (!isIntegrityValid) {
+            throw new IntegrityError(`Fichier ${id} corrompu ou modifié - intégrité compromise`);
+        }
 
-        const decipher = crypto.createDecipheriv('aes-256-cbc', this.encryptionKey, iv);
-
-        const readStream = createReadStream(encryptedPath, { 
-            start: 16,
-            highWaterMark: 1024 * 1024 // Chunk de 1Mo
-        });
+        // Créer le stream de déchiffrement avec vérification complète
+        const { stream } = await createDecryptStream(
+            encryptedPath,
+            this.encryptionKey
+        );
 
         return { 
-            decryptedStream: readStream.pipe(decipher), 
+            decryptedStream: stream, 
             originalName: metadata.originalName, 
             mimeType: metadata.mimeType,
             size: Number(metadata.size) // Conversion BigInt -> number pour les headers
         };
     }
 
+    /**
+     * Vérifie l'intégrité d'un fichier stocké
+     * 
+     * @param id - ID du fichier
+     * @returns Promise<boolean> - true si le fichier est intègre
+     */
+    public async verifyFile(id: string): Promise<boolean> {
+        try {
+            const encryptedPath = this.getEncryptedPath(id);
+            await fs.access(encryptedPath);
+            return await verifyFileIntegrity(encryptedPath, this.encryptionKey);
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Supprime un fichier de manière sécurisée
+     * 
+     * @param id - ID du fichier
+     * @returns Promise<void>
+     */
     public async deleteFile(id: string): Promise<void> 
     {
+        if (!id || typeof id !== 'string') {
+            throw new CryptoError("L'ID du fichier doit être une chaîne de caractères non vide");
+        }
 
         const encryptedFilePath = this.getEncryptedPath(id);
 
+        // Supprimer la référence en base de données
         await prisma.storedFile.delete({ where: { id } });
 
+        // Supprimer le fichier physique
         try {
             await fs.unlink(encryptedFilePath);
+            console.log(`[FileManager] Fichier supprimé: ${id}`);
         } catch (err) {
             console.warn(`[FileManager] Le fichier ${id} était déjà absent du disque.`);
         }
-
     }
 
+    /**
+     * Génère un chemin de fichier chiffré
+     * 
+     * @param id - ID du fichier
+     * @returns string - Chemin complet du fichier chiffré
+     */
     private getEncryptedPath(id: string): string {
         return path.join(this.storageDir, `${id}.enc`);
     }
@@ -162,7 +360,40 @@ class FileManager
 }
 
 
+// ============================================================================
+// Instance Singleton
+// ============================================================================
+
+/**
+ * Validation de la clé de chiffrement au démarrage
+ */
+function validateEncryptionKey(key: string | undefined): Buffer {
+    if (!key) {
+        throw new CryptoError(
+            "FM_ENCRYPT_KEY est requis dans les variables d'environnement. " +
+            "Générez une clé sécurisée avec: openssl rand -hex 32"
+        );
+    }
+    
+    const buffer = Buffer.from(key, 'hex');
+    
+    if (buffer.length !== 32) {
+        throw new CryptoError(
+            `FM_ENCRYPT_KEY doit être de 64 caractères hex (32 octets). ` +
+            `Actuellement: ${buffer.length} octets`
+        );
+    }
+    
+    return buffer;
+}
+
+/**
+ * Instance singleton du FileManager
+ * Initialisée avec les paramètres de l'environnement
+ */
 export const fileManager = new FileManager(
     process.env.FM_DATA_DIR || './storage', 
-    Buffer.from(process.env.FM_ENCRYPT_KEY!, 'hex')
+    validateEncryptionKey(process.env.FM_ENCRYPT_KEY)
 );
+
+export default FileManager;
