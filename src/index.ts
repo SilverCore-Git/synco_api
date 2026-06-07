@@ -37,7 +37,7 @@ app.use(morgan('dev'));
 app.use(helmet());
 
 // Configuration CORS sécurisée
-const allowedOrigins = process.env.ALLOWED_ORIGINS?.split(',') || [process.env.FRONTEND_URL || 'http://localhost:5174'];
+const allowedOrigins = process.env.ALLOWED_ORIGINS?.split(',') || [process.env.FRONTEND_URL || 'http://localhost:5173'];
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin || allowedOrigins.includes(origin)) {
@@ -56,7 +56,7 @@ app.use(cors({
 // Rate Limiting pour protéger contre les attaques par force brute et DoS
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // limite par IP
+  max: 1000, // Augmenté pour éviter de bloquer les utilisateurs légitimes
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -64,7 +64,7 @@ const apiLimiter = rateLimit({
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20, // limite plus stricte pour les endpoints d'authentification
+  max: 100, // Augmenté pour les endpoints d'authentification
   message: { error: 'Too many authentication attempts, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,

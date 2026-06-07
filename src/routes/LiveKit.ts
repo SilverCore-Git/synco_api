@@ -7,7 +7,11 @@ const API_SECRET = process.env.LIVEKIT_API_SECRET;
 const LIVEKIT_HOST = process.env.LIVEKIT_HOST;
 
 const router = Router();
-const roomService = new RoomServiceClient(`http://${LIVEKIT_HOST}`, API_KEY, API_SECRET);
+const isLocal = LIVEKIT_HOST?.includes('localhost') || LIVEKIT_HOST?.includes('127.0.0.1');
+const protocol = isLocal ? 'http' : 'https';
+const wsProtocol = isLocal ? 'ws' : 'wss';
+
+const roomService = new RoomServiceClient(`${protocol}://${LIVEKIT_HOST}`, API_KEY, API_SECRET);
 
 
 /**
@@ -49,7 +53,7 @@ router.post('/token', async (req: Request, res: Response) => {
         });
 
         const token = await at.toJwt();
-        return res.json({ url: `wss://${LIVEKIT_HOST}`, token });
+        return res.json({ url: `${wsProtocol}://${LIVEKIT_HOST}`, token });
 
     } 
     catch (error) 
