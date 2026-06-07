@@ -49,13 +49,13 @@ export default (io: Server, socket: Socket) => {
 
     // Schéma de validation pour les messages DM
     const dmMessageSchema = z.object({
-      recipientId: z.string().cuid(),
+      recipientId: z.string(),
       isE2EE: z.boolean(),
       content: z.string().min(1).max(10000),
       nonce: z.string().min(1),
       encryptedAesKey: z.string().optional(),
       selfEncryptedAesKey: z.string().optional(),
-      replyToId: z.string().cuid().optional()
+      replyToId: z.string().optional()
     });
 
     socket.on("dm:send-message", async (payload) => {
