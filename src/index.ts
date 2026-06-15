@@ -20,6 +20,7 @@ import categoriesRouter from './routes/categories.js';
 import threadsRouter from './routes/threads.js';
 import messagesRouter from './routes/messages.js';
 import usersRouter from './routes/users.js';
+import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
 
@@ -97,6 +98,7 @@ app.use('/api/categories', categoriesRouter);
 app.use('/api/threads', threadsRouter);
 app.use('/api/messages', messagesRouter);
 app.use('/api/users', usersRouter);
+app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 
 // Error handling
