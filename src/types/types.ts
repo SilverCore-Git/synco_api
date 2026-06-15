@@ -102,6 +102,15 @@ export interface User {
   updatedAt: string | Date;
 }
 
+export interface MessageReaction {
+  id: string;
+  messageId: string;
+  userId: string;
+  emoji: string;
+  createdAt: string | Date;
+  user?: User;
+}
+
 export interface Message {
   id: string;
   threadId: string;
@@ -112,8 +121,18 @@ export interface Message {
   replyToId?: string;
   edited?: boolean;
   files?: StoredFile[];
+  reactions?: MessageReaction[];
   createdAt: string | Date;
   updatedAt: string | Date;
+}
+
+export interface DMMessageReaction {
+  id: string;
+  dmMessageId: string;
+  userId: string;
+  emoji: string;
+  createdAt: string | Date;
+  user?: User;
 }
 
 export interface DMMessage {
@@ -127,6 +146,7 @@ export interface DMMessage {
     selfEncryptedAesKey: string | null;
     createdAt: string | Date;
     updatedAt: string | Date;
+    reactions?: DMMessageReaction[];
 
     sender?: User;
     recipient?: User;
