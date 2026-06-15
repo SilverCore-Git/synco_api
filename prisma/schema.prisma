@@ -25,8 +25,10 @@ model User {
   pinSalt             String?            /// @encrypted  // String aléatoire
   
   messages   Message[]
+  messageReactions MessageReaction[]
   sentMessages     DMMessage[] @relation("SentMessages")
   receivedMessages DMMessage[] @relation("ReceivedMessages")
+  dmMessageReactions DMMessageReaction[]
   orgMembers OrgMember[]
   files StoredFile[]
 
