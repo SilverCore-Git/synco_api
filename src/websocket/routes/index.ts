@@ -5,6 +5,7 @@ import update from './update.js';
 import dm from './dm.js';
 import space from './space.js';
 import privateMeet from './privateMeet.js';
+import reactions from './reactions.js';
 
 export default [
     thread,
@@ -13,5 +14,6 @@ export default [
     update,
     dm,
     space,
-    privateMeet
+    privateMeet,
+    reactions
 ]
