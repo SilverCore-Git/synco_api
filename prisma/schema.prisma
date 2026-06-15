@@ -228,8 +228,25 @@ model Message {
   updatedAt DateTime @updatedAt
 
   files StoredFile[]
+  reactions MessageReaction[]
 
   @@map("messages")
+}
+
+model MessageReaction {
+  id        String @id @default(uuid())
+  messageId String
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  
+  userId   String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  emoji    String // L'emoji utilisé (ex: "👍", "❤️")
+  
+  createdAt DateTime @default(now())
+  
+  @@unique([messageId, userId, emoji])
+  @@map("message_reactions")
 }
 
 
@@ -260,10 +277,27 @@ model DMMessage {
   updatedAt   DateTime @updatedAt
 
   files StoredFile[]
+  reactions DMMessageReaction[]
 
   @@index([senderId, recipientId])
   @@map("dmmessages")
 
+}
+
+model DMMessageReaction {
+  id        String @id @default(uuid())
+  dmMessageId String
+  dmMessage   DMMessage @relation(fields: [dmMessageId], references: [id], onDelete: Cascade)
+  
+  userId   String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  emoji    String // L'emoji utilisé (ex: "👍", "❤️")
+  
+  createdAt DateTime @default(now())
+  
+  @@unique([dmMessageId, userId, emoji])
+  @@map("dm_message_reactions")
 }
 
 
