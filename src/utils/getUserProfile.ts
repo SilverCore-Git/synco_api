@@ -46,13 +46,13 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
       name: user.name || name || undefined,
       avatarUrl: user.avatarUrl || undefined,
       data: { ...user.data as Object, username },
-      publicKey: user.publicKey || undefined,
+      publicKey: user.publicKey?.trim() || undefined,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
 
-      keyIv: p?.withE2EE ? user?.keyIv || undefined : undefined,
-      pinSalt: p?.withE2EE ? user?.pinSalt || undefined : undefined,
-      encryptedPrivateKey: p?.withE2EE ? user?.encryptedPrivateKey || undefined : undefined
+      keyIv: p?.withE2EE ? user?.keyIv?.trim() || undefined : undefined,
+      pinSalt: p?.withE2EE ? user?.pinSalt?.trim() || undefined : undefined,
+      encryptedPrivateKey: p?.withE2EE ? user?.encryptedPrivateKey?.trim() || undefined : undefined
 
     };
 

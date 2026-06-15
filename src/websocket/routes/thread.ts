@@ -70,7 +70,21 @@ export default (io: Server, socket: Socket) => {
             });
 
             if (!userThreadKey) {
-                return callback({ error: "Clé de chiffrement introuvable pour votre profil." });
+                // Check if user is still a member of the thread
+                const thread = await prisma.thread.findUnique({
+                    where: { id: cleanThreadId },
+                    select: { membersId: true }
+                });
+
+                if (thread && thread.membersId.includes(cleanUserId)) {
+                    // User is member but has no thread key - this happens after E2EE reset
+                    return callback({ 
+                        error: "Votre accès à ce salon a été réinitialisé. Un administrateur doit vous réajouter.",
+                        needsReadd: true 
+                    });
+                } else {
+                    return callback({ error: "Clé de chiffrement introuvable pour votre profil." });
+                }
             }
 
             callback({ encryptedKey: userThreadKey.encryptedKey });

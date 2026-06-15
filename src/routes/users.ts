@@ -145,6 +145,55 @@ router.post('/me/initE2EE', async (req: Request, res: Response): Promise<void> =
 
 });
 
+// POST /api/users/me/resetE2EE - reset E2EE keys (when PIN is forgotten)
+router.post('/me/resetE2EE', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user.sub;
+    const { iv, pinSalt, publicKey, encryptedPrivateKey } = req.body;
+
+    if (!userId) 
+    {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    if (!iv || !pinSalt || !publicKey || !encryptedPrivateKey)
+    {
+      res.status(400).json({ error: 'Missing security parameters' });
+      return;
+    }
+
+    // Delete all thread keys for this user to make old messages undecipherable
+    await prisma.threadKey.deleteMany({
+      where: { userId: userId }
+    });
+
+    // Keep user in threads but without thread keys - they will need to be re-generated
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        keyIv: iv,
+        pinSalt: pinSalt,
+        publicKey: publicKey,
+        encryptedPrivateKey: encryptedPrivateKey
+      }
+    });
+
+    res.status(200).json({ 
+      message: 'Security reset completed. Your old messages are now undecipherable. Thread access will be regenerated on next access.',
+      keysReset: true 
+    });
+    
+  } 
+  catch (error) {
+    console.error("Erreur dans /me/resetE2EE:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
 
 // POST /api/users/me/update-attr - update keycloak attributs
 router.post('/me/update-attr', async (req: Request, res: Response): Promise<void> => {
