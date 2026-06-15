@@ -31,7 +31,18 @@ export default (io: Server, socket: Socket) => {
                     sender: true,
                     recipient: true,
                     replyMessage: true,
-                    files: true
+                    files: true,
+                    reactions: {
+                        include: {
+                            user: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    avatarUrl: true
+                                }
+                            }
+                        }
+                    }
                 }
             });
 
@@ -79,7 +90,18 @@ export default (io: Server, socket: Socket) => {
                     sender: true,
                     recipient: true,
                     replyMessage: true,
-                    files: true
+                    files: true,
+                    reactions: {
+                        include: {
+                            user: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    avatarUrl: true
+                                }
+                            }
+                        }
+                    }
                 }
             });
 

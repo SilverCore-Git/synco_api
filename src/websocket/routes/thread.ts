@@ -113,6 +113,17 @@ export default (io: Server, socket: Socket) => {
 
                     sender: true,
                     files: true,
+                    reactions: {
+                        include: {
+                            user: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    avatarUrl: true
+                                }
+                            }
+                        }
+                    },
 
                     replyMessage: {
                         include: {
@@ -146,6 +157,20 @@ export default (io: Server, socket: Socket) => {
                 skip: 1,
                 cursor: { id: before },
                 orderBy: { createdAt: 'desc' },
+                include: {
+                    sender: true,
+                    reactions: {
+                        include: {
+                            user: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    avatarUrl: true
+                                }
+                            }
+                        }
+                    }
+                }
             });
 
             const msgs = await Promise.all(
@@ -279,7 +304,20 @@ export default (io: Server, socket: Socket) => {
             const updatedMessage = await prisma.message.update({
                 where: { id },
                 data: { content: newContent, edited: true },
-                include: { sender: true }
+                include: {
+                    sender: true,
+                    reactions: {
+                        include: {
+                            user: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    avatarUrl: true
+                                }
+                            }
+                        }
+                    }
+                }
             });
 
             io.to(`thread:${message.threadId}`).emit("edit-message", updatedMessage);
