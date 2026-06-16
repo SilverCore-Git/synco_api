@@ -140,7 +140,7 @@ export default (io: Server, socket: Socket) => {
     });
 
     // Add reaction to a DM message
-    socket.on("add-dm-reaction", async ({ dmMessageId, emoji }: { dmMessageId: string, emoji: string }, callback: (res: any) => void) => {
+    socket.on("add-dm-reaction", async ({ messageId, emoji }: { messageId: string, emoji: string }, callback: (res: any) => void) => {
         try {
             const userId = socket.data.userId;
             
@@ -152,7 +152,7 @@ export default (io: Server, socket: Socket) => {
             const existingReaction = await prisma.dMMessageReaction.findUnique({
                 where: {
                     dmMessageId_userId_emoji: {
-                        dmMessageId,
+                        dmMessageId: messageId,
                         userId,
                         emoji
                     }
@@ -167,7 +167,7 @@ export default (io: Server, socket: Socket) => {
                 
                 // Get updated reactions for this DM message
                 const reactions = await prisma.dMMessageReaction.findMany({
-                    where: { dmMessageId },
+                    where: { dmMessageId: messageId },
                     include: {
                         user: {
                             select: {
@@ -190,19 +190,19 @@ export default (io: Server, socket: Socket) => {
 
                 // Broadcast the change to both users in the DM
                 const dmMessage = await prisma.dMMessage.findUnique({
-                    where: { id: dmMessageId },
+                    where: { id: messageId },
                     select: { recipientId: true, senderId: true }
                 });
 
                 if (dmMessage) {
                     // Send to recipient
                     io.to(`user-${dmMessage.recipientId}`).emit("dm-reaction-updated", {
-                        dmMessageId,
+                        dmMessageId: messageId,
                         reactions: groupedReactions
                     });
                     // Send to sender
                     io.to(`user-${dmMessage.senderId}`).emit("dm-reaction-updated", {
-                        dmMessageId,
+                        dmMessageId: messageId,
                         reactions: groupedReactions
                     });
                 }
@@ -218,7 +218,7 @@ export default (io: Server, socket: Socket) => {
             // Add new reaction
             const newReaction = await prisma.dMMessageReaction.create({
                 data: {
-                    dmMessageId,
+                    dmMessageId: messageId,
                     userId,
                     emoji
                 },
@@ -235,7 +235,7 @@ export default (io: Server, socket: Socket) => {
 
             // Get updated reactions for this DM message
             const reactions = await prisma.dMMessageReaction.findMany({
-                where: { dmMessageId },
+                where: { dmMessageId: messageId },
                 include: {
                     user: {
                         select: {
@@ -258,19 +258,19 @@ export default (io: Server, socket: Socket) => {
 
             // Broadcast the change to both users in the DM
             const dmMessage = await prisma.dMMessage.findUnique({
-                where: { id: dmMessageId },
+                where: { id: messageId },
                 select: { recipientId: true, senderId: true }
             });
 
             if (dmMessage) {
                 // Send to recipient
                 io.to(`user-${dmMessage.recipientId}`).emit("dm-reaction-updated", {
-                    dmMessageId,
+                    dmMessageId: messageId,
                     reactions: groupedReactions
                 });
                 // Send to sender
                 io.to(`user-${dmMessage.senderId}`).emit("dm-reaction-updated", {
-                    dmMessageId,
+                    dmMessageId: messageId,
                     reactions: groupedReactions
                 });
             }
