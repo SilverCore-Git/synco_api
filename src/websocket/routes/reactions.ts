@@ -287,8 +287,8 @@ export default (io: Server, socket: Socket) => {
             });
 
         } catch (error) {
-            console.error("Erreur dans add-dm-reaction:", error);
-            callback({ error: "Erreur interne du serveur." });
+            console.error("[REACTIONS-DM] Erreur:", error);
+            callback({ error: `Erreur lors de l'ajout de la réaction: ${error instanceof Error ? error.message : String(error)}` });
         }
     });
 
