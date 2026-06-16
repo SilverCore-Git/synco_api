@@ -148,6 +148,11 @@ export default (io: Server, socket: Socket) => {
                 return callback({ error: "Non autorisé. Session manquante." });
             }
 
+            // Validate messageId
+            if (!messageId || typeof messageId !== 'string') {
+                return callback({ error: "ID de message invalide." });
+            }
+
             // Check if user already has this reaction
             const existingReaction = await prisma.dMMessageReaction.findUnique({
                 where: {
