@@ -3,7 +3,9 @@
   return Number.isSafeInteger(num) ? num : this.toString();
 };
 
-
+import https from "https";
+import path from "path";
+import fs from "fs";
 import express from 'express';
 import 'dotenv/config';
 import helmet from 'helmet';
@@ -32,6 +34,13 @@ import { fileManager } from './cdn/FileManager.js';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+const sslOptions = {
+  key: fs.readFileSync(path.join(__dirname, '../certs/server.key')),
+  cert: fs.readFileSync(path.join(__dirname, '../certs/server.crt'))
+};
+
+const httpsServer = https.createServer(sslOptions, app);
 
 // Middleware
 app.use(morgan('dev'));
@@ -105,11 +114,14 @@ app.use('/api/livekit', LiveKitRouter);
 app.use(handleErrors);
 
 // Start server
-app.listen(PORT, async () => {
-
-  await fileManager.init();
-
-  console.log(`🚀 Server running on http://localhost:${PORT}`);
+httpsServer.listen(PORT, process.env.HOST, async () => {
+  try {
+    // Initialisation de votre gestionnaire de fichiers
+    await fileManager.init();
+    console.log(`🚀 Server running securely on https://192.168.1.200:${PORT}`);
+  } catch (error) {
+    console.error("❌ Erreur lors de l'initialisation du fileManager:", error);
+  }
 });
 
 export default app;
