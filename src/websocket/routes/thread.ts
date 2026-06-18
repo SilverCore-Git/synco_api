@@ -127,13 +127,35 @@ export default (io: Server, socket: Socket) => {
 
                     replyMessage: {
                         include: {
-                            sender: true
+                            sender: true,
+                            reactions: {
+                                include: {
+                                    user: {
+                                        select: {
+                                            id: true,
+                                            name: true,
+                                            avatarUrl: true
+                                        }
+                                    }
+                                }
+                            }
                         }
                     },
 
                     transferMessage: {
                         include: {
-                            sender: true
+                            sender: true,
+                            reactions: {
+                                include: {
+                                    user: {
+                                        select: {
+                                            id: true,
+                                            name: true,
+                                            avatarUrl: true
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -181,7 +203,8 @@ export default (io: Server, socket: Socket) => {
                     iv: msg.iv,
                     createdAt: msg.createdAt,
                     replyToId: msg.replyToId,
-                    sender: await getUser(msg.senderId)
+                    sender: await getUser(msg.senderId),
+                    reactions: msg.reactions
                 }))
             );
 
