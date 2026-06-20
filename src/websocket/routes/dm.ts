@@ -4,7 +4,7 @@ import { z } from "zod";
 
 export default (io: Server, socket: Socket) => {
 
-    socket.on("join-dm", async ({ recipientId }: { recipientId: string }) => {
+    socket.on("join-dm", async ({ recipientId, limit = 25 }: { recipientId: string; limit?: number }) => {
 
         const userId = socket.data.userId;
 
@@ -25,7 +25,7 @@ export default (io: Server, socket: Socket) => {
                         { senderId: recipientId, recipientId: userId }
                     ]
                 },
-                take: 25,
+                take: limit,
                 orderBy: { createdAt: 'desc' },
                 include: {
                     sender: true,
@@ -46,7 +46,20 @@ export default (io: Server, socket: Socket) => {
                 }
             });
 
-            socket.emit("dm:history", lastMessages.reverse());
+            // Check if there are more messages available
+            const totalCount = await prisma.dMMessage.count({
+                where: {
+                    OR: [
+                        { senderId: userId, recipientId: recipientId },
+                        { senderId: recipientId, recipientId: userId }
+                    ]
+                }
+            });
+
+            socket.emit("dm:history", {
+                messages: lastMessages.reverse(),
+                hasMore: totalCount > limit
+            });
 
         }
         catch (error) {
@@ -56,6 +69,66 @@ export default (io: Server, socket: Socket) => {
 
         return 0;
 
+    });
+
+    // Load more DM messages with pagination
+    socket.on("load-more-dm", async ({ recipientId, before, limit = 20 }: { recipientId: string; before: string; limit?: number }) => {
+        const userId = socket.data.userId;
+
+        try {
+            // Find the reference message to get its createdAt for proper pagination
+            const refMessage = await prisma.dMMessage.findUnique({
+                where: { id: before }
+            });
+
+            if (!refMessage) {
+                return socket.emit("error", "Message de référence introuvable.");
+            }
+
+            const moreMessages = await prisma.dMMessage.findMany({
+                where: {
+                    OR: [
+                        { senderId: userId, recipientId: recipientId },
+                        { senderId: recipientId, recipientId: userId }
+                    ]
+                },
+                take: limit + 1, // Take one extra to check if there are more
+                cursor: { id: before },
+                orderBy: { createdAt: 'desc' },
+                include: {
+                    sender: true,
+                    recipient: true,
+                    replyMessage: true,
+                    files: true,
+                    reactions: {
+                        include: {
+                            user: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    avatarUrl: true
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+            // hasMore is true if we got more messages than the limit (meaning there are more to load)
+            const hasMore = moreMessages.length > limit;
+            
+            // Remove the extra message if we have one
+            const messagesToSend = hasMore ? moreMessages.slice(0, -1) : moreMessages;
+
+            socket.emit("dm-more-messages", {
+                messages: messagesToSend.reverse(),
+                hasMore
+            });
+
+        } catch (error) {
+            console.error("Erreur Load More DM:", error);
+            socket.emit("error", "Impossible de charger plus de messages.");
+        }
     });
 
     // Schéma de validation pour les messages DM
