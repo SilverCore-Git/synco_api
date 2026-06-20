@@ -200,13 +200,10 @@ export default (io: Server, socket: Socket) => {
                 });
 
                 if (dmMessage) {
-                    // Send to recipient
-                    io.to(`user-${dmMessage.recipientId}`).emit("dm-reaction-updated", {
-                        dmMessageId: messageId,
-                        reactions: groupedReactions
-                    });
-                    // Send to sender
-                    io.to(`user-${dmMessage.senderId}`).emit("dm-reaction-updated", {
+                    // Create DM room ID (same format as in dm.ts)
+                    const dmRoomId = `dm:${[dmMessage.senderId, dmMessage.recipientId].sort().join('_')}`;
+                    // Send to DM room (both users are in this room)
+                    io.to(dmRoomId).emit("dm-reaction-updated", {
                         dmMessageId: messageId,
                         reactions: groupedReactions
                     });
@@ -268,13 +265,10 @@ export default (io: Server, socket: Socket) => {
             });
 
             if (dmMessage) {
-                // Send to recipient
-                io.to(`user-${dmMessage.recipientId}`).emit("dm-reaction-updated", {
-                    dmMessageId: messageId,
-                    reactions: groupedReactions
-                });
-                // Send to sender
-                io.to(`user-${dmMessage.senderId}`).emit("dm-reaction-updated", {
+                // Create DM room ID (same format as in dm.ts)
+                const dmRoomId = `dm:${[dmMessage.senderId, dmMessage.recipientId].sort().join('_')}`;
+                // Send to DM room (both users are in this room)
+                io.to(dmRoomId).emit("dm-reaction-updated", {
                     dmMessageId: messageId,
                     reactions: groupedReactions
                 });

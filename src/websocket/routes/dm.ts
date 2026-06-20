@@ -170,7 +170,23 @@ export default (io: Server, socket: Socket) => {
                     nonce: payload.nonce,
                     edited: true
                 },
-                include: { sender: true, recipient: true, replyMessage: true, files: true }
+                include: { 
+                    sender: true, 
+                    recipient: true, 
+                    replyMessage: true, 
+                    files: true,
+                    reactions: {
+                        include: {
+                            user: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    avatarUrl: true
+                                }
+                            }
+                        }
+                    }
+                }
             });
 
             io.to(dmRoomId).emit("dm:edit-message", updatedMessage);
