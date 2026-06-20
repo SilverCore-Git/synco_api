@@ -4,7 +4,7 @@ import { z } from "zod";
 
 export default (io: Server, socket: Socket) => {
 
-    socket.on("join-dm", async ({ recipientId, limit = 25 }: { recipientId: string; limit?: number }) => {
+    socket.on("join-dm", async ({ recipientId, limit = 40 }: { recipientId: string; limit?: number }) => {
 
         const userId = socket.data.userId;
 
