@@ -150,7 +150,26 @@ export default (io: Server, socket: Socket) => {
 
             // Validate messageId
             if (!messageId || typeof messageId !== 'string') {
+                console.error(`[REACTIONS-DM] Invalid messageId:`, messageId);
                 return callback({ error: "ID de message invalide." });
+            }
+
+            // Validate emoji
+            if (!emoji || typeof emoji !== 'string') {
+                console.error(`[REACTIONS-DM] Invalid emoji:`, emoji);
+                return callback({ error: "Emoji invalide." });
+            }
+
+            console.log(`[REACTIONS-DM] User ${userId} adding reaction ${emoji} to DM message ${messageId}`);
+
+            // Check if the DM message exists
+            const dmMessageExists = await prisma.dMMessage.findUnique({
+                where: { id: messageId }
+            });
+            
+            if (!dmMessageExists) {
+                console.error(`[REACTIONS-DM] DM message not found: ${messageId}`);
+                return callback({ error: "Message introuvable." });
             }
 
             // Check if user already has this reaction
@@ -282,7 +301,8 @@ export default (io: Server, socket: Socket) => {
 
         } catch (error) {
             console.error("[REACTIONS-DM] Erreur:", error);
-            callback({ error: `Erreur lors de l'ajout de la réaction: ${error instanceof Error ? error.message : String(error)}` });
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            callback({ error: errorMessage });
         }
     });
 
