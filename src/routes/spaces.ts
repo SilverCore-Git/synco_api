@@ -94,6 +94,144 @@ router.get('/:spaceId/files', async (req: Request, res: Response): Promise<void>
 
 });
 
+// DELETE /api/spaces/:spaceId/files/:fileId - Delete a file
+router.delete('/:spaceId/files/:fileId', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const spaceId = String(req.params.spaceId);
+    const fileId = String(req.params.fileId);
+    const userId = req.user.sub;
+
+    const perm = await getPermission(userId, { spaceId });
+
+    if (!perm || !perm.canDelete) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // Check if file exists and belongs to this workspace
+    const file = await prisma.storedFile.findUnique({
+      where: { 
+        id: fileId,
+        workspaceId: spaceId
+      }
+    });
+
+    if (!file) {
+      res.status(404).json({ error: 'File not found' });
+      return;
+    }
+
+    // Delete the file
+    await prisma.storedFile.delete({
+      where: { id: fileId }
+    });
+
+    res.status(204).send();
+
+  } 
+  catch (error) {
+    console.error("Delete File Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
+// GET /api/spaces/:spaceId/files/:fileId/messages - Get messages that contain this file
+router.get('/:spaceId/files/:fileId/messages', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const spaceId = String(req.params.spaceId);
+    const fileId = String(req.params.fileId);
+    const userId = req.user.sub;
+
+    const perm = await getPermission(userId, { spaceId });
+
+    if (!perm) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // Check if file exists and belongs to this workspace
+    const file = await prisma.storedFile.findUnique({
+      where: { 
+        id: fileId,
+        workspaceId: spaceId
+      }
+    });
+
+    if (!file) {
+      res.status(404).json({ error: 'File not found' });
+      return;
+    }
+
+    // Find thread messages that contain this file
+    const threadMessages = await prisma.message.findMany({
+      where: {
+        files: { some: { id: fileId } },
+        thread: { workspaceId: spaceId }
+      },
+      include: {
+        sender: true,
+        thread: true,
+        reactions: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                avatarUrl: true
+              }
+            }
+          }
+        }
+      },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    // Find DM messages that contain this file
+    const dmMessages = await prisma.dMMessage.findMany({
+      where: {
+        files: { some: { id: fileId } },
+        OR: [
+          { senderId: userId },
+          { recipientId: userId }
+        ]
+      },
+      include: {
+        sender: true,
+        recipient: true,
+        reactions: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                name: true,
+                avatarUrl: true
+              }
+            }
+          }
+        }
+      },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    res.json({
+      threadMessages,
+      dmMessages,
+      file
+    });
+
+  } 
+  catch (error) {
+    console.error("Get File Messages Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
 // PATCH /api/spaces/:spaceId/files/move - move file on a folder
 router.patch('/:spaceId/files/move', async (req: Request, res: Response): Promise<void> => {
 
