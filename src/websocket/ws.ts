@@ -4,6 +4,7 @@ import routes from "./routes/index.js";
 import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
 import { prisma } from "@/lib/prisma.js";
+import "dotenv/config";
 
 
 const httpServer = createServer();
