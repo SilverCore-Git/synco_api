@@ -1,0 +1,856 @@
+import { prisma } from '@/lib/prisma.js';
+import {
+  generateToken,
+  generateSecret
+} from '@/utils/webhookSecurity.js';
+import {
+  encryptPrivateKey,
+  generateKeyPair,
+  decryptPrivateKey,
+  decryptMessage
+} from '@/utils/webhookCrypto.js';
+import {
+  mapDiscordToSynco,
+  mapGitHubToSynco,
+  isDiscordPayload,
+  isGitHubPayload,
+  isSyncoPayload
+} from '@/utils/webhookMappers.js';
+import { logWebhookMessage } from '@/middleware/webhookLogger.js';
+import type { Response } from 'express';
+import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
+
+// ============================================
+// Configuration
+// ============================================
+
+const API_URL = process.env.API_URL || 'https://api.synco.fr';
+
+// ============================================
+// Contrôleurs de gestion des webhooks
+// ============================================
+
+/**
+ * Crée un nouveau webhook pour un workspace
+ * Requiert: JWT auth, permissions sur le workspace
+ */
+export async function createWebhook(req: any, res: Response): Promise<void> {
+  try {
+    const { workspaceId } = req.params;
+    const {
+      name,
+      description,
+      permissions = ['send_messages'],
+      e2eeEnabled = false
+    } = req.body;
+    const creatorId = req.user.sub;
+    
+    // Vérifier que l'utilisateur a les droits sur le WorkSpace
+    const workspaceMember = await prisma.orgMember.findFirst({
+      where: {
+        userId: creatorId,
+        organization: {
+          workspaces: {
+            some: { id: workspaceId }
+          }
+        }
+      }
+    });
+    
+    if (!workspaceMember) {
+      // Vérification alternative: chercher le workspace directement
+      const workspace = await prisma.workSpace.findUnique({
+        where: { id: workspaceId },
+        include: { organization: true }
+      });
+      
+      if (!workspace) {
+        res.status(404).json({
+          success: false,
+          error: 'Not found',
+          message: 'Workspace not found'
+        });
+        return;
+      }
+      
+      // Vérifier que l'utilisateur fait partie de l'organisation
+      const orgMember = await prisma.orgMember.findFirst({
+        where: {
+          userId: creatorId,
+          organizationId: workspace.orgId
+        }
+      });
+      
+      if (!orgMember) {
+        res.status(403).json({
+          success: false,
+          error: 'Forbidden',
+          message: 'You do not have permission to create webhooks in this workspace'
+        });
+        return;
+      }
+    }
+    
+    // Générer token et secret
+    const token = generateToken();
+    const secret = generateSecret();
+    
+    // Générer les clés E2EE si nécessaire
+    let publicKey: string | null = null;
+    let privateKey: string | null = null;
+    let keyIv: string | null = null;
+    
+    if (e2eeEnabled) {
+      const keyPair = await generateKeyPair();
+      publicKey = keyPair.publicKey;
+      
+      const encrypted = await encryptPrivateKey(keyPair.privateKey);
+      privateKey = encrypted.encrypted;
+      keyIv = encrypted.iv;
+    }
+    
+    // Créer le webhook
+    const webhook = await prisma.webhook.create({
+      data: {
+        workspaceId,
+        creatorId,
+        name,
+        description,
+        token,
+        secret,
+        e2eeEnabled,
+        publicKey,
+        privateKey,
+        keyIv,
+        permissions
+      }
+    });
+    
+    // URL du webhook
+    const url = `${API_URL}/api/webhooks/${webhook.id}/${webhook.token}`;
+    
+    // Audit log
+    await prisma.webhookAuditLog.create({
+      data: {
+        webhookId: webhook.id,
+        action: 'create',
+        userId: creatorId,
+        ipAddress: getClientIp(req),
+        userAgent: req.get('User-Agent'),
+        metadata: {
+          name,
+          description,
+          permissions,
+          e2eeEnabled,
+          url
+        },
+        success: true
+      }
+    });
+    
+    // Retourner la réponse
+    res.status(201).json({
+      success: true,
+      webhook: {
+        ...webhook,
+        url,
+        // NE PAS RETOURNER LE SECRET EN PRODUCTION
+        // Sauf pour la première création (l'UI peut l'afficher une fois)
+        secret: e2eeEnabled ? undefined : secret
+      }
+    });
+    
+  } catch (error: any) {
+    console.error('[WebhookController] createWebhook error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: error.message
+    });
+  }
+}
+
+/**
+ * Liste les webhooks d'un workspace
+ * Requiert: JWT auth, permissions sur le workspace
+ */
+export async function listWebhooks(req: any, res: Response): Promise<void> {
+  try {
+    const { workspaceId } = req.params;
+    const userId = req.user.sub;
+    
+    // Vérifier que l'utilisateur a accès au workspace
+    const workspace = await prisma.workSpace.findUnique({
+      where: { id: workspaceId },
+      include: {
+        organization: true
+      }
+    });
+    
+    if (!workspace) {
+      res.status(404).json({
+        success: false,
+        error: 'Not found',
+        message: 'Workspace not found'
+      });
+      return;
+    }
+    
+    // Vérifier les permissions
+    const isMember = workspace.membersId.includes(userId);
+    if (!isMember) {
+      // Vérifier via l'organisation
+      const orgMember = await prisma.orgMember.findFirst({
+        where: {
+          userId,
+          organizationId: workspace.orgId
+        }
+      });
+      if (!orgMember) {
+        res.status(403).json({
+          success: false,
+          error: 'Forbidden',
+          message: 'You do not have permission to view webhooks in this workspace'
+        });
+        return;
+      }
+    }
+    
+    const webhooks = await prisma.webhook.findMany({
+      where: { workspaceId },
+      orderBy: { createdAt: 'desc' }
+    });
+    
+    // Masquer les secrets
+    const sanitizedWebhooks = webhooks.map(wh => ({
+      ...wh,
+      secret: '***' // Toujours masqué dans la liste
+    }));
+    
+    // Ajouter les URLs
+    const result = sanitizedWebhooks.map(wh => ({
+      ...wh,
+      url: `${API_URL}/api/webhooks/${wh.id}/${wh.token}`
+    }));
+    
+    res.json({
+      success: true,
+      webhooks: result
+    });
+    
+  } catch (error: any) {
+    console.error('[WebhookController] listWebhooks error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: error.message
+    });
+  }
+}
+
+/**
+ * Obtient un webhook spécifique
+ * Requiert: JWT auth
+ */
+export async function getWebhook(req: any, res: Response): Promise<void> {
+  try {
+    const { webhookId } = req.params;
+    const userId = req.user.sub;
+    
+    const webhook = await prisma.webhook.findUnique({
+      where: { id: webhookId },
+      include: { workspace: true }
+    });
+    
+    if (!webhook) {
+      res.status(404).json({
+        success: false,
+        error: 'Not found',
+        message: 'Webhook not found'
+      });
+      return;
+    }
+    
+    // Vérifier les permissions (seul le créateur ou les membres du workspace peuvent voir)
+    const isCreator = webhook.creatorId === userId;
+    if (!isCreator) {
+      // Vérifier si l'utilisateur fait partie du workspace
+      const workspaceMember = await prisma.orgMember.findFirst({
+        where: {
+          userId,
+          organizationId: webhook.workspace.orgId
+        }
+      });
+      if (!workspaceMember) {
+        res.status(403).json({
+          success: false,
+          error: 'Forbidden',
+          message: 'You do not have permission to view this webhook'
+        });
+        return;
+      }
+    }
+    
+    res.json({
+      success: true,
+      webhook: {
+        ...webhook,
+        secret: '***' // Toujours masqué
+      }
+    });
+    
+  } catch (error: any) {
+    console.error('[WebhookController] getWebhook error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: error.message
+    });
+  }
+}
+
+/**
+ * Met à jour un webhook
+ * Requiert: JWT auth, être le créateur
+ */
+export async function updateWebhook(req: any, res: Response): Promise<void> {
+  try {
+    const { webhookId } = req.params;
+    const userId = req.user.sub;
+    const {
+      name,
+      description,
+      permissions,
+      isActive,
+      e2eeEnabled
+    } = req.body;
+    
+    const webhook = await prisma.webhook.findUnique({
+      where: { id: webhookId }
+    });
+    
+    if (!webhook) {
+      res.status(404).json({
+        success: false,
+        error: 'Not found',
+        message: 'Webhook not found'
+      });
+      return;
+    }
+    
+    // Vérifier que l'utilisateur est le créateur
+    if (webhook.creatorId !== userId) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: 'You can only update your own webhooks'
+      });
+      return;
+    }
+    
+    // Préparer les données de mise à jour
+    const updateData: any = {};
+    if (name !== undefined) updateData.name = name;
+    if (description !== undefined) updateData.description = description;
+    if (permissions !== undefined) updateData.permissions = permissions;
+    if (isActive !== undefined) updateData.isActive = isActive;
+    if (e2eeEnabled !== undefined) updateData.e2eeEnabled = e2eeEnabled;
+    
+    // Mettre à jour
+    const updatedWebhook = await prisma.webhook.update({
+      where: { id: webhookId },
+      data: updateData
+    });
+    
+    // Audit log
+    await prisma.webhookAuditLog.create({
+      data: {
+        webhookId: webhook.id,
+        action: 'update',
+        userId,
+        ipAddress: getClientIp(req),
+        userAgent: req.get('User-Agent'),
+        oldValues: {
+          name: webhook.name,
+          description: webhook.description,
+          permissions: webhook.permissions,
+          isActive: webhook.isActive,
+          e2eeEnabled: webhook.e2eeEnabled
+        },
+        newValues: {
+          name: updatedWebhook.name,
+          description: updatedWebhook.description,
+          permissions: updatedWebhook.permissions,
+          isActive: updatedWebhook.isActive,
+          e2eeEnabled: updatedWebhook.e2eeEnabled
+        },
+        success: true
+      }
+    });
+    
+    res.json({
+      success: true,
+      webhook: updatedWebhook
+    });
+    
+  } catch (error: any) {
+    console.error('[WebhookController] updateWebhook error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: error.message
+    });
+  }
+}
+
+/**
+ * Supprime un webhook
+ * Requiert: JWT auth, être le créateur
+ */
+export async function deleteWebhook(req: any, res: Response): Promise<void> {
+  try {
+    const { webhookId } = req.params;
+    const userId = req.user.sub;
+    
+    const webhook = await prisma.webhook.findUnique({
+      where: { id: webhookId }
+    });
+    
+    if (!webhook) {
+      res.status(404).json({
+        success: false,
+        error: 'Not found',
+        message: 'Webhook not found'
+      });
+      return;
+    }
+    
+    // Vérifier que l'utilisateur est le créateur
+    if (webhook.creatorId !== userId) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: 'You can only delete your own webhooks'
+      });
+      return;
+    }
+    
+    // Supprimer le webhook (cascade vers messages et auditLogs)
+    await prisma.webhook.delete({
+      where: { id: webhookId }
+    });
+    
+    // Audit log
+    await prisma.webhookAuditLog.create({
+      data: {
+        webhookId,
+        action: 'delete',
+        userId,
+        ipAddress: getClientIp(req),
+        userAgent: req.get('User-Agent'),
+        metadata: {
+          name: webhook.name,
+          description: webhook.description
+        },
+        success: true
+      }
+    });
+    
+    res.json({
+      success: true,
+      message: 'Webhook deleted successfully'
+    });
+    
+  } catch (error: any) {
+    console.error('[WebhookController] deleteWebhook error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: error.message
+    });
+  }
+}
+
+/**
+ * Régénère le token d'un webhook
+ * Requiert: JWT auth, être le créateur
+ */
+export async function regenerateWebhookToken(req: any, res: Response): Promise<void> {
+  try {
+    const { webhookId } = req.params;
+    const userId = req.user.sub;
+    
+    const webhook = await prisma.webhook.findUnique({
+      where: { id: webhookId }
+    });
+    
+    if (!webhook) {
+      res.status(404).json({
+        success: false,
+        error: 'Not found',
+        message: 'Webhook not found'
+      });
+      return;
+    }
+    
+    // Vérifier que l'utilisateur est le créateur
+    if (webhook.creatorId !== userId) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: 'You can only regenerate tokens for your own webhooks'
+      });
+      return;
+    }
+    
+    // Générer un nouveau token
+    const newToken = generateToken();
+    const newSecret = generateSecret();
+    
+    // Mettre à jour
+    const updatedWebhook = await prisma.webhook.update({
+      where: { id: webhookId },
+      data: {
+        token: newToken,
+        secret: newSecret
+      }
+    });
+    
+    // Audit log
+    await prisma.webhookAuditLog.create({
+      data: {
+        webhookId,
+        action: 'regenerate_token',
+        userId,
+        ipAddress: getClientIp(req),
+        userAgent: req.get('User-Agent'),
+        metadata: {
+          oldToken: webhook.token,
+          newToken
+        },
+        oldValues: {
+          token: webhook.token
+        },
+        newValues: {
+          token: newToken
+        },
+        success: true
+      }
+    });
+    
+    res.json({
+      success: true,
+      webhook: {
+        ...updatedWebhook,
+        token: newToken,
+        secret: newSecret,
+        url: `${API_URL}/api/webhooks/${updatedWebhook.id}/${newToken}`
+      }
+    });
+    
+  } catch (error: any) {
+    console.error('[WebhookController] regenerateWebhookToken error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: error.message
+    });
+  }
+}
+
+/**
+ * Obtient les statistiques d'un webhook
+ * Requiert: JWT auth, permissions sur le workspace
+ */
+export async function getWebhookStats(req: any, res: Response): Promise<void> {
+  try {
+    const { webhookId } = req.params;
+    const userId = req.user.sub;
+    
+    const webhook = await prisma.webhook.findUnique({
+      where: { id: webhookId },
+      include: { workspace: true }
+    });
+    
+    if (!webhook) {
+      res.status(404).json({
+        success: false,
+        error: 'Not found',
+        message: 'Webhook not found'
+      });
+      return;
+    }
+    
+    // Vérifier les permissions
+    const isCreator = webhook.creatorId === userId;
+    if (!isCreator) {
+      // Vérifier si l'utilisateur a la permission view_stats
+      const workspaceMember = await prisma.orgMember.findFirst({
+        where: {
+          userId,
+          organizationId: webhook.workspace.orgId
+        }
+      });
+      if (!workspaceMember) {
+        res.status(403).json({
+          success: false,
+          error: 'Forbidden',
+          message: 'You do not have permission to view stats for this webhook'
+        });
+        return;
+      }
+    }
+    
+    // Compter les messages
+    const totalCalls = await prisma.webhookMessage.count({
+      where: { webhookId }
+    });
+    
+    const successCount = await prisma.webhookMessage.count({
+      where: { webhookId, status: 'processed' }
+    });
+    
+    const errorCount = await prisma.webhookMessage.count({
+      where: { webhookId, status: 'failed' }
+    });
+    
+    res.json({
+      success: true,
+      stats: {
+        totalCalls,
+        successCount,
+        errorCount,
+        lastUsedAt: webhook.lastUsedAt,
+        lastErrorAt: webhook.lastErrorAt,
+        createdAt: webhook.createdAt
+      }
+    });
+    
+  } catch (error: any) {
+    console.error('[WebhookController] getWebhookStats error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: error.message
+    });
+  }
+}
+
+// ============================================
+// Contrôleur de réception des messages webhook
+// ============================================
+
+/**
+ * Reçoit un message via webhook et le traite
+ * NE REQUIERT PAS JWT auth (utilise webhookAuth)
+ */
+export async function receiveWebhook(req: any, res: Response): Promise<void> {
+  try {
+    const { webhookId: _webhookId } = req.params;
+    const webhook = req.webhook as Webhook;
+    const payload = req.validatedPayload as WebhookPayload;
+    
+    if (!webhook || !payload) {
+      res.status(400).json({
+        success: false,
+        error: 'Bad Request',
+        message: 'Missing webhook or payload'
+      });
+      return;
+    }
+    
+    let processedPayload = { ...payload };
+    
+    // 1. Déchiffrement E2EE si nécessaire
+    if (payload.encrypted && webhook.e2eeEnabled && webhook.privateKey && webhook.keyIv) {
+      try {
+        const privateKey = await decryptPrivateKey(webhook.privateKey, webhook.keyIv);
+        const decryptedContent = await decryptMessage(
+          payload.content || '',
+          payload.nonce || '',
+          '', // tag non utilisé dans cette implémentation simple
+          privateKey
+        );
+        
+        processedPayload = {
+          ...payload,
+          content: decryptedContent,
+          encrypted: true
+        };
+      } catch (cryptoError) {
+        console.error('[WebhookController] E2EE decryption failed:', cryptoError);
+        
+        // Log l'erreur
+        await prisma.webhookAuditLog.create({
+          data: {
+            webhookId: webhook.id,
+            action: 'call',
+            ipAddress: getClientIp(req),
+            userAgent: req.get('User-Agent'),
+            success: false,
+            errorMessage: 'E2EE decryption failed'
+          }
+        });
+        
+        res.status(400).json({
+          success: false,
+          error: 'Decryption failed',
+          message: 'Failed to decrypt E2EE message'
+        });
+        return;
+      }
+    }
+    
+    // 2. Détection du format et mapping
+    let finalPayload = processedPayload;
+    
+    if (isSyncoPayload(payload)) {
+      // Déjà au format Synco
+    } else if (isDiscordPayload(payload)) {
+      finalPayload = mapDiscordToSynco(payload);
+    } else if (isGitHubPayload(payload)) {
+      finalPayload = mapGitHubToSynco(payload, payload._synco?.mappings);
+    }
+    
+    // 3. Déterminer le thread cible
+    // Par défaut, on envoie dans le premier thread du workspace
+    // Ou utiliser _synco.targetThreadId si spécifié
+    let targetThreadId = payload._synco?.targetThreadId;
+    
+    if (!targetThreadId) {
+      // Trouver le premier thread du workspace
+      const workspace = await prisma.workSpace.findUnique({
+        where: { id: webhook.workspaceId },
+        include: {
+          threads: {
+            orderBy: { createdAt: 'asc' },
+            take: 1
+          }
+        }
+      });
+      
+      if (workspace?.threads?.[0]) {
+        targetThreadId = workspace.threads[0].id;
+      }
+    }
+    
+    if (!targetThreadId) {
+      res.status(400).json({
+        success: false,
+        error: 'No thread found',
+        message: 'No thread found in workspace to post the message'
+      });
+      return;
+    }
+    
+    // 4. Stockage du message brut
+    const webhookMessage = await prisma.webhookMessage.create({
+      data: {
+        webhookId: webhook.id,
+        rawPayload: payload,
+        content: finalPayload.content,
+        nonce: payload.nonce,
+        isEncrypted: payload.encrypted || false,
+        senderName: finalPayload.username,
+        senderAvatar: finalPayload.avatar_url,
+        senderIp: getClientIp(req),
+        userAgent: req.get('User-Agent'),
+        status: 'pending'
+      }
+    });
+    
+    // 5. Envoi du message dans le thread
+    const userId = req.user?.sub || webhook.creatorId;
+    const message = await prisma.message.create({
+      data: {
+        threadId: targetThreadId,
+        senderId: userId,
+        content: finalPayload.content || '[Webhook message]',
+        nonce: payload.nonce || crypto.randomBytes(16).toString('base64')
+      }
+    });
+    
+    // 6. Mise à jour du status du message webhook
+    await prisma.webhookMessage.update({
+      where: { id: webhookMessage.id },
+      data: {
+        status: 'processed',
+        processedAt: new Date()
+      }
+    });
+    
+    // 7. Audit log
+    await prisma.webhookAuditLog.create({
+      data: {
+        webhookId: webhook.id,
+        action: 'call',
+        ipAddress: getClientIp(req),
+        userAgent: req.get('User-Agent'),
+        metadata: {
+          messageId: message.id,
+          threadId: targetThreadId,
+          hasEmbeds: !!finalPayload.embeds?.length,
+          hasAttachments: !!finalPayload.attachments?.length,
+          isEncrypted: payload.encrypted
+        },
+        success: true
+      }
+    });
+    
+    // 8. Log du message
+    await logWebhookMessage(
+      webhook.id,
+      payload,
+      'processed',
+      {
+        messageId: message.id,
+        threadId: targetThreadId,
+        senderIp: getClientIp(req),
+        userAgent: req.get('User-Agent')
+      }
+    );
+    
+    res.status(200).json({
+      success: true,
+      messageId: message.id,
+      threadId: targetThreadId,
+      receivedAt: new Date().toISOString()
+    });
+    
+  } catch (error: any) {
+    console.error('[WebhookController] receiveWebhook error:', error);
+    
+    // Log de l'erreur
+    const webhookId = req.params.webhookId;
+    if (webhookId) {
+      await prisma.webhookAuditLog.create({
+        data: {
+          webhookId,
+          action: 'call',
+          ipAddress: getClientIp(req),
+          userAgent: req.get('User-Agent'),
+          success: false,
+          errorMessage: error.message
+        }
+      });
+    }
+    
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: 'Failed to process webhook request'
+    });
+  }
+}
+
+// ============================================
+// Utilitaires
+// ============================================
+
+import crypto from 'node:crypto';
+
+// Utilitaire pour obtenir l'IP comme string
+function getClientIp(req: any): string {
+  const ip = req.ip || req.connection?.remoteAddress || req.socket?.remoteAddress || '';
+  return Array.isArray(ip) ? ip[0] : ip;
+}

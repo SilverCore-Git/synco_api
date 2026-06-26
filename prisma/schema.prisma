@@ -31,6 +31,7 @@ model User {
   dmMessageReactions DMMessageReaction[]
   orgMembers OrgMember[]
   files StoredFile[]
+  webhooks Webhook[]
 
   @@map("users")
 }
@@ -129,6 +130,7 @@ model WorkSpace {
   threads      Thread[]     @relation("WorkSpaceThreads")
   files StoredFile[]
   folders Folder[]
+  webhooks     Webhook[]
 
   @@map("workspaces")
 }
@@ -368,4 +370,128 @@ model Folder {
   updatedAt    DateTime @updatedAt
 
   @@map("folders")
+}
+
+// ============================================
+// Webhook Models
+// ============================================
+
+// Webhook principal
+model Webhook {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  workspace     WorkSpace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creatorId     String
+  creator       User      @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  
+  // Métadonnées
+  name          String
+  description   String?
+  
+  // Sécurité
+  token         String    @unique // Token dans l'URL
+  secret        String    @db.Text // Secret pour HMAC
+  
+  // Chiffrement E2EE
+  e2eeEnabled    Boolean   @default(false)
+  publicKey      String?   @db.Text // Clé publique (PEM)
+  privateKey     String?   @db.Text // Clé privée chiffrée
+  keyIv          String?   // IV pour déchiffrer la clé privée
+  
+  // Permissions
+  permissions   String[]  @default(["send_messages"])
+  
+  // Statut
+  isActive       Boolean   @default(true)
+  isRateLimited  Boolean   @default(false)
+  rateLimitReset DateTime?
+  
+  // Statistiques
+  lastUsedAt     DateTime?
+  usageCount     Int       @default(0)
+  lastErrorAt    DateTime?
+  errorCount     Int       @default(0)
+  
+  // Messages reçus
+  messages       WebhookMessage[]
+  
+  // Audit
+  auditLogs     WebhookAuditLog[]
+  
+  // Timestamps
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  
+  // Index
+  @@index([workspaceId])
+  @@index([token])
+  @@index([creatorId])
+  @@map("webhooks")
+}
+
+// Message reçu par webhook
+model WebhookMessage {
+  id            String    @id @default(cuid())
+  webhookId     String
+  webhook       Webhook   @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  
+  // Contenu
+  rawPayload    Json    // Payload brut reçu
+  
+  // Message traité
+  content       String?   @db.Text // Contenu déchiffré
+  nonce         String?   // IV pour déchiffrement
+  isEncrypted   Boolean   @default(false)
+  
+  // Métadonnées
+  senderName    String?
+  senderAvatar   String?
+  senderIp      String?   // IP du client
+  userAgent     String?
+  
+  // Statut
+  status        String    @default("pending") // pending, processed, failed
+  errorMessage  String?
+  
+  // Timestamps
+  receivedAt    DateTime  @default(now())
+  processedAt   DateTime?
+  
+  @@index([webhookId])
+  @@index([receivedAt])
+  @@index([status])
+  @@map("webhook_messages")
+}
+
+// Log d'audit pour les webhooks
+model WebhookAuditLog {
+  id            String    @id @default(cuid())
+  webhookId     String
+  webhook       Webhook   @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  
+  // Action
+  action        String    // create, update, delete, call, regenerate_token, enable, disable
+  
+  // Contexte
+  ipAddress     String?
+  userAgent     String?
+  userId        String?   // Si action par utilisateur authentifié
+  
+  // Données
+  metadata      Json?    // Données supplémentaires
+  oldValues     Json?    // Pour les updates
+  newValues     Json?    // Pour les updates
+  
+  // Statut
+  success       Boolean   @default(true)
+  errorMessage  String?
+  
+  // Timestamps
+  timestamp     DateTime  @default(now())
+  
+  @@index([webhookId])
+  @@index([timestamp])
+  @@index([action])
+  @@index([ipAddress])
+  @@map("webhook_audit_logs")
 }

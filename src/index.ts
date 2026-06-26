@@ -4,6 +4,7 @@
 };
 
 import https from "https";
+import http from "http";
 import path from "path";
 import fs from "fs";
 import express from 'express';
@@ -25,6 +26,8 @@ import usersRouter from './routes/users.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
+import webhookReceptionRouter from './routes/webhookReception.js';
+import webhooksRouter from './routes/webhooks.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -34,20 +37,29 @@ import { fileManager } from './cdn/FileManager.js';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const USE_HTTPS = process.env.API_USE_HTTPS !== 'false';
 
-const sslOptions = {
-  key: fs.readFileSync(path.join(__dirname, '../certs/server.key')),
-  cert: fs.readFileSync(path.join(__dirname, '../certs/server.crt'))
-};
-
-const httpsServer = https.createServer(sslOptions, app);
+// Create HTTP or HTTPS server based on configuration
+let server;
+if (USE_HTTPS) {
+  const sslOptions = {
+    key: fs.readFileSync(path.join(__dirname, '../certs/server.key')),
+    cert: fs.readFileSync(path.join(__dirname, '../certs/server.crt'))
+  };
+  server = https.createServer(sslOptions, app);
+  console.log('[API] Using HTTPS server');
+} else {
+  server = http.createServer(app);
+  console.log('[API] Using HTTP server');
+}
 
 // Middleware
 app.use(morgan('dev'));
 app.use(helmet());
 
 // Configuration CORS sécurisée
-const allowedOrigins = process.env.ALLOWED_ORIGINS?.split(',') || [process.env.FRONTEND_URL || 'http://localhost:5173'];
+const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+const allowedOrigins = process.env.ALLOWED_ORIGINS?.split(',') || frontendUrl.split(',') || [frontendUrl];
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin || allowedOrigins.includes(origin)) {
@@ -89,6 +101,9 @@ app.use('/api/cdn', authMiddleware, CDNRouter);
 
 app.use(express.json()); 
 
+// Route de réception des webhooks (PUBLIQUE - avant authMiddleware)
+// Cette route doit être accessible sans authentification JWT
+app.use('/api/webhooks', webhookReceptionRouter);
 
 
 // Health check
@@ -98,6 +113,10 @@ app.get('/health', (_req, res) => {
 
 // Auth middleware for all /api routes
 app.use('/api', authMiddleware);
+
+// Routes de gestion des webhooks (PRIVÉES - après authMiddleware)
+// Ces routes nécessitent une authentification JWT valide
+app.use('/api', webhooksRouter);
 
 // Routes
 app.use('/api/orgs', orgsRouter);
@@ -114,11 +133,12 @@ app.use('/api/livekit', LiveKitRouter);
 app.use(handleErrors);
 
 // Start server
-httpsServer.listen(PORT, process.env.HOST, async () => {
+server.listen(PORT, process.env.HOST, async () => {
   try {
     // Initialisation de votre gestionnaire de fichiers
     await fileManager.init();
-    console.log(`🚀 Server running securely on https://192.168.1.200:${PORT}`);
+    const protocol = USE_HTTPS ? 'HTTPS' : 'HTTP';
+    console.log(`🚀 Server running on ${protocol}://192.168.1.200:${PORT}`);
   } catch (error) {
     console.error("❌ Erreur lors de l'initialisation du fileManager:", error);
   }

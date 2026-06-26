@@ -1,0 +1,52 @@
+import { Router } from 'express';
+import { receiveWebhook } from '@/controllers/webhooks.js';
+import { webhookIPLimiter } from '@/middleware/webhookRateLimiter.js';
+import { webhookAuth } from '@/middleware/webhookAuth.js';
+import { webhookValidation } from '@/middleware/webhookValidation.js';
+import { extractRawBody } from '@/utils/webhookSecurity.js';
+import { webhookLimiter } from '@/middleware/webhookRateLimiter.js';
+
+const router = Router();
+
+// ============================================
+// Route de réception des messages webhook (PUBLIC - sans JWT auth)
+// Cette route doit être montée AVANT le middleware authMiddleware global
+// ============================================
+
+// POST /api/webhooks/:webhookId/:token - Recevoir un message via webhook
+// Middlewares appliqués dans l'ordre:
+// 1. webhookIPLimiter - Limite par IP (1000/min)
+// 2. extractRawBody - Extraire le body brut pour la vérification HMAC
+// 3. webhookLimiter - Limite par webhook (100/min)
+// 4. webhookAuth - Authentification via token URL + signature HMAC
+// 5. webhookValidation - Validation du payload avec Zod
+// 6. receiveWebhook - Contrôleur de traitement du message
+router.post(
+  '/:webhookId/:token',
+  webhookIPLimiter,
+  extractRawBody(),
+  webhookLimiter,
+  webhookAuth,
+  webhookValidation,
+  receiveWebhook
+);
+
+// Middleware pour gérer les méthodes non autorisées sur cette route
+router.all('/:webhookId/:token', (_req, res) => {
+  res.status(405).json({
+    success: false,
+    error: 'Method not allowed',
+    message: 'Only POST method is allowed for webhook reception'
+  });
+});
+
+// 404 pour les autres routes sous /api/webhooks
+router.use((_req, res) => {
+  res.status(404).json({
+    success: false,
+    error: 'Not found',
+    message: 'Webhook endpoint not found'
+  });
+});
+
+export default router;
