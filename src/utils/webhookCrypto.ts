@@ -11,10 +11,10 @@ const KEY_LENGTH = 32; // 256 bits
 
 // Clé maître Synco pour chiffrer les clés privées
 // DOIT être configurée dans .env
-const SYNCO_MASTER_KEY = process.env.SYNCO_MASTER_KEY || '';
+const SYNCO_MASTER_KEY = process.env.SYNCO_WEBHOOK_MASTER_KEY || '';
 
-if (!SYNCO_MASTER_KEY || SYNCO_MASTER_KEY.length < 32) {
-  console.warn('[WEBHOOKS] SYNCO_MASTER_KEY non configuré ou trop court! Min 32 bytes.');
+if (!SYNCO_MASTER_KEY || SYNCO_MASTER_KEY.length < 44) {
+  console.warn('[WEBHOOKS] SYNCO_WEBHOOK_MASTER_KEY non configuré ou trop court! Min 44 chars base64 (32 bytes).');
 }
 
 // ============================================

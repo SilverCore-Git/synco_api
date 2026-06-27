@@ -31,7 +31,7 @@ export const webhookLimiter = rateLimit({
   keyGenerator: (req) => {
     return req.params.webhookId || getClientIp(req) || 'unknown';
   },
-  message: (req: Request, res: Response) => {
+  handler: (req: Request, res: Response) => {
     const webhookId = req.params.webhookId;
     const retryAfter = Math.ceil((req as any).rateLimit?.resetTime / 1000) || 60;
     
@@ -44,6 +44,24 @@ export const webhookLimiter = rateLimit({
           isRateLimited: true,
           rateLimitReset: new Date(Date.now() + 60000),
           errorCount: { increment: 1 }
+        }
+      }).catch(() => {});
+      
+      // Logger dans l'audit
+      prisma.webhookAuditLog.create({
+        data: {
+          // @ts-ignore - webhookId peut être string | string[]
+          webhookId,
+          action: 'call',
+          // @ts-ignore - req.ip peut être string | string[]
+          ipAddress: req.ip,
+          userAgent: req.get('User-Agent'),
+          success: false,
+          errorMessage: 'Rate limit exceeded',
+          metadata: {
+            limit: DEFAULT_RATE_LIMIT_PER_MINUTE,
+            window: 60000
+          }
         }
       }).catch(() => {});
     }
@@ -61,28 +79,6 @@ export const webhookLimiter = rateLimit({
     // Ne pas limiter si déjà authentifié via webhookAuth
     // (le middleware webhookAuth sera appelé avant)
     return !req.params.webhookId;
-  },
-  // Callback pour logger les tentatives
-  onLimitReached: (req: Request, _res: Response, options: any) => {
-    const webhookId = req.params.webhookId;
-    if (webhookId) {
-      prisma.webhookAuditLog.create({
-        data: {
-          // @ts-ignore - webhookId peut être string | string[]
-          webhookId,
-          action: 'call',
-          // @ts-ignore - req.ip peut être string | string[]
-          ipAddress: req.ip,
-          userAgent: req.get('User-Agent'),
-          success: false,
-          errorMessage: 'Rate limit exceeded',
-          metadata: {
-            limit: options.max,
-            window: options.windowMs
-          }
-        }
-      }).catch(() => {});
-    }
   }
 });
 
@@ -101,11 +97,13 @@ export const webhookIPLimiter = rateLimit({
     // @ts-ignore - keyGenerator peut retourner string
     return getClientIp(req) || 'unknown';
   },
-  message: {
-    success: false,
-    error: 'Rate limited',
-    message: 'Too many requests from this IP address.',
-    retryAfter: 60
+  handler: (_req: Request, res: Response) => {
+    res.status(429).json({
+      success: false,
+      error: 'Rate limited',
+      message: 'Too many requests from this IP address.',
+      retryAfter: 60
+    });
   },
   standardHeaders: true,
   legacyHeaders: false,
@@ -127,11 +125,13 @@ export const globalWebhookLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: DEFAULT_IP_RATE_LIMIT_PER_MINUTE * 10, // 10x la limite IP
   keyGenerator: () => 'global_webhooks',
-  message: {
-    success: false,
-    error: 'Rate limited',
-    message: 'Too many requests to the webhook service.',
-    retryAfter: 60
+  handler: (_req: Request, res: Response) => {
+    res.status(429).json({
+      success: false,
+      error: 'Rate limited',
+      message: 'Too many requests to the webhook service.',
+      retryAfter: 60
+    });
   },
   standardHeaders: true,
   legacyHeaders: false
@@ -153,11 +153,13 @@ export function createCustomWebhookLimiter(maxRequests: number, windowMs: number
   keyGenerator: (req) => {
     return req.params.webhookId || getClientIp(req) || 'unknown';
   },
-    message: {
-      success: false,
-      error: 'Rate limited',
-      message: `Too many requests. Limit: ${maxRequests} per ${windowMs / 1000} seconds.`,
-      retryAfter: Math.ceil(windowMs / 1000)
+    handler: (_req: Request, res: Response) => {
+      res.status(429).json({
+        success: false,
+        error: 'Rate limited',
+        message: `Too many requests. Limit: ${maxRequests} per ${windowMs / 1000} seconds.`,
+        retryAfter: Math.ceil(windowMs / 1000)
+      });
     },
     standardHeaders: true,
     legacyHeaders: false
