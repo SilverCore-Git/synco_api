@@ -36,7 +36,8 @@ const API_URL = process.env.API_URL || 'https://api.synco.fr';
  */
 export async function createWebhook(req: any, res: Response): Promise<void> {
   try {
-    const { workspaceId } = req.params;
+    // Mapper spaceId (URL param) vers workspaceId (utilisé dans le backend)
+    const workspaceId = req.params.spaceId;
     const {
       name,
       description,
@@ -176,7 +177,8 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
  */
 export async function listWebhooks(req: any, res: Response): Promise<void> {
   try {
-    const { workspaceId } = req.params;
+    // Mapper spaceId (URL param) vers workspaceId (utilisé dans le backend)
+    const workspaceId = req.params.spaceId;
     const userId = req.user.sub;
     
     // Vérifier que l'utilisateur a accès au workspace

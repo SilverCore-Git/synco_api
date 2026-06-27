@@ -18,17 +18,17 @@ const router = Router();
 // Ces routes doivent être montées APRÈS le middleware authMiddleware global
 // ============================================
 
-// POST /api/workspaces/:workspaceId/webhooks - Créer un nouveau webhook
+// POST /api/spaces/:spaceId/webhooks - Créer un nouveau webhook
 router.post(
-  '/workspaces/:workspaceId/webhooks',
+  '/space/:spaceId/webhooks',
   authMiddleware,
   validateCreateWebhook,
   createWebhook
 );
 
-// GET /api/workspaces/:workspaceId/webhooks - Lister les webhooks d'un workspace
+// GET /api/spaces/:spaceId/webhooks - Lister les webhooks d'un space
 router.get(
-  '/workspaces/:workspaceId/webhooks',
+  '/space/:spaceId/webhooks',
   authMiddleware,
   listWebhooks
 );
@@ -76,7 +76,7 @@ router.get(
 // Gérer les erreurs 404 pour les routes de gestion webhook
 router.use((req, res, next) => {
   const isWebhookManagementRoute = 
-    req.path.includes('/workspaces/') && req.path.includes('/webhooks') ||
+    req.path.includes('/space/') && req.path.includes('/webhooks') ||
     req.path.match(/^\/webhooks\/(?!.*\/.*$)/); // /webhooks/:id sans sous-chemin
   
   if (isWebhookManagementRoute) {
