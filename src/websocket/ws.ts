@@ -1,5 +1,8 @@
 import { Server } from "socket.io";
 import { createServer } from 'http';
+import https from 'https';
+import fs from 'fs';
+import path from 'path';
 import routes from "./routes/index.js";
 import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
@@ -7,10 +10,40 @@ import { prisma } from "@/lib/prisma.js";
 import "dotenv/config";
 
 
-const httpServer = createServer();
+// Use HTTPS only if explicitly enabled and SSL certificates are available
+// Uses the same configuration as the main API server
+let httpServer;
+let isHTTPS = false;
+
+const useHTTPS = process.env.API_USE_HTTPS !== 'false';
+
+if (useHTTPS) {
+  try {
+    const sslOptions = {
+      key: fs.readFileSync(path.join(__dirname, '../../certs/server.key')),
+      cert: fs.readFileSync(path.join(__dirname, '../../certs/server.crt'))
+    };
+    httpServer = https.createServer(sslOptions);
+    isHTTPS = true;
+    console.log('[WS] Using HTTPS server');
+  } catch (error) {
+    console.log('[WS] SSL certificates not found, using HTTP server');
+    httpServer = createServer();
+  }
+} else {
+  console.log('[WS] Using HTTP server (API_USE_HTTPS=false)');
+  httpServer = createServer();
+}
+
+const frontendUrl = process.env.FRONTEND_URL || 'https://192.168.1.73:5174';
+const corsOrigins = frontendUrl.split(',');
 
 const io = new Server(httpServer, {
-    cors: { origin: process.env.FRONTEND_URL || 'http://localhost:5174' },
+    cors: { 
+      origin: corsOrigins,
+      methods: ['GET', 'POST'],
+      credentials: true
+    },
     path: "/socket",
     transports: ["websocket", "polling"]
 });
@@ -94,8 +127,11 @@ io.on("connection", (socket) => {
 
 console.log("Socket.IO server running...");
 
-httpServer.listen(process.env.SOCKETIO_PORT || 3434, () => {
-  console.log(`WebSocket server is running on port ${process.env.SOCKETIO_PORT || 3434}`);
+const port = parseInt(process.env.SOCKETIO_PORT || '3467', 10);
+const host = process.env.SOCKETIO_HOST || '0.0.0.0';
+
+httpServer.listen(port, host, () => {
+  console.log(`WebSocket server is running on ${isHTTPS ? 'HTTPS' : 'HTTP'}://${host}:${port}`);
 });
 
 export { io };
