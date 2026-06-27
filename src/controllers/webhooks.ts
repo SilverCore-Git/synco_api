@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma.js';
+import { io } from '@/websocket/ws.js';
 import {
   generateToken,
   generateSecret
@@ -19,6 +20,7 @@ import {
 import { logWebhookMessage } from '@/middleware/webhookLogger.js';
 import type { Response } from 'express';
 import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
+import crypto from 'crypto';
 
 // ============================================
 // Configuration
@@ -811,6 +813,15 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
         userAgent: req.get('User-Agent')
       }
     );
+    
+    // 9. Envoyer le message via WebSocket aux clients connectés au thread
+    io.to(targetThreadId).emit('new:message', {
+      message,
+      threadId: targetThreadId,
+      fromWebhook: true,
+      webhookId: webhook.id,
+      webhookName: webhook.name
+    });
     
     res.status(200).json({
       success: true,
