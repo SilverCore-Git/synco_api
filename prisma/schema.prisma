@@ -33,6 +33,12 @@ model User {
   files StoredFile[]
   webhooks Webhook[]
 
+  // Notifications
+  notificationTokens       NotificationToken[] @relation("UserNotificationTokens")
+  notifications           Notification[] @relation("UserNotifications")
+  sentNotifications        Notification[] @relation("NotificationSender")
+  notificationPreferences Json? @default("{\"email\": true, \"push\": true, \"sound\": true}")
+
   @@map("users")
 }
 
@@ -494,4 +500,57 @@ model WebhookAuditLog {
   @@index([action])
   @@index([ipAddress])
   @@map("webhook_audit_logs")
+}
+
+// ============================================
+// Notifications Models
+// ============================================
+
+enum NotificationType {
+  MESSAGE
+  CALL
+  MENTION
+  INVITATION
+  CUSTOM
+}
+
+model NotificationToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation("UserNotificationTokens", fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @db.Text /// @encrypted  // Jetons FCM/APNS/Tauri CHIFFRES
+  platform  String
+  deviceId  String?
+  deviceInfo Json?
+  isActive  Boolean  @default(true)
+  lastUsedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, platform, deviceId])
+  @@index([userId])
+  @@index([platform])
+  @@index([isActive, createdAt])
+}
+
+model Notification {
+  id        String          @id @default(cuid())
+  userId    String
+  user      User            @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  senderId  String?
+  sender    User?           @relation("NotificationSender", fields: [senderId], references: [id])
+  type      NotificationType
+  title     String          @db.Text
+  body      String          @db.Text
+  data      Json?
+  isRead    Boolean         @default(false)
+  isSent    Boolean         @default(false)
+  metadata  Json?
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@index([userId])
+  @@index([userId, isRead])
+  @@index([userId, createdAt])
+  @@index([type, createdAt])
 }

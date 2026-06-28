@@ -1,0 +1,271 @@
+import { Server, Socket } from 'socket.io';
+import { z } from 'zod';
+import { prisma } from '../../lib/prisma.js';
+import { sendPushNotification } from '../../services/notificationService.js';
+
+// Schéma de validation
+const SendNotificationSchema = z.object({
+  userId: z.string(),
+  type: z.enum(['MESSAGE', 'CALL', 'MENTION', 'INVITATION', 'CUSTOM']),
+  title: z.string().min(1).max(100),
+  body: z.string().min(1).max(500),
+  data: z.record(z.unknown()).optional(),
+  metadata: z.record(z.unknown()).optional()
+});
+
+const MarkReadSchema = z.object({
+  notificationId: z.string()
+});
+
+const MarkAllReadSchema = z.object({});
+
+const GetUnreadCountSchema = z.object({});
+
+export default (io: Server, socket: Socket) => {
+
+    // Événement: Envoyer une notification
+    socket.on('notification:send', async (payload: any, callback: any) => {
+      try {
+        // Valider le payload
+        const validated = SendNotificationSchema.parse(payload);
+
+        // Vérifier que l'utilisateur est authentifié
+        if (!socket.data.userId) {
+          throw new Error('Unauthorized');
+        }
+
+        const senderId = socket.data.userId;
+        const { userId, type, title, body, data, metadata } = validated;
+
+        // 1. Créer la notification en base
+        const notification = await prisma.notification.create({
+          data: {
+            userId,
+            senderId,
+            type,
+            title,
+            body,
+            data,
+            metadata
+          }
+        });
+
+        // 2. Envoyer la notification via WebSocket au destinataire
+        io.to(userId).emit('notification:push', {
+          id: notification.id,
+          userId: notification.userId,
+          senderId: notification.senderId,
+          type: notification.type,
+          title: notification.title,
+          body: notification.body,
+          data: notification.data,
+          metadata: notification.metadata,
+          isRead: notification.isRead,
+          createdAt: notification.createdAt,
+          timestamp: new Date().toISOString()
+        });
+
+        // 3. Déclencher l'envoi push (FCM/APNS) en arrière-plan
+        // Ne pas attendre le résultat pour ne pas bloquer la réponse
+        sendPushNotification(userId, notification)
+          .catch(error => {
+            console.error('Failed to send push notification:', error);
+          });
+
+        // 4. Notifier le client que la notification a été envoyée
+        callback({
+          success: true,
+          id: notification.id
+        });
+
+      } catch (error) {
+        console.error('Notification send error:', error);
+
+        if (error instanceof z.ZodError) {
+          callback({
+            success: false,
+            error: 'Invalid payload',
+            details: error.errors
+          });
+        } else if (error instanceof Error) {
+          callback({
+            success: false,
+            error: error.message
+          });
+        } else {
+          callback({
+            success: false,
+            error: 'Unknown error'
+          });
+        }
+      }
+    });
+
+    // Événement: Marquer une notification comme lue
+    socket.on('notification:mark-read', async (payload: any, callback: any) => {
+      try {
+        const validated = MarkReadSchema.parse(payload);
+
+        if (!socket.data.userId) {
+          throw new Error('Unauthorized');
+        }
+
+        const userId = socket.data.userId;
+        const { notificationId } = validated;
+
+        await prisma.notification.update({
+          where: {
+            id: notificationId,
+            userId
+          },
+          data: { isRead: true }
+        });
+
+        callback({
+          success: true,
+          notificationId
+        });
+
+        // Notifier le client que la notification a été marquée comme lue
+        socket.emit('notification:read', {
+          notificationId
+        });
+
+      } catch (error) {
+        console.error('Mark read error:', error);
+
+        if (error instanceof z.ZodError) {
+          callback({
+            success: false,
+            error: 'Invalid payload',
+            details: error.errors
+          });
+        } else if (error instanceof Error) {
+          callback({
+            success: false,
+            error: error.message
+          });
+        } else {
+          callback({
+            success: false,
+            error: 'Unknown error'
+          });
+        }
+      }
+    });
+
+    // Événement: Marquer toutes les notifications comme lues
+    socket.on('notification:mark-all-read', async (payload: any, callback: any) => {
+      try {
+        MarkAllReadSchema.parse(payload);
+
+        if (!socket.data.userId) {
+          throw new Error('Unauthorized');
+        }
+
+        const userId = socket.data.userId;
+
+        const result = await prisma.notification.updateMany({
+          where: {
+            userId,
+            isRead: false
+          },
+          data: { isRead: true }
+        });
+
+        callback({
+          success: true,
+          count: result.count
+        });
+
+        // Notifier le client
+        socket.emit('notification:all-read', {
+          count: result.count
+        });
+
+      } catch (error) {
+        console.error('Mark all read error:', error);
+
+        if (error instanceof z.ZodError) {
+          callback({
+            success: false,
+            error: 'Invalid payload',
+            details: error.errors
+          });
+        } else if (error instanceof Error) {
+          callback({
+            success: false,
+            error: error.message
+          });
+        } else {
+          callback({
+            success: false,
+            error: 'Unknown error'
+          });
+        }
+      }
+    });
+
+    // Événement: Obtenir le nombre de notifications non lues
+    socket.on('notification:get-unread-count', async (payload: any, callback: any) => {
+      try {
+        GetUnreadCountSchema.parse(payload);
+
+        if (!socket.data.userId) {
+          throw new Error('Unauthorized');
+        }
+
+        const userId = socket.data.userId;
+
+        const unreadCount = await prisma.notification.count({
+          where: {
+            userId,
+            isRead: false
+          }
+        });
+
+        callback({
+          success: true,
+          count: unreadCount
+        });
+
+      } catch (error) {
+        console.error('Get unread count error:', error);
+
+        if (error instanceof z.ZodError) {
+          callback({
+            success: false,
+            error: 'Invalid payload',
+            details: error.errors
+          });
+        } else if (error instanceof Error) {
+          callback({
+            success: false,
+            error: error.message
+          });
+        } else {
+          callback({
+            success: false,
+            error: 'Unknown error'
+          });
+        }
+      }
+    });
+
+    // Événement: Abonnement aux notifications
+    socket.on('notification:subscribe', (userId: string) => {
+      if (socket.user?.sub === userId) {
+        socket.join(userId);
+        console.log(`[WS] Socket ${socket.id} joined notification room for user ${userId}`);
+      }
+    });
+
+    // Événement: Désabonnement des notifications
+    socket.on('notification:unsubscribe', (userId: string) => {
+      const currentUserId = socket.data.userId;
+      if (currentUserId === userId) {
+        socket.leave(userId);
+        console.log(`[WS] Socket ${socket.id} left notification room for user ${userId}`);
+      }
+    });
+}
