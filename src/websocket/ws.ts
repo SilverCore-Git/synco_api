@@ -54,13 +54,20 @@ const client = jwksClient({
 
 
 const getKey = (header: any, callback: any) => {
+    if (!header || !header.kid) {
+        console.error("[WS] Token header missing 'kid'");
+        return callback(new Error("Token header missing 'kid'"));
+    }
     client.getSigningKey(header.kid, (err, key) => {
-        if (err) return callback(err);
+        if (err) {
+            console.error("[WS] Error getting signing key:", err.message);
+            return callback(err);
+        }
         callback(null, key?.getPublicKey());
     });
 };
 
-io.use(async (socket: any, next: any) => {
+io.use((socket: any, next: any) => {
     
     const token = socket.handshake.auth.token;
 
@@ -80,30 +87,36 @@ io.use(async (socket: any, next: any) => {
 
             if (err) 
             {
+                console.error("[WS] Auth error:", err.message);
                 return next(new Error("Unauthorized: Invalid token"));
             }
 
-            const keycloakId = decoded.sub;
+            try {
+                const keycloakId = decoded.sub;
 
-            const dbUser = await prisma.user.findUnique({ 
-                where: { id: keycloakId } 
-            });
+                const dbUser = await prisma.user.findUnique({ 
+                    where: { id: keycloakId } 
+                });
 
-            if (!dbUser) 
-            {
-                return next(new Error("Unauthorized: User not found in database"));
+                if (!dbUser) 
+                {
+                    console.error("[WS] User not found:", keycloakId);
+                    return next(new Error("Unauthorized: User not found in database"));
+                }
+
+                socket.data.userId = dbUser.id;
+                next();
+            } catch (dbErr: any) {
+                console.error("[WS] DB error:", dbErr.message);
+                next(new Error("Unauthorized: Internal error"));
             }
-
-            socket.data.userId = dbUser.id;
-            
-            next();
 
         });
 
     } 
-    catch (error) 
+    catch (error: any) 
     {
-        console.error("Erreur d'auth Socket.io :", error);
+        console.error("Erreur d'auth Socket.io :", error.message);
         next(new Error("Unauthorized: Authentication failed"));
     }
     
