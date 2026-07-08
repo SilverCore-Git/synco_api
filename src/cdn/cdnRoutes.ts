@@ -11,26 +11,11 @@ import path from 'path';
 const tempDir = process.env?.FM_TEMP_DIR || './temp';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-const ALLOWED_MIME_TYPES = [
-  'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-  'application/pdf', 'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'text/plain', 'text/csv',
-  'video/mp4', 'audio/mpeg'
-];
-
 const upload = multer({
   dest: path.join(__dirname, '../../temp'),
   limits: {
     fileSize: 100 * 1024 * 1024, // 100MB max
     files: 10
-  },
-  fileFilter: (req, file, callback) => {
-    if (ALLOWED_MIME_TYPES.includes(file.mimetype)) {
-      callback(null, true);
-    } else {
-      callback(null, false);
-    }
   }
 });
 
