@@ -269,6 +269,19 @@ export default (io: Server, socket: Socket) => {
                     iv: payload.iv,
                     replyToId: payload.replyToId,
                     nonce: payload.nonce,
+                },
+                include: {
+                    replyMessage: {
+                        include: {
+                            sender: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    avatarUrl: true
+                                }
+                            }
+                        }
+                    }
                 }
             });
 
@@ -280,6 +293,7 @@ export default (io: Server, socket: Socket) => {
                 iv: newMessage.iv,
                 nonce: newMessage.nonce,
                 replyToId: newMessage.replyToId,
+                replyMessage: newMessage.replyMessage,
                 createdAt: newMessage.createdAt,
                 sender 
             };

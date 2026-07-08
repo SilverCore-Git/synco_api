@@ -162,7 +162,17 @@ export default (io: Server, socket: Socket) => {
                 include: {
                     sender: true,
                     recipient: true,
-                    replyMessage: true,
+                    replyMessage: {
+                        include: {
+                            sender: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    avatarUrl: true
+                                }
+                            }
+                        }
+                    },
                     files: true,
                     reactions: {
                         include: {
