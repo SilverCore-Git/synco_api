@@ -17,19 +17,16 @@ const client = jwksClient({
 
 const getKey = (header: JwtHeader, callback: SigningKeyCallback) => {
 
-    if (!header.kid) 
-    {
+    if (!header.kid) {
         return callback(new Error('Token header manquant de "kid"'));
     }
 
     client.getSigningKey(header.kid, (err: any, key: any) => {
 
-        if (err) 
-        {
+        if (err) {
             callback(err);
-        } 
-        else 
-        {
+        }
+        else {
             const signingKey = key?.getPublicKey();
             callback(null, signingKey);
         }
@@ -40,11 +37,10 @@ const getKey = (header: JwtHeader, callback: SigningKeyCallback) => {
 
 
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
-        
-    const authHeader = req.headers?.authorization;
 
-    if (!authHeader?.startsWith('Bearer ')) 
-    {
+    const authHeader = req.headers?.authorization || req.query.token;
+
+    if (!authHeader?.startsWith('Bearer ')) {
         return res.status(401).json({ error: 'Missing or invalid authorization header. Token must be provided in the Authorization header as Bearer <token>.' });
     }
 
@@ -59,8 +55,7 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
         },
         (err, decoded) => {
 
-            if (err) 
-            {
+            if (err) {
                 console.error('[AuthMiddleware] Erreur JWT : ', err);
                 return res.status(403).json({ error: 'Accès refusé : Token invalide ou expiré' });
             }
