@@ -641,6 +641,82 @@ export async function getWebhookStats(req: any, res: Response): Promise<void> {
 }
 
 // ============================================
+// Contrôleur de test des webhooks
+// ============================================
+
+/**
+ * Teste un webhook en simulant une requête vers son URL publique
+ * Requiert: JWT auth, permissions sur le workspace
+ */
+export async function testWebhook(req: any, res: Response): Promise<void> {
+  try {
+    const { webhookId } = req.params;
+    const userId = req.user.sub;
+    
+    const webhook = await prisma.webhook.findUnique({
+      where: { id: webhookId },
+      include: { workspace: true }
+    });
+    
+    if (!webhook) {
+      res.status(404).json({
+        success: false,
+        error: 'Not found',
+        message: 'Webhook not found'
+      });
+      return;
+    }
+    
+    // Vérifier les permissions
+    const isCreator = webhook.creatorId === userId;
+    if (!isCreator) {
+      const workspaceMember = await prisma.orgMember.findFirst({
+        where: {
+          userId,
+          organizationId: webhook.workspace.orgId
+        }
+      });
+      if (!workspaceMember) {
+        res.status(403).json({
+          success: false,
+          error: 'Forbidden',
+          message: 'You do not have permission to test this webhook'
+        });
+        return;
+      }
+    }
+    
+    // Envoyer la requête au endpoint public
+    const protocol = req.protocol || 'http';
+    const host = req.get('host') || 'localhost:3000';
+    const url = `${protocol}://${host}/api/webhooks/${webhook.id}/${webhook.token}`;
+    
+    const fetchResponse = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req.body)
+    });
+    
+    const data = await fetchResponse.json();
+    
+    if (!fetchResponse.ok) {
+      res.status(fetchResponse.status).json(data);
+      return;
+    }
+    
+    res.status(200).json(data);
+    
+  } catch (error: any) {
+    console.error('[WebhookController] testWebhook error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      message: error.message
+    });
+  }
+}
+
+// ============================================
 // Contrôleur de réception des messages webhook
 // ============================================
 

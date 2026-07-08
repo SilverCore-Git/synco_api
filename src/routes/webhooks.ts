@@ -6,7 +6,8 @@ import {
   updateWebhook,
   deleteWebhook,
   regenerateWebhookToken,
-  getWebhookStats
+  getWebhookStats,
+  testWebhook
 } from '@/controllers/webhooks.js';
 import { validateCreateWebhook, validateUpdateWebhook } from '@/middleware/webhookValidation.js';
 import authMiddleware from '@/middleware/authMiddleware.js';
@@ -67,6 +68,13 @@ router.get(
   '/webhooks/:webhookId/stats',
   authMiddleware,
   getWebhookStats
+);
+
+// POST /api/webhooks/:webhookId/test - Tester un webhook
+router.post(
+  '/webhooks/:webhookId/test',
+  authMiddleware,
+  testWebhook
 );
 
 // ============================================
