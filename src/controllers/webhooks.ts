@@ -686,25 +686,20 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
       }
     }
     
-    // Envoyer la requête au endpoint public
-    const protocol = req.protocol || 'http';
-    const host = req.get('host') || 'localhost:3000';
-    const url = `${protocol}://${host}/api/webhooks/${webhook.id}/${webhook.token}`;
+    // Pour le test interne, on by-pass la validation HMAC et on appelle directement receiveWebhook
+    // On doit juste valider le payload
+    const { webhookPayloadSchema } = await import('@/middleware/webhookValidation.js');
+    const payload = webhookPayloadSchema.parse(req.body);
     
-    const fetchResponse = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req.body)
-    });
+    const mockReq = {
+      ...req,
+      params: { webhookId: webhook.id, token: webhook.token },
+      webhook: webhook,
+      validatedPayload: payload
+    };
     
-    const data = await fetchResponse.json();
-    
-    if (!fetchResponse.ok) {
-      res.status(fetchResponse.status).json(data);
-      return;
-    }
-    
-    res.status(200).json(data);
+    // receiveWebhook va s'occuper d'envoyer la réponse HTTP via `res`
+    await receiveWebhook(mockReq, res);
     
   } catch (error: any) {
     console.error('[WebhookController] testWebhook error:', error);
