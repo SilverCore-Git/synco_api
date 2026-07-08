@@ -12,11 +12,11 @@ const tempDir = process.env?.FM_TEMP_DIR || './temp';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const upload = multer({
-  dest: path.join(__dirname, '../../temp'),
-  limits: {
-    fileSize: 100 * 1024 * 1024, // 100MB max
-    files: 10
-  }
+    dest: path.join(__dirname, '../../temp'),
+    limits: {
+        fileSize: 10 * 1024 * 1024 * 1024, // 10GB max
+        files: 10
+    }
 });
 
 const router = Router();
@@ -29,16 +29,14 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
     const { orgId, workspaceId, messageId, dmMessageId, folderId } = req.body;
 
     const perm = getPermission(ownerId, { orgId, spaceId: workspaceId });
-    if (!perm)
-    {
+    if (!perm) {
         res.status(403).json({ error: "Unauthorized" });
         return;
     }
 
     try {
 
-        if (!req.file) 
-        {
+        if (!req.file) {
             res.status(400).json({ error: "Aucun fichier n'a été fourni." });
             return;
         }
@@ -61,20 +59,18 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
         res.status(201).json({ ...metadata, size: Number(metadata.size) });
 
-    } 
-    catch (error: any) 
-    {
+    }
+    catch (error: any) {
         console.error(`[CDNRoutes] Error during upload:`, error);
         res.status(500).json({ error: "Internal error." });
-    } 
+    }
     finally {
-        
-        if (req.file && req.file.path) 
-        {
+
+        if (req.file && req.file.path) {
             try {
                 await fs.access(req.file.path);
                 await fs.unlink(req.file.path);
-            } catch {}
+            } catch { }
         }
     }
 
@@ -85,15 +81,15 @@ router.get('/download/:id', async (req: Request, res: Response) => {
     try {
 
         const fileId = String(req.params.id);
-        
-        const { 
-            decryptedStream, 
-            originalName, 
-            mimeType, 
-            size 
+
+        const {
+            decryptedStream,
+            originalName,
+            mimeType,
+            size
         } = await fileManager.getDownloadStream(fileId);
 
-        
+
         res.setHeader('Content-Type', mimeType);
         res.setHeader('Content-Disposition', `attachment; filename="${originalName}"`);
         res.setHeader('Content-Length', size);
@@ -102,8 +98,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 
         decryptedStream.on('error', (err) => {
             console.error("Erreur de streaming:", err);
-            if (!res.headersSent)
-            {
+            if (!res.headersSent) {
                 res.status(500).send("Erreur pendant le téléchargement.");
             }
         });
@@ -116,7 +111,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
         console.error(error);
         res.status(404).json({ error: "Fichier introuvable ou erreur de clé." });
     }
-    
+
 });
 
 
@@ -140,15 +135,14 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
 
         const metadata = await fileManager.getMetadata(id);
 
-        if (metadata.ownerId !== userId)
-        {
+        if (metadata.ownerId !== userId) {
             res.status(403).json({ error: "Unauthorized" });
             return;
         }
 
         const updatedMetadata = await fileManager.updateMetadata(id, metadata, update);
         res.status(200).json({ ...updatedMetadata, size: Number(updatedMetadata.size) });
-    
+
     } catch (error: any) {
         res.status(404).json({ error: error.message || "Métadonnées introuvables." });
         console.error('[CDNRoutes] ' + error);
