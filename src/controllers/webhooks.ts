@@ -691,15 +691,13 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     const { webhookPayloadSchema } = await import('@/middleware/webhookValidation.js');
     const payload = webhookPayloadSchema.parse(req.body);
     
-    const mockReq = {
-      ...req,
-      params: { webhookId: webhook.id, token: webhook.token },
-      webhook: webhook,
-      validatedPayload: payload
-    };
-    
     // receiveWebhook va s'occuper d'envoyer la réponse HTTP via `res`
-    await receiveWebhook(mockReq, res);
+    req.params.webhookId = webhook.id;
+    req.params.token = webhook.token;
+    req.webhook = webhook;
+    req.validatedPayload = payload;
+    
+    await receiveWebhook(req, res);
     
   } catch (error: any) {
     console.error('[WebhookController] testWebhook error:', error);
