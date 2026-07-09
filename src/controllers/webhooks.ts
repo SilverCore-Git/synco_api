@@ -21,6 +21,7 @@ import { logWebhookMessage } from '@/middleware/webhookLogger.js';
 import type { Response } from 'express';
 import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
 import crypto from 'crypto';
+import { webhookPayloadSchema } from '@/middleware/webhookValidation.js';
 
 // ============================================
 // Configuration
@@ -688,7 +689,6 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     
     // Pour le test interne, on by-pass la validation HMAC et on appelle directement receiveWebhook
     // On doit juste valider le payload
-    const { webhookPayloadSchema } = await import('@/middleware/webhookValidation.js');
     const payload = webhookPayloadSchema.parse(req.body);
     
     // receiveWebhook va s'occuper d'envoyer la réponse HTTP via `res`

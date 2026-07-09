@@ -100,12 +100,18 @@ app.use(express.urlencoded({ extended: true }));
 app.use('/cdn', authMiddleware, CDNRouter);
 app.use('/api/cdn', authMiddleware, CDNRouter);
 
-app.use(express.json()); 
-
-// Route de réception des webhooks (PUBLIQUE - avant authMiddleware)
+// Route de réception des webhooks (PUBLIQUE - avant authMiddleware et avant express.json)
 // Cette route doit être accessible sans authentification JWT
-app.use('/api/webhooks', webhookReceptionRouter);
+// On la place AVANT express.json() car extractRawBody() a besoin du stream brut
+app.use('/api/webhooks', (req, res, next) => {
+  // Ignorer les requêtes de test pour les laisser passer vers webhooksRouter
+  if (req.path.endsWith('/test')) {
+    return next();
+  }
+  webhookReceptionRouter(req, res, next);
+});
 
+app.use(express.json()); 
 
 // Health check
 app.get('/health', (_req, res) => {
