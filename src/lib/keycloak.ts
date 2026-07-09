@@ -16,15 +16,15 @@ kcAdminClient.auth({
 
 async function updateUserSettings(userId: string, attributes: any)
 {
-    
-    const user = await kcAdminClient.users.findOne({ id: userId });
+    const client = await getAdminClient();
+    const user = await client.users.findOne({ id: userId });
 
     if (!user) throw new Error("Utilisateur non trouvé");
 
-    await kcAdminClient.users.update(
+    await client.users.update(
         { id: userId },
         { 
-            username: user.username,
+            ...user,
             attributes: {
                 ...user.attributes,
                 ...attributes

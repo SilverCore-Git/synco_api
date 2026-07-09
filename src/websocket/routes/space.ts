@@ -8,6 +8,8 @@ interface VoiceParticipant {
     identity: string;
     isSpeaking: boolean;
     isMicrophoneEnabled: boolean;
+    isCameraEnabled?: boolean;
+    isScreenShareEnabled?: boolean;
     metadata: string;
 }
 
