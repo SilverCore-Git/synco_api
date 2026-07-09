@@ -120,6 +120,7 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
         creatorId,
         name,
         description,
+        defaultThreadId: req.validatedWebhookData.targetChannelId,
         token,
         secret,
         e2eeEnabled,
@@ -327,7 +328,8 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
       description,
       permissions,
       isActive,
-      e2eeEnabled
+      e2eeEnabled,
+      targetChannelId
     } = req.body;
     
     const webhook = await prisma.webhook.findUnique({
@@ -360,6 +362,7 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
     if (permissions !== undefined) updateData.permissions = permissions;
     if (isActive !== undefined) updateData.isActive = isActive;
     if (e2eeEnabled !== undefined) updateData.e2eeEnabled = e2eeEnabled;
+    if (targetChannelId !== undefined) updateData.defaultThreadId = targetChannelId;
     
     // Mettre à jour
     const updatedWebhook = await prisma.webhook.update({
@@ -788,7 +791,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     // 3. Déterminer le thread cible
     // Par défaut, on envoie dans le premier thread du workspace
     // Ou utiliser _synco.targetThreadId si spécifié
-    let targetThreadId = payload._synco?.targetThreadId;
+    let targetThreadId = payload._synco?.targetThreadId || webhook.defaultThreadId;
     
     if (!targetThreadId) {
       // Trouver le premier thread du workspace
@@ -839,7 +842,11 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
         threadId: targetThreadId,
         senderId: userId,
         content: finalPayload.content || '[Webhook message]',
-        nonce: payload.nonce || crypto.randomBytes(16).toString('base64')
+        nonce: payload.nonce || crypto.randomBytes(16).toString('base64'),
+        isWebhook: true,
+        webhookId: webhook.id,
+        webhookName: finalPayload.username || webhook.name,
+        webhookAvatar: finalPayload.avatar_url
       }
     });
     

@@ -71,6 +71,7 @@ export const webhookPayloadSchema = z.object({
 export const createWebhookSchema = z.object({
   name: z.string().min(1).max(256),
   description: z.string().max(1024).optional(),
+  targetChannelId: z.string().optional(),
   permissions: z.array(z.enum(['send_messages', 'send_embeds', 'send_attachments', 'manage_webhook', 'view_stats']))
     .default(['send_messages']),
   e2eeEnabled: z.boolean().optional().default(false)
@@ -80,6 +81,7 @@ export const createWebhookSchema = z.object({
 export const updateWebhookSchema = z.object({
   name: z.string().min(1).max(256).optional(),
   description: z.string().max(1024).optional(),
+  targetChannelId: z.string().optional(),
   permissions: z.array(z.enum(['send_messages', 'send_embeds', 'send_attachments', 'manage_webhook', 'view_stats']))
     .optional(),
   isActive: z.boolean().optional(),
