@@ -240,6 +240,12 @@ model Message {
   files StoredFile[]
   reactions MessageReaction[]
 
+  isWebhook Boolean @default(false)
+  webhookId String?
+  webhookName String?
+  webhookAvatar String?
+  embeds Json?
+
   @@map("messages")
 }
 
@@ -393,6 +399,7 @@ model Webhook {
   // Métadonnées
   name          String
   description   String?
+  defaultThreadId String?
   
   // Sécurité
   token         String    @unique // Token dans l'URL

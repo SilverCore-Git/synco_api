@@ -846,7 +846,8 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
         isWebhook: true,
         webhookId: webhook.id,
         webhookName: finalPayload.username || webhook.name,
-        webhookAvatar: finalPayload.avatar_url
+        webhookAvatar: finalPayload.avatar_url,
+        embeds: finalPayload.embeds || []
       }
     });
     
