@@ -12,64 +12,63 @@ datasource db {
 
 model User {
   id        String   @id
-  email     String   /// @encrypted
-  name      String   /// @encrypted
-  avatarUrl String?  /// @encrypted
+  email     String /// @encrypted
+  name      String /// @encrypted
+  avatarUrl String? /// @encrypted
   data      Json?    @default("{}")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  publicKey           String? @db.Text   /// @encrypted  // Format JWK (string JSON)
-  encryptedPrivateKey String? @db.Text   /// @encrypted  // Base64
-  keyIv               String?            /// @encrypted  // Base64
-  pinSalt             String?            /// @encrypted  // String aléatoire
-  
-  messages   Message[]
-  messageReactions MessageReaction[]
-  sentMessages     DMMessage[] @relation("SentMessages")
-  receivedMessages DMMessage[] @relation("ReceivedMessages")
+  publicKey           String? @db.Text /// @encrypted  // Format JWK (string JSON)
+  encryptedPrivateKey String? @db.Text /// @encrypted  // Base64
+  keyIv               String? /// @encrypted  // Base64
+  pinSalt             String? /// @encrypted  // String aléatoire
+
+  messages           Message[]
+  messageReactions   MessageReaction[]
+  sentMessages       DMMessage[]         @relation("SentMessages")
+  receivedMessages   DMMessage[]         @relation("ReceivedMessages")
   dmMessageReactions DMMessageReaction[]
-  orgMembers OrgMember[]
-  files StoredFile[]
-  webhooks Webhook[]
+  orgMembers         OrgMember[]
+  files              StoredFile[]
+  webhooks           Webhook[]
 
   // Notifications
-  notificationTokens       NotificationToken[] @relation("UserNotificationTokens")
-  notifications           Notification[] @relation("UserNotifications")
-  sentNotifications        Notification[] @relation("NotificationSender")
-  notificationPreferences Json? @default("{\"email\": true, \"push\": true, \"sound\": true}")
+  notificationTokens      NotificationToken[] @relation("UserNotificationTokens")
+  notifications           Notification[]      @relation("UserNotifications")
+  sentNotifications       Notification[]      @relation("NotificationSender")
+  notificationPreferences Json?               @default("{\"email\": true, \"push\": true, \"sound\": true}")
 
   @@map("users")
 }
 
 // Organization model
 model Organization {
-  id        String   @id @default(cuid())
-  ownerId   String
-  name      String   /// @encrypted
-  logo      String?  /// @encrypted
-  
+  id      String  @id @default(cuid())
+  ownerId String
+  name    String /// @encrypted
+  logo    String? /// @encrypted
+
   // Stats
   memberCount Int @default(0)
   onlineCount Int @default(0)
-  
+
   // Config
-  maxNotesPerSpace       Int @default(1000)
-  maxFileStoragePerSpace BigInt @default(5368709120)
-  maxUsersPerSpace       Int @default(100)
-  maxTotalUsers          Int @default(10000)
-  
+  maxUsers   Int      @default(10000) // 10 000 users max
+  maxStorage BigInt   @default(10995116277760) // 10To max
+  features   String[] @default([])
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   // Relations
-  homeCategories Category[]  @relation("OrganizationHomeCategories")
-  homeThreads    Thread[]    @relation("OrganizationHomeThreads")
+  homeCategories Category[]   @relation("OrganizationHomeCategories")
+  homeThreads    Thread[]     @relation("OrganizationHomeThreads")
   workspaces     WorkSpace[]
   members        OrgMember[]
-  invites OrgInvite[]
-  files StoredFile[]
-  folders Folder[]
+  invites        OrgInvite[]
+  files          StoredFile[]
+  folders        Folder[]
 
   @@map("organizations")
 }
@@ -77,15 +76,15 @@ model Organization {
 // Organization Member
 model OrgMember {
   id String @id @default(cuid())
-  
+
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  
+
   userId String
-  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
-  
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   role String?
-  
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -93,293 +92,281 @@ model OrgMember {
   @@map("org_members")
 }
 
-
 // Invitation Link model
 model OrgInvite {
-  id             String       @id @default(cuid())
-  code           String       @unique
-  
+  id   String @id @default(cuid())
+  code String @unique
+
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  
-  creatorId      String
 
-  maxUses        Int?         // Nombre max d'utilisations (null = infini)
-  uses           Int          @default(0)
-  
-  expiresAt      DateTime?    // Date d'expiration (null = jamais)
-  
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  creatorId String
+
+  maxUses Int? // Nombre max d'utilisations (null = infini)
+  uses    Int  @default(0)
+
+  expiresAt DateTime? // Date d'expiration (null = jamais)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@map("org_invites")
 }
-
 
 // WorkSpace model
 model WorkSpace {
   id           String       @id @default(cuid())
   orgId        String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  
-  name         String   /// @encrypted
-  logo         String?  /// @encrypted
 
-  ownerId     String
-  membersId   String[]
-  
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
+  name String /// @encrypted
+  logo String? /// @encrypted
+
+  ownerId   String
+  membersId String[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   // Relations
-  categories   Category[]   @relation("WorkSpaceCategories")
-  threads      Thread[]     @relation("WorkSpaceThreads")
-  files StoredFile[]
-  folders Folder[]
-  webhooks     Webhook[]
+  categories Category[]   @relation("WorkSpaceCategories")
+  threads    Thread[]     @relation("WorkSpaceThreads")
+  files      StoredFile[]
+  folders    Folder[]
+  webhooks   Webhook[]
 
   @@map("workspaces")
 }
 
 // Category model
 model Category {
-  id             String        @id @default(cuid())
-  index          Int
-  name           String   /// @encrypted
+  id    String @id @default(cuid())
+  index Int
+  name  String /// @encrypted
 
   // Can be in Organization home or WorkSpace
   organizationId String?
   organization   Organization? @relation("OrganizationHomeCategories", fields: [organizationId], references: [id], onDelete: Cascade)
-  
-  workspaceId    String?
-  workspace      WorkSpace?    @relation("WorkSpaceCategories", fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  workspaceId String?
+  workspace   WorkSpace? @relation("WorkSpaceCategories", fields: [workspaceId], references: [id], onDelete: Cascade)
 
   // Relations
-  threads        Thread[]
+  threads Thread[]
 
-  ownerId     String
-  membersId   String[]
+  ownerId   String
+  membersId String[]
 
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@map("categories")
 }
 
 // Thread model
 model Thread {
-  id             String        @id @default(cuid())
-  categoryId     String
-  category       Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  
-  index          Int
-  name           String        /// @encrypted
-  type           String        @default("text") // 'text' or 'vocal'
-  e2eeKeys       ThreadKey[]
+  id         String   @id @default(cuid())
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  index    Int
+  name     String /// @encrypted
+  type     String      @default("text") // 'text' or 'vocal'
+  e2eeKeys ThreadKey[]
 
   // Can be in Organization home or WorkSpace
   organizationId String?
   organization   Organization? @relation("OrganizationHomeThreads", fields: [organizationId], references: [id], onDelete: Cascade)
-  
-  workspaceId    String?
-  workspace      WorkSpace?    @relation("WorkSpaceThreads", fields: [workspaceId], references: [id], onDelete: Cascade)
 
-  ownerId     String
-  membersId   String[]
+  workspaceId String?
+  workspace   WorkSpace? @relation("WorkSpaceThreads", fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  ownerId   String
+  membersId String[]
 
   // Relations
-  messages       Message[]
+  messages Message[]
 
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@map("threads")
 }
 
 model ThreadKey {
-  
   id           String @id @default(uuid())
   threadId     String
   userId       String
-  encryptedKey String @db.Text    /// @encrypted
+  encryptedKey String @db.Text /// @encrypted
 
   // Relations
-  thread       Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  thread Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
   @@unique([threadId, userId])
-
 }
 
 model Message {
+  id String @id @default(cuid())
 
-  id        String   @id @default(cuid())
+  threadId String
+  thread   Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
-  threadId  String
-  thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
-  
-  senderId  String
-  sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  senderId String
+  sender   User   @relation(fields: [senderId], references: [id], onDelete: Cascade)
 
   replyToId    String?
-  replyMessage Message?   @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
-  replies      Message[]  @relation("MessageReplies")
+  replyMessage Message?  @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      Message[] @relation("MessageReplies")
 
   transferId      String?
   transferMessage Message?  @relation("MessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
   transferredIn   Message[] @relation("MessageTransfers")
 
-  content   String    /// @encrypted
-  nonce     String    /// @encrypted
-  iv        String?   /// @encrypted
+  content String /// @encrypted
+  nonce   String /// @encrypted
+  iv      String? /// @encrypted
 
-  edited    Boolean? @default(false)
-  
+  edited Boolean? @default(false)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  files StoredFile[]
+  files     StoredFile[]
   reactions MessageReaction[]
 
-  isWebhook Boolean @default(false)
-  webhookId String?
-  webhookName String?
+  isWebhook     Boolean @default(false)
+  webhookId     String?
+  webhookName   String?
   webhookAvatar String?
-  embeds Json?
+  embeds        Json?
 
   @@map("messages")
 }
 
 model MessageReaction {
-  id        String @id @default(uuid())
+  id        String  @id @default(uuid())
   messageId String
   message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  
-  userId   String
-  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  
-  emoji    String // L'emoji utilisé (ex: "👍", "❤️")
-  
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  emoji String // L'emoji utilisé (ex: "👍", "❤️")
+
   createdAt DateTime @default(now())
-  
+
   @@unique([messageId, userId, emoji])
   @@map("message_reactions")
 }
 
-
 model DMMessage {
-  
-  id          String   @id @default(cuid())
+  id String @id @default(cuid())
 
   recipientId String
-  recipient   User     @relation("ReceivedMessages", fields: [recipientId], references: [id], onDelete: Cascade)
-  
-  senderId    String
-  sender      User     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
-  
+  recipient   User   @relation("ReceivedMessages", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  senderId String
+  sender   User   @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+
   replyToId    String?
   replyMessage DMMessage?  @relation("DMMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies      DMMessage[] @relation("DMMessageReplies")
 
-  isE2EE      Boolean  @default(false)
+  isE2EE Boolean @default(false)
 
-  content     String             /// @encrypted
-  nonce       String             /// @encrypted
-  encryptedAesKey String?        /// @encrypted
-  selfEncryptedAesKey String?    /// @encrypted
+  content             String /// @encrypted
+  nonce               String /// @encrypted
+  encryptedAesKey     String? /// @encrypted
+  selfEncryptedAesKey String? /// @encrypted
 
-  edited    Boolean? @default(false)
-  
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  edited Boolean? @default(false)
 
-  files StoredFile[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  files     StoredFile[]
   reactions DMMessageReaction[]
 
   @@index([senderId, recipientId])
   @@map("dmmessages")
-
 }
 
 model DMMessageReaction {
-  id        String @id @default(uuid())
+  id          String    @id @default(uuid())
   dmMessageId String
   dmMessage   DMMessage @relation(fields: [dmMessageId], references: [id], onDelete: Cascade)
-  
-  userId   String
-  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  
-  emoji    String // L'emoji utilisé (ex: "👍", "❤️")
-  
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  emoji String // L'emoji utilisé (ex: "👍", "❤️")
+
   createdAt DateTime @default(now())
-  
+
   @@unique([dmMessageId, userId, emoji])
   @@map("dm_message_reactions")
 }
 
-
 model StoredFile {
+  id           String  @id @default(cuid())
+  originalName String /// @encrypted
+  encoding     String? // ex: 7bit, utf8
+  mimeType     String // ex: application/pdf
+  size         BigInt // Taille en octets (BigInt pour les fichiers > 2GB)
 
-  id           String   @id @default(cuid())
-  originalName String   /// @encrypted
-  encoding     String?  // ex: 7bit, utf8
-  mimeType     String   // ex: application/pdf
-  size         BigInt   // Taille en octets (BigInt pour les fichiers > 2GB)
-  
   // Sécurité & Intégrité
-  hash         String   /// @encrypted
-  isEncrypted  Boolean  @default(true)
+  hash        String /// @encrypted
+  isEncrypted Boolean @default(true)
 
-  ownerId      String
-  owner        User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  
+  ownerId String
+  owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
   orgId        String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  
-  workspaceId  String?
-  workspace    WorkSpace?   @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
 
-  messageId    String?
-  message      Message?     @relation(fields: [messageId], references: [id], onDelete: Cascade)
-  
-  dmMessageId  String?
-  dmMessage    DMMessage?   @relation(fields: [dmMessageId], references: [id], onDelete: Cascade)
+  workspaceId String?
+  workspace   WorkSpace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
 
-  folderId     String?
-  folder       Folder?  @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  messageId String?
+  message   Message? @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  dmMessageId String?
+  dmMessage   DMMessage? @relation(fields: [dmMessageId], references: [id], onDelete: Cascade)
+
+  folderId String?
+  folder   Folder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([ownerId])
   @@index([orgId])
   @@index([messageId])
   @@map("files")
-
 }
 
 model Folder {
+  id    String  @id @default(cuid())
+  name  String /// @encrypted
+  color String? /// @encrypted
 
-  id           String   @id @default(cuid())
-  name         String   /// @encrypted
-  color        String?   /// @encrypted
-  
   orgId        String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  
-  workspaceId  String?
-  workspace    WorkSpace?   @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  workspaceId String?
+  workspace   WorkSpace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
 
   // Arborescence (Optionnel : permet des sous-dossiers)
-  parentId     String?
-  parent       Folder?      @relation("SubFolders", fields: [parentId], references: [id], onDelete: Cascade)
-  subFolders   Folder[]     @relation("SubFolders")
+  parentId   String?
+  parent     Folder?  @relation("SubFolders", fields: [parentId], references: [id], onDelete: Cascade)
+  subFolders Folder[] @relation("SubFolders")
 
   // Contenu
-  files        StoredFile[]
+  files StoredFile[]
 
-  ownerId      String
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  ownerId   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@map("folders")
 }
@@ -390,51 +377,51 @@ model Folder {
 
 // Webhook principal
 model Webhook {
-  id            String    @id @default(cuid())
-  workspaceId   String
-  workspace     WorkSpace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  creatorId     String
-  creator       User      @relation(fields: [creatorId], references: [id], onDelete: Cascade)
-  
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   WorkSpace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creatorId   String
+  creator     User      @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+
   // Métadonnées
-  name          String
-  description   String?
+  name            String
+  description     String?
   defaultThreadId String?
-  
+
   // Sécurité
-  token         String    @unique // Token dans l'URL
-  secret        String    @db.Text // Secret pour HMAC
-  
+  token  String @unique // Token dans l'URL
+  secret String @db.Text // Secret pour HMAC
+
   // Chiffrement E2EE
-  e2eeEnabled    Boolean   @default(false)
-  publicKey      String?   @db.Text // Clé publique (PEM)
-  privateKey     String?   @db.Text // Clé privée chiffrée
-  keyIv          String?   // IV pour déchiffrer la clé privée
-  
+  e2eeEnabled Boolean @default(false)
+  publicKey   String? @db.Text // Clé publique (PEM)
+  privateKey  String? @db.Text // Clé privée chiffrée
+  keyIv       String? // IV pour déchiffrer la clé privée
+
   // Permissions
-  permissions   String[]  @default(["send_messages"])
-  
+  permissions String[] @default(["send_messages"])
+
   // Statut
   isActive       Boolean   @default(true)
   isRateLimited  Boolean   @default(false)
   rateLimitReset DateTime?
-  
+
   // Statistiques
-  lastUsedAt     DateTime?
-  usageCount     Int       @default(0)
-  lastErrorAt    DateTime?
-  errorCount     Int       @default(0)
-  
+  lastUsedAt  DateTime?
+  usageCount  Int       @default(0)
+  lastErrorAt DateTime?
+  errorCount  Int       @default(0)
+
   // Messages reçus
-  messages       WebhookMessage[]
-  
+  messages WebhookMessage[]
+
   // Audit
-  auditLogs     WebhookAuditLog[]
-  
+  auditLogs WebhookAuditLog[]
+
   // Timestamps
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
   // Index
   @@index([workspaceId])
   @@index([token])
@@ -444,32 +431,32 @@ model Webhook {
 
 // Message reçu par webhook
 model WebhookMessage {
-  id            String    @id @default(cuid())
-  webhookId     String
-  webhook       Webhook   @relation(fields: [webhookId], references: [id], onDelete: Cascade)
-  
+  id        String  @id @default(cuid())
+  webhookId String
+  webhook   Webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
   // Contenu
-  rawPayload    Json    // Payload brut reçu
-  
+  rawPayload Json // Payload brut reçu
+
   // Message traité
-  content       String?   @db.Text // Contenu déchiffré
-  nonce         String?   // IV pour déchiffrement
-  isEncrypted   Boolean   @default(false)
-  
+  content     String? @db.Text // Contenu déchiffré
+  nonce       String? // IV pour déchiffrement
+  isEncrypted Boolean @default(false)
+
   // Métadonnées
-  senderName    String?
-  senderAvatar   String?
-  senderIp      String?   // IP du client
-  userAgent     String?
-  
+  senderName   String?
+  senderAvatar String?
+  senderIp     String? // IP du client
+  userAgent    String?
+
   // Statut
-  status        String    @default("pending") // pending, processed, failed
-  errorMessage  String?
-  
+  status       String  @default("pending") // pending, processed, failed
+  errorMessage String?
+
   // Timestamps
-  receivedAt    DateTime  @default(now())
-  processedAt   DateTime?
-  
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+
   @@index([webhookId])
   @@index([receivedAt])
   @@index([status])
@@ -478,30 +465,30 @@ model WebhookMessage {
 
 // Log d'audit pour les webhooks
 model WebhookAuditLog {
-  id            String    @id @default(cuid())
-  webhookId     String
-  webhook       Webhook   @relation(fields: [webhookId], references: [id], onDelete: Cascade)
-  
+  id        String  @id @default(cuid())
+  webhookId String
+  webhook   Webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
   // Action
-  action        String    // create, update, delete, call, regenerate_token, enable, disable
-  
+  action String // create, update, delete, call, regenerate_token, enable, disable
+
   // Contexte
-  ipAddress     String?
-  userAgent     String?
-  userId        String?   // Si action par utilisateur authentifié
-  
+  ipAddress String?
+  userAgent String?
+  userId    String? // Si action par utilisateur authentifié
+
   // Données
-  metadata      Json?    // Données supplémentaires
-  oldValues     Json?    // Pour les updates
-  newValues     Json?    // Pour les updates
-  
+  metadata  Json? // Données supplémentaires
+  oldValues Json? // Pour les updates
+  newValues Json? // Pour les updates
+
   // Statut
-  success       Boolean   @default(true)
-  errorMessage  String?
-  
+  success      Boolean @default(true)
+  errorMessage String?
+
   // Timestamps
-  timestamp     DateTime  @default(now())
-  
+  timestamp DateTime @default(now())
+
   @@index([webhookId])
   @@index([timestamp])
   @@index([action])
@@ -522,17 +509,17 @@ enum NotificationType {
 }
 
 model NotificationToken {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation("UserNotificationTokens", fields: [userId], references: [id], onDelete: Cascade)
-  token     String   @db.Text /// @encrypted  // Jetons FCM/APNS/Tauri CHIFFRES
-  platform  String
-  deviceId  String?
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation("UserNotificationTokens", fields: [userId], references: [id], onDelete: Cascade)
+  token      String    @db.Text /// @encrypted  // Jetons FCM/APNS/Tauri CHIFFRES
+  platform   String
+  deviceId   String?
   deviceInfo Json?
-  isActive  Boolean  @default(true)
+  isActive   Boolean   @default(true)
   lastUsedAt DateTime?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   @@unique([userId, platform, deviceId])
   @@index([userId])
@@ -541,20 +528,20 @@ model NotificationToken {
 }
 
 model Notification {
-  id        String          @id @default(cuid())
+  id        String           @id @default(cuid())
   userId    String
-  user      User            @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  user      User             @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
   senderId  String?
-  sender    User?           @relation("NotificationSender", fields: [senderId], references: [id])
+  sender    User?            @relation("NotificationSender", fields: [senderId], references: [id])
   type      NotificationType
-  title     String          @db.Text
-  body      String          @db.Text
+  title     String           @db.Text
+  body      String           @db.Text
   data      Json?
-  isRead    Boolean         @default(false)
-  isSent    Boolean         @default(false)
+  isRead    Boolean          @default(false)
+  isSent    Boolean          @default(false)
   metadata  Json?
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
 
   @@index([userId])
   @@index([userId, isRead])
