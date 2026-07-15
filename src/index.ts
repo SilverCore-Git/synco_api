@@ -29,6 +29,7 @@ import CDNRouter from './cdn/cdnRoutes.js';
 import webhookReceptionRouter from './routes/webhookReception.js';
 import webhooksRouter from './routes/webhooks.js';
 import notificationsRouter from './routes/notifications.ts';
+import tasksRouter from './routes/tasks.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -136,6 +137,7 @@ app.use('/api/users', usersRouter);
 app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
+app.use('/api/tasks', tasksRouter);
 
 // Error handling
 app.use(handleErrors);

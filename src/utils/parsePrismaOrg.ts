@@ -19,6 +19,7 @@ export default function parsePrismaOrg(org: any): Org
       maxUsersPerSpace: org.maxUsersPerSpace,
       maxTotalUsers: org.maxTotalUsers,
     },
+    activeModules: typeof org.activeModules === 'string' ? JSON.parse(org.activeModules) : (org.activeModules || {}),
     home: {
       categories: (org.homeCategories || []).map((cat: Category) => ({
         id: cat.id,

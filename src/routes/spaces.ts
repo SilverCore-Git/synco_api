@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { WorkSpace } from '@/types/types.js';
 import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
+import { checkFilesEnabled } from '../middleware/filesModule.js';
 
 const router = Router();
 
@@ -47,7 +48,7 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
 });
 
 // GET /api/spaces/:spaceId/files - Get workspace folders and files
-router.get('/:spaceId/files', async (req: Request, res: Response): Promise<void> => {
+router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -95,7 +96,7 @@ router.get('/:spaceId/files', async (req: Request, res: Response): Promise<void>
 });
 
 // DELETE /api/spaces/:spaceId/files/:fileId - Delete a file
-router.delete('/:spaceId/files/:fileId', async (req: Request, res: Response): Promise<void> => {
+router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -139,7 +140,7 @@ router.delete('/:spaceId/files/:fileId', async (req: Request, res: Response): Pr
 });
 
 // GET /api/spaces/:spaceId/files/:fileId/messages - Get messages that contain this file
-router.get('/:spaceId/files/:fileId/messages', async (req: Request, res: Response): Promise<void> => {
+router.get('/:spaceId/files/:fileId/messages', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -233,7 +234,7 @@ router.get('/:spaceId/files/:fileId/messages', async (req: Request, res: Respons
 });
 
 // PATCH /api/spaces/:spaceId/files/move - move file on a folder
-router.patch('/:spaceId/files/move', async (req: Request, res: Response): Promise<void> => {
+router.patch('/:spaceId/files/move', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
 
   try {
   
@@ -278,7 +279,7 @@ router.patch('/:spaceId/files/move', async (req: Request, res: Response): Promis
 });
 
 // PATCH /api/spaces/:spaceId/folders/move - déplacer un dossier dans un dossier
-router.patch('/:spaceId/folders/move', async (req: Request, res: Response): Promise<void> => {
+router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -318,7 +319,7 @@ router.patch('/:spaceId/folders/move', async (req: Request, res: Response): Prom
 });
 
 // POST /api/spaces/:spaceId/folders - Create new folder
-router.post('/:spaceId/folders', async (req: Request, res: Response): Promise<void> => {
+router.post('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -361,7 +362,7 @@ router.post('/:spaceId/folders', async (req: Request, res: Response): Promise<vo
 });
 
 // PATCH /api/spaces/:spaceId/folders/:folderId - Update folder
-router.patch('/:spaceId/folders/:folderId', async (req: Request, res: Response): Promise<void> => {
+router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -397,6 +398,64 @@ router.patch('/:spaceId/folders/:folderId', async (req: Request, res: Response):
 
   } catch (error) {
     console.error("Erreur création dossier:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
+// DELETE /api/spaces/:spaceId/folders/:folderId - Delete folder
+router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const spaceId = String(req.params.spaceId);
+    const folderId = String(req.params.folderId);
+    const userId = req.user.sub;
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm || !perm.canDelete) 
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    await prisma.folder.delete({
+      where: { id: folderId, workspaceId: spaceId }
+    });
+
+    res.status(204).send();
+
+  } catch (error) {
+    console.error("Delete Folder Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
+// GET /api/spaces/:spaceId/folders - Get root folders
+router.get('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user.sub;
+    const spaceId = String(req.params.spaceId);
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm) 
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const folders = await prisma.folder.findMany({
+      where: { workspaceId: spaceId, parentId: null },
+      orderBy: { name: 'asc' }
+    });
+
+    res.json(folders);
+
+  } catch (error) {
+    console.error("Get Root Folders Error:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 
