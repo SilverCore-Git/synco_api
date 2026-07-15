@@ -3,7 +3,7 @@ import { prisma } from '../lib/prisma';
 
 export const checkTodoEnabled = async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const orgId = req.params.orgId || req.body.organizationId || req.query.orgId;
+        const orgId = req.params?.orgId || req.body?.organizationId || req.query?.orgId;
         
         if (!orgId) {
             return res.status(400).json({ error: 'orgId manquant dans la requête.' });
