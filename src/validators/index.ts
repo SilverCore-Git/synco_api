@@ -9,6 +9,7 @@ export const createOrgSchema = z.object({
 export const updateOrgSchema = z.object({
   name: z.string().min(1).max(255).optional(),
   logo: z.string().optional(),
+  activeModules: z.record(z.any()).optional(),
 });
 
 export const updateOrgStatsSchema = z.object({

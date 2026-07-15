@@ -173,7 +173,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
     try {
 
       const orgId = String(req.params.orgId);
-      const { name, logo } = req.body;
+      const { name, logo, activeModules } = req.body;
       const userId = req.user.sub;
 
       const perm = await getPermission(userId, { orgId });
@@ -195,6 +195,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         data: {
           ...(name && { name }),
           ...(logo && { logo }),
+          ...(activeModules && { activeModules }),
         },
         include: {
           homeCategories: {
