@@ -39,10 +39,10 @@ model User {
   sentNotifications       Notification[]      @relation("NotificationSender")
   notificationPreferences Json?               @default("{\"email\": true, \"push\": true, \"sound\": true}")
 
-  assignedTasks           Task[]              @relation("AssignedTasks")
-  createdTasks            Task[]              @relation("CreatedTasks")
-  createdTodoLists        TodoList[]          @relation("CreatedTodoLists")
-  assignedTodoLists       TodoList[]          @relation("AssignedTodoLists")
+  assignedTasks     Task[]     @relation("AssignedTasks")
+  createdTasks      Task[]     @relation("CreatedTasks")
+  createdTodoLists  TodoList[] @relation("CreatedTodoLists")
+  assignedTodoLists TodoList[] @relation("AssignedTodoLists")
 
   @@map("users")
 }
@@ -59,10 +59,10 @@ model Organization {
   onlineCount Int @default(0)
 
   // Config
-  maxUsers   Int      @default(10000) // 10 000 users max
-  maxStorage BigInt   @default(10995116277760) // 10To max
-  features   String[] @default([])
-  activeModules Json? @default("{}")
+  maxUsers      Int      @default(10000) // 10 000 users max
+  maxStorage    BigInt   @default(10995116277760) // 10To max
+  features      String[] @default([])
+  activeModules Json?    @default("{}")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -394,9 +394,9 @@ model Webhook {
   creator     User      @relation(fields: [creatorId], references: [id], onDelete: Cascade)
 
   // Métadonnées
-  name            String
-  description     String?
-  defaultThreadId String?
+  name            String /// @encrypted
+  description     String? /// @encrypted
+  defaultThreadId String? /// @encrypted
 
   // Sécurité
   token  String @unique // Token dans l'URL
@@ -449,15 +449,15 @@ model WebhookMessage {
   rawPayload Json // Payload brut reçu
 
   // Message traité
-  content     String? @db.Text // Contenu déchiffré
-  nonce       String? // IV pour déchiffrement
+  content     String? @db.Text /// @encrypted // Contenu déchiffré
+  nonce       String? /// @encrypted // IV pour déchiffrement
   isEncrypted Boolean @default(false)
 
   // Métadonnées
-  senderName   String?
-  senderAvatar String?
-  senderIp     String? // IP du client
-  userAgent    String?
+  senderName   String? /// @encrypted
+  senderAvatar String? /// @encrypted
+  senderIp     String? /// @encrypted // IP du client
+  userAgent    String? /// @encrypted
 
   // Statut
   status       String  @default("pending") // pending, processed, failed
@@ -480,12 +480,12 @@ model WebhookAuditLog {
   webhook   Webhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
 
   // Action
-  action String // create, update, delete, call, regenerate_token, enable, disable
+  action String /// @encrypted // create, update, delete, call, regenerate_token, enable, disable
 
   // Contexte
-  ipAddress String?
-  userAgent String?
-  userId    String? // Si action par utilisateur authentifié
+  ipAddress String? /// @encrypted
+  userAgent String? /// @encrypted
+  userId    String? /// @encrypted // Si action par utilisateur authentifié
 
   // Données
   metadata  Json? // Données supplémentaires
@@ -544,8 +544,8 @@ model Notification {
   senderId  String?
   sender    User?            @relation("NotificationSender", fields: [senderId], references: [id])
   type      NotificationType
-  title     String           @db.Text
-  body      String           @db.Text
+  title     String           @db.Text /// @encrypted
+  body      String           @db.Text /// @encrypted
   data      Json?
   isRead    Boolean          @default(false)
   isSent    Boolean          @default(false)
@@ -570,16 +570,16 @@ model Task {
   status      String    @default("TODO") // TODO, IN_PROGRESS, DONE
   dueDate     DateTime?
 
-  assignees   User[]    @relation("AssignedTasks")
+  assignees User[] @relation("AssignedTasks")
 
-  creatorId   String
-  creator     User      @relation("CreatedTasks", fields: [creatorId], references: [id], onDelete: Cascade)
+  creatorId String
+  creator   User   @relation("CreatedTasks", fields: [creatorId], references: [id], onDelete: Cascade)
 
-  todoListId  String?
-  todoList    TodoList? @relation("TodoListTasks", fields: [todoListId], references: [id], onDelete: Cascade)
+  todoListId String?
+  todoList   TodoList? @relation("TodoListTasks", fields: [todoListId], references: [id], onDelete: Cascade)
 
-  spaceId     String?
-  space       WorkSpace? @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  spaceId String?
+  space   WorkSpace? @relation(fields: [spaceId], references: [id], onDelete: Cascade)
 
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -588,8 +588,8 @@ model Task {
   parentTask   Task?   @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
   subtasks     Task[]  @relation("TaskSubtasks")
 
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([creatorId])
   @@index([spaceId])
@@ -599,26 +599,26 @@ model Task {
 }
 
 model TodoList {
-  id          String    @id @default(uuid())
-  title       String    @db.Text /// @encrypted
-  description String?   @db.Text /// @encrypted
-  
-  creatorId   String
-  creator     User      @relation("CreatedTodoLists", fields: [creatorId], references: [id], onDelete: Cascade)
-  
-  assigneeId  String?
-  assignee    User?     @relation("AssignedTodoLists", fields: [assigneeId], references: [id], onDelete: SetNull)
+  id          String  @id @default(uuid())
+  title       String  @db.Text /// @encrypted
+  description String? @db.Text /// @encrypted
 
-  spaceId     String?
-  space       WorkSpace? @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  
+  creatorId String
+  creator   User   @relation("CreatedTodoLists", fields: [creatorId], references: [id], onDelete: Cascade)
+
+  assigneeId String?
+  assignee   User?   @relation("AssignedTodoLists", fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  spaceId String?
+  space   WorkSpace? @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  tasks       Task[]    @relation("TodoListTasks")
+  tasks Task[] @relation("TodoListTasks")
 
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([creatorId])
   @@index([assigneeId])
