@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
 import { updateUserSettings } from '@/lib/keycloak.js';
+import { z } from 'zod';
 
 const router = Router();
 
@@ -202,13 +203,27 @@ router.post('/me/update-attr', async (req: Request, res: Response): Promise<void
   const { attributs } = req.body;
 
   try {
-    await updateUserSettings(userId, attributs);
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const attributeSchema = z.record(z.string(), z.union([z.string(), z.array(z.string())]));
+    const parsedAttributes = attributeSchema.safeParse(attributs);
+
+    if (!parsedAttributes.success) {
+      res.status(400).json({ error: 'Invalid attributes format' });
+      return;
+    }
+
+    await updateUserSettings(userId, parsedAttributes.data);
     res.status(201).json({ success: true });
   }
   catch (err)
   {
     console.log('An error occured on update attributs : ', err);
-    res.status(500).json({ error: err });
+    res.status(500).json({ error: 'Internal error while updating attributes' });
   }
 
 })
@@ -290,7 +305,7 @@ router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySche
 
 
 // PATCH /api/users/me - Update current user
-router.patch('/me', async (req: Request, res: Response): Promise<void> => {
+router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Request, res: Response): Promise<void> => {
     
   try {
 
@@ -313,7 +328,13 @@ router.patch('/me', async (req: Request, res: Response): Promise<void> => {
 
       user = await prisma.user.update({
         where: { id: user.id },
-        data: { ...user as Object, name, email, avatarUrl, job, description },
+        data: { 
+          ...(name && { name }), 
+          ...(email && { email }), 
+          ...(avatarUrl && { avatarUrl }), 
+          ...(job !== undefined && { job }), 
+          ...(description !== undefined && { description }) 
+        },
       });
 
       const response: User = {
