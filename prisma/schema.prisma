@@ -639,6 +639,7 @@ model EncryptedSearchIndex {
   id            String     @id @default(uuid())
   workspaceId   String?
   workspace     WorkSpace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  threadId      String?
   userId        String?
   user          User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
   type          String /// @encrypted // "MESSAGE", "FILE", "TODO"

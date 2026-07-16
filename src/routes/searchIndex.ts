@@ -1,9 +1,8 @@
 import { Router, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '@/lib/prisma.js';
 import { AuthenticatedRequest } from '../middleware/auth.js';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // Récupérer les index d'un Workspace
 router.get('/workspace/:workspaceId', async (req: AuthenticatedRequest, res: Response) => {
@@ -33,7 +32,16 @@ router.get('/workspace/:workspaceId', async (req: AuthenticatedRequest, res: Res
       where: { workspaceId }
     });
 
-    res.json(indexes);
+    const threadKeys = await prisma.threadKey.findMany({
+      where: {
+        userId,
+        thread: {
+          workspaceId
+        }
+      }
+    });
+
+    res.json({ indexes, threadKeys });
   } catch (error) {
     console.error('[SearchIndex] Error fetching workspace indexes:', error);
     res.status(500).json({ error: 'Internal server error' });
