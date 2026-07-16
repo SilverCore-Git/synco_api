@@ -9,7 +9,7 @@ const prisma = new PrismaClient();
 router.get('/workspace/:workspaceId', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { workspaceId } = req.params;
-    const userId = req.user?.id;
+    const userId = req.user?.sub;
 
     if (!userId) {
       return res.status(401).json({ error: 'Unauthorized' });
@@ -44,7 +44,7 @@ router.get('/workspace/:workspaceId', async (req: AuthenticatedRequest, res: Res
 router.get('/thread/:threadId', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { threadId } = req.params;
-    const userId = req.user?.id;
+    const userId = req.user?.sub;
 
     if (!userId) {
       return res.status(401).json({ error: 'Unauthorized' });
@@ -64,7 +64,7 @@ router.get('/thread/:threadId', async (req: AuthenticatedRequest, res: Response)
 // Récupérer les index personnels (DMs)
 router.get('/user', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const userId = req.user?.id;
+    const userId = req.user?.sub;
 
     if (!userId) {
       return res.status(401).json({ error: 'Unauthorized' });
@@ -84,7 +84,7 @@ router.get('/user', async (req: AuthenticatedRequest, res: Response) => {
 // Créer ou Mettre à jour un index vectoriel
 router.post('/', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const userId = req.user?.id;
+    const userId = req.user?.sub;
     if (!userId) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
