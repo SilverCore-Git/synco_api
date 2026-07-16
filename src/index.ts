@@ -32,6 +32,7 @@ import webhookReceptionRouter from './routes/webhookReception.js';
 import webhooksRouter from './routes/webhooks.js';
 import notificationsRouter from './routes/notifications.ts';
 import tasksRouter from './routes/tasks.js';
+import searchIndexRouter from './routes/searchIndex.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -140,6 +141,7 @@ app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
+app.use('/api/search-index', searchIndexRouter);
 
 // Error handling
 app.use(handleErrors);
