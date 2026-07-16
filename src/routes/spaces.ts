@@ -6,6 +6,7 @@ import { WorkSpace } from '@/types/types.js';
 import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
+import { z } from 'zod';
 
 const router = Router();
 
@@ -596,6 +597,21 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
     const userId = req.user.sub;
     const spaceId = String(req.params.spaceId);
     const { membersId, keys } = req.body;
+
+    const membersSchema = z.object({
+      membersId: z.array(z.string()),
+      keys: z.array(z.object({
+        userId: z.string(),
+        encryptedKey: z.string()
+      }))
+    });
+
+    const parsed = membersSchema.safeParse({ membersId, keys });
+
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid payload format' });
+      return;
+    }
 
     const workspace = await prisma.workSpace.findUnique({ where: { id: spaceId } });
     if (!workspace) 
