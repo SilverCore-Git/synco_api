@@ -14,8 +14,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const upload = multer({
     dest: path.join(__dirname, '../../temp'),
     limits: {
-        fileSize: 10 * 1024 * 1024 * 1024, // 10GB max
-        files: 10
+        fileSize: 500 * 1024 * 1024, // 500MB max
+        files: 1
     }
 });
 
@@ -28,7 +28,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
     const { orgId, workspaceId, messageId, dmMessageId, folderId } = req.body;
 
-    const perm = getPermission(ownerId, { orgId, spaceId: workspaceId });
+    const perm = await getPermission(ownerId, { orgId, spaceId: workspaceId });
     if (!perm) {
         res.status(403).json({ error: "Unauthorized" });
         return;
@@ -41,10 +41,16 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
             return;
         }
 
+        // Validate MIME type
+        const { fileTypeFromFile } = await import('file-type');
+        const typeInfo = await fileTypeFromFile(req.file.path);
+        
+        const safeMimeType = typeInfo ? typeInfo.mime : req.file.mimetype;
+
         const metadata = await fileManager.storeFile(
             req.file.path,
             req.file.originalname,
-            req.file.mimetype,
+            safeMimeType,
             {
                 ownerId,
                 orgId,
@@ -81,6 +87,24 @@ router.get('/download/:id', async (req: Request, res: Response) => {
     try {
 
         const fileId = String(req.params.id);
+        const userId = req.user.sub;
+
+        if (!userId) {
+            res.status(401).json({ error: "Unauthorized" });
+            return;
+        }
+
+        const metadata = await fileManager.getMetadata(fileId);
+        if (!metadata) {
+            res.status(404).json({ error: "File not found" });
+            return;
+        }
+
+        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (!perm && metadata.ownerId !== userId) {
+            res.status(403).json({ error: "Forbidden: You do not have access to this file" });
+            return;
+        }
 
         const {
             decryptedStream,
@@ -89,9 +113,10 @@ router.get('/download/:id', async (req: Request, res: Response) => {
             size
         } = await fileManager.getDownloadStream(fileId);
 
+        const safeName = originalName.replace(/[^\w\s\-_.]/g, '_');
 
         res.setHeader('Content-Type', mimeType);
-        res.setHeader('Content-Disposition', `attachment; filename="${originalName}"`);
+        res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
         res.setHeader('Content-Length', size);
 
         decryptedStream.pipe(res);
@@ -152,7 +177,29 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
 
 router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
     try {
-        await fileManager.deleteFile(String(req.params.id));
+        const fileId = String(req.params.id);
+        const userId = req.user.sub;
+
+        if (!userId) {
+            res.status(401).json({ error: "Unauthorized" });
+            return;
+        }
+
+        const metadata = await fileManager.getMetadata(fileId);
+        
+        if (!metadata) {
+            res.status(404).json({ error: "File not found" });
+            return;
+        }
+
+        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+
+        if (!perm || (!perm.canDelete && metadata.ownerId !== userId)) {
+            res.status(403).json({ error: "Forbidden: You do not have permission to delete this file" });
+            return;
+        }
+
+        await fileManager.deleteFile(fileId);
         res.status(200).json({ message: `Fichier ${req.params.id} supprimé avec succès.` });
     } catch (error: any) {
         res.status(500).json({ error: error.message || "Erreur lors de la suppression." });
