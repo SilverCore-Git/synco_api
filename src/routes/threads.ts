@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma.js';
 import { validateRequest } from '../middleware/validation.js';
 import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
+import getPermission from '@/utils/getPermission.js';
 
 const router = Router();
 
@@ -13,9 +14,21 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
   try {
 
     const orgId = String(req.params.orgId);
+    const userId = req.user.sub;
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const perm = await getPermission(userId, { orgId });
+    if (!perm) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
 
     const threads = await prisma.thread.findMany({
-      where: { organizationId: orgId },
+      where: { organizationId: orgId, membersId: { has: userId } },
       orderBy: { index: 'asc' },
     });
 
@@ -243,7 +256,19 @@ router.patch(
   async (req: Request, res: Response): Promise<void> => {
     try {
       const threadId = String(req.params.threadId);
+      const userId = req.user.sub;
       const { name, type, index, categoryId } = req.body;
+
+      if (!userId) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      const perm = await getPermission(userId, { threadId });
+      if (!perm || perm.role !== 'OWNER' && perm.role !== 'ADMIN') {
+        res.status(403).json({ error: 'Forbidden: You do not have permission to update this thread' });
+        return;
+      }
 
       const thread = await prisma.thread.update({
         where: { id: threadId },
@@ -278,6 +303,18 @@ router.delete('/:threadId', async (req: Request, res: Response): Promise<void> =
   try {
 
     const threadId = String(req.params.threadId);
+    const userId = req.user.sub;
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const perm = await getPermission(userId, { threadId });
+    if (!perm || !perm.canDelete) {
+      res.status(403).json({ error: 'Forbidden: You do not have permission to delete this thread' });
+      return;
+    }
 
     await prisma.thread.delete({
       where: { id: threadId },
