@@ -10,3 +10,5 @@ dist/
 .prisma/
 migration_lock.toml
 /cdn
+certs/*.key
+certs/*.crt
