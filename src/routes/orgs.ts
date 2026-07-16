@@ -241,7 +241,19 @@ router.patch('/:orgId/stats', validateRequest(validators.updateOrgStatsSchema), 
     try {
 
       const orgId = String(req.params.orgId);
+      const userId = req.user.sub;
       const { memberCount, onlineCount } = req.body;
+
+      if (!userId) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      const perm = await getPermission(userId, { orgId });
+      if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+        res.status(403).json({ error: 'Unauthorized' });
+        return;
+      }
 
       const org = await prisma.organization.update({
         where: { id: orgId },
@@ -277,12 +289,24 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
     try {
 
       const orgId = String(req.params.orgId);
+      const userId = req.user.sub;
       const {
         maxNotesPerSpace,
         maxFileStoragePerSpace,
         maxUsersPerSpace,
         maxTotalUsers,
       } = req.body;
+
+      if (!userId) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      const perm = await getPermission(userId, { orgId });
+      if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+        res.status(403).json({ error: 'Unauthorized' });
+        return;
+      }
 
       const org = await prisma.organization.update({
         where: { id: orgId },
