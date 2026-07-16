@@ -45,6 +45,7 @@ model User {
   createdTasks      Task[]     @relation("CreatedTasks")
   createdTodoLists  TodoList[] @relation("CreatedTodoLists")
   assignedTodoLists TodoList[] @relation("AssignedTodoLists")
+  searchIndexes     EncryptedSearchIndex[]
 
   @@map("users")
 }
@@ -146,6 +147,7 @@ model WorkSpace {
   webhooks   Webhook[]
   tasks      Task[]
   todoLists  TodoList[]
+  searchIndexes EncryptedSearchIndex[]
 
   @@map("workspaces")
 }
@@ -627,4 +629,28 @@ model TodoList {
   @@index([spaceId])
   @@index([organizationId])
   @@map("todo_lists")
+}
+
+// ============================================
+// Search Vector Models
+// ============================================
+
+model EncryptedSearchIndex {
+  id            String   @id @default(uuid())
+  workspaceId   String?
+  workspace     WorkSpace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId        String?
+  user          User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type          String   // "MESSAGE", "FILE", "TODO"
+  resourceId    String   // ID de la ressource liée (message, file, todo)
+  encryptedBlob String   @db.Text // { textContent, vector } chiffré en AES-GCM
+  iv            String   // Vecteur d'initialisation pour AES-GCM
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([workspaceId])
+  @@index([userId])
+  @@index([resourceId])
+  @@map("encrypted_search_indexes")
 }
