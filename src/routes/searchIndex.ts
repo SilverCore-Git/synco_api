@@ -40,6 +40,27 @@ router.get('/workspace/:workspaceId', async (req: AuthenticatedRequest, res: Res
   }
 });
 
+// Récupérer les index d'un Thread
+router.get('/thread/:threadId', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { threadId } = req.params;
+    const userId = req.user?.id;
+
+    if (!userId) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+
+    const indexes = await prisma.encryptedSearchIndex.findMany({
+      where: { threadId }
+    });
+
+    res.json(indexes);
+  } catch (error) {
+    console.error('[SearchIndex] Error fetching thread indexes:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 // Récupérer les index personnels (DMs)
 router.get('/user', async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -68,7 +89,7 @@ router.post('/', async (req: AuthenticatedRequest, res: Response) => {
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
-    const { workspaceId, type, resourceId, encryptedBlob, iv } = req.body;
+    const { workspaceId, threadId, type, resourceId, encryptedBlob, iv } = req.body;
 
     if (!type || !resourceId || !encryptedBlob || !iv) {
       return res.status(400).json({ error: 'Missing required fields' });
@@ -94,6 +115,7 @@ router.post('/', async (req: AuthenticatedRequest, res: Response) => {
     const index = await prisma.encryptedSearchIndex.create({
       data: {
         workspaceId: workspaceId || null,
+        threadId: threadId || null,
         userId: workspaceId ? null : userId,
         type,
         resourceId,
