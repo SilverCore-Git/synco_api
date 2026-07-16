@@ -15,6 +15,8 @@ model User {
   email     String /// @encrypted
   name      String /// @encrypted
   avatarUrl String? /// @encrypted
+  job       String? /// @encrypted
+  description String? @db.Text /// @encrypted
   data      Json?    @default("{}")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

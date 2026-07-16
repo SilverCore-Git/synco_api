@@ -295,7 +295,7 @@ router.patch('/me', async (req: Request, res: Response): Promise<void> => {
   try {
 
       const userId = req.user.sub;
-      const { name, email, avatarUrl } = req.body;
+      const { name, email, avatarUrl, job, description } = req.body;
 
       if (!userId) 
       {
@@ -313,13 +313,15 @@ router.patch('/me', async (req: Request, res: Response): Promise<void> => {
 
       user = await prisma.user.update({
         where: { id: user.id },
-        data: { ...user as Object, name, email, avatarUrl },
+        data: { ...user as Object, name, email, avatarUrl, job, description },
       });
 
       const response: User = {
         id: user.id,
         email: user.email,
         name: user.name || 'Inconnu',
+        job: user.job || undefined,
+        description: user.description || undefined,
         publicKey: user.publicKey || undefined,
         createdAt: user.createdAt,
         updatedAt: user.updatedAt,
