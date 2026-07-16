@@ -21,7 +21,13 @@ export const handleErrors = (err: any, req: Request, res: Response, next: NextFu
 
   // Réponse générique en prod
   const status = err.statusCode || 500;
+  
+  // Sécurisation : on ne renvoie l'erreur complète que si on est explicitement en développement.
+  // Sinon on renvoie un message générique pour ne pas fuiter d'informations internes.
+  const isDev = process.env.NODE_ENV === 'development';
+  const errorMessage = isDev ? err.message : 'Internal Server Error';
+
   res.status(status).json({
-    error: process.env.NODE_ENV === 'development' ? err.message : 'Internal Server Error'
+    error: errorMessage
   });
 };
