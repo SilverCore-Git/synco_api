@@ -99,7 +99,7 @@ const authLimiter = rateLimit({
 
 app.use('/api', apiLimiter);
 
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 app.use('/cdn', authMiddleware, CDNRouter);
 app.use('/api/cdn', authMiddleware, CDNRouter);
@@ -115,7 +115,7 @@ app.use('/api/webhooks', (req, res, next) => {
   webhookReceptionRouter(req, res, next);
 });
 
-app.use(express.json()); 
+app.use(express.json({ limit: '50mb' })); 
 
 // Health check
 app.get('/health', (_req, res) => {
