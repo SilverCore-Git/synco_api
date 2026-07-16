@@ -4,7 +4,12 @@ import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
 import { Folder, StoredFile } from "@/types/types.js";
 
-const globalUserCache = new Map<string, any>();
+import { LRUCache } from 'lru-cache';
+
+const globalUserCache = new LRUCache<string, any>({
+    max: 1000,
+    ttl: 1000 * 60 * 5, // 5 minutes
+});
 
 const getUser = async (userId: string) => {
 
@@ -51,7 +56,7 @@ export default (io: Server, socket: Socket) => {
 
             if (thread.workspaceId) 
             {
-                const perm = getPermission(userId, { spaceId: thread.workspaceId });
+                const perm = await getPermission(userId, { spaceId: thread.workspaceId });
                 if (!perm) {
                     return callback({ error: "Accès refusé à cet espace." });
                 }

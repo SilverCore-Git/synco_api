@@ -45,6 +45,7 @@
     "jsonwebtoken": "^9.0.3",
     "jwks-rsa": "^4.0.1",
     "livekit-server-sdk": "^2.15.1",
+    "lru-cache": "^11.5.2",
     "morgan": "^1.10.1",
     "multer": "^2.1.1",
     "node-fetch": "^3.3.2",
