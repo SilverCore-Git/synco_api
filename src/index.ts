@@ -1,3 +1,5 @@
+// Polyfill to safely serialize BigInts to JSON when returning Prisma models
+// This avoids "Do not know how to serialize a BigInt" errors in Express responses
 (BigInt.prototype as any).toJSON = function () {
   const num = Number(this);
   return Number.isSafeInteger(num) ? num : this.toString();
