@@ -17,7 +17,19 @@ router.get('/threads/:threadId', async (req: Request, res: Response): Promise<vo
   try {
 
     const threadId = String(req.params.threadId);
+    const userId = req.user.sub;
     const { limit = '50', offset = '0' } = req.query;
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const perm = await getPermission(userId, { threadId });
+    if (!perm) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
 
     // Validation des paramètres de pagination avec Zod
     const paginationSchema = z.object({
@@ -116,6 +128,12 @@ router.get('/message/:messageId', async (req: Request, res: Response): Promise<v
   try {
 
     const messageId = String(req.params.messageId);
+    const userId = req.user.sub;
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
 
     const message = await prisma.message.findUnique({
       where: { id: messageId },
@@ -123,6 +141,12 @@ router.get('/message/:messageId', async (req: Request, res: Response): Promise<v
 
     if (!message) {
       res.status(404).json({ error: 'Message not found' });
+      return;
+    }
+
+    const perm = await getPermission(userId, { threadId: message.threadId });
+    if (!perm) {
+      res.status(403).json({ error: 'Forbidden' });
       return;
     }
 
@@ -159,6 +183,11 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
       if (!message) {
         res.status(404).json({ error: 'Message not found' });
+        return;
+      }
+
+      if (message.senderId !== userId) {
+        res.status(403).json({ error: 'Forbidden: You can only edit your own messages' });
         return;
       }
 
