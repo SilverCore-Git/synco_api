@@ -7,6 +7,7 @@ export default (io: Server, socket: Socket) => {
     socket.on("join-dm", async ({ recipientId, limit = 40 }: { recipientId: string; limit?: number }) => {
 
         const userId = socket.data.userId;
+        const safeLimit = Math.min(limit, 100);
 
         const dmRoomId = `dm:${[userId, recipientId].sort().join('_')}`;
 
@@ -22,10 +23,10 @@ export default (io: Server, socket: Socket) => {
                 where: {
                     OR: [
                         { senderId: userId, recipientId: recipientId },
-                        { senderId: recipientId, recipientId: userId }
                     ]
                 },
-                take: limit,
+                take: safeLimit,
+                orderBy: { createdAt: 'desc' },
                 orderBy: { createdAt: 'desc' },
                 include: {
                     sender: true,
@@ -58,7 +59,7 @@ export default (io: Server, socket: Socket) => {
 
             socket.emit("dm:history", {
                 messages: lastMessages.reverse(),
-                hasMore: totalCount > limit
+                hasMore: totalCount > safeLimit
             });
 
         }
@@ -74,6 +75,7 @@ export default (io: Server, socket: Socket) => {
     // Load more DM messages with pagination
     socket.on("load-more-dm", async ({ recipientId, before, limit = 20 }: { recipientId: string; before: string; limit?: number }) => {
         const userId = socket.data.userId;
+        const safeLimit = Math.min(limit, 100);
 
         try {
             // Find the reference message to get its createdAt for proper pagination
@@ -92,7 +94,7 @@ export default (io: Server, socket: Socket) => {
                         { senderId: recipientId, recipientId: userId }
                     ]
                 },
-                take: limit + 1, // Take one extra to check if there are more
+                take: safeLimit + 1, // Take one extra to check if there are more
                 cursor: { id: before },
                 orderBy: { createdAt: 'desc' },
                 include: {
@@ -115,7 +117,7 @@ export default (io: Server, socket: Socket) => {
             });
 
             // hasMore is true if we got more messages than the limit (meaning there are more to load)
-            const hasMore = moreMessages.length > limit;
+            const hasMore = moreMessages.length > safeLimit;
             
             // Remove the extra message if we have one
             const messagesToSend = hasMore ? moreMessages.slice(0, -1) : moreMessages;
