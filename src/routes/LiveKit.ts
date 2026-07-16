@@ -1,4 +1,5 @@
 import getUserProfile from '@/utils/getUserProfile.js';
+import getPermission from '@/utils/getPermission.js';
 import { Router, Request, Response } from 'express';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 
@@ -74,6 +75,16 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
 
         const identity = String(req.params.identity);
         const threadId = String(req.params.threadId);
+        const userId = req.user.sub;
+
+        if (!userId) {
+            return res.status(401).json({ error: "Unauthorized" });
+        }
+
+        const perm = await getPermission(userId, { threadId });
+        if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+            return res.status(403).json({ error: "Forbidden: You do not have permission to kick this participant" });
+        }
 
         await roomService.removeParticipant(threadId, identity);
         return res.json({ success: true });
