@@ -131,6 +131,33 @@ io.on("connection", (socket) => {
         socket.join(`user:${userId}`);
     }
 
+    // Rate Limiting and Payload Size Validation (MED-02)
+    socket.use(([event, ...args], next) => {
+        const now = Date.now();
+        // Initialize rate limit data for this socket if not present
+        if (!socket.data.rateLimit || socket.data.rateLimit.resetTime < now) {
+            socket.data.rateLimit = { count: 0, resetTime: now + 60000 }; // 1 minute window
+        }
+        
+        socket.data.rateLimit.count++;
+        
+        if (socket.data.rateLimit.count > 120) { // Max 120 events per minute
+            return next(new Error("Rate limit exceeded"));
+        }
+
+        // Payload size validation (approximate via JSON stringify)
+        try {
+            const payloadString = JSON.stringify(args);
+            if (payloadString.length > 500000) { // ~500KB max
+                return next(new Error("Payload too large"));
+            }
+        } catch (e) {
+            return next(new Error("Invalid payload format"));
+        }
+
+        next();
+    });
+
     routes.forEach((registerRoutes: Function) => {
         registerRoutes(io, socket);
     });
