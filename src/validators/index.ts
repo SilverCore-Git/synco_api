@@ -92,3 +92,12 @@ export const InviteCheckResponseSchema = z.object({
   organizationLogo: z.string().url().optional().nullable(),
   error: z.enum(['EXPIRED', 'MAX_USES_REACHED', 'NOT_FOUND']).optional(),
 });
+
+// User validators
+export const updateUserSchema = z.object({
+  name: z.string().min(1).max(255).optional(),
+  email: z.string().email().optional(),
+  avatarUrl: z.string().optional(),
+  job: z.string().optional().nullable(),
+  description: z.string().optional().nullable(),
+});
