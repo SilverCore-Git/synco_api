@@ -66,6 +66,7 @@ model Organization {
   maxStorage    BigInt   @default(10995116277760) // 10To max
   features      String[] @default([])
   activeModules Json?    @default("{}")
+  aiApiKey      String?  /// @encrypted
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

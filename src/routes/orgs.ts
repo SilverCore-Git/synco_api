@@ -190,12 +190,25 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         return;
       }
 
+      let aiApiKeyToSave: string | undefined = undefined;
+      
+      if (activeModules && activeModules.aiConfig) {
+        if (activeModules.aiConfig.apiKey !== undefined) {
+          if (activeModules.aiConfig.apiKey !== '') {
+            aiApiKeyToSave = activeModules.aiConfig.apiKey;
+            activeModules.aiConfig.hasApiKey = true;
+          }
+          delete activeModules.aiConfig.apiKey;
+        }
+      }
+
       const org = await prisma.organization.update({
         where: { id: orgId },
         data: {
           ...(name && { name }),
           ...(logo && { logo }),
           ...(activeModules && { activeModules }),
+          ...(aiApiKeyToSave !== undefined && { aiApiKey: aiApiKeyToSave }),
         },
         include: {
           homeCategories: {

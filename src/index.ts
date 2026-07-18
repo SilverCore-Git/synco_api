@@ -19,6 +19,7 @@ import rateLimit from 'express-rate-limit';
 import { handleErrors } from './middleware/auth.js';
 
 import orgsRouter from './routes/orgs.js';
+import aiRouter from './routes/ai.js';
 import orgsUsersRouter from './routes/orgs.users.js';
 import spacesRouter from './routes/spaces.js';
 import categoriesRouter from './routes/categories.js';
@@ -130,6 +131,7 @@ app.use('/api', authMiddleware);
 app.use('/api', webhooksRouter);
 
 // Routes
+app.use('/api/orgs', aiRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);
