@@ -1,15 +1,16 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
+import { getSystemPrompt } from '@/utils/aiPrompt.js';
 
 const router = Router();
 
 // POST /api/orgs/:orgId/ai/chat
-router.post('/chat', async (req: Request, res: Response): Promise<void> => {
+router.post('/:orgId/ai/chat', async (req: Request, res: Response): Promise<void> => {
   try {
     const orgId = String(req.params.orgId);
     const userId = req.user.sub;
-    const { messages } = req.body;
+    let { messages } = req.body;
 
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });
@@ -47,6 +48,12 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
+    // Prepend system prompt to the context
+    const systemPrompt = getSystemPrompt();
+    // Filter out existing system prompts from the client, if any
+    messages = messages.filter((m: any) => m.role !== 'system');
+    messages.unshift({ role: 'system', content: systemPrompt });
+
     let url = 'https://api.openai.com/v1/chat/completions';
     let headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -76,10 +83,12 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
     } else if (provider === 'gemini') {
       url = `https://generativelanguage.googleapis.com/v1beta/models/${aiConfig.modelId}:streamGenerateContent?alt=sse&key=${apiKey}`;
       
-      const geminiMessages = messages.map((msg: any) => {
-          let role = msg.role === 'assistant' ? 'model' : 'user';
-          return { role, parts: [{ text: msg.content || '' }] };
-      }).filter((m: any) => m.parts && m.parts[0] && m.parts[0].text && m.parts[0].text.trim() !== '');
+      const geminiMessages = messages
+          .filter((m: any) => m.role !== 'system')
+          .map((msg: any) => {
+              let role = msg.role === 'assistant' ? 'model' : 'user';
+              return { role, parts: [{ text: msg.content || '' }] };
+          }).filter((m: any) => m.parts && m.parts[0] && m.parts[0].text && m.parts[0].text.trim() !== '');
 
       const systemMsgs = messages.filter((m: any) => m.role === 'system');
       const systemInstruction = systemMsgs.length > 0 ? {
