@@ -93,8 +93,18 @@ router.get('/me/cancreateorg', async (req: Request, res: Response): Promise<void
       return;
     }
 
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const ownedOrgsCount = await prisma.organization.count({ where: { ownerId: userId } });
+
     res.json({ 
-      canCreateOrg: true,
+      canCreateOrg: ownedOrgsCount < user.maxOrgs,
+      maxOrgs: user.maxOrgs,
+      ownedOrgs: ownedOrgsCount
     }); 
 
   } 

@@ -47,6 +47,11 @@ model User {
   assignedTodoLists TodoList[]             @relation("AssignedTodoLists")
   searchIndexes     EncryptedSearchIndex[]
 
+  // Quotas & Pricing
+  maxOrgs           Int      @default(0) // Nombre max d'organisations qu'il peut créer
+  orgMaxUsers       Int      @default(100) // Nombre max d'utilisateurs par défaut pour les orgs créées
+  orgMaxStorage     BigInt   @default(1073741824) // 1 Go par défaut pour les orgs créées
+
   @@map("users")
 }
 

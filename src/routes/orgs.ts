@@ -117,11 +117,20 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
         return;
       }
 
+      // Vérifier le quota de création d'organisations
+      const ownedOrgsCount = await prisma.organization.count({ where: { ownerId: user.id } });
+      if (ownedOrgsCount >= user.maxOrgs) {
+        res.status(403).json({ error: "Vous avez atteint votre quota de création d'organisations." });
+        return;
+      }
+
       const org = await prisma.organization.create({
         data: {
           name,
           logo: logo || '',
           ownerId: user.id,
+          maxUsers: user.orgMaxUsers,
+          maxStorage: user.orgMaxStorage,
           members: {
             create: {
               userId: user.id,
