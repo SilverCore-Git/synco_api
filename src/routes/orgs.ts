@@ -379,6 +379,35 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
 
 );
 
+// GET /api/orgs/:orgId/files - Get all files for organization
+router.get('/:orgId/files', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orgId = String(req.params.orgId);
+    const userId = req.user.sub;
+
+    const perm = await getPermission(userId, { orgId });
+
+    if (!perm || (perm.role !== 'admin' && perm.role !== 'OWNER')) {
+      res.status(403).json({ error: 'Unauthorized: only admins can view all files' });
+      return;
+    }
+
+    const files = await prisma.storedFile.findMany({
+      where: { orgId },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    res.json(files.map(f => ({
+      ...f,
+      size: Number(f.size)
+    })));
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // DELETE /api/orgs/:orgId - Delete organization
 router.delete('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
