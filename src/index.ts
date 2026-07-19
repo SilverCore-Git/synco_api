@@ -19,6 +19,7 @@ import rateLimit from 'express-rate-limit';
 import { handleErrors } from './middleware/auth.js';
 
 import orgsRouter from './routes/orgs.js';
+import aiRouter from './routes/ai.js';
 import orgsUsersRouter from './routes/orgs.users.js';
 import spacesRouter from './routes/spaces.js';
 import categoriesRouter from './routes/categories.js';
@@ -30,12 +31,15 @@ import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
 import webhookReceptionRouter from './routes/webhookReception.js';
 import webhooksRouter from './routes/webhooks.js';
-import notificationsRouter from './routes/notifications.ts';
+import notificationsRouter from './routes/notifications.js';
 import tasksRouter from './routes/tasks.js';
+import searchIndexRouter from './routes/searchIndex.js';
+import adminRouter from './routes/admin.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
 import authMiddleware from './middleware/authMiddleware.js';
+import adminMiddleware from './middleware/adminMiddleware.js';
 import { fileManager } from './cdn/FileManager.js';
 
 
@@ -98,7 +102,7 @@ const authLimiter = rateLimit({
 
 app.use('/api', apiLimiter);
 
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 app.use('/cdn', authMiddleware, CDNRouter);
 app.use('/api/cdn', authMiddleware, CDNRouter);
@@ -114,7 +118,7 @@ app.use('/api/webhooks', (req, res, next) => {
   webhookReceptionRouter(req, res, next);
 });
 
-app.use(express.json()); 
+app.use(express.json({ limit: '50mb' })); 
 
 // Health check
 app.get('/health', (_req, res) => {
@@ -129,6 +133,7 @@ app.use('/api', authMiddleware);
 app.use('/api', webhooksRouter);
 
 // Routes
+app.use('/api/orgs', aiRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);
@@ -140,6 +145,10 @@ app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
+app.use('/api/search-index', searchIndexRouter);
+
+// Routes Admin
+app.use('/api/admin', authMiddleware, adminMiddleware, adminRouter);
 
 // Error handling
 app.use(handleErrors);

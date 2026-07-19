@@ -12,12 +12,11 @@ export default function parsePrismaOrg(org: any): Org
     stats: {
       memberCount: org.members.length,
       onlineCount: org.onlineCount,
+      totalStorageUsed: Number(org.totalStorageUsed || 0),
     },
     config: {
-      maxNotesPerSpace: org.maxNotesPerSpace,
-      maxFileStoragePerSpace: Number(org.maxFileStoragePerSpace),
-      maxUsersPerSpace: org.maxUsersPerSpace,
-      maxTotalUsers: org.maxTotalUsers,
+      maxUsers: org.maxUsers,
+      maxStorage: org.maxStorage?.toString() || '0',
     },
     activeModules: typeof org.activeModules === 'string' ? JSON.parse(org.activeModules) : (org.activeModules || {}),
     home: {
@@ -50,10 +49,18 @@ export default function parsePrismaOrg(org: any): Org
         updatedAt: m.user.updatedAt
       }
     })),
-    spaces: (org.workspaces || []).map((space: WorkSpace) => parsePrismaWorkSpace(space)),
+    spaces: (org.workspaces || []).map((space: any) => {
+      const parsedSpace = parsePrismaWorkSpace(space);
+      const agg = org.workspaceStorageAgg?.find((a: any) => a.workspaceId === space.id);
+      return {
+        ...parsedSpace,
+        stats: {
+          storageUsed: Number(agg?._sum?.size || 0)
+        }
+      };
+    }),
     createdAt: org.createdAt,
-    maxFileStoragePerSpace: Number(org.maxFileStoragePerSpace),
-    maxUsersPerSpace: Number(org.maxUsersPerSpace),
-    maxTotalUsers: Number(org.maxTotalUsers),
+    maxUsers: org.maxUsers,
+    maxStorage: org.maxStorage?.toString() || '0',
   };
 }

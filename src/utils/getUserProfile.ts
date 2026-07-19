@@ -52,8 +52,9 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
 
       keyIv: p?.withE2EE ? user?.keyIv?.trim() || undefined : undefined,
       pinSalt: p?.withE2EE ? user?.pinSalt?.trim() || undefined : undefined,
-      encryptedPrivateKey: p?.withE2EE ? user?.encryptedPrivateKey?.trim() || undefined : undefined
+      encryptedPrivateKey: p?.withE2EE ? user?.encryptedPrivateKey?.trim() || undefined : undefined,
 
+      maxOrgs: user.maxOrgs
     };
 
     return response;

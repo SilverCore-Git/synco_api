@@ -11,15 +11,15 @@ datasource db {
 }
 
 model User {
-  id        String   @id
-  email     String /// @encrypted
-  name      String /// @encrypted
-  avatarUrl String? /// @encrypted
-  job       String? /// @encrypted
-  description String? @db.Text /// @encrypted
-  data      Json?    @default("{}")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id          String   @id
+  email       String /// @encrypted
+  name        String /// @encrypted
+  avatarUrl   String? /// @encrypted
+  job         String? /// @encrypted
+  description String?  @db.Text /// @encrypted
+  data        Json?    @default("{}")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   publicKey           String? @db.Text /// @encrypted  // Format JWK (string JSON)
   encryptedPrivateKey String? @db.Text /// @encrypted  // Base64
@@ -41,10 +41,16 @@ model User {
   sentNotifications       Notification[]      @relation("NotificationSender")
   notificationPreferences Json?               @default("{\"email\": true, \"push\": true, \"sound\": true}")
 
-  assignedTasks     Task[]     @relation("AssignedTasks")
-  createdTasks      Task[]     @relation("CreatedTasks")
-  createdTodoLists  TodoList[] @relation("CreatedTodoLists")
-  assignedTodoLists TodoList[] @relation("AssignedTodoLists")
+  assignedTasks     Task[]                 @relation("AssignedTasks")
+  createdTasks      Task[]                 @relation("CreatedTasks")
+  createdTodoLists  TodoList[]             @relation("CreatedTodoLists")
+  assignedTodoLists TodoList[]             @relation("AssignedTodoLists")
+  searchIndexes     EncryptedSearchIndex[]
+
+  // Quotas & Pricing
+  maxOrgs           Int      @default(0) // Nombre max d'organisations qu'il peut créer
+  orgMaxUsers       Int      @default(100) // Nombre max d'utilisateurs par défaut pour les orgs créées
+  orgMaxStorage     BigInt   @default(1073741824) // 1 Go par défaut pour les orgs créées
 
   @@map("users")
 }
@@ -65,6 +71,7 @@ model Organization {
   maxStorage    BigInt   @default(10995116277760) // 10To max
   features      String[] @default([])
   activeModules Json?    @default("{}")
+  aiApiKey      String?  /// @encrypted
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -139,13 +146,14 @@ model WorkSpace {
   updatedAt DateTime @updatedAt
 
   // Relations
-  categories Category[]   @relation("WorkSpaceCategories")
-  threads    Thread[]     @relation("WorkSpaceThreads")
-  files      StoredFile[]
-  folders    Folder[]
-  webhooks   Webhook[]
-  tasks      Task[]
-  todoLists  TodoList[]
+  categories    Category[]             @relation("WorkSpaceCategories")
+  threads       Thread[]               @relation("WorkSpaceThreads")
+  files         StoredFile[]
+  folders       Folder[]
+  webhooks      Webhook[]
+  tasks         Task[]
+  todoLists     TodoList[]
+  searchIndexes EncryptedSearchIndex[]
 
   @@map("workspaces")
 }
@@ -627,4 +635,29 @@ model TodoList {
   @@index([spaceId])
   @@index([organizationId])
   @@map("todo_lists")
+}
+
+// ============================================
+// Search Vector Models
+// ============================================
+
+model EncryptedSearchIndex {
+  id            String     @id @default(uuid())
+  workspaceId   String?
+  workspace     WorkSpace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  threadId      String?
+  userId        String?
+  user          User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type          String /// @encrypted // "MESSAGE", "FILE", "TODO"
+  resourceId    String /// @encrypted // ID de la ressource liée (message, file, todo)
+  encryptedBlob String     @db.Text /// @encrypted // { textContent, vector } chiffré en AES-GCM
+  iv            String /// @encrypted // Vecteur d'initialisation pour AES-GCM
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([workspaceId])
+  @@index([userId])
+  @@index([resourceId])
+  @@map("encrypted_search_indexes")
 }

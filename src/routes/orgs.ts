@@ -69,6 +69,18 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
     const keycloakUsers = await kcAdminClient.users.find();
 
+    const totalStorageAgg = await prisma.storedFile.aggregate({
+      where: { orgId: orgId },
+      _sum: { size: true }
+    });
+    const totalStorageUsed = totalStorageAgg._sum.size || 0;
+
+    const workspaceStorageAgg = await prisma.storedFile.groupBy({
+      by: ['workspaceId'],
+      where: { orgId: orgId, workspaceId: { not: null } },
+      _sum: { size: true }
+    });
+
     const mappedMembers = org.members.map((member: any) => {
       
       const kcUser = keycloakUsers.find((u: any) => u.id === member.user.id);
@@ -84,7 +96,12 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
     });
 
-    const finalOrg = { ...org, members: mappedMembers };
+    const finalOrg = { 
+        ...org, 
+        members: mappedMembers,
+        totalStorageUsed,
+        workspaceStorageAgg
+    };
 
     res.json(parsePrismaOrg(finalOrg));
 
@@ -117,11 +134,20 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
         return;
       }
 
+      // Vérifier le quota de création d'organisations
+      const ownedOrgsCount = await prisma.organization.count({ where: { ownerId: user.id } });
+      if (ownedOrgsCount >= user.maxOrgs) {
+        res.status(403).json({ error: "Vous avez atteint votre quota de création d'organisations." });
+        return;
+      }
+
       const org = await prisma.organization.create({
         data: {
           name,
           logo: logo || '',
           ownerId: user.id,
+          maxUsers: user.orgMaxUsers,
+          maxStorage: user.orgMaxStorage,
           members: {
             create: {
               userId: user.id,
@@ -190,12 +216,25 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         return;
       }
 
+      let aiApiKeyToSave: string | undefined = undefined;
+      
+      if (activeModules && activeModules.aiConfig) {
+        if (activeModules.aiConfig.apiKey !== undefined) {
+          if (activeModules.aiConfig.apiKey !== '') {
+            aiApiKeyToSave = activeModules.aiConfig.apiKey;
+            activeModules.aiConfig.hasApiKey = true;
+          }
+          delete activeModules.aiConfig.apiKey;
+        }
+      }
+
       const org = await prisma.organization.update({
         where: { id: orgId },
         data: {
           ...(name && { name }),
           ...(logo && { logo }),
           ...(activeModules && { activeModules }),
+          ...(aiApiKeyToSave !== undefined && { aiApiKey: aiApiKeyToSave }),
         },
         include: {
           homeCategories: {
@@ -339,6 +378,35 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
   }
 
 );
+
+// GET /api/orgs/:orgId/files - Get all files for organization
+router.get('/:orgId/files', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orgId = String(req.params.orgId);
+    const userId = req.user.sub;
+
+    const perm = await getPermission(userId, { orgId });
+
+    if (!perm || (perm.role !== 'admin' && perm.role !== 'OWNER')) {
+      res.status(403).json({ error: 'Unauthorized: only admins can view all files' });
+      return;
+    }
+
+    const files = await prisma.storedFile.findMany({
+      where: { orgId },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    res.json(files.map(f => ({
+      ...f,
+      size: Number(f.size)
+    })));
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
 
 // DELETE /api/orgs/:orgId - Delete organization
 router.delete('/:orgId', async (req: Request, res: Response): Promise<void> => {
