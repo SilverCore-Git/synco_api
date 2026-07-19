@@ -69,6 +69,18 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
     const keycloakUsers = await kcAdminClient.users.find();
 
+    const totalStorageAgg = await prisma.storedFile.aggregate({
+      where: { orgId: orgId },
+      _sum: { size: true }
+    });
+    const totalStorageUsed = totalStorageAgg._sum.size || 0;
+
+    const workspaceStorageAgg = await prisma.storedFile.groupBy({
+      by: ['workspaceId'],
+      where: { orgId: orgId, workspaceId: { not: null } },
+      _sum: { size: true }
+    });
+
     const mappedMembers = org.members.map((member: any) => {
       
       const kcUser = keycloakUsers.find((u: any) => u.id === member.user.id);
@@ -84,7 +96,12 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
     });
 
-    const finalOrg = { ...org, members: mappedMembers };
+    const finalOrg = { 
+        ...org, 
+        members: mappedMembers,
+        totalStorageUsed,
+        workspaceStorageAgg
+    };
 
     res.json(parsePrismaOrg(finalOrg));
 
