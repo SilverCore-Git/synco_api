@@ -101,6 +101,47 @@ export default (io: Server, socket: Socket) => {
 
     });
 
+    socket.on("request-thread-keys", async ({ threadId, publicKey }: { threadId: string, publicKey: string }) => {
+        try {
+            const userId = socket.data.userId;
+            if (!userId) return;
+
+            const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+            if (!thread) return;
+
+            const room = thread.workspaceId ? `space:${thread.workspaceId}` : `org:${thread.organizationId}`;
+
+            socket.to(room).emit("key-requested", {
+                threadId,
+                requesterId: userId,
+                publicKey
+            });
+        } catch (e) {
+            console.error("Erreur request-thread-keys", e);
+        }
+    });
+
+    socket.on("distribute-thread-keys", async ({ threadId, targetUserId, encryptedKey }: { threadId: string, targetUserId: string, encryptedKey: string }) => {
+        try {
+            const userId = socket.data.userId;
+            if (!userId) return;
+
+            // Upsert the thread key for the target user
+            await prisma.threadKey.upsert({
+                where: {
+                    threadId_userId: { threadId, userId: targetUserId }
+                },
+                update: { encryptedKey },
+                create: { threadId, userId: targetUserId, encryptedKey }
+            });
+
+            // Notify the target user so they can retry joining
+            io.to(`user:${targetUserId}`).emit("keys-distributed", { threadId });
+        } catch (e) {
+            console.error("Erreur distribute-thread-keys", e);
+        }
+    });
+
     socket.on("join-thread", async ({ threadId }: { threadId: string }) => {
 
         try {

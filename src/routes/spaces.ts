@@ -589,6 +589,26 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 
 );
 
+// GET /api/spaces/:spaceId/keys - Get current user's keys for all threads in workspace
+router.get('/:spaceId/keys', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user.sub;
+    const spaceId = String(req.params.spaceId);
+
+    const keys = await prisma.threadKey.findMany({
+      where: {
+        userId,
+        thread: { workspaceId: spaceId }
+      }
+    });
+
+    res.json(keys);
+  } catch (error) {
+    console.error("Erreur récupération clés:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // PATCH /api/spaces/:spaceId/members - Update workspace members
 router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<void> => {
 
@@ -601,9 +621,12 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
     const membersSchema = z.object({
       membersId: z.array(z.string()),
       keys: z.array(z.object({
-        userId: z.string(),
-        encryptedKey: z.string()
-      }))
+        threadId: z.string(),
+        keys: z.array(z.object({
+          userId: z.string(),
+          encryptedKey: z.string()
+        }))
+      })).optional()
     });
 
     const parsed = membersSchema.safeParse({ membersId, keys });
@@ -646,13 +669,22 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
         data: { membersId }
       }),
 
-      ...threads.flatMap(thread =>
-        keys.map((k: { userId: string; encryptedKey: string }) =>
-          prisma.threadKey.create({
-            data: {
+      ...(keys || []).flatMap((threadKeys: any) =>
+        threadKeys.keys.map((k: { userId: string; encryptedKey: string }) =>
+          prisma.threadKey.upsert({
+            where: {
+              threadId_userId: {
+                threadId: threadKeys.threadId,
+                userId: k.userId
+              }
+            },
+            update: {
+              encryptedKey: k.encryptedKey
+            },
+            create: {
               userId: k.userId,
               encryptedKey: k.encryptedKey,
-              threadId: thread.id
+              threadId: threadKeys.threadId
             }
           })
         )
