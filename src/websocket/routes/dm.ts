@@ -23,10 +23,10 @@ export default (io: Server, socket: Socket) => {
                 where: {
                     OR: [
                         { senderId: userId, recipientId: recipientId },
+                        { senderId: recipientId, recipientId: userId }
                     ]
                 },
                 take: safeLimit,
-                orderBy: { createdAt: 'desc' },
                 orderBy: { createdAt: 'desc' },
                 include: {
                     sender: true,
