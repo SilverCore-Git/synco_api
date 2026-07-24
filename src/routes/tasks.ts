@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import authMiddleware from '../middleware/authMiddleware.js';
 import { checkTodoEnabled } from '../middleware/todoModule.js';
+import { io } from '../websocket/ws.js';
+import { createAndSendNotification } from '../services/notificationService.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -238,6 +240,22 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
                 subtasks: true
             }
         });
+
+        if (assigneeIds && assigneeIds.length > 0) {
+            for (const assigneeId of assigneeIds) {
+                if (assigneeId !== userId) {
+                    await createAndSendNotification({
+                        userId: assigneeId,
+                        senderId: userId,
+                        type: 'TODO_ASSIGNED',
+                        title: 'Nouvelle tâche',
+                        body: `Une tâche vous a été assignée : ${task.title}`
+                    });
+                    io.to(`user:${assigneeId}`).emit('todo-added', { task });
+                }
+            }
+        }
+
         res.status(201).json(task);
     } catch (error) {
         res.status(500).json({ error: 'Server error' });
@@ -265,6 +283,22 @@ router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: R
                 subtasks: true
             }
         });
+
+        if (assigneeIds && assigneeIds.length > 0) {
+            for (const assigneeId of assigneeIds) {
+                if (assigneeId !== userId) {
+                    await createAndSendNotification({
+                        userId: assigneeId,
+                        senderId: userId,
+                        type: 'TODO_ASSIGNED',
+                        title: 'Nouvelle tâche',
+                        body: `Une tâche vous a été assignée : ${task.title}`
+                    });
+                    io.to(`user:${assigneeId}`).emit('todo-added', { task });
+                }
+            }
+        }
+
         res.status(201).json(task);
     } catch (error) {
         res.status(500).json({ error: 'Server error' });
