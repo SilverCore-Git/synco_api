@@ -23,6 +23,17 @@ const checkOrgMember = async (req: Request, res: Response, next: Function) => {
             res.status(403).json({ error: 'Non autorisé' });
             return;
         }
+
+        const orgInfo = await prisma.organization.findUnique({
+            where: { id: orgId },
+            select: { features: true }
+        });
+
+        const features = (orgInfo?.features as string[]) || [];
+        if (!features.includes('ai')) {
+            res.status(403).json({ error: "Le module Synco AI n'est pas inclus dans l'abonnement de cette organisation." });
+            return;
+        }
         
         // Pass userId and orgId down for convenience
         (req as any).memberUserId = userId;

@@ -7,6 +7,7 @@ import getPermission from '@/utils/getPermission.js';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import path from 'path';
+import { prisma } from '@/lib/prisma.js';
 
 const tempDir = process.env?.FM_TEMP_DIR || './temp';
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -39,6 +40,36 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
         if (!req.file) {
             res.status(400).json({ error: "Aucun fichier n'a été fourni." });
             return;
+        }
+
+        const orgInfo = await prisma.organization.findUnique({
+            where: { id: orgId },
+            select: { features: true, maxStorage: true }
+        });
+
+        if (!orgInfo) {
+            res.status(404).json({ error: "Organisation introuvable." });
+            return;
+        }
+
+        const features = (orgInfo.features as string[]) || [];
+        if (!features.includes('files')) {
+            res.status(403).json({ error: "Le module Fichiers n'est pas inclus dans l'abonnement de cette organisation." });
+            return;
+        }
+
+        if (orgInfo.maxStorage > 0n) {
+            const storageAgg = await prisma.storedFile.aggregate({
+                where: { orgId },
+                _sum: { size: true }
+            });
+            const currentStorage = storageAgg._sum.size || 0n;
+            const newSize = BigInt(req.file.size);
+
+            if ((currentStorage + newSize) > orgInfo.maxStorage) {
+                res.status(403).json({ error: "Limite de stockage atteinte pour cette organisation." });
+                return;
+            }
         }
 
         // Validate MIME type

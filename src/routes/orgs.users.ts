@@ -139,6 +139,23 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
       return;
     }
 
+    const orgInfo = await prisma.organization.findUnique({
+      where: { id: orgId },
+      include: {
+        _count: { select: { members: true } }
+      }
+    });
+
+    if (!orgInfo) {
+      res.status(404).json({ error: "Organisation introuvable." });
+      return;
+    }
+
+    if (orgInfo.maxUsers > 0 && orgInfo._count.members >= orgInfo.maxUsers) {
+      res.status(403).json({ error: "La limite de membres de cette organisation a été atteinte." });
+      return;
+    }
+
     const existingMember = await prisma.orgMember.findFirst({
       where: {
         organizationId: orgId,
@@ -373,6 +390,18 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
 
     if (invite.maxUses && invite.uses >= invite.maxUses) {
       res.status(410).json({ error: 'Invite max uses reached' });
+      return;
+    }
+
+    const orgInfo = await prisma.organization.findUnique({
+      where: { id: invite.organizationId },
+      include: {
+        _count: { select: { members: true } }
+      }
+    });
+
+    if (orgInfo && orgInfo.maxUsers > 0 && orgInfo._count.members >= orgInfo.maxUsers) {
+      res.status(403).json({ error: 'La limite de membres de cette organisation a été atteinte.' });
       return;
     }
 
