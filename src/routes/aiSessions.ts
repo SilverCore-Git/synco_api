@@ -1,0 +1,175 @@
+import { prisma } from '@/lib/prisma.js';
+import getPermission from '@/utils/getPermission.js';
+import { Router, Request, Response } from 'express';
+
+const router = Router({ mergeParams: true });
+
+// Check permissions middleware (must be called after authMiddleware)
+const checkOrgMember = async (req: Request, res: Response, next: Function) => {
+    try {
+        const userId = req.user.sub;
+        const orgId = String(req.params.orgId);
+
+        const member = await prisma.orgMember.findUnique({
+            where: {
+                organizationId_userId: {
+                    userId: userId,
+                    organizationId: orgId
+                }
+            }
+        });
+
+        if (!member) {
+            res.status(403).json({ error: 'Non autorisé' });
+            return;
+        }
+        
+        // Pass userId and orgId down for convenience
+        (req as any).memberUserId = userId;
+        (req as any).memberOrgId = orgId;
+        next();
+    } catch (e) {
+        res.status(500).json({ error: 'Internal Server Error' });
+    }
+};
+
+// Apply middleware
+router.use(checkOrgMember);
+
+// GET /api/orgs/:orgId/ai/sessions -> Get all sessions
+router.get('/', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = (req as any).memberUserId;
+        const orgId = (req as any).memberOrgId;
+
+        const sessions = await prisma.aiChatSession.findMany({
+            where: {
+                userId,
+                orgId
+            },
+            orderBy: {
+                updatedAt: 'desc'
+            },
+            select: {
+                id: true,
+                title: true,
+                createdAt: true,
+                updatedAt: true
+            }
+        });
+
+        res.json(sessions);
+    } catch (error) {
+        res.status(500).json({ error: 'Erreur lors de la récupération des sessions' });
+    }
+});
+
+// GET /api/orgs/:orgId/ai/sessions/:sessionId -> Get one session with messages
+router.get('/:sessionId', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = (req as any).memberUserId;
+        const orgId = (req as any).memberOrgId;
+        const sessionId = req.params.sessionId;
+
+        const session = await prisma.aiChatSession.findFirst({
+            where: {
+                id: sessionId,
+                userId,
+                orgId
+            }
+        });
+
+        if (!session) {
+            res.status(404).json({ error: 'Session introuvable' });
+            return;
+        }
+
+        res.json(session);
+    } catch (error) {
+        res.status(500).json({ error: 'Erreur lors de la récupération de la session' });
+    }
+});
+
+// POST /api/orgs/:orgId/ai/sessions -> Create a session
+router.post('/', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = (req as any).memberUserId;
+        const orgId = (req as any).memberOrgId;
+        const { title, messages } = req.body;
+
+        const session = await prisma.aiChatSession.create({
+            data: {
+                title: title || 'Nouvelle session',
+                messages: messages || [],
+                userId,
+                orgId
+            }
+        });
+
+        res.status(201).json(session);
+    } catch (error) {
+        res.status(500).json({ error: 'Erreur lors de la création de la session' });
+    }
+});
+
+// PATCH /api/orgs/:orgId/ai/sessions/:sessionId -> Update a session (messages or title)
+router.patch('/:sessionId', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = (req as any).memberUserId;
+        const orgId = (req as any).memberOrgId;
+        const sessionId = req.params.sessionId;
+        const { title, messages } = req.body;
+
+        // Verify ownership
+        const existing = await prisma.aiChatSession.findFirst({
+            where: { id: sessionId, userId, orgId }
+        });
+
+        if (!existing) {
+            res.status(404).json({ error: 'Session introuvable' });
+            return;
+        }
+
+        const dataToUpdate: any = {};
+        if (title !== undefined) dataToUpdate.title = title;
+        if (messages !== undefined) dataToUpdate.messages = messages;
+
+        const updated = await prisma.aiChatSession.update({
+            where: { id: sessionId },
+            data: dataToUpdate
+        });
+
+        res.json(updated);
+    } catch (error) {
+        res.status(500).json({ error: 'Erreur lors de la mise à jour de la session' });
+    }
+});
+
+// DELETE /api/orgs/:orgId/ai/sessions/:sessionId -> Delete a session
+router.delete('/:sessionId', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = (req as any).memberUserId;
+        const orgId = (req as any).memberOrgId;
+        const sessionId = req.params.sessionId;
+
+        // Verify ownership
+        const existing = await prisma.aiChatSession.findFirst({
+            where: { id: sessionId, userId, orgId }
+        });
+
+        if (!existing) {
+            res.status(404).json({ error: 'Session introuvable' });
+            return;
+        }
+
+        await prisma.aiChatSession.delete({
+            where: { id: sessionId }
+        });
+
+        res.json({ success: true });
+    } catch (error) {
+        res.status(500).json({ error: 'Erreur lors de la suppression de la session' });
+    }
+});
+
+export default router;
