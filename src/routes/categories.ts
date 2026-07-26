@@ -66,18 +66,24 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
       const userId = req.user.sub;
 
       // Check if org exists
-      const org = await prisma.organization.findUnique({ where: { id: orgId } });
+      const org = await prisma.organization.findUnique({ 
+        where: { id: orgId },
+        include: { members: { select: { userId: true } } }
+      });
       if (!org) {
         res.status(404).json({ error: 'Organization not found' });
         return;
       }
+
+      const membersId = org.members.map(m => m.userId);
+      if (!membersId.includes(userId)) membersId.push(userId);
 
       const category = await prisma.category.create({
         data: {
           name,
           index,
           ownerId: userId,
-          membersId: [userId],
+          membersId,
           organizationId: orgId,
         },
       });
