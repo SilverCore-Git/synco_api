@@ -148,6 +148,7 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
           ownerId: user.id,
           maxUsers: user.orgMaxUsers,
           maxStorage: user.orgMaxStorage,
+          features: ['todo', 'files', 'ai'],
           members: {
             create: {
               userId: user.id,

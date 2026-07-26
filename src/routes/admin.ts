@@ -87,4 +87,88 @@ router.patch('/users/:id', async (req: Request, res: Response): Promise<void> =>
   }
 });
 
+// GET /api/admin/organizations - Liste toutes les organisations avec leurs quotas
+router.get('/organizations', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const orgs = await prisma.organization.findMany({
+      select: {
+        id: true,
+        name: true,
+        logo: true,
+        maxUsers: true,
+        maxStorage: true,
+        features: true,
+        memberCount: true,
+      },
+      orderBy: {
+        name: 'asc'
+      }
+    });
+
+    const storageAgg = await prisma.storedFile.groupBy({
+      by: ['orgId'],
+      _sum: { size: true }
+    });
+
+    const storageMap = new Map();
+    for (const st of storageAgg) {
+      storageMap.set(st.orgId, st._sum.size || 0);
+    }
+
+    const formattedOrgs = orgs.map(org => ({
+      id: org.id,
+      name: org.name,
+      logo: org.logo,
+      maxUsers: org.maxUsers,
+      currentUsers: org.memberCount,
+      maxStorage: org.maxStorage.toString(),
+      usedStorage: (storageMap.get(org.id) || 0).toString(),
+      features: org.features || []
+    }));
+
+    res.json(formattedOrgs);
+  } catch (error) {
+    console.error('[ADMIN] Erreur lors de la récupération des organisations:', error);
+    res.status(500).json({ error: 'Erreur interne du serveur' });
+  }
+});
+
+// PATCH /api/admin/organizations/:id - Mettre à jour les quotas d'une organisation
+router.patch('/organizations/:id', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const { maxUsers, maxStorage, features } = req.body;
+
+    if (maxUsers !== undefined && isNaN(Number(maxUsers))) {
+      res.status(400).json({ error: 'maxUsers doit être un nombre valide' });
+      return;
+    }
+    if (maxStorage !== undefined && isNaN(Number(maxStorage))) {
+      res.status(400).json({ error: 'maxStorage doit être un nombre valide' });
+      return;
+    }
+    if (features !== undefined && !Array.isArray(features)) {
+      res.status(400).json({ error: 'features doit être un tableau' });
+      return;
+    }
+
+    const org = await prisma.organization.update({
+      where: { id },
+      data: {
+        ...(maxUsers !== undefined && { maxUsers: Number(maxUsers) }),
+        ...(maxStorage !== undefined && { maxStorage: BigInt(Math.floor(Number(maxStorage))) }),
+        ...(features !== undefined && { features })
+      }
+    });
+
+    res.json({
+      ...org,
+      maxStorage: org.maxStorage.toString()
+    });
+  } catch (error) {
+    console.error(`[ADMIN] Erreur lors de la mise à jour de l'organisation ${req.params.id}:`, error);
+    res.status(500).json({ error: 'Erreur lors de la mise à jour' });
+  }
+});
+
 export default router;
