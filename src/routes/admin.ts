@@ -152,12 +152,33 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
       return;
     }
 
+    const currentOrg = await prisma.organization.findUnique({ where: { id } });
+    if (!currentOrg) {
+      res.status(404).json({ error: 'Organisation introuvable' });
+      return;
+    }
+
+    let activeModules: any = {};
+    if (typeof currentOrg.activeModules === 'string') {
+        try {
+            activeModules = JSON.parse(currentOrg.activeModules);
+        } catch(e) {}
+    } else if (currentOrg.activeModules) {
+        activeModules = currentOrg.activeModules;
+    }
+
+    if (features !== undefined) {
+        if (!features.includes('todo')) activeModules.todo = false;
+        if (!features.includes('files')) activeModules.files = false;
+        if (!features.includes('ai')) activeModules.ai = false;
+    }
+
     const org = await prisma.organization.update({
       where: { id },
       data: {
         ...(maxUsers !== undefined && { maxUsers: Number(maxUsers) }),
         ...(maxStorage !== undefined && { maxStorage: BigInt(Math.floor(Number(maxStorage))) }),
-        ...(features !== undefined && { features })
+        ...(features !== undefined && { features, activeModules })
       }
     });
 

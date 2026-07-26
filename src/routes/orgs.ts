@@ -229,6 +229,15 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         }
       }
 
+      const currentOrg = await prisma.organization.findUnique({ where: { id: orgId } });
+      const features = (currentOrg?.features as string[]) || [];
+
+      if (activeModules) {
+        if (!features.includes('todo')) activeModules.todo = false;
+        if (!features.includes('files')) activeModules.files = false;
+        if (!features.includes('ai')) activeModules.ai = false;
+      }
+
       const org = await prisma.organization.update({
         where: { id: orgId },
         data: {
