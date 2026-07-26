@@ -251,10 +251,13 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
                         title: 'Nouvelle tâche',
                         body: `Une tâche vous a été assignée : ${task.title}`
                     });
-                    io.to(`user:${assigneeId}`).emit('todo-added', { task });
+                    // Only emit specific user event if needed, but emitting to org is better
                 }
             }
         }
+        
+        // Broadcast to org
+        io.to(`org:${orgId}`).emit('todo-added', { task });
 
         res.status(201).json(task);
     } catch (error) {
@@ -294,10 +297,11 @@ router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: R
                         title: 'Nouvelle tâche',
                         body: `Une tâche vous a été assignée : ${task.title}`
                     });
-                    io.to(`user:${assigneeId}`).emit('todo-added', { task });
                 }
             }
         }
+
+        io.to(`org:${orgId}`).emit('todo-added', { task });
 
         res.status(201).json(task);
     } catch (error) {
@@ -324,6 +328,10 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
                 subtasks: true
             }
         });
+
+        // Emit update to org
+        io.to(`org:${orgId}`).emit('todo-updated', { task });
+
         res.json(task);
     } catch (error) {
         res.status(500).json({ error: 'Server error' });
@@ -335,6 +343,10 @@ router.delete('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | a
     try {
         const { orgId, taskId } = req.params;
         await prisma.task.delete({ where: { id: taskId, organizationId: orgId } });
+
+        // Emit delete to org
+        io.to(`org:${orgId}`).emit('todo-deleted', { taskId });
+
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Server error' });
