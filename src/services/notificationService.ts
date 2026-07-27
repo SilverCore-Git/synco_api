@@ -13,20 +13,47 @@ export async function sendPushNotification(
   fcm: { success: boolean; error?: string };
   apns: { success: boolean; error?: string };
 }> {
+  // 1. Vérifier les préférences de l'utilisateur
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { notificationPreferences: true }
+  });
+
+  const prefs: any = user?.notificationPreferences || { push: true, email: true, sound: true, mentionsOnly: false };
+
+  if (prefs.push === false) {
+    return {
+      fcm: { success: false, error: 'Push disabled by user preferences' },
+      apns: { success: false, error: 'Push disabled by user preferences' }
+    };
+  }
+
+  // 2. Sécuriser le contenu pour les messages (Ne pas envoyer le contenu en clair à Apple/Google)
+  const isMessage = notification.type === 'MESSAGE';
+  const metadata = (notification.metadata as any) || {};
+  
+  let pushTitle = notification.title;
+  let pushBody = notification.body;
+  
+  if (isMessage) {
+    pushTitle = metadata.senderName ? `Nouveau message de ${metadata.senderName}` : 'Nouveau message';
+    pushBody = metadata.spaceName ? `Nouveau message dans ${metadata.spaceName}` : 'Vous avez reçu un nouveau message';
+  }
+
   const fcmResult = await sendFCMNotification(userId, {
-    title: notification.title,
-    body: notification.body,
+    title: pushTitle,
+    body: pushBody,
     data: notification.data as Record<string, unknown>,
     badge: 1,
-    sound: 'default',
+    sound: prefs.sound !== false ? 'default' : undefined,
   });
 
   const apnsResult = await sendAPNSNotification(userId, {
-    title: notification.title,
-    body: notification.body,
+    title: pushTitle,
+    body: pushBody,
     data: notification.data as Record<string, unknown>,
     badge: 1,
-    sound: 'default',
+    sound: prefs.sound !== false ? 'default' : undefined,
   });
 
   // Marquer la notification comme envoyée si au moins un service a réussi

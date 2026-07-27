@@ -100,4 +100,10 @@ export const updateUserSchema = z.object({
   avatarUrl: z.string().optional(),
   job: z.string().optional().nullable(),
   description: z.string().optional().nullable(),
+  notificationPreferences: z.object({
+    push: z.boolean().optional(),
+    email: z.boolean().optional(),
+    sound: z.boolean().optional(),
+    mentionsOnly: z.boolean().optional(),
+  }).optional(),
 });
