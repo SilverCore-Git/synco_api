@@ -97,25 +97,22 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
         logo: true,
         maxUsers: true,
         maxStorage: true,
-        _count: {
-          select: { members: true }
-        }
+        features: true,
+        memberCount: true,
       },
       orderBy: {
-        createdAt: 'desc'
+        name: 'asc'
       }
     });
 
-    const storageByOrg = await prisma.storedFile.groupBy({
+    const storageAgg = await prisma.storedFile.groupBy({
       by: ['orgId'],
-      _sum: {
-        size: true
-      }
+      _sum: { size: true }
     });
 
     const storageMap = new Map();
-    for (const st of storageByOrg) {
-      storageMap.set(st.orgId, st._sum.size || 0n);
+    for (const st of storageAgg) {
+      storageMap.set(st.orgId, st._sum.size || 0);
     }
 
     const formattedOrgs = orgs.map(org => ({
@@ -123,9 +120,10 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
       name: org.name,
       logo: org.logo,
       maxUsers: org.maxUsers,
-      currentUsers: org._count.members,
+      currentUsers: org.memberCount,
       maxStorage: org.maxStorage.toString(),
-      usedStorage: (storageMap.get(org.id) || 0n).toString()
+      usedStorage: (storageMap.get(org.id) || 0).toString(),
+      features: org.features || []
     }));
 
     res.json(formattedOrgs);
@@ -139,7 +137,7 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
 router.patch('/organizations/:id', async (req: Request, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
-    const { maxUsers, maxStorage } = req.body;
+    const { maxUsers, maxStorage, features } = req.body;
 
     if (maxUsers !== undefined && isNaN(Number(maxUsers))) {
       res.status(400).json({ error: 'maxUsers doit être un nombre valide' });
@@ -149,18 +147,43 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
       res.status(400).json({ error: 'maxStorage doit être un nombre valide' });
       return;
     }
+    if (features !== undefined && !Array.isArray(features)) {
+      res.status(400).json({ error: 'features doit être un tableau' });
+      return;
+    }
+
+    const currentOrg = await prisma.organization.findUnique({ where: { id } });
+    if (!currentOrg) {
+      res.status(404).json({ error: 'Organisation introuvable' });
+      return;
+    }
+
+    let activeModules: any = {};
+    if (typeof currentOrg.activeModules === 'string') {
+        try {
+            activeModules = JSON.parse(currentOrg.activeModules);
+        } catch(e) {}
+    } else if (currentOrg.activeModules) {
+        activeModules = currentOrg.activeModules;
+    }
+
+    if (features !== undefined) {
+        if (!features.includes('todo')) activeModules.todo = false;
+        if (!features.includes('files')) activeModules.files = false;
+        if (!features.includes('ai')) activeModules.ai = false;
+    }
 
     const org = await prisma.organization.update({
       where: { id },
       data: {
         ...(maxUsers !== undefined && { maxUsers: Number(maxUsers) }),
-        ...(maxStorage !== undefined && { maxStorage: BigInt(Math.floor(Number(maxStorage))) })
+        ...(maxStorage !== undefined && { maxStorage: BigInt(Math.floor(Number(maxStorage))) }),
+        ...(features !== undefined && { features, activeModules })
       }
     });
 
     res.json({
-      id: org.id,
-      maxUsers: org.maxUsers,
+      ...org,
       maxStorage: org.maxStorage.toString()
     });
   } catch (error) {

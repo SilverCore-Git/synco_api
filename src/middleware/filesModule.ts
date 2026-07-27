@@ -34,7 +34,12 @@ export const checkFilesEnabled = async (req: Request, res: Response, next: NextF
                 activeModules = {};
             }
         }
-        // Files module is enabled by default, so we only block if it is explicitly false
+
+        const features = (org.features as string[]) || [];
+        if (!features.includes('files')) {
+            return res.status(403).json({ error: 'Le module Fichiers a été désactivé par l\'administrateur pour cette organisation.' });
+        }
+
         if (activeModules.files === false) {
             return res.status(403).json({ error: 'Le module Fichiers n\'est pas activé pour cette organisation.' });
         }

@@ -139,6 +139,23 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
       return;
     }
 
+    const orgInfo = await prisma.organization.findUnique({
+      where: { id: orgId },
+      include: {
+        _count: { select: { members: true } }
+      }
+    });
+
+    if (!orgInfo) {
+      res.status(404).json({ error: "Organisation introuvable." });
+      return;
+    }
+
+    if (orgInfo.maxUsers > 0 && orgInfo._count.members >= orgInfo.maxUsers) {
+      res.status(403).json({ error: "La limite de membres de cette organisation a été atteinte." });
+      return;
+    }
+
     const existingMember = await prisma.orgMember.findFirst({
       where: {
         organizationId: orgId,
@@ -154,13 +171,23 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
       return;
     }
 
-    await prisma.orgMember.create({
-      data: {
-        organizationId: orgId,
-        userId: userId,
-        role: 'MEMBER'
-      }
-    });
+    await prisma.$transaction([
+      prisma.orgMember.create({
+        data: {
+          organizationId: orgId,
+          userId: userId,
+          role: 'MEMBER'
+        }
+      }),
+      prisma.thread.updateMany({
+        where: { organizationId: orgId, workspaceId: null },
+        data: { membersId: { push: userId } }
+      }),
+      prisma.category.updateMany({
+        where: { organizationId: orgId, workspaceId: null },
+        data: { membersId: { push: userId } }
+      })
+    ]);
 
     res.status(204).json({ success: true });
 
@@ -376,6 +403,18 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       return;
     }
 
+    const orgInfo = await prisma.organization.findUnique({
+      where: { id: invite.organizationId },
+      include: {
+        _count: { select: { members: true } }
+      }
+    });
+
+    if (orgInfo && orgInfo.maxUsers > 0 && orgInfo._count.members >= orgInfo.maxUsers) {
+      res.status(403).json({ error: 'La limite de membres de cette organisation a été atteinte.' });
+      return;
+    }
+
     const existingMember = await prisma.orgMember.findFirst({
       where: {
         organizationId: invite.organizationId,
@@ -388,7 +427,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const [member, _resInvite] = await prisma.$transaction([
+    const [member, _resInvite, _updateThreads, _updateCategories] = await prisma.$transaction([
       prisma.orgMember.create({
         data: {
           organizationId: invite.organizationId,
@@ -402,6 +441,14 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       prisma.orgInvite.update({
         where: { code },
         data: { uses: { increment: 1 } }
+      }),
+      prisma.thread.updateMany({
+        where: { organizationId: invite.organizationId, workspaceId: null },
+        data: { membersId: { push: user.id } }
+      }),
+      prisma.category.updateMany({
+        where: { organizationId: invite.organizationId, workspaceId: null },
+        data: { membersId: { push: user.id } }
       })
     ]);
 

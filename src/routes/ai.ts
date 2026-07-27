@@ -5,8 +5,8 @@ import { getSystemPrompt } from '@/utils/aiPrompt.js';
 
 const router = Router();
 
-// POST /api/orgs/:orgId/ai/chat
-router.post('/:orgId/ai/chat', async (req: Request, res: Response): Promise<void> => {
+// POST /api/orgs/:orgId/ai/proxy
+router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<void> => {
   try {
     const orgId = String(req.params.orgId);
     const userId = req.user.sub;
@@ -25,7 +25,7 @@ router.post('/:orgId/ai/chat', async (req: Request, res: Response): Promise<void
 
     const org = await prisma.organization.findUnique({
       where: { id: orgId },
-      select: { activeModules: true, aiApiKey: true }
+      select: { activeModules: true, aiApiKey: true, features: true }
     });
 
     if (!org) {
@@ -33,7 +33,18 @@ router.post('/:orgId/ai/chat', async (req: Request, res: Response): Promise<void
       return;
     }
 
+    const features = (org.features as string[]) || [];
+    if (!features.includes('ai')) {
+      res.status(403).json({ error: 'Le module Synco AI a été désactivé par l\'administrateur pour cette organisation.' });
+      return;
+    }
+
     const activeModules = org.activeModules as any || {};
+    if (activeModules.ai !== true) {
+      res.status(403).json({ error: 'Le module Synco AI n\'est pas activé pour cette organisation.' });
+      return;
+    }
+
     const aiConfig = activeModules.aiConfig || { provider: 'local' };
     const provider = aiConfig.provider;
     let apiKey = org.aiApiKey || '';

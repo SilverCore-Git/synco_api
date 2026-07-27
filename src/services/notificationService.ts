@@ -1,7 +1,58 @@
 import { sendFCMNotification } from './fcmService.js';
 import { sendAPNSNotification } from './apnsService.js';
+import { sendEmail } from './emailService.js';
+import { buildNotificationEmailTemplate } from './emailTemplates.js';
 import { prisma } from '../lib/prisma.js';
 import type { Notification } from '@prisma/client';
+
+/**
+ * Envoyer une notification par email (si activé)
+ */
+export async function sendEmailNotification(
+  userId: string,
+  notification: Notification
+): Promise<boolean> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { email: true, notificationPreferences: true }
+  });
+
+  if (!user || !user.email) return false;
+
+  const prefs: any = user.notificationPreferences || { push: true, email: true, sound: true, mentionsOnly: false };
+
+  // 1. Vérifier si les emails sont activés globalement
+  if (prefs.email === false) return false;
+
+  // 2. Éviter le spam : pas d'email immédiat pour un simple 'MESSAGE'
+  const allowedImmediateTypes = ['MENTION', 'INVITATION', 'CALL'];
+  if (!allowedImmediateTypes.includes(notification.type)) {
+    return false;
+  }
+
+  // 3. Mentions uniquement
+  if (prefs.mentionsOnly === true && notification.type !== 'MENTION') {
+    return false;
+  }
+
+  // 4. Générer l'email
+  // Idéalement on récupère le domaine depuis les env, pour l'instant fallback à localhost ou domaine en dur
+  const appDomain = process.env.APP_URL || 'http://localhost:5173';
+  const route = notification.data ? (notification.data as any).route : '';
+  const ctaLink = route ? `${appDomain}${route}` : appDomain;
+
+  const html = buildNotificationEmailTemplate(
+    notification.title,
+    notification.body,
+    ctaLink
+  );
+
+  return await sendEmail({
+    to: user.email,
+    subject: `Nouveau sur Synco : ${notification.title}`,
+    html
+  });
+}
 
 /**
  * Envoyer une notification push (FCM + APNS) à un utilisateur
@@ -13,20 +64,54 @@ export async function sendPushNotification(
   fcm: { success: boolean; error?: string };
   apns: { success: boolean; error?: string };
 }> {
+  // 1. Vérifier les préférences de l'utilisateur
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { notificationPreferences: true }
+  });
+
+  const prefs: any = user?.notificationPreferences || { push: true, email: true, sound: true, mentionsOnly: false };
+
+  if (prefs.push === false) {
+    return {
+      fcm: { success: false, error: 'Push disabled by user preferences' },
+      apns: { success: false, error: 'Push disabled by user preferences' }
+    };
+  }
+
+  if (prefs.mentionsOnly === true && notification.type !== 'MENTION') {
+    return {
+      fcm: { success: false, error: 'Push disabled (mentions only)' },
+      apns: { success: false, error: 'Push disabled (mentions only)' }
+    };
+  }
+
+  // 2. Sécuriser le contenu pour les messages (Ne pas envoyer le contenu en clair à Apple/Google)
+  const isMessage = notification.type === 'MESSAGE';
+  const metadata = (notification.metadata as any) || {};
+  
+  let pushTitle = notification.title;
+  let pushBody = notification.body;
+  
+  if (isMessage) {
+    pushTitle = metadata.senderName ? `Nouveau message de ${metadata.senderName}` : 'Nouveau message';
+    pushBody = metadata.spaceName ? `Nouveau message dans ${metadata.spaceName}` : 'Vous avez reçu un nouveau message';
+  }
+
   const fcmResult = await sendFCMNotification(userId, {
-    title: notification.title,
-    body: notification.body,
+    title: pushTitle,
+    body: pushBody,
     data: notification.data as Record<string, unknown>,
     badge: 1,
-    sound: 'default',
+    sound: prefs.sound !== false ? 'default' : undefined,
   });
 
   const apnsResult = await sendAPNSNotification(userId, {
-    title: notification.title,
-    body: notification.body,
+    title: pushTitle,
+    body: pushBody,
     data: notification.data as Record<string, unknown>,
     badge: 1,
-    sound: 'default',
+    sound: prefs.sound !== false ? 'default' : undefined,
   });
 
   // Marquer la notification comme envoyée si au moins un service a réussi
@@ -72,6 +157,11 @@ export async function createAndSendNotification(
   // Envoyer les notifications push en arrière-plan (ne pas attendre)
   sendPushNotification(data.userId, notification).catch(error => {
     console.error('Failed to send push notification:', error);
+  });
+
+  // Envoyer la notification email en arrière-plan
+  sendEmailNotification(data.userId, notification).catch(error => {
+    console.error('Failed to send email notification:', error);
   });
 
   return notification;

@@ -320,7 +320,7 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
   try {
 
       const userId = req.user.sub;
-      const { name, email, avatarUrl, job, description } = req.body;
+      const { name, email, avatarUrl, job, description, notificationPreferences } = req.body;
 
       if (!userId) 
       {
@@ -336,6 +336,15 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         return;
       }
 
+      // Merge existing notification preferences if provided
+      let newNotificationPreferences = user.notificationPreferences;
+      if (notificationPreferences) {
+        newNotificationPreferences = {
+          ...(typeof user.notificationPreferences === 'object' && user.notificationPreferences ? user.notificationPreferences : {}),
+          ...notificationPreferences
+        };
+      }
+
       user = await prisma.user.update({
         where: { id: user.id },
         data: { 
@@ -343,7 +352,8 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
           ...(email && { email }), 
           ...(avatarUrl && { avatarUrl }), 
           ...(job !== undefined && { job }), 
-          ...(description !== undefined && { description }) 
+          ...(description !== undefined && { description }),
+          ...(notificationPreferences && { notificationPreferences: newNotificationPreferences })
         },
       });
 

@@ -62,5 +62,6 @@ export default function parsePrismaOrg(org: any): Org
     createdAt: org.createdAt,
     maxUsers: org.maxUsers,
     maxStorage: org.maxStorage?.toString() || '0',
+    features: org.features || [],
   };
 }

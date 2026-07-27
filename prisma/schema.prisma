@@ -46,11 +46,12 @@ model User {
   createdTodoLists  TodoList[]             @relation("CreatedTodoLists")
   assignedTodoLists TodoList[]             @relation("AssignedTodoLists")
   searchIndexes     EncryptedSearchIndex[]
+  aiChatSessions    AiChatSession[]
 
   // Quotas & Pricing
-  maxOrgs           Int      @default(0) // Nombre max d'organisations qu'il peut créer
-  orgMaxUsers       Int      @default(100) // Nombre max d'utilisateurs par défaut pour les orgs créées
-  orgMaxStorage     BigInt   @default(1073741824) // 1 Go par défaut pour les orgs créées
+  maxOrgs       Int    @default(0) // Nombre max d'organisations qu'il peut créer
+  orgMaxUsers   Int    @default(100) // Nombre max d'utilisateurs par défaut pour les orgs créées
+  orgMaxStorage BigInt @default(1073741824) // 1 Go par défaut pour les orgs créées
 
   @@map("users")
 }
@@ -71,14 +72,14 @@ model Organization {
   maxStorage    BigInt   @default(10995116277760) // 10To max
   features      String[] @default([])
   activeModules Json?    @default("{}")
-  aiApiKey      String?  /// @encrypted
+  aiApiKey      String? /// @encrypted
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   // Relations
-  homeCategories Category[]   @relation("OrganizationHomeCategories")
-  homeThreads    Thread[]     @relation("OrganizationHomeThreads")
+  homeCategories Category[]      @relation("OrganizationHomeCategories")
+  homeThreads    Thread[]        @relation("OrganizationHomeThreads")
   workspaces     WorkSpace[]
   members        OrgMember[]
   invites        OrgInvite[]
@@ -86,6 +87,7 @@ model Organization {
   folders        Folder[]
   tasks          Task[]
   todoLists      TodoList[]
+  aiChatSessions AiChatSession[]
 
   @@map("organizations")
 }
@@ -660,4 +662,27 @@ model EncryptedSearchIndex {
   @@index([userId])
   @@index([resourceId])
   @@map("encrypted_search_indexes")
+}
+
+// ============================================
+// AI Chat Sessions
+// ============================================
+
+model AiChatSession {
+  id       String @id @default(uuid())
+  title    String @default("Nouvelle session") /// @encrypted
+  messages Json   @default("[]")
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  orgId        String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([orgId])
+  @@map("ai_chat_sessions")
 }

@@ -148,6 +148,7 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
           ownerId: user.id,
           maxUsers: user.orgMaxUsers,
           maxStorage: user.orgMaxStorage,
+          features: ['todo', 'files', 'ai'],
           members: {
             create: {
               userId: user.id,
@@ -226,6 +227,15 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
           }
           delete activeModules.aiConfig.apiKey;
         }
+      }
+
+      const currentOrg = await prisma.organization.findUnique({ where: { id: orgId } });
+      const features = (currentOrg?.features as string[]) || [];
+
+      if (activeModules) {
+        if (!features.includes('todo')) activeModules.todo = false;
+        if (!features.includes('files')) activeModules.files = false;
+        if (!features.includes('ai')) activeModules.ai = false;
       }
 
       const org = await prisma.organization.update({

@@ -36,6 +36,7 @@ import notificationsRouter from './routes/notifications.js';
 import tasksRouter from './routes/tasks.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
+import aiSessionsRouter from './routes/aiSessions.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -134,7 +135,7 @@ app.use('/api', authMiddleware);
 // Ces routes nécessitent une authentification JWT valide
 app.use('/api', webhooksRouter);
 
-// Routes
+app.use('/api/orgs/:orgId/ai/sessions', aiSessionsRouter);
 app.use('/api/orgs', aiRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);

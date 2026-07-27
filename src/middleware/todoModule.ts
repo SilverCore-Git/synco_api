@@ -17,9 +17,14 @@ export const checkTodoEnabled = async (req: Request, res: Response, next: NextFu
             return res.status(404).json({ error: 'Organisation non trouvée.' });
         }
 
+        const features = (org.features as string[]) || [];
+        if (!features.includes('todo')) {
+            return res.status(403).json({ error: 'Le module Tâches a été désactivé par l\'administrateur pour cette organisation.' });
+        }
+
         const activeModules = org.activeModules as any || {};
         if (!activeModules.todo) {
-            return res.status(403).json({ error: 'Le module Todo n\'est pas activé pour cette organisation.' });
+            return res.status(403).json({ error: 'Le module Tâches n\'est pas activé pour cette organisation.' });
         }
 
         next();
