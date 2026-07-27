@@ -60,16 +60,15 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
             },
             orderBy: {
                 updatedAt: 'desc'
-            },
-            select: {
-                id: true,
-                title: true,
-                createdAt: true,
-                updatedAt: true
             }
         });
 
-        res.json(sessions);
+        res.json(sessions.map(s => ({
+            id: s.id,
+            title: s.title,
+            createdAt: s.createdAt,
+            updatedAt: s.updatedAt
+        })));
     } catch (error) {
         res.status(500).json({ error: 'Erreur lors de la récupération des sessions' });
     }
