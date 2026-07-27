@@ -20,6 +20,7 @@ import { handleErrors } from './middleware/auth.js';
 
 import orgsRouter from './routes/orgs.js';
 import aiRouter from './routes/ai.js';
+import aiProxyRouter from './routes/aiProxy.js';
 import orgsUsersRouter from './routes/orgs.users.js';
 import spacesRouter from './routes/spaces.js';
 import categoriesRouter from './routes/categories.js';
@@ -119,6 +120,7 @@ app.use('/api/webhooks', (req, res, next) => {
   webhookReceptionRouter(req, res, next);
 });
 
+app.use('/api/orgs', authMiddleware, aiProxyRouter);
 app.use(express.json({ limit: '50mb' })); 
 
 // Health check
