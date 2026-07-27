@@ -5,8 +5,8 @@ import { getSystemPrompt } from '@/utils/aiPrompt.js';
 
 const router = Router();
 
-// POST /api/orgs/:orgId/ai/chat
-router.post('/:orgId/ai/chat', async (req: Request, res: Response): Promise<void> => {
+// POST /api/orgs/:orgId/ai/proxy
+router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<void> => {
   try {
     const orgId = String(req.params.orgId);
     const userId = req.user.sub;
