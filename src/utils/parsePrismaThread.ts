@@ -10,5 +10,7 @@ export default function (thread: any): Thread
       ownerId: thread.ownerId,
       membersId: thread.membersId,
       type: thread.type as 'text' | 'vocal',
+      isReadOnly: thread.isReadOnly,
+      writersId: thread.writersId,
     };
 }

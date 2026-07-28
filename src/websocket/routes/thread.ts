@@ -521,7 +521,7 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on('thread:update', async ({ orgId, threadId, name }: { orgId: string, threadId: string, name: string }) => {
+    socket.on('thread:update', async ({ orgId, threadId, name, isReadOnly, writersId }: { orgId: string, threadId: string, name: string, isReadOnly?: boolean, writersId?: string[] }) => {
 
         const userId = socket.data.userId;
 
@@ -532,7 +532,11 @@ export default (io: Server, socket: Socket) => {
 
             const thread = await prisma.thread.update({ 
                 where: { id: threadId, organizationId: orgId },
-                data: { name }
+                data: { 
+                    name,
+                    ...(isReadOnly !== undefined && { isReadOnly }),
+                    ...(writersId && { writersId })
+                }
             });
 
             io.to(`thread:${threadId}`).emit("thread:updated", thread);

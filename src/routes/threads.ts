@@ -86,15 +86,7 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const response: Thread = {
-      id: thread.id,
-      categoryId: thread.categoryId,
-      index: thread.index,
-      membersId: thread.membersId,
-      ownerId: thread.ownerId,
-      name: thread.name,
-      type: thread.type as 'text' | 'vocal',
-    };
+    const response: Thread = parsePrismaThread(thread);
 
     res.json(response);
 
@@ -112,7 +104,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
     try {
 
       const orgId = String(req.params.orgId);
-      const { name, type, index, categoryId, keys } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId } = req.body;
       const userId = req.user.sub;
 
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -148,6 +140,8 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
           ownerId: userId,
           membersId: calculatedMembers,
           organizationId: orgId,
+          isReadOnly: isReadOnly || false,
+          writersId: writersId || [],
           e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
@@ -157,15 +151,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
         },
       });
 
-      const response: Thread = {
-        id: thread.id,
-        categoryId: thread.categoryId,
-        index: thread.index,
-        name: thread.name,
-        membersId: thread.membersId,
-        ownerId: thread.ownerId,
-        type: thread.type as 'text' | 'vocal',
-      };
+      const response: Thread = parsePrismaThread(thread);
 
       res.status(201).json(response);
 
@@ -183,7 +169,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
   try {
 
       const spaceId = String(req.params.spaceId);
-      const { name, type, index, categoryId, keys } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId } = req.body;
       const userId = req.user.sub;
 
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
@@ -220,6 +206,8 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           ownerId: userId,
           membersId: calculatedMembers,
           workspaceId: spaceId,
+          isReadOnly: isReadOnly || false,
+          writersId: writersId || [],
           e2eeKeys: type === 'text' ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
@@ -229,15 +217,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
         },
       });
 
-      const response: Thread = {
-        id: thread.id,
-        categoryId: thread.categoryId,
-        index: thread.index,
-        name: thread.name,
-        membersId: thread.membersId,
-        ownerId: thread.ownerId,
-        type: thread.type as 'text' | 'vocal',
-      };
+      const response: Thread = parsePrismaThread(thread);
 
       res.status(201).json(response);
 
@@ -257,7 +237,7 @@ router.patch(
     try {
       const threadId = String(req.params.threadId);
       const userId = req.user.sub;
-      const { name, type, index, categoryId } = req.body;
+      const { name, type, index, categoryId, isReadOnly, writersId } = req.body;
 
       if (!userId) {
         res.status(401).json({ error: 'Unauthorized' });
@@ -277,18 +257,12 @@ router.patch(
           ...(type && { type }),
           ...(index !== undefined && { index }),
           ...(categoryId && { categoryId }),
+          ...(isReadOnly !== undefined && { isReadOnly }),
+          ...(writersId && { writersId }),
         },
       });
 
-      const response: Thread = {
-        id: thread.id,
-        categoryId: thread.categoryId,
-        index: thread.index,
-        name: thread.name,
-        membersId: thread.membersId,
-        ownerId: thread.ownerId,
-        type: thread.type as 'text' | 'vocal',
-      };
+      const response: Thread = parsePrismaThread(thread);
 
       res.json(response);
     } catch (error) {

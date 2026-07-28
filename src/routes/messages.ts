@@ -90,6 +90,25 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
         return;
       }
 
+      if (thread.isReadOnly) {
+        let canWrite = false;
+        if (thread.ownerId === senderId) {
+            canWrite = true;
+        } else if (thread.writersId && thread.writersId.includes(senderId)) {
+            canWrite = true;
+        } else {
+            const perm = await getPermission(senderId, { threadId });
+            if (perm && (perm.role === 'ADMIN' || perm.role === 'OWNER')) {
+                canWrite = true;
+            }
+        }
+        
+        if (!canWrite) {
+            res.status(403).json({ error: 'Forbidden: This thread is read-only' });
+            return;
+        }
+      }
+
       // Check if user exists
       const user = await prisma.user.findUnique({
         where: { id: senderId },
