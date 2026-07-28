@@ -50,8 +50,7 @@ export default (io: Server, socket: Socket) => {
             const updatePromises = category.threads.map((thread: any) => 
                 prisma.thread.update({
                     where: { 
-                        id: thread.id,
-                        categoryId: category.id
+                        id: thread.id
                     },
                     data: { 
                         index: thread.index,
@@ -61,7 +60,11 @@ export default (io: Server, socket: Socket) => {
 
             await prisma.$transaction(updatePromises);
 
-            io.to(`space:${spaceId}`).emit('category-updated', { category, spaceId, orgId });
+            if (spaceId) {
+                io.to(`space:${spaceId}`).emit('category-updated', { category, spaceId, orgId });
+            } else {
+                io.to(`org:${orgId}`).emit('category-updated', { category, spaceId: null, orgId });
+            }
 
         }
         catch (err) 
