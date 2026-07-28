@@ -54,6 +54,7 @@ export default (io: Server, socket: Socket) => {
                     },
                     data: { 
                         index: thread.index,
+                        categoryId: category.id
                     }
                 })
             );
