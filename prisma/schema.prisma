@@ -194,6 +194,10 @@ model Thread {
   index    Int
   name     String /// @encrypted
   type     String      @default("text") // 'text' or 'vocal'
+  
+  isReadOnly Boolean @default(false)
+  writersId  String[] @default([])
+  
   e2eeKeys ThreadKey[]
 
   // Can be in Organization home or WorkSpace

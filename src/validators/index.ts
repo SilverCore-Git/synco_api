@@ -52,6 +52,8 @@ export const createThreadSchema = z.object({
   type: z.enum(['text', 'vocal']),
   index: z.number().int().min(0),
   categoryId: z.string().cuid(),
+  isReadOnly: z.boolean().optional(),
+  writersId: z.array(z.string()).optional(),
 });
 
 export const updateThreadSchema = z.object({
@@ -59,6 +61,8 @@ export const updateThreadSchema = z.object({
   type: z.enum(['text', 'vocal']).optional(),
   index: z.number().int().min(0).optional(),
   categoryId: z.string().cuid().optional(),
+  isReadOnly: z.boolean().optional(),
+  writersId: z.array(z.string()).optional(),
 });
 
 // Message validators

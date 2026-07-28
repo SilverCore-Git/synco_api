@@ -29,6 +29,8 @@ export interface Thread {
   ownerId: string;
   membersId: string[];
   type: ThreadType;
+  isReadOnly: boolean;
+  writersId: string[];
   messages?: Message[];
   workspaceId?: string;
 }
