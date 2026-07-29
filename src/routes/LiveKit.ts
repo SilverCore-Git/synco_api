@@ -40,9 +40,7 @@ router.post('/token', async (req: Request, res: Response) => {
 
         const at = new AccessToken(API_KEY, API_SECRET, { 
             identity: userProfile.id,
-            // metadata: JSON.stringify({
-            //     ...userProfile
-            // }),
+            name: userProfile.name,
             ttl: '2h' 
         });
 
@@ -50,7 +48,8 @@ router.post('/token', async (req: Request, res: Response) => {
             roomJoin: true, 
             room: threadId, 
             canPublish: true, 
-            canSubscribe: true 
+            canSubscribe: true,
+            canUpdateOwnMetadata: true
         });
 
         const token = await at.toJwt();

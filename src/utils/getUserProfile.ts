@@ -12,7 +12,7 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
 
     const fullName = `${kcUser.firstName || ''} ${kcUser.lastName || ''}`.trim();
     const username = kcUser.username;
-    const name = username || fullName || kcUser.email;
+    const name = fullName || username || kcUser.email;
     const email = kcUser.email || '';
     const existingUser = await prisma.user.findUnique({ where: { id: userId } });
     const newStatus = (existingUser?.data as { status?: string })?.status || 'offline';
