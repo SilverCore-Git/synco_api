@@ -1,14 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtHeader, SigningKeyCallback } from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
-
-declare global {
-    namespace Express {
-        interface Request {
-            user?: any;
-        }
-    }
-}
+import type { KeycloakJwtPayload } from '@/types/jwt.js';
 
 const client = jwksClient({
     jwksUri: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}/protocol/openid-connect/certs`
@@ -35,6 +28,21 @@ const getKey = (header: JwtHeader, callback: SigningKeyCallback) => {
 
 };
 
+/**
+ * Validates the decoded JWT payload to ensure it contains
+ * the required fields with correct types.
+ */
+const isValidJwtPayload = (decoded: unknown): decoded is KeycloakJwtPayload => {
+    if (!decoded || typeof decoded !== 'object') return false;
+    const payload = decoded as Record<string, unknown>;
+    return (
+        typeof payload.sub === 'string' &&
+        payload.sub.length > 0 &&
+        typeof payload.iss === 'string' &&
+        typeof payload.exp === 'number'
+    );
+};
+
 
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
 
@@ -59,6 +67,11 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
             if (err) {
                 console.error('[AuthMiddleware] Erreur JWT : ', err);
                 return res.status(403).json({ error: 'Accès refusé : Token invalide ou expiré' });
+            }
+
+            if (!isValidJwtPayload(decoded)) {
+                console.error('[AuthMiddleware] JWT payload invalide — champs requis manquants');
+                return res.status(403).json({ error: 'Accès refusé : Token invalide' });
             }
 
             req.user = decoded;
