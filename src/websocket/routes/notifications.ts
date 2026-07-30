@@ -206,6 +206,47 @@ export default (io: Server, socket: Socket) => {
       }
     });
 
+    // Événement: Marquer les notifications d'un thread comme lues
+    socket.on('notification:mark-read-by-thread', async (payload: { threadId: string }, callback: any) => {
+      try {
+        if (!socket.data.userId) {
+          throw new Error('Unauthorized');
+        }
+
+        const userId = socket.data.userId;
+        const { threadId } = payload;
+
+        if (!threadId) throw new Error('threadId required');
+
+        const unread = await prisma.notification.findMany({
+          where: { userId, isRead: false }
+        });
+
+        const toMark = unread.filter(n => {
+          const d = n.data as any;
+          return d && d.threadId === threadId;
+        }).map(n => n.id);
+
+        if (toMark.length > 0) {
+          await prisma.notification.updateMany({
+            where: { id: { in: toMark } },
+            data: { isRead: true }
+          });
+        }
+
+        if (callback) {
+          callback({ success: true, count: toMark.length });
+        }
+
+        // Notifier le client pour synchro multi-onglets
+        socket.emit('notification:thread-read', { threadId, count: toMark.length });
+
+      } catch (error) {
+        console.error('Mark read by thread error:', error);
+        if (callback) callback({ success: false, error: 'Unknown error' });
+      }
+    });
+
     // Événement: Obtenir le nombre de notifications non lues
     socket.on('notification:get-unread-count', async (payload: any, callback: any) => {
       try {

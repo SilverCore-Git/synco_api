@@ -1,6 +1,7 @@
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma.js";
 import { z } from "zod";
+import { createAndSendNotification } from "../../services/notificationService.js";
 
 export default (io: Server, socket: Socket) => {
 
@@ -192,6 +193,23 @@ export default (io: Server, socket: Socket) => {
 
             io.to(dmRoomId).emit("dm:new-message", newMessage);
             io.to(`user:${validated.recipientId}`).emit("notif:dm:new-message", newMessage);
+
+            // Create notification for recipient (async)
+            createAndSendNotification({
+                userId: validated.recipientId,
+                senderId: userId,
+                type: 'MESSAGE',
+                title: `Nouveau message privé`,
+                body: "Vous avez reçu un message privé",
+                data: {
+                    dmUserId: userId,
+                    route: `/chat/dm/${userId}`
+                },
+                metadata: {
+                    senderName: newMessage.sender.name,
+                    senderAvatar: newMessage.sender.avatarUrl
+                }
+            }).catch(err => console.error("[WS] Error sending DM notification", err));
 
         }
         catch (error) {

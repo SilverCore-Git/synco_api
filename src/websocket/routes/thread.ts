@@ -3,6 +3,7 @@ import getPermission from "@/utils/getPermission.js";
 import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
 import { Folder, StoredFile } from "@/types/types.js";
+import { createAndSendNotification } from "../../services/notificationService.js";
 
 import { LRUCache } from 'lru-cache';
 
@@ -396,7 +397,7 @@ export default (io: Server, socket: Socket) => {
 
             const threadData = await prisma.thread.findUnique({
                 where: { id: payload.threadId },
-                select: { workspaceId: true }
+                select: { workspaceId: true, organizationId: true, membersId: true, name: true }
             });
 
             io.to(`thread:${payload.threadId}`).emit("new-message", messageWithSender);
@@ -407,6 +408,36 @@ export default (io: Server, socket: Socket) => {
                     message: messageWithSender, 
                     spaceId: threadData.workspaceId 
                 });
+            }
+
+            // Create notification for other members (async, no await to not block WS)
+            if (threadData && threadData.membersId.length > 0) {
+                const otherMembers = threadData.membersId.filter(id => id !== userId);
+                
+                Promise.all(otherMembers.map(async (memberId) => {
+                    try {
+                        await createAndSendNotification({
+                            userId: memberId,
+                            senderId: userId,
+                            type: 'MESSAGE',
+                            title: `Nouveau message dans ${threadData.name}`,
+                            body: "Vous avez reçu un nouveau message", // We don't send content to avoid leak
+                            data: {
+                                threadId: payload.threadId,
+                                spaceId: threadData.workspaceId || undefined,
+                                orgId: threadData.organizationId || undefined,
+                                route: `/chat/thread/${payload.threadId}`
+                            },
+                            metadata: {
+                                senderName: sender.name,
+                                senderAvatar: sender.avatarUrl,
+                                spaceName: threadData.name
+                            }
+                        });
+                    } catch (err) {
+                        console.error("[WS] Error sending notification to member", memberId, err);
+                    }
+                }));
             }
 
         } 
