@@ -83,7 +83,7 @@ io.use((socket: any, next: any) => {
         jwt.verify(cleanToken, getKey, {
             issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
             algorithms: ['RS256'],
-            clockTolerance: 10000
+            clockTolerance: 30
         }, async (err, decoded: any) => {
 
             if (err) 
