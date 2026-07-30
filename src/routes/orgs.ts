@@ -17,6 +17,13 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
     const userId = req.user.sub;
     const orgId = String(req.params.orgId);
+
+    const perm = await getPermission(userId, { orgId });
+    if (!perm) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
     const kcAdminClient = await getAdminClient();
 
     const org = await prisma.organization.findUnique({
