@@ -404,7 +404,7 @@ router.get('/:orgId/files', async (req: Request, res: Response): Promise<void> =
 
     const perm = await getPermission(userId, { orgId });
 
-    if (!perm || (perm.role !== 'admin' && perm.role !== 'OWNER')) {
+    if (!perm || (perm.role !== 'ADMIN' && perm.role !== 'OWNER')) {
       res.status(403).json({ error: 'Unauthorized: only admins can view all files' });
       return;
     }
