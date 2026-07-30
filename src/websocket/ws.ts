@@ -35,8 +35,8 @@ if (useHTTPS) {
   httpServer = createServer();
 }
 
-const frontendUrl = process.env.FRONTEND_URL || 'https://192.168.1.73:5174';
-const corsOrigins = frontendUrl.split(',');
+const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+const corsOrigins = process.env.ALLOWED_ORIGINS?.split(',') || frontendUrl.split(',') || [frontendUrl];
 
 const io = new Server(httpServer, {
     cors: { 
