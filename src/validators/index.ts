@@ -24,15 +24,35 @@ export const updateOrgConfigSchema = z.object({
   maxTotalUsers: z.number().int().positive().optional(),
 });
 
+// E2EE validators
+export const initE2EESchema = z.object({
+  iv: z.string().min(10).max(100),
+  pinSalt: z.string().min(10).max(100),
+  publicKey: z.string().min(100),
+  encryptedPrivateKey: z.string().min(100),
+});
+
+export const resetE2EESchema = initE2EESchema; // Same fields needed for reset
+
 // WorkSpace validators
 export const createWorkSpaceSchema = z.object({
   name: z.string().min(1).max(255),
-  logo: z.string().max(255),
+  logo: z.string().max(255).optional(),
+  membersId: z.array(z.string()).optional(),
 });
 
 export const updateWorkSpaceSchema = z.object({
-  name: z.string().min(1).max(255),
-  logo: z.string().max(255),
+  name: z.string().min(1).max(255).optional(),
+  logo: z.string().max(255).optional(),
+});
+
+// Folder & File validators
+export const createFolderSchema = z.object({
+  name: z.string().min(1).max(255).regex(/^[^<>:"/\\|?*]+$/, "Nom de dossier invalide"),
+});
+
+export const moveFileSchema = z.object({
+  folderId: z.string().cuid().nullable().optional(),
 });
 
 // Category validators

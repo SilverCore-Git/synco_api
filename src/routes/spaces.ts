@@ -235,7 +235,7 @@ router.get('/:spaceId/files/:fileId/messages', checkFilesEnabled, async (req: Re
 });
 
 // PATCH /api/spaces/:spaceId/files/move - move file on a folder
-router.patch('/:spaceId/files/move', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
+router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validators.moveFileSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
   
@@ -320,7 +320,7 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
 });
 
 // POST /api/spaces/:spaceId/folders - Create new folder
-router.post('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
+router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.createFolderSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -496,7 +496,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 
 
 // POST /api/spaces/org/:orgId/ - Create workspace
-router.post('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
+router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
     

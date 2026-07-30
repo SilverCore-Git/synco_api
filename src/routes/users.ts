@@ -117,8 +117,8 @@ router.get('/me/cancreateorg', async (req: Request, res: Response): Promise<void
   
 });
 
-// POST /api/users/me/initE2EE - save E2EE things
-router.post('/me/initE2EE', async (req: Request, res: Response): Promise<void> => {
+// POST /api/users/me/initE2EE - Set E2EE keys for the first time
+router.post('/me/initE2EE', validateRequest(validators.initE2EESchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -158,7 +158,7 @@ router.post('/me/initE2EE', async (req: Request, res: Response): Promise<void> =
 });
 
 // POST /api/users/me/resetE2EE - reset E2EE keys (when PIN is forgotten)
-router.post('/me/resetE2EE', async (req: Request, res: Response): Promise<void> => {
+router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
 
