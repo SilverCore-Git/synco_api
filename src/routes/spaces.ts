@@ -504,6 +504,13 @@ router.post('/org/:orgId', async (req: Request, res: Response): Promise<void> =>
     const { name, logo, membersId } = req.body;
     const userId = req.user.sub;
 
+    // Permission check: only ADMIN/OWNER can create workspaces
+    const perm = await getPermission(userId, { orgId });
+    if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+      res.status(403).json({ error: 'Forbidden: only admins can create workspaces' });
+      return;
+    }
+
     const org = await prisma.organization.findUnique({ where: { id: orgId } });
     if (!org) {
       res.status(404).json({ error: 'Organization not found' });
@@ -558,6 +565,14 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 
       const spaceId = String(req.params.spaceId);
       const { name, logo } = req.body;
+      const userId = req.user.sub;
+
+      // Permission check: must be space owner or org ADMIN/OWNER
+      const perm = await getPermission(userId, { spaceId });
+      if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+        res.status(403).json({ error: 'Forbidden: you do not have permission to update this workspace' });
+        return;
+      }
 
       const workspace = await prisma.workSpace.update({
         where: { id: spaceId },
