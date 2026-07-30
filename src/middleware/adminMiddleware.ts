@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '@/lib/prisma.js';
 
-export const adminMiddleware = (req: Request, res: Response, next: NextFunction): void => {
+export const adminMiddleware = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user?.sub;
     
