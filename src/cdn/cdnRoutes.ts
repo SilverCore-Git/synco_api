@@ -173,10 +173,24 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 
 router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
     try {
+        const userId = req.user.sub;
         const metadata = await fileManager.getMetadata(String(req.params.id));
+
+        if (!metadata) {
+            res.status(404).json({ error: 'Métadonnées introuvables.' });
+            return;
+        }
+
+        // Permission check: must have access to the workspace/org or be the file owner
+        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (!perm && metadata.ownerId !== userId) {
+            res.status(403).json({ error: 'Forbidden: You do not have access to this file' });
+            return;
+        }
+
         res.status(200).json(metadata);
     } catch (error: any) {
-        res.status(404).json({ error: error.message || "Métadonnées introuvables." });
+        res.status(404).json({ error: error.message || 'Métadonnées introuvables.' });
         console.error('[CDNRoutes] ' + error);
     }
 });

@@ -89,7 +89,7 @@ app.use(cors({
 // Rate Limiting pour protéger contre les attaques par force brute et DoS
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 1000, // Augmenté pour éviter de bloquer les utilisateurs légitimes
+  max: 300, // Limite raisonnable pour une utilisation normale
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -97,15 +97,25 @@ const apiLimiter = rateLimit({
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Augmenté pour les endpoints d'authentification
+  max: 20, // Strict pour les endpoints d'authentification
   message: { error: 'Too many authentication attempts, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
-app.use('/api', apiLimiter);
+const cdnLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 30, // Limite d'uploads par IP
+  message: { error: 'Too many uploads, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use('/api', apiLimiter);
+app.use('/cdn', cdnLimiter);
+app.use('/api/cdn', cdnLimiter);
+
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 app.use('/cdn', authMiddleware, CDNRouter);
 app.use('/api/cdn', authMiddleware, CDNRouter);
@@ -122,7 +132,7 @@ app.use('/api/webhooks', (req, res, next) => {
 });
 
 app.use('/api/orgs', authMiddleware, aiProxyRouter);
-app.use(express.json({ limit: '50mb' })); 
+app.use(express.json({ limit: '1mb' })); 
 
 // Health check
 app.get('/health', (_req, res) => {

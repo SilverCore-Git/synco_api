@@ -126,6 +126,36 @@ export default (io: Server, socket: Socket) => {
             const userId = socket.data.userId;
             if (!userId) return;
 
+            // Verify the distributor is a member of the thread with an existing key
+            const thread = await prisma.thread.findUnique({
+                where: { id: threadId },
+                select: { membersId: true, ownerId: true }
+            });
+
+            if (!thread) return;
+
+            const isThreadMember = thread.membersId.includes(userId) || thread.ownerId === userId;
+            if (!isThreadMember) {
+                console.warn(`[WS] distribute-thread-keys denied: ${userId} is not a member of thread ${threadId}`);
+                return;
+            }
+
+            // Verify the distributor has their own key (proves they have legitimate E2EE access)
+            const distributorKey = await prisma.threadKey.findUnique({
+                where: { threadId_userId: { threadId, userId } }
+            });
+            if (!distributorKey) {
+                console.warn(`[WS] distribute-thread-keys denied: ${userId} has no key for thread ${threadId}`);
+                return;
+            }
+
+            // Verify the target user is also a member of the thread
+            const isTargetMember = thread.membersId.includes(targetUserId) || thread.ownerId === targetUserId;
+            if (!isTargetMember) {
+                console.warn(`[WS] distribute-thread-keys denied: target ${targetUserId} is not a member of thread ${threadId}`);
+                return;
+            }
+
             // Upsert the thread key for the target user
             await prisma.threadKey.upsert({
                 where: {
@@ -148,6 +178,13 @@ export default (io: Server, socket: Socket) => {
 
             const userId = socket.data.userId;
             if (!userId) return;
+
+            const perm = await getPermission(userId, { threadId });
+            if (!perm) {
+                console.warn(`[WS] join-thread denied: user ${userId} has no access to thread ${threadId}`);
+                socket.emit("error", "Accès refusé au salon.");
+                return;
+            }
 
             socket.join(`thread:${threadId}`);
 
@@ -218,6 +255,15 @@ export default (io: Server, socket: Socket) => {
     socket.on("load-more", async ({ threadId, before }: { threadId: string, before: string }) => {
 
         try {
+            const userId = socket.data.userId;
+            if (!userId) return;
+
+            const perm = await getPermission(userId, { threadId });
+            if (!perm) {
+                console.warn(`[WS] load-more denied: user ${userId} has no access to thread ${threadId}`);
+                socket.emit("error", "Accès refusé au salon.");
+                return;
+            }
 
             const messages = await prisma.message.findMany({
                 where: { threadId },

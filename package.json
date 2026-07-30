@@ -24,8 +24,6 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@clerk/backend": "^2.32.1",
-    "@clerk/express": "^1.7.72",
     "@keycloak/keycloak-admin-client": "^26.6.2",
     "@prisma/adapter-pg": "^7.4.0",
     "@prisma/client": "^6.19.3",
@@ -34,8 +32,6 @@
     "@types/node-fetch": "^2.6.13",
     "apn": "^2.2.0",
     "cors": "^2.8.6",
-    "cros": "^1.1.0",
-    "crypto": "^1.0.1",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "express-rate-limit": "^8.5.2",

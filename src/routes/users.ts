@@ -4,8 +4,9 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
-import { updateUserSettings } from '@/lib/keycloak.js';
+import { getAdminClient, updateUserSettings } from '@/lib/keycloak.js';
 import { z } from 'zod';
+import { io } from '../websocket/ws.js';
 
 const router = Router();
 
@@ -116,8 +117,8 @@ router.get('/me/cancreateorg', async (req: Request, res: Response): Promise<void
   
 });
 
-// POST /api/users/me/initE2EE - save E2EE things
-router.post('/me/initE2EE', async (req: Request, res: Response): Promise<void> => {
+// POST /api/users/me/initE2EE - Set E2EE keys for the first time
+router.post('/me/initE2EE', validateRequest(validators.initE2EESchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -157,7 +158,7 @@ router.post('/me/initE2EE', async (req: Request, res: Response): Promise<void> =
 });
 
 // POST /api/users/me/resetE2EE - reset E2EE keys (when PIN is forgotten)
-router.post('/me/resetE2EE', async (req: Request, res: Response): Promise<void> => {
+router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -364,9 +365,28 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         job: user.job || undefined,
         description: user.description || undefined,
         publicKey: user.publicKey || undefined,
+        notificationPreferences: user.notificationPreferences || undefined,
         createdAt: user.createdAt,
         updatedAt: user.updatedAt,
       };
+
+      // Emit WS event to all orgs the user is part of
+      const userOrgs = await prisma.orgMember.findMany({
+        where: { userId: user.id },
+        select: { organizationId: true }
+      });
+
+      userOrgs.forEach(org => {
+        io.to(`org:${org.organizationId}`).emit('user-data-updated', {
+          userId: user.id,
+          data: {
+            name: user.name,
+            avatarUrl: user.avatarUrl,
+            job: user.job,
+            description: user.description
+          }
+        });
+      });
 
       res.json(response);
 

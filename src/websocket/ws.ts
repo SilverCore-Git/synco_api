@@ -82,7 +82,8 @@ io.use((socket: any, next: any) => {
         
         jwt.verify(cleanToken, getKey, {
             issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
-            algorithms: ['RS256']
+            algorithms: ['RS256'],
+            clockTolerance: 30
         }, async (err, decoded: any) => {
 
             if (err) 
@@ -168,7 +169,7 @@ io.on("connection", (socket) => {
 console.log("Socket.IO server running...");
 
 const port = parseInt(process.env.SOCKETIO_PORT || '3467', 10);
-const host = process.env.SOCKETIO_HOST || '0.0.0.0';
+const host = process.env.SOCKETIO_HOST || '127.0.0.1';
 
 httpServer.listen(port, host, () => {
   console.log(`WebSocket server is running on ${isHTTPS ? 'HTTPS' : 'HTTP'}://${host}:${port}`);

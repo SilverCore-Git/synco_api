@@ -1,7 +1,92 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
+import fs from 'fs';
+import path from 'path';
+import { getAdminClient } from '@/lib/keycloak.js';
 
 const router = Router();
+
+const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
+// Deprecated fs logic removed
+
+router.get('/admins', async (_req: Request, res: Response): Promise<void> => {
+    try {
+        const admins = await prisma.user.findMany({
+            where: { isSystemAdmin: true },
+            select: { id: true }
+        });
+        const adminsList = admins.map(a => a.id);
+        
+        // Always include SUPER_ADMIN_ID for fallback protection
+        if (!adminsList.includes(SUPER_ADMIN_ID)) {
+            adminsList.push(SUPER_ADMIN_ID);
+        }
+        
+        res.json(adminsList);
+    } catch (error) {
+        res.status(500).json({ error: 'Erreur interne' });
+    }
+});
+
+router.post('/admins/:id', async (req: Request, res: Response): Promise<void> => {
+    try {
+        if (req.user?.sub !== SUPER_ADMIN_ID) {
+            res.status(403).json({ error: 'Accès refusé. Seul le super-admin peut ajouter des administrateurs.' });
+            return;
+        }
+        const userId = String(req.params.id);
+        
+        await prisma.user.update({
+            where: { id: userId },
+            data: { isSystemAdmin: true }
+        });
+        
+        const admins = await prisma.user.findMany({
+            where: { isSystemAdmin: true },
+            select: { id: true }
+        });
+        
+        const adminsList = admins.map(a => a.id);
+        if (!adminsList.includes(SUPER_ADMIN_ID)) adminsList.push(SUPER_ADMIN_ID);
+        
+        res.json({ success: true, admins: adminsList });
+    } catch (error) {
+        console.error('[ADMIN] Erreur lors de l\'ajout d\'un administrateur:', error);
+        res.status(500).json({ error: 'Erreur interne' });
+    }
+});
+
+router.delete('/admins/:id', async (req: Request, res: Response): Promise<void> => {
+    try {
+        if (req.user?.sub !== SUPER_ADMIN_ID) {
+            res.status(403).json({ error: 'Accès refusé. Seul le super-admin peut retirer des administrateurs.' });
+            return;
+        }
+        const userId = String(req.params.id);
+        if (userId === SUPER_ADMIN_ID) {
+            res.status(400).json({ error: 'Impossible de retirer le super-admin.' });
+            return;
+        }
+        
+        await prisma.user.update({
+            where: { id: userId },
+            data: { isSystemAdmin: false }
+        });
+        
+        const admins = await prisma.user.findMany({
+            where: { isSystemAdmin: true },
+            select: { id: true }
+        });
+        
+        const adminsList = admins.map(a => a.id);
+        if (!adminsList.includes(SUPER_ADMIN_ID)) adminsList.push(SUPER_ADMIN_ID);
+        
+        res.json({ success: true, admins: adminsList });
+    } catch (error) {
+        console.error('[ADMIN] Erreur lors du retrait d\'un administrateur:', error);
+        res.status(500).json({ error: 'Erreur interne' });
+    }
+});
 
 router.get('/isAdmin', async (_req: Request, res: Response): Promise<void> => {
   res.json({ isAdmin: true });
@@ -36,10 +121,13 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
       orgCountsMap.set(org.ownerId, org._count.id);
     }
 
+    const adminsList = getAdminsList();
+
     const formattedUsers = users.map(user => ({
       ...user,
       ownedOrgsCount: orgCountsMap.get(user.id) || 0,
-      orgMaxStorage: user.orgMaxStorage.toString() // Convertir BigInt en String pour JSON
+      orgMaxStorage: user.orgMaxStorage.toString(), // Convertir BigInt en String pour JSON
+      isAdmin: adminsList.includes(user.id)
     }));
 
     res.json(formattedUsers);
@@ -85,6 +173,40 @@ router.patch('/users/:id', async (req: Request, res: Response): Promise<void> =>
     console.error(`[ADMIN] Erreur lors de la mise à jour de l'utilisateur ${req.params.id}:`, error);
     res.status(500).json({ error: 'Erreur lors de la mise à jour' });
   }
+});
+
+// DELETE /api/admin/users/:id - Delete a user completely (DB + Keycloak)
+router.delete('/users/:id', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = String(req.params.id);
+        if (userId === SUPER_ADMIN_ID) {
+            res.status(400).json({ error: 'Impossible de supprimer le super-admin.' });
+            return;
+        }
+
+        // Delete from DB
+        await prisma.user.delete({ where: { id: userId } });
+
+        // Delete from Keycloak
+        try {
+            const kcAdminClient = await getAdminClient();
+            await kcAdminClient.users.del({ id: userId });
+        } catch (kcError: any) {
+            console.error('[ADMIN] Erreur suppression Keycloak (peut-être déjà supprimé):', kcError.message);
+        }
+
+        // Remove from admins.json if they were an admin
+        let admins = getAdminsList();
+        if (admins.includes(userId)) {
+            admins = admins.filter(id => id !== userId);
+            saveAdminsList(admins);
+        }
+
+        res.json({ success: true });
+    } catch (error) {
+        console.error(`[ADMIN] Erreur lors de la suppression de l'utilisateur ${req.params.id}:`, error);
+        res.status(500).json({ error: 'Erreur lors de la suppression' });
+    }
 });
 
 // GET /api/admin/organizations - Liste toutes les organisations avec leurs quotas
@@ -190,6 +312,19 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
     console.error(`[ADMIN] Erreur lors de la mise à jour de l'organisation ${req.params.id}:`, error);
     res.status(500).json({ error: 'Erreur lors de la mise à jour' });
   }
+});
+
+// DELETE /api/admin/organizations/:id - Delete an organization completely
+router.delete('/organizations/:id', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const id = String(req.params.id);
+        // Prisma cascade delete will remove associated spaces, members, files, etc.
+        await prisma.organization.delete({ where: { id } });
+        res.json({ success: true });
+    } catch (error) {
+        console.error(`[ADMIN] Erreur lors de la suppression de l'organisation ${req.params.id}:`, error);
+        res.status(500).json({ error: 'Erreur lors de la suppression' });
+    }
 });
 
 export default router;

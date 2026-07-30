@@ -235,7 +235,7 @@ router.get('/:spaceId/files/:fileId/messages', checkFilesEnabled, async (req: Re
 });
 
 // PATCH /api/spaces/:spaceId/files/move - move file on a folder
-router.patch('/:spaceId/files/move', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
+router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validators.moveFileSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
   
@@ -320,7 +320,7 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
 });
 
 // POST /api/spaces/:spaceId/folders - Create new folder
-router.post('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
+router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.createFolderSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -496,13 +496,20 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 
 
 // POST /api/spaces/org/:orgId/ - Create workspace
-router.post('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
+router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
     
     const orgId = String(req.params.orgId);
     const { name, logo, membersId } = req.body;
     const userId = req.user.sub;
+
+    // Permission check: only ADMIN/OWNER can create workspaces
+    const perm = await getPermission(userId, { orgId });
+    if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+      res.status(403).json({ error: 'Forbidden: only admins can create workspaces' });
+      return;
+    }
 
     const org = await prisma.organization.findUnique({ where: { id: orgId } });
     if (!org) {
@@ -558,6 +565,14 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 
       const spaceId = String(req.params.spaceId);
       const { name, logo } = req.body;
+      const userId = req.user.sub;
+
+      // Permission check: must be space owner or org ADMIN/OWNER
+      const perm = await getPermission(userId, { spaceId });
+      if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+        res.status(403).json({ error: 'Forbidden: you do not have permission to update this workspace' });
+        return;
+      }
 
       const workspace = await prisma.workSpace.update({
         where: { id: spaceId },

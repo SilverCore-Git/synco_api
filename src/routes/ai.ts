@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import { getSystemPrompt } from '@/utils/aiPrompt.js';
+import { validateProxyUrl } from '@/utils/ssrfGuard.js';
 
 const router = Router();
 
@@ -116,6 +117,13 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
 
     } else {
       res.status(400).json({ error: 'Unknown AI provider' });
+      return;
+    }
+
+    // SSRF Protection: validate the target URL before proxying
+    const ssrfCheck = await validateProxyUrl(url);
+    if (!ssrfCheck.safe) {
+      res.status(400).json({ error: `Endpoint AI refusé: ${ssrfCheck.error}` });
       return;
     }
 
