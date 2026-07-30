@@ -93,6 +93,9 @@ export interface User {
     status?: UserStatus;
     [key: string]: any;
   };
+  job?: string;
+  description?: string;
+  notificationPreferences?: any;
   files?: StoredFile[];
   
   maxOrgs?: number;
