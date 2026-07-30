@@ -37,13 +37,13 @@ export const resetE2EESchema = initE2EESchema; // Same fields needed for reset
 // WorkSpace validators
 export const createWorkSpaceSchema = z.object({
   name: z.string().min(1).max(255),
-  logo: z.string().max(255).optional(),
+  logo: z.string().optional(),
   membersId: z.array(z.string()).optional(),
 });
 
 export const updateWorkSpaceSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  logo: z.string().max(255).optional(),
+  logo: z.string().optional(),
 });
 
 // Folder & File validators
