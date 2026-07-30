@@ -18,31 +18,31 @@ let isHTTPS = false;
 const useHTTPS = process.env.API_USE_HTTPS !== 'false';
 
 if (useHTTPS) {
-  try {
-    const sslOptions = {
-      key: fs.readFileSync(path.join(__dirname, '../../certs/server.key')),
-      cert: fs.readFileSync(path.join(__dirname, '../../certs/server.crt'))
-    };
-    httpServer = https.createServer(sslOptions);
-    isHTTPS = true;
-    console.log('[WS] Using HTTPS server');
-  } catch (error) {
-    console.log('[WS] SSL certificates not found, using HTTP server');
-    httpServer = createServer();
-  }
+    try {
+        const sslOptions = {
+            key: fs.readFileSync(path.join(__dirname, '../../certs/server.key')),
+            cert: fs.readFileSync(path.join(__dirname, '../../certs/server.crt'))
+        };
+        httpServer = https.createServer(sslOptions);
+        isHTTPS = true;
+        console.log('[WS] Using HTTPS server');
+    } catch (error) {
+        console.log('[WS] SSL certificates not found, using HTTP server');
+        httpServer = createServer();
+    }
 } else {
-  console.log('[WS] Using HTTP server (API_USE_HTTPS=false)');
-  httpServer = createServer();
+    console.log('[WS] Using HTTP server (API_USE_HTTPS=false)');
+    httpServer = createServer();
 }
 
 const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
 const corsOrigins = process.env.ALLOWED_ORIGINS?.split(',') || frontendUrl.split(',') || [frontendUrl];
 
 const io = new Server(httpServer, {
-    cors: { 
-      origin: corsOrigins,
-      methods: ['GET', 'POST'],
-      credentials: true
+    cors: {
+        origin: corsOrigins,
+        methods: ['GET', 'POST'],
+        credentials: true
     },
     path: "/socket",
     transports: ["websocket", "polling"]
@@ -68,26 +68,23 @@ const getKey = (header: any, callback: any) => {
 };
 
 io.use((socket: any, next: any) => {
-    
+
     const token = socket.handshake.auth.token;
 
-    if (!token) 
-    {
+    if (!token) {
         return next(new Error("Unauthorized: No token provided"));
     }
 
     const cleanToken = token.startsWith('Bearer ') ? token.split(' ')[1] : token;
 
     try {
-        
+
         jwt.verify(cleanToken, getKey, {
             issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
-            algorithms: ['RS256'],
-            clockTolerance: 30
+            algorithms: ['RS256']
         }, async (err, decoded: any) => {
 
-            if (err) 
-            {
+            if (err) {
                 console.error("[WS] Auth error:", err.message);
                 return next(new Error("Unauthorized: Invalid token"));
             }
@@ -95,12 +92,11 @@ io.use((socket: any, next: any) => {
             try {
                 const keycloakId = decoded.sub;
 
-                const dbUser = await prisma.user.findUnique({ 
-                    where: { id: keycloakId } 
+                const dbUser = await prisma.user.findUnique({
+                    where: { id: keycloakId }
                 });
 
-                if (!dbUser) 
-                {
+                if (!dbUser) {
                     console.error("[WS] User not found:", keycloakId);
                     return next(new Error("Unauthorized: User not found in database"));
                 }
@@ -114,21 +110,19 @@ io.use((socket: any, next: any) => {
 
         });
 
-    } 
-    catch (error: any) 
-    {
+    }
+    catch (error: any) {
         console.error("Erreur d'auth Socket.io :", error.message);
         next(new Error("Unauthorized: Authentication failed"));
     }
-    
+
 });
 
 io.on("connection", (socket) => {
 
     const userId = socket.data.userId;
 
-    if (userId) 
-    {
+    if (userId) {
         socket.join(`user:${userId}`);
     }
 
@@ -139,9 +133,9 @@ io.on("connection", (socket) => {
         if (!socket.data.rateLimit || socket.data.rateLimit.resetTime < now) {
             socket.data.rateLimit = { count: 0, resetTime: now + 60000 }; // 1 minute window
         }
-        
+
         socket.data.rateLimit.count++;
-        
+
         if (socket.data.rateLimit.count > 120) { // Max 120 events per minute
             return next(new Error("Rate limit exceeded"));
         }
@@ -169,10 +163,10 @@ io.on("connection", (socket) => {
 console.log("Socket.IO server running...");
 
 const port = parseInt(process.env.SOCKETIO_PORT || '3467', 10);
-const host = process.env.SOCKETIO_HOST || '127.0.0.1';
+const host = process.env.SOCKETIO_HOST || '0.0.0.0';
 
 httpServer.listen(port, host, () => {
-  console.log(`WebSocket server is running on ${isHTTPS ? 'HTTPS' : 'HTTP'}://${host}:${port}`);
+    console.log(`WebSocket server is running on ${isHTTPS ? 'HTTPS' : 'HTTP'}://${host}:${port}`);
 });
 
 export { io };
