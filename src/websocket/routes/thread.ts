@@ -509,8 +509,9 @@ export default (io: Server, socket: Socket) => {
             const perms = await getPermission(userId, { threadId: threadId, orgId });
             if (!perms) return socket.emit("error", "Interdit.");
 
-            await prisma.thread.delete({ where: { id: threadId, organizationId: orgId } });
-            io.to(`thread:${threadId}`).emit("thread:deleted", { threadId, orgId });
+            await prisma.thread.delete({ where: { id: threadId } });
+            console.log(`[WS] Emitting thread:deleted for threadId=${threadId} in orgId=${orgId}`);
+            io.to(`org:${orgId}`).emit("thread:deleted", { threadId, orgId });
 
         } 
         catch (error) {
@@ -531,7 +532,7 @@ export default (io: Server, socket: Socket) => {
             if (!perms) return socket.emit("error", "Interdit.");
 
             const thread = await prisma.thread.update({ 
-                where: { id: threadId, organizationId: orgId },
+                where: { id: threadId },
                 data: { 
                     name,
                     ...(isReadOnly !== undefined && { isReadOnly }),
@@ -539,7 +540,7 @@ export default (io: Server, socket: Socket) => {
                 }
             });
 
-            io.to(`thread:${threadId}`).emit("thread:updated", thread);
+            io.to(`org:${orgId}`).emit("thread:updated", thread);
 
         } 
         catch (error) {

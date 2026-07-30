@@ -198,7 +198,8 @@ model Thread {
   isReadOnly Boolean @default(false)
   writersId  String[] @default([])
   
-  e2eeKeys ThreadKey[]
+  e2eeKeys   ThreadKey[]
+  invites    ThreadInvite[]
 
   // Can be in Organization home or WorkSpace
   organizationId String?
@@ -217,6 +218,20 @@ model Thread {
   updatedAt DateTime @updatedAt
 
   @@map("threads")
+}
+
+// Thread Invitation Link (Ephemeral FMR)
+model ThreadInvite {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  threadId  String
+  thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  creatorId String
+  expiresAt DateTime
+
+  createdAt DateTime @default(now())
+
+  @@map("thread_invites")
 }
 
 model ThreadKey {
