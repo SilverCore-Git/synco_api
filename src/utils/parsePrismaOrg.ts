@@ -43,6 +43,8 @@ export default function parsePrismaOrg(org: any): Org
         email: m.user.email,
         name: m.user.name || m.name || undefined,
         avatarUrl: m.user.avatarUrl || m.avatarUrl || undefined,
+        job: m.user.job || undefined,
+        description: m.user.description || undefined,
         data: { status: m.user.data?.status || 'offline' },
         publicKey: m.user.publicKey || undefined,
         createdAt: m.user.createdAt,
