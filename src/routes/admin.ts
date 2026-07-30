@@ -6,7 +6,7 @@ import { getAdminClient } from '@/lib/keycloak.js';
 
 const router = Router();
 
-const SUPER_ADMIN_ID = 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
+const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
 const adminsFilePath = path.join(process.cwd(), 'admins.json');
 
 const getAdminsList = (): string[] => {
