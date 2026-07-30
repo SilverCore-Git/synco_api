@@ -7,23 +7,25 @@ import { getAdminClient } from '@/lib/keycloak.js';
 const router = Router();
 
 const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
-const adminsFilePath = path.join(process.cwd(), 'admins.json');
-
-const getAdminsList = (): string[] => {
-    if (!fs.existsSync(adminsFilePath)) return [];
-    try {
-        return JSON.parse(fs.readFileSync(adminsFilePath, 'utf8'));
-    } catch (e) {
-        return [];
-    }
-};
-
-const saveAdminsList = (list: string[]) => {
-    fs.writeFileSync(adminsFilePath, JSON.stringify(list, null, 2));
-};
+// Deprecated fs logic removed
 
 router.get('/admins', async (_req: Request, res: Response): Promise<void> => {
-    res.json(getAdminsList());
+    try {
+        const admins = await prisma.user.findMany({
+            where: { isSystemAdmin: true },
+            select: { id: true }
+        });
+        const adminsList = admins.map(a => a.id);
+        
+        // Always include SUPER_ADMIN_ID for fallback protection
+        if (!adminsList.includes(SUPER_ADMIN_ID)) {
+            adminsList.push(SUPER_ADMIN_ID);
+        }
+        
+        res.json(adminsList);
+    } catch (error) {
+        res.status(500).json({ error: 'Erreur interne' });
+    }
 });
 
 router.post('/admins/:id', async (req: Request, res: Response): Promise<void> => {
@@ -33,12 +35,21 @@ router.post('/admins/:id', async (req: Request, res: Response): Promise<void> =>
             return;
         }
         const userId = String(req.params.id);
-        const admins = getAdminsList();
-        if (!admins.includes(userId)) {
-            admins.push(userId);
-            saveAdminsList(admins);
-        }
-        res.json({ success: true, admins });
+        
+        await prisma.user.update({
+            where: { id: userId },
+            data: { isSystemAdmin: true }
+        });
+        
+        const admins = await prisma.user.findMany({
+            where: { isSystemAdmin: true },
+            select: { id: true }
+        });
+        
+        const adminsList = admins.map(a => a.id);
+        if (!adminsList.includes(SUPER_ADMIN_ID)) adminsList.push(SUPER_ADMIN_ID);
+        
+        res.json({ success: true, admins: adminsList });
     } catch (error) {
         console.error('[ADMIN] Erreur lors de l\'ajout d\'un administrateur:', error);
         res.status(500).json({ error: 'Erreur interne' });
@@ -56,10 +67,21 @@ router.delete('/admins/:id', async (req: Request, res: Response): Promise<void> 
             res.status(400).json({ error: 'Impossible de retirer le super-admin.' });
             return;
         }
-        let admins = getAdminsList();
-        admins = admins.filter(id => id !== userId);
-        saveAdminsList(admins);
-        res.json({ success: true, admins });
+        
+        await prisma.user.update({
+            where: { id: userId },
+            data: { isSystemAdmin: false }
+        });
+        
+        const admins = await prisma.user.findMany({
+            where: { isSystemAdmin: true },
+            select: { id: true }
+        });
+        
+        const adminsList = admins.map(a => a.id);
+        if (!adminsList.includes(SUPER_ADMIN_ID)) adminsList.push(SUPER_ADMIN_ID);
+        
+        res.json({ success: true, admins: adminsList });
     } catch (error) {
         console.error('[ADMIN] Erreur lors du retrait d\'un administrateur:', error);
         res.status(500).json({ error: 'Erreur interne' });

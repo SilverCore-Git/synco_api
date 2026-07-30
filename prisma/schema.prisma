@@ -20,6 +20,7 @@ model User {
   data        Json?    @default("{}")
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  isSystemAdmin Boolean @default(false)
 
   publicKey           String? @db.Text /// @encrypted  // Format JWK (string JSON)
   encryptedPrivateKey String? @db.Text /// @encrypted  // Base64
