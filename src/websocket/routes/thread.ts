@@ -179,6 +179,13 @@ export default (io: Server, socket: Socket) => {
             const userId = socket.data.userId;
             if (!userId) return;
 
+            const perm = await getPermission(userId, { threadId });
+            if (!perm) {
+                console.warn(`[WS] join-thread denied: user ${userId} has no access to thread ${threadId}`);
+                socket.emit("error", "Accès refusé au salon.");
+                return;
+            }
+
             socket.join(`thread:${threadId}`);
 
             const messages = await prisma.message.findMany({
@@ -248,6 +255,15 @@ export default (io: Server, socket: Socket) => {
     socket.on("load-more", async ({ threadId, before }: { threadId: string, before: string }) => {
 
         try {
+            const userId = socket.data.userId;
+            if (!userId) return;
+
+            const perm = await getPermission(userId, { threadId });
+            if (!perm) {
+                console.warn(`[WS] load-more denied: user ${userId} has no access to thread ${threadId}`);
+                socket.emit("error", "Accès refusé au salon.");
+                return;
+            }
 
             const messages = await prisma.message.findMany({
                 where: { threadId },
