@@ -51,7 +51,8 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
         getKey,
         {
             issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
-            algorithms: ['RS256']
+            algorithms: ['RS256'],
+            clockTolerance: 10000
         },
         (err, decoded) => {
 
