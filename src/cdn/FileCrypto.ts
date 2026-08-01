@@ -207,9 +207,10 @@ export async function encryptFile(
     const readStream = createReadStream(inputPath, { highWaterMark: CHUNK_SIZE });
     const writeStream = createWriteStream(outputPath);
     
-    // Écrire l'en-tête: version + iv
+    // Écrire l'en-tête: version + iv + placeholders pour tag et HMAC
     writeStream.write(Buffer.from([ENCRYPTION_VERSION]));
     writeStream.write(iv);
+    writeStream.write(Buffer.alloc(AUTH_TAG_LENGTH + HMAC_LENGTH));
     
     // Pipeline pour le chiffrement
     const encryptedChunks: Buffer[] = [];
