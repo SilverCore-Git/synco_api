@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import path from 'path';
 import { prisma } from '@/lib/prisma.js';
+import crypto from 'crypto';
 
 const tempDir = process.env?.FM_TEMP_DIR || './temp';
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -144,8 +145,10 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 
         const safeName = originalName.replace(/[^\w\s\-_.]/g, '_');
 
+        const disposition = req.query.inline === 'true' ? 'inline' : 'attachment';
+
         res.setHeader('Content-Type', mimeType);
-        res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+        res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
         res.setHeader('Content-Length', size);
 
         decryptedStream.pipe(res);
@@ -216,6 +219,44 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
         console.error('[CDNRoutes] ' + error);
     }
 
+});
+
+router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (req: Request, res: Response): Promise<void> => {
+    try {
+        const fileId = String(req.params.id);
+        const userId = req.user.sub;
+        
+        const content = req.body;
+        
+        if (typeof content !== 'string') {
+            res.status(400).json({ error: "Format de contenu invalide. Texte attendu." });
+            return;
+        }
+
+        const metadata = await fileManager.getMetadata(fileId);
+        
+        if (!metadata) {
+            res.status(404).json({ error: "Fichier introuvable" });
+            return;
+        }
+
+        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (!perm && metadata.ownerId !== userId) {
+            res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
+            return;
+        }
+
+        const tempPath = path.join(tempDir, `edit_${crypto.randomUUID()}`);
+        await fs.writeFile(tempPath, content);
+        
+        const updatedMetadata = await fileManager.updateFileContent(fileId, tempPath);
+        
+        res.status(200).json({ ...updatedMetadata, size: Number(updatedMetadata.size) });
+        
+    } catch (error: any) {
+        res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
+        console.error('[CDNRoutes] ' + error);
+    }
 });
 
 router.delete('/:id', async (req: Request, res: Response): Promise<void> => {

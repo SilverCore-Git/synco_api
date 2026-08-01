@@ -201,6 +201,82 @@ class FileManager
     }
 
     /**
+     * Met à jour le contenu physique d'un fichier chiffré existant
+     * 
+     * Processus:
+     * 1. Vérifie l'existence des métadonnées
+     * 2. Chiffre le nouveau fichier avec AES-256-GCM + HMAC-SHA512
+     * 3. Remplace de manière atomique l'ancien fichier
+     * 4. Met à jour les métadonnées dans la base de données
+     * 
+     * @param id - ID du fichier à mettre à jour
+     * @param sourceFilePath - Chemin du nouveau fichier non chiffré
+     * @param mimeType - Nouveau type MIME (optionnel)
+     * @returns Promise<StoredFileMetadata>
+     */
+    public async updateFileContent(
+        id: string,
+        sourceFilePath: string,
+        mimeType?: string
+    ): Promise<StoredFileMetadata> {
+        
+        if (!id || typeof id !== 'string') {
+            throw new CryptoError("L'ID du fichier doit être une chaîne de caractères non vide");
+        }
+
+        const metadata = await this.getMetadata(id);
+        const encryptedFilePath = this.getEncryptedPath(id);
+        const tempEncryptedFilePath = encryptedFilePath + '.tmp';
+        
+        const stats = await fs.stat(sourceFilePath);
+        
+        try {
+            // Chiffrer le nouveau fichier dans un fichier temporaire
+            await encryptFile(
+                sourceFilePath, 
+                tempEncryptedFilePath, 
+                this.encryptionKey
+            );
+
+            // Vérifier que le fichier chiffré temporaire a bien été créé
+            await fs.access(tempEncryptedFilePath);
+
+            // Calculer le hash du nouveau fichier original
+            const fileHash = await calculateFileHash(sourceFilePath);
+            
+            // Remplacer l'ancien fichier de manière atomique (sur le même système de fichiers)
+            await fs.rename(tempEncryptedFilePath, encryptedFilePath);
+
+            // Mettre à jour la base de données
+            const updatedFile = await prisma.storedFile.update({
+                where: { id },
+                data: {
+                    size: BigInt(stats.size),
+                    hash: fileHash,
+                    mimeType: mimeType || metadata.mimeType,
+                }
+            });
+
+            console.log(`[FileManager] Contenu mis à jour: ${id} (${stats.size} octets)`);
+            return updatedFile as StoredFileMetadata;
+
+        } catch (error) {
+            // Nettoyer le fichier chiffré temporaire en cas d'erreur
+            try {
+                await fs.unlink(tempEncryptedFilePath);
+            } catch (err) { }
+            throw error;
+        } finally {
+            // Nettoyer le fichier source non chiffré
+            try {
+                await fs.unlink(sourceFilePath);
+            } catch (err) {
+                console.warn(`[FileManager] Impossible de supprimer le fichier temporaire: ${sourceFilePath}`);
+            }
+        }
+    }
+
+    /**
      * Récupère les métadonnées d'un fichier
      * 
      * @param id - ID du fichier
