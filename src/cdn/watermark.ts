@@ -10,23 +10,24 @@ export async function watermarkImage(filePath: string, text: string): Promise<vo
         const width = metadata.width || 800;
         const height = metadata.height || 600;
 
-        // Create an SVG with the text for the watermark
-        // The text is semi-transparent, rotated diagonally, and centered.
+        // Create a repeating SVG pattern to cover the entire image
         const svgImage = `
-            <svg width="${width}" height="${height}">
-                <style>
-                    .title { fill: rgba(255, 255, 255, 0.4); font-size: ${Math.max(width, height) / 15}px; font-weight: bold; font-family: sans-serif; }
-                </style>
-                <text 
-                    x="50%" 
-                    y="50%" 
-                    text-anchor="middle" 
-                    dominant-baseline="middle" 
-                    transform="rotate(-45 ${width / 2} ${height / 2})"
-                    class="title"
-                >
-                    ${text}
-                </text>
+            <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                    <pattern id="watermark" x="0" y="0" width="350" height="200" patternUnits="userSpaceOnUse" patternTransform="rotate(-30)">
+                        <text 
+                            x="0" 
+                            y="100" 
+                            fill="rgba(255, 255, 255, 0.25)" 
+                            font-size="40" 
+                            font-weight="bold" 
+                            font-family="sans-serif"
+                        >
+                            ${text}
+                        </text>
+                    </pattern>
+                </defs>
+                <rect x="0" y="0" width="100%" height="100%" fill="url(#watermark)" />
             </svg>
         `;
 
@@ -53,16 +54,24 @@ export async function watermarkPDF(filePath: string, text: string): Promise<void
         
         for (const page of pages) {
             const { width, height } = page.getSize();
-            const fontSize = Math.max(width, height) / 15;
-
-            page.drawText(text, {
-                x: width / 2 - (text.length * fontSize) / 4,
-                y: height / 2 - fontSize / 2,
-                size: fontSize,
-                color: rgb(0.5, 0.5, 0.5),
-                opacity: 0.3,
-                rotate: degrees(-45),
-            });
+            const fontSize = 35;
+            
+            // Draw text repeatedly across the page
+            const stepX = 250;
+            const stepY = 150;
+            
+            for (let x = -width; x < width * 2; x += stepX) {
+                for (let y = -height; y < height * 2; y += stepY) {
+                    page.drawText(text, {
+                        x: x,
+                        y: y,
+                        size: fontSize,
+                        color: rgb(0.5, 0.5, 0.5),
+                        opacity: 0.25,
+                        rotate: degrees(-30),
+                    });
+                }
+            }
         }
 
         const watermarkedPdfBytes = await pdfDoc.save();
