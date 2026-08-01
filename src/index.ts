@@ -66,7 +66,10 @@ if (USE_HTTPS) {
 
 // Middleware
 app.use(morgan('dev'));
-app.use(helmet());
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: "cross-origin" },
+  frameguard: false
+}));
 
 // Configuration CORS sécurisée
 const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
