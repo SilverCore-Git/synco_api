@@ -4,7 +4,7 @@ export const RegisterTokenSchema = z.object({
   token: z.string().min(1, 'Token is required'),
   platform: z.enum(['fcm', 'apns', 'tauri']),
   deviceId: z.string().optional(),
-  deviceInfo: z.record(z.unknown()).optional()
+  deviceInfo: z.record(z.string(), z.unknown()).optional()
 });
 
 export const ListTokensSchema = z.object({
@@ -24,12 +24,12 @@ export const CreateNotificationSchema = z.object({
   type: z.enum(['MESSAGE', 'CALL', 'MENTION', 'INVITATION', 'CUSTOM']),
   title: z.string().min(1).max(100),
   body: z.string().min(1).max(500),
-  data: z.record(z.unknown()).optional(),
-  metadata: z.record(z.unknown()).optional()
+  data: z.record(z.string(), z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional()
 });
 
 export const UpdateNotificationSchema = z.object({
   isRead: z.boolean().optional(),
   isSent: z.boolean().optional(),
-  metadata: z.record(z.unknown()).optional()
+  metadata: z.record(z.string(), z.unknown()).optional()
 });

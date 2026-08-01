@@ -9,8 +9,8 @@ const SendNotificationSchema = z.object({
   type: z.enum(['MESSAGE', 'CALL', 'MENTION', 'INVITATION', 'CUSTOM']),
   title: z.string().min(1).max(100),
   body: z.string().min(1).max(500),
-  data: z.record(z.unknown()).optional(),
-  metadata: z.record(z.unknown()).optional()
+  data: z.record(z.string(), z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional()
 });
 
 const MarkReadSchema = z.object({
@@ -85,7 +85,7 @@ export default (io: Server, socket: Socket) => {
           callback({
             success: false,
             error: 'Invalid payload',
-            details: error.errors
+            details: (error as any).errors
           });
         } else if (error instanceof Error) {
           callback({
@@ -138,7 +138,7 @@ export default (io: Server, socket: Socket) => {
           callback({
             success: false,
             error: 'Invalid payload',
-            details: error.errors
+            details: (error as any).errors
           });
         } else if (error instanceof Error) {
           callback({
@@ -190,7 +190,7 @@ export default (io: Server, socket: Socket) => {
           callback({
             success: false,
             error: 'Invalid payload',
-            details: error.errors
+            details: (error as any).errors
           });
         } else if (error instanceof Error) {
           callback({
@@ -277,7 +277,7 @@ export default (io: Server, socket: Socket) => {
           callback({
             success: false,
             error: 'Invalid payload',
-            details: error.errors
+            details: (error as any).errors
           });
         } else if (error instanceof Error) {
           callback({

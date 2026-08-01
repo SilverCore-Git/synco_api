@@ -16,7 +16,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const userId: string = req.user.sub;
+    const userId: string = req.user!.sub;
     const orgId = String(req.params.orgId);
 
     const users = await prisma.user.findMany({
@@ -52,7 +52,7 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const orgId = String(req.params.orgId);
     const kickedId = String(req.params.kickedId);
 
@@ -117,7 +117,7 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
 
   try {
 
-    const senderUserId = req.user.sub;
+    const senderUserId = req.user!.sub;
     const orgId = String(req.params.orgId);
     const userId = String(req.params.userId);
 
@@ -208,7 +208,7 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
   
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const user = await prisma.user.findUnique({
       where: { id: userId }, 
@@ -306,7 +306,7 @@ router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const invite = await prisma.orgInvite.findUnique({
       where: { code }
@@ -367,7 +367,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
 
   try { 
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
@@ -471,7 +471,7 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const user = await prisma.user.findUnique({
       where: { id: userId }, 

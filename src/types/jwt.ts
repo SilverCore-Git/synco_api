@@ -1,6 +1,6 @@
 /**
  * Validated JWT payload structure from Keycloak.
- * This replaces the unsafe `any` typing on req.user.
+ * This replaces the unsafe `any` typing on req.user!.
  */
 export interface KeycloakJwtPayload {
     /** Keycloak user ID (subject) */

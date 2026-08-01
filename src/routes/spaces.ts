@@ -19,7 +19,7 @@ const router = Router();
 router.get('/:spaceId/key', async (req: Request, res: Response): Promise<void> => {
   try {
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
     if (!perm) {
@@ -49,7 +49,7 @@ router.get('/:spaceId/key', async (req: Request, res: Response): Promise<void> =
 router.get('/:spaceId/members-keys', async (req: Request, res: Response): Promise<void> => {
   try {
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
     if (!perm) {
@@ -83,7 +83,7 @@ router.get('/:spaceId/members-keys', async (req: Request, res: Response): Promis
 router.post('/:spaceId/key', express.json(), async (req: Request, res: Response): Promise<void> => {
   try {
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const { keys, version } = req.body; // keys is an array of { userId, encryptedKey }
 
     const perm = await getPermission(userId, { spaceId });
@@ -122,7 +122,7 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const workspace = await prisma.workSpace.findUnique({
       where: { id: spaceId, membersId: { has: userId } },
@@ -160,7 +160,7 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
 
@@ -209,7 +209,7 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
 
     const spaceId = String(req.params.spaceId);
     const fileId = String(req.params.fileId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
 
@@ -253,7 +253,7 @@ router.get('/:spaceId/files/:fileId/messages', checkFilesEnabled, async (req: Re
 
     const spaceId = String(req.params.spaceId);
     const fileId = String(req.params.fileId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
 
@@ -346,7 +346,7 @@ router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validato
   try {
   
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const { fileId, folderId } = req.body;
 
@@ -391,7 +391,7 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const { folderId, parentId } = req.body;
 
     if (folderId === parentId) 
@@ -431,7 +431,7 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const { name, parentId, orgId } = req.body;
 
@@ -475,7 +475,7 @@ router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Reque
 
     const spaceId = String(req.params.spaceId);
     const folderId = String(req.params.folderId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const { name, color, orgId } = req.body;
 
@@ -517,7 +517,7 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
 
     const spaceId = String(req.params.spaceId);
     const folderId = String(req.params.folderId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
     if (!perm || !perm.canDelete) 
@@ -570,7 +570,7 @@ router.get('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Res
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const spaceId = String(req.params.spaceId);
 
     const perm = await getPermission(userId, { spaceId });
@@ -600,7 +600,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
   try {
 
     const orgId = String(req.params.orgId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const workspaces = await prisma.workSpace.findMany({
       where: { orgId, membersId: { has: userId } },
@@ -634,7 +634,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
     
     const orgId = String(req.params.orgId);
     const { name, logo, membersId } = req.body;
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     // Permission check: only ADMIN/OWNER can create workspaces
     const perm = await getPermission(userId, { orgId });
@@ -697,7 +697,7 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 
       const spaceId = String(req.params.spaceId);
       const { name, logo } = req.body;
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
 
       // Permission check: must be space owner or org ADMIN/OWNER
       const perm = await getPermission(userId, { spaceId });
@@ -739,7 +739,7 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 // GET /api/spaces/:spaceId/keys - Get current user's keys for all threads in workspace
 router.get('/:spaceId/keys', async (req: Request, res: Response): Promise<void> => {
   try {
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const spaceId = String(req.params.spaceId);
 
     const keys = await prisma.threadKey.findMany({
@@ -761,7 +761,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const spaceId = String(req.params.spaceId);
     const { membersId, keys } = req.body;
 
@@ -857,7 +857,7 @@ router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> =>
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     // Vérifier les permissions de l'utilisateur
     const perm = await getPermission(userId, { spaceId });

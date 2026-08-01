@@ -2,7 +2,7 @@ import { prisma } from '../lib/prisma.js';
 
 export const notificationPermission = (type) => {
   return async (req, res, next) => {
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const resourceUserId = req.params.userId || req.body.userId;
 
     if (userId === resourceUserId) {
@@ -31,7 +31,7 @@ export const validateNotificationOwnership = async (req, res, next) => {
       return res.status(404).json({ error: 'Notification not found' });
     }
 
-    if (notification.userId !== req.user.sub) {
+    if (notification.userId !== req.user!.sub) {
       return res.status(403).json({
         error: 'Forbidden: This notification does not belong to you'
       });
@@ -56,7 +56,7 @@ export const validateTokenOwnership = async (req, res, next) => {
       return res.status(404).json({ error: 'Token not found' });
     }
 
-    if (token.userId !== req.user.sub) {
+    if (token.userId !== req.user!.sub) {
       return res.status(403).json({
         error: 'Forbidden: This token does not belong to you'
       });

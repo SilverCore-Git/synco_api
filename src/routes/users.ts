@@ -15,7 +15,7 @@ router.get('/me/organizations', async (req: Request, res: Response): Promise<voi
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     if (!userId)
     {
@@ -61,7 +61,7 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     if (!userId) 
     {
@@ -86,7 +86,7 @@ router.get('/me/cancreateorg', async (req: Request, res: Response): Promise<void
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     if (!userId) 
     {
@@ -122,7 +122,7 @@ router.post('/me/initE2EE', validateRequest(validators.initE2EESchema), async (r
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const { iv, pinSalt, publicKey, encryptedPrivateKey } = req.body;
 
     if (!userId) 
@@ -162,7 +162,7 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const { iv, pinSalt, publicKey, encryptedPrivateKey } = req.body;
 
     if (!userId) 
@@ -210,7 +210,7 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
 // POST /api/users/me/update-attr - update keycloak attributs
 router.post('/me/update-attr', async (req: Request, res: Response): Promise<void> => {
 
-  const userId = req.user.sub;
+  const userId = req.user!.sub;
   const { attributs } = req.body;
 
   try {
@@ -270,7 +270,7 @@ router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySche
     
   try {
 
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
       const { publicKey } = req.body;
 
       if (!userId) 
@@ -320,7 +320,7 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
     
   try {
 
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
       const { name, email, avatarUrl, job, description, notificationPreferences } = req.body;
 
       if (!userId) 

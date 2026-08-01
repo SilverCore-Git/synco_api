@@ -47,7 +47,7 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
       permissions = ['send_messages'],
       e2eeEnabled = false
     } = req.body;
-    const creatorId = req.user.sub;
+    const creatorId = req.user!.sub;
     
     // Vérifier que l'utilisateur a les droits sur le WorkSpace
     const workspaceMember = await prisma.orgMember.findFirst({
@@ -183,7 +183,7 @@ export async function listWebhooks(req: any, res: Response): Promise<void> {
   try {
     // Mapper spaceId (URL param) vers workspaceId (utilisé dans le backend)
     const workspaceId = req.params.spaceId;
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     // Vérifier que l'utilisateur a accès au workspace
     const workspace = await prisma.workSpace.findUnique({
@@ -261,7 +261,7 @@ export async function listWebhooks(req: any, res: Response): Promise<void> {
 export async function getWebhook(req: any, res: Response): Promise<void> {
   try {
     const { webhookId } = req.params;
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const webhook = await prisma.webhook.findUnique({
       where: { id: webhookId },
@@ -322,7 +322,7 @@ export async function getWebhook(req: any, res: Response): Promise<void> {
 export async function updateWebhook(req: any, res: Response): Promise<void> {
   try {
     const { webhookId } = req.params;
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const {
       name,
       description,
@@ -418,7 +418,7 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
 export async function deleteWebhook(req: any, res: Response): Promise<void> {
   try {
     const { webhookId } = req.params;
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const webhook = await prisma.webhook.findUnique({
       where: { id: webhookId }
@@ -486,7 +486,7 @@ export async function deleteWebhook(req: any, res: Response): Promise<void> {
 export async function regenerateWebhookToken(req: any, res: Response): Promise<void> {
   try {
     const { webhookId } = req.params;
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const webhook = await prisma.webhook.findUnique({
       where: { id: webhookId }
@@ -573,7 +573,7 @@ export async function regenerateWebhookToken(req: any, res: Response): Promise<v
 export async function getWebhookStats(req: any, res: Response): Promise<void> {
   try {
     const { webhookId } = req.params;
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const webhook = await prisma.webhook.findUnique({
       where: { id: webhookId },
@@ -655,7 +655,7 @@ export async function getWebhookStats(req: any, res: Response): Promise<void> {
 export async function testWebhook(req: any, res: Response): Promise<void> {
   try {
     const { webhookId } = req.params;
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const webhook = await prisma.webhook.findUnique({
       where: { id: webhookId },

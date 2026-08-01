@@ -26,7 +26,7 @@ const router = Router();
 
 router.post('/upload', upload.single('file'), async (req: Request, res: Response): Promise<void> => {
 
-    const ownerId = req.user.sub;
+    const ownerId = req.user!.sub;
 
     const { orgId, workspaceId, messageId, dmMessageId, folderId, isE2EE, encryptedFileKey, keyVersion, iv } = req.body;
 
@@ -121,7 +121,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
     try {
 
         const fileId = String(req.params.id);
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
 
         if (!userId) {
             res.status(401).json({ error: "Unauthorized" });
@@ -178,7 +178,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 
 router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
     try {
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
         const metadata = await fileManager.getMetadata(String(req.params.id));
 
         if (!metadata) {
@@ -202,7 +202,7 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
 
 router.patch('/meta/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const id = String(req.params.id);
     const update = req.body.update;
 
@@ -228,7 +228,7 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
 router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (req: Request, res: Response): Promise<void> => {
     try {
         const fileId = String(req.params.id);
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
         
         const content = req.body;
         
@@ -266,7 +266,7 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
 router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
     try {
         const fileId = String(req.params.id);
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
 
         if (!userId) {
             res.status(401).json({ error: "Unauthorized" });

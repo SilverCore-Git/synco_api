@@ -4,7 +4,7 @@ export const FCMNotificationSchema = z.object({
   token: z.string().min(1, 'FCM token is required'),
   title: z.string().min(1, 'Title is required').max(100, 'Title must be 100 characters or less'),
   body: z.string().min(1, 'Body is required').max(500, 'Body must be 500 characters or less'),
-  data: z.record(z.unknown()).optional(),
+  data: z.record(z.string(), z.unknown()).optional(),
   imageUrl: z.string().url().optional(),
   badge: z.number().int().nonnegative().optional(),
   sound: z.string().max(50).optional(),
@@ -38,5 +38,5 @@ export const FCMTopicSchema = z.object({
   topic: z.string().min(1),
   title: z.string().min(1).max(100),
   body: z.string().min(1).max(500),
-  data: z.record(z.unknown()).optional()
+  data: z.record(z.string(), z.unknown()).optional()
 });

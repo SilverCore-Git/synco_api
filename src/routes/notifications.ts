@@ -22,7 +22,7 @@ const router = express.Router();
 router.post('/tokens', authMiddleware, async (req, res) => {
   try {
     const validated = RegisterTokenSchema.parse(req.body);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     if (validated.deviceId) {
       await prisma.notificationToken.updateMany({
@@ -54,7 +54,7 @@ router.post('/tokens', authMiddleware, async (req, res) => {
     });
   } catch (error) {
     if (error.name === 'ZodError') {
-      return res.status(400).json({ error: error.errors });
+      return res.status(400).json({ error: (error as any).errors });
     }
     console.error('Error registering token:', error);
     res.status(500).json({ error: 'Failed to register notification token' });
@@ -64,7 +64,7 @@ router.post('/tokens', authMiddleware, async (req, res) => {
 // GET /api/notifications/tokens
 router.get('/tokens', authMiddleware, async (req, res) => {
   try {
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const validated = ListTokensSchema.parse(req.query);
 
     const tokens = await prisma.notificationToken.findMany({
@@ -88,7 +88,7 @@ router.get('/tokens', authMiddleware, async (req, res) => {
     });
   } catch (error) {
     if (error.name === 'ZodError') {
-      return res.status(400).json({ error: error.errors });
+      return res.status(400).json({ error: (error as any).errors });
     }
     console.error('Error fetching tokens:', error);
     res.status(500).json({ error: 'Failed to fetch notification tokens' });
@@ -117,7 +117,7 @@ router.delete('/tokens/:id', authMiddleware, validateTokenOwnership, async (req,
 router.get('/', authMiddleware, async (req, res) => {
   try {
     const validated = ListNotificationsSchema.parse(req.query);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const where = { userId };
     if (validated.read !== undefined) where.isRead = validated.read;
@@ -163,7 +163,7 @@ router.get('/', authMiddleware, async (req, res) => {
     });
   } catch (error) {
     if (error.name === 'ZodError') {
-      return res.status(400).json({ error: error.errors });
+      return res.status(400).json({ error: (error as any).errors });
     }
     console.error('Error fetching notifications:', error);
     res.status(500).json({ error: 'Failed to fetch notifications' });
@@ -174,7 +174,7 @@ router.get('/', authMiddleware, async (req, res) => {
 router.post('/', authMiddleware, async (req, res) => {
   try {
     const validated = CreateNotificationSchema.parse(req.body);
-    const senderId = req.user.sub;
+    const senderId = req.user!.sub;
 
     if (validated.userId !== senderId) {
       return res.status(403).json({
@@ -208,7 +208,7 @@ router.post('/', authMiddleware, async (req, res) => {
     });
   } catch (error) {
     if (error.name === 'ZodError') {
-      return res.status(400).json({ error: error.errors });
+      return res.status(400).json({ error: (error as any).errors });
     }
     console.error('Error creating notification:', error);
     res.status(500).json({ error: 'Failed to create notification' });
@@ -238,7 +238,7 @@ router.patch('/:id/read', authMiddleware, validateNotificationOwnership, async (
 // PATCH /api/notifications/read-all
 router.patch('/read-all', authMiddleware, async (req, res) => {
   try {
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const result = await prisma.notification.updateMany({
       where: {

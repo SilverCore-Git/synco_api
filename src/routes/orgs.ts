@@ -15,7 +15,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const orgId = String(req.params.orgId);
 
     const perm = await getPermission(userId, { orgId });
@@ -127,7 +127,7 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
 
     try {
 
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
       const { name, logo } = req.body;
 
       if (!userId) {
@@ -208,7 +208,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
 
       const orgId = String(req.params.orgId);
       const { name, logo, activeModules } = req.body;
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
 
       const perm = await getPermission(userId, { orgId });
 
@@ -297,7 +297,7 @@ router.patch('/:orgId/stats', validateRequest(validators.updateOrgStatsSchema), 
     try {
 
       const orgId = String(req.params.orgId);
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
       const { memberCount, onlineCount } = req.body;
 
       if (!userId) {
@@ -345,7 +345,7 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
     try {
 
       const orgId = String(req.params.orgId);
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
       const {
         maxNotesPerSpace,
         maxFileStoragePerSpace,
@@ -400,7 +400,7 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
 router.get('/:orgId/files', async (req: Request, res: Response): Promise<void> => {
   try {
     const orgId = String(req.params.orgId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
 
@@ -431,7 +431,7 @@ router.delete('/:orgId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const orgId = String(req.params.orgId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
 

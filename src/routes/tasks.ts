@@ -46,7 +46,7 @@ const updateTaskSchema = z.object({
 router.get('/:orgId/lists/me', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId } = req.params;
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
 
         const lists = await prisma.todoList.findMany({
             where: {
@@ -148,7 +148,7 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
 router.post('/:orgId/lists', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId } = req.params;
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
         const validated = createListSchema.parse(req.body);
 
         const list = await prisma.todoList.create({
@@ -179,7 +179,7 @@ router.post('/:orgId/lists', checkTodoEnabled, async (req: Request | any, res: R
         res.status(201).json(list);
     } catch (error) {
         if (error instanceof z.ZodError) {
-            res.status(400).json({ error: 'Invalid data', details: error.errors });
+            res.status(400).json({ error: 'Invalid data', details: (error as any).errors });
         } else {
             console.error('[POST /lists]', error);
             res.status(500).json({ error: 'Server error' });
@@ -222,7 +222,7 @@ router.delete('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | a
 router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, listId } = req.params;
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
         const validated = createTaskSchema.parse(req.body);
 
         const { assigneeIds, ...taskData } = validated;
@@ -269,7 +269,7 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
 router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId } = req.params;
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
         const validated = createTaskSchema.parse(req.body);
 
         const { assigneeIds, ...taskData } = validated;
