@@ -7,6 +7,7 @@ import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import { z } from 'zod';
+import { fileManager } from '@/cdn/FileManager.js';
 
 const router = Router();
 
@@ -418,6 +419,32 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
+    }
+
+    const allFolders = await prisma.folder.findMany({
+      where: { workspaceId: spaceId }
+    });
+
+    const getChildFolderIds = (parentId: string): string[] => {
+      const children = allFolders.filter(f => f.parentId === parentId);
+      let ids = [parentId];
+      children.forEach(child => {
+        ids = [...ids, ...getChildFolderIds(child.id)];
+      });
+      return ids;
+    };
+
+    const targetFolderIds = getChildFolderIds(folderId);
+
+    const filesToDelete = await prisma.storedFile.findMany({
+      where: {
+        workspaceId: spaceId,
+        folderId: { in: targetFolderIds }
+      }
+    });
+
+    for (const file of filesToDelete) {
+      await fileManager.deleteFile(file.id).catch(console.error);
     }
 
     await prisma.folder.delete({

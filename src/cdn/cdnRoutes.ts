@@ -15,7 +15,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const upload = multer({
     dest: path.join(__dirname, '../../temp'),
     limits: {
-        fileSize: 500 * 1024 * 1024, // 500MB max
+        fileSize: 2 * 1024 * 1024 * 1024, // 2GB max
         files: 1
     }
 });
@@ -91,8 +91,6 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 dmMessageId,
             }
         );
-
-        await fs.unlink(req.file.path).catch(console.error);
 
         res.status(201).json({ ...metadata, size: Number(metadata.size) });
 
