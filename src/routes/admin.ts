@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import fs from 'fs';
 import path from 'path';
+import fsPromises from 'fs/promises';
 import { getAdminClient } from '@/lib/keycloak.js';
 
 const router = Router();
@@ -231,6 +232,28 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
     console.error('[ADMIN] Erreur lors de la récupération des organisations:', error);
     res.status(500).json({ error: 'Erreur interne du serveur' });
   }
+});
+
+// GET /api/admin/system-storage - Renvoie les statistiques de stockage du disque serveur
+router.get('/system-storage', async (_req: Request, res: Response): Promise<void> => {
+    try {
+        let dirPath = process.env.FM_DATA_DIR || './storage';
+        
+        // Si le dossier n'existe pas encore, on se rabat sur le dossier courant
+        if (!fs.existsSync(dirPath)) {
+            dirPath = '.';
+        }
+
+        const st = await fsPromises.statfs(dirPath);
+        
+        res.json({
+            totalDiskSpace: (st.blocks * st.bsize).toString(),
+            freeDiskSpace: (st.bavail * st.bsize).toString(),
+        });
+    } catch (error) {
+        console.error('[ADMIN] Erreur lors de la récupération du stockage système:', error);
+        res.status(500).json({ error: 'Erreur interne du serveur' });
+    }
 });
 
 // PATCH /api/admin/organizations/:id - Mettre à jour les quotas d'une organisation
