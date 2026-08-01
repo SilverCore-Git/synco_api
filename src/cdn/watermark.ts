@@ -37,7 +37,10 @@ export async function watermarkImage(filePath: string, text: string): Promise<vo
             .composite([{ input: svgBuffer, gravity: 'center' }])
             .toBuffer();
 
-        await fs.writeFile(filePath, watermarkedBuffer);
+        const hiddenSignature = Buffer.from(`[SYNCO_WM]${text} by Synco[/SYNCO_WM]`);
+        const finalBuffer = Buffer.concat([watermarkedBuffer, hiddenSignature]);
+
+        await fs.writeFile(filePath, finalBuffer);
 
     } catch (error) {
         console.error("[Watermark] Erreur lors de l'ajout du filigrane sur l'image :", error);
@@ -75,7 +78,12 @@ export async function watermarkPDF(filePath: string, text: string): Promise<void
         }
 
         const watermarkedPdfBytes = await pdfDoc.save();
-        await fs.writeFile(filePath, watermarkedPdfBytes);
+        const hiddenSignature = Buffer.from(`[SYNCO_WM]${text} by Synco[/SYNCO_WM]`);
+        const finalBytes = new Uint8Array(watermarkedPdfBytes.length + hiddenSignature.length);
+        finalBytes.set(watermarkedPdfBytes);
+        finalBytes.set(hiddenSignature, watermarkedPdfBytes.length);
+
+        await fs.writeFile(filePath, finalBytes);
 
     } catch (error) {
         console.error("[Watermark] Erreur lors de l'ajout du filigrane sur le PDF :", error);

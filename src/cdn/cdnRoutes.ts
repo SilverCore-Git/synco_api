@@ -260,6 +260,48 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
     }
 });
 
+router.post('/watermark/verify', upload.single('file'), async (req: Request, res: Response): Promise<void> => {
+    try {
+        if (!req.file) {
+            res.status(400).json({ error: "Aucun fichier n'a été fourni." });
+            return;
+        }
+
+        const fs = await import('fs/promises');
+        // We can safely read the whole file into buffer for small sizes, but normally we'd want just the tail.
+        // For simplicity and since uploaded files for verification might be small (or we have enough RAM), we read all.
+        // Reading only the end is safer for large files.
+        const stats = await fs.stat(req.file.path);
+        const chunkSize = Math.min(stats.size, 1024 * 1024); // read last 1MB max
+        
+        const fileHandle = await fs.open(req.file.path, 'r');
+        const buffer = Buffer.alloc(chunkSize);
+        await fileHandle.read(buffer, 0, chunkSize, stats.size - chunkSize);
+        await fileHandle.close();
+
+        const fileStr = buffer.toString('utf8');
+
+        const startIndex = fileStr.lastIndexOf('[SYNCO_WM]');
+        const endIndex = fileStr.lastIndexOf('[/SYNCO_WM]');
+
+        if (startIndex !== -1 && endIndex !== -1 && startIndex < endIndex) {
+            const watermarkText = fileStr.substring(startIndex + 10, endIndex);
+            res.status(200).json({ found: true, text: watermarkText });
+        } else {
+            res.status(200).json({ found: false });
+        }
+
+    } catch (error: any) {
+        res.status(500).json({ error: error.message || "Erreur lors de la vérification." });
+        console.error('[CDNRoutes] ' + error);
+    } finally {
+        if (req.file && req.file.path) {
+            const fs = await import('fs/promises');
+            await fs.unlink(req.file.path).catch(() => {});
+        }
+    }
+});
+
 router.post('/watermark/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
     try {
         const fileId = String(req.params.id);
