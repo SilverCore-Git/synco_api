@@ -9,6 +9,7 @@ import { dirname } from 'path';
 import path from 'path';
 import { prisma } from '@/lib/prisma.js';
 import crypto from 'crypto';
+import { watermarkImage, watermarkPDF } from './watermark.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const tempDir = path.join(__dirname, '../../temp');
@@ -45,7 +46,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
         const orgInfo = await prisma.organization.findUnique({
             where: { id: orgId },
-            select: { features: true, maxStorage: true }
+            select: { features: true, maxStorage: true, name: true }
         });
 
         if (!orgInfo) {
@@ -78,6 +79,13 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
         const typeInfo = await fileTypeFromFile(req.file.path);
         
         const safeMimeType = typeInfo ? typeInfo.mime : req.file.mimetype;
+
+        const watermarkText = `CONFIDENTIEL - ${orgInfo.name.toUpperCase()}`;
+        if (safeMimeType.startsWith('image/')) {
+            await watermarkImage(req.file.path, watermarkText).catch(err => console.error("Watermark Image Error:", err));
+        } else if (safeMimeType === 'application/pdf') {
+            await watermarkPDF(req.file.path, watermarkText).catch(err => console.error("Watermark PDF Error:", err));
+        }
 
         const metadata = await fileManager.storeFile(
             req.file.path,
