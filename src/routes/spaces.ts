@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import express, { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
