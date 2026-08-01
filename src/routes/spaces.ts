@@ -11,6 +11,111 @@ import { fileManager } from '@/cdn/FileManager.js';
 
 const router = Router();
 
+// ============================================
+// Workspace Keys (E2EE)
+// ============================================
+
+// GET /api/spaces/:spaceId/key - Get the user's encrypted WorkspaceKey
+router.get('/:spaceId/key', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user.sub;
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // Get the latest version of the key for this user
+    const key = await prisma.workspaceKey.findFirst({
+      where: { workspaceId: spaceId, userId },
+      orderBy: { version: 'desc' }
+    });
+
+    if (!key) {
+      res.status(404).json({ error: 'Key not found' });
+      return;
+    }
+
+    res.json(key);
+  } catch (error) {
+    console.error("GET Workspace Key Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/spaces/:spaceId/members-keys - Get all members' public keys
+router.get('/:spaceId/members-keys', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user.sub;
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const workspace = await prisma.workSpace.findUnique({
+      where: { id: spaceId },
+      select: { membersId: true }
+    });
+
+    if (!workspace) {
+      res.status(404).json({ error: 'Workspace not found' });
+      return;
+    }
+
+    const users = await prisma.user.findMany({
+      where: { id: { in: workspace.membersId } },
+      select: { id: true, publicKey: true }
+    });
+
+    res.json(users);
+  } catch (error) {
+    console.error("GET Members Keys Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/spaces/:spaceId/key - Distribute a new WorkspaceKey version
+router.post('/:spaceId/key', express.json(), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user.sub;
+    const { keys, version } = req.body; // keys is an array of { userId, encryptedKey }
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm || !perm.canUpdate) {
+      res.status(403).json({ error: 'Unauthorized. Only admins can distribute keys.' });
+      return;
+    }
+
+    if (!keys || !Array.isArray(keys) || typeof version !== 'number') {
+      res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
+
+    const createData = keys.map((k: any) => ({
+      workspaceId: spaceId,
+      userId: k.userId,
+      version: version,
+      encryptedKey: k.encryptedKey
+    }));
+
+    await prisma.workspaceKey.createMany({
+      data: createData,
+      skipDuplicates: true
+    });
+
+    res.status(201).json({ success: true, version });
+  } catch (error) {
+    console.error("POST Workspace Key Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // GET /api/spaces/:spaceId - Get workspace with categories and threads
 router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
 
