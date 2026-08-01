@@ -14,7 +14,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
   try {
 
     const orgId = String(req.params.orgId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });
@@ -50,7 +50,7 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const threads = await prisma.thread.findMany({
       where: { workspaceId: spaceId, membersId: { has: userId } },
@@ -75,7 +75,7 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const threadId = String(req.params.threadId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const thread = await prisma.thread.findUnique({
       where: { id: threadId, membersId: { has: userId } },
@@ -105,7 +105,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
 
       const orgId = String(req.params.orgId);
       const { name, type, index, categoryId, keys, isReadOnly, writersId } = req.body;
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
 
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
       if (!org) {
@@ -170,7 +170,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
 
       const spaceId = String(req.params.spaceId);
       const { name, type, index, categoryId, keys, isReadOnly, writersId } = req.body;
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
 
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
       if (!space) 
@@ -236,7 +236,7 @@ router.patch(
   async (req: Request, res: Response): Promise<void> => {
     try {
       const threadId = String(req.params.threadId);
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
       const { name, type, index, categoryId, isReadOnly, writersId } = req.body;
 
       if (!userId) {
@@ -277,7 +277,7 @@ router.delete('/:threadId', async (req: Request, res: Response): Promise<void> =
   try {
 
     const threadId = String(req.params.threadId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });

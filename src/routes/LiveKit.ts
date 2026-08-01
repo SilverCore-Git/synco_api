@@ -24,7 +24,7 @@ router.post('/token', async (req: Request, res: Response) => {
     try {
 
         const { threadId } = req.body;
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
 
         if (!threadId || !userId) 
         {
@@ -74,7 +74,7 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
 
         const identity = String(req.params.identity);
         const threadId = String(req.params.threadId);
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
 
         if (!userId) {
             return res.status(401).json({ error: "Unauthorized" });

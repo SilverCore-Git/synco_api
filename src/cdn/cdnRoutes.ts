@@ -8,14 +8,15 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import path from 'path';
 import { prisma } from '@/lib/prisma.js';
+import crypto from 'crypto';
 
-const tempDir = process.env?.FM_TEMP_DIR || './temp';
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const tempDir = path.join(__dirname, '../../temp');
 
 const upload = multer({
     dest: path.join(__dirname, '../../temp'),
     limits: {
-        fileSize: 500 * 1024 * 1024, // 500MB max
+        fileSize: 2 * 1024 * 1024 * 1024, // 2GB max
         files: 1
     }
 });
@@ -25,9 +26,9 @@ const router = Router();
 
 router.post('/upload', upload.single('file'), async (req: Request, res: Response): Promise<void> => {
 
-    const ownerId = req.user.sub;
+    const ownerId = req.user!.sub;
 
-    const { orgId, workspaceId, messageId, dmMessageId, folderId } = req.body;
+    const { orgId, workspaceId, messageId, dmMessageId, folderId, isE2EE, encryptedFileKey, keyVersion, iv } = req.body;
 
     const perm = await getPermission(ownerId, { orgId, spaceId: workspaceId });
     if (!perm) {
@@ -44,7 +45,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
         const orgInfo = await prisma.organization.findUnique({
             where: { id: orgId },
-            select: { features: true, maxStorage: true }
+            select: { features: true, maxStorage: true, name: true }
         });
 
         if (!orgInfo) {
@@ -89,10 +90,12 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 messageId,
                 folderId,
                 dmMessageId,
+                isE2EE: isE2EE === 'true' || isE2EE === true,
+                encryptedFileKey,
+                keyVersion: keyVersion ? parseInt(keyVersion, 10) : undefined,
+                iv,
             }
         );
-
-        await fs.unlink(req.file.path).catch(console.error);
 
         res.status(201).json({ ...metadata, size: Number(metadata.size) });
 
@@ -118,7 +121,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
     try {
 
         const fileId = String(req.params.id);
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
 
         if (!userId) {
             res.status(401).json({ error: "Unauthorized" });
@@ -146,8 +149,10 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 
         const safeName = originalName.replace(/[^\w\s\-_.]/g, '_');
 
+        const disposition = req.query.inline === 'true' ? 'inline' : 'attachment';
+
         res.setHeader('Content-Type', mimeType);
-        res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+        res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
         res.setHeader('Content-Length', size);
 
         decryptedStream.pipe(res);
@@ -173,7 +178,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 
 router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
     try {
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
         const metadata = await fileManager.getMetadata(String(req.params.id));
 
         if (!metadata) {
@@ -197,7 +202,7 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
 
 router.patch('/meta/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const id = String(req.params.id);
     const update = req.body.update;
 
@@ -220,10 +225,48 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
 
 });
 
+router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (req: Request, res: Response): Promise<void> => {
+    try {
+        const fileId = String(req.params.id);
+        const userId = req.user!.sub;
+        
+        const content = req.body;
+        
+        if (typeof content !== 'string') {
+            res.status(400).json({ error: "Format de contenu invalide. Texte attendu." });
+            return;
+        }
+
+        const metadata = await fileManager.getMetadata(fileId);
+        
+        if (!metadata) {
+            res.status(404).json({ error: "Fichier introuvable" });
+            return;
+        }
+
+        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (!perm && metadata.ownerId !== userId) {
+            res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
+            return;
+        }
+
+        const tempPath = path.join(tempDir, `edit_${crypto.randomUUID()}`);
+        await fs.writeFile(tempPath, content);
+        
+        const updatedMetadata = await fileManager.updateFileContent(fileId, tempPath);
+        
+        res.status(200).json({ ...updatedMetadata, size: Number(updatedMetadata.size) });
+        
+    } catch (error: any) {
+        res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
+        console.error('[CDNRoutes] ' + error);
+    }
+});
+
 router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
     try {
         const fileId = String(req.params.id);
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
 
         if (!userId) {
             res.status(401).json({ error: "Unauthorized" });

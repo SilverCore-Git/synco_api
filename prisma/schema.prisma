@@ -20,7 +20,6 @@ model User {
   data        Json?    @default("{}")
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
-  isSystemAdmin Boolean @default(false)
 
   publicKey           String? @db.Text /// @encrypted  // Format JWK (string JSON)
   encryptedPrivateKey String? @db.Text /// @encrypted  // Base64
@@ -48,6 +47,9 @@ model User {
   assignedTodoLists TodoList[]             @relation("AssignedTodoLists")
   searchIndexes     EncryptedSearchIndex[]
   aiChatSessions    AiChatSession[]
+
+  orgKeys           OrgKey[]
+  workspaceKeys     WorkspaceKey[]
 
   // Quotas & Pricing
   maxOrgs       Int    @default(0) // Nombre max d'organisations qu'il peut créer
@@ -89,6 +91,7 @@ model Organization {
   tasks          Task[]
   todoLists      TodoList[]
   aiChatSessions AiChatSession[]
+  orgKeys        OrgKey[]
 
   @@map("organizations")
 }
@@ -157,6 +160,7 @@ model WorkSpace {
   tasks         Task[]
   todoLists     TodoList[]
   searchIndexes EncryptedSearchIndex[]
+  workspaceKeys WorkspaceKey[]
 
   @@map("workspaces")
 }
@@ -192,15 +196,15 @@ model Thread {
   categoryId String
   category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
 
-  index    Int
-  name     String /// @encrypted
-  type     String      @default("text") // 'text' or 'vocal'
-  
-  isReadOnly Boolean @default(false)
+  index Int
+  name  String /// @encrypted
+  type  String @default("text") // 'text' or 'vocal'
+
+  isReadOnly Boolean  @default(false)
   writersId  String[] @default([])
-  
-  e2eeKeys   ThreadKey[]
-  invites    ThreadInvite[]
+
+  e2eeKeys ThreadKey[]
+  invites  ThreadInvite[]
 
   // Can be in Organization home or WorkSpace
   organizationId String?
@@ -245,6 +249,34 @@ model ThreadKey {
   thread Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
   @@unique([threadId, userId])
+}
+
+model OrgKey {
+  id           String @id @default(uuid())
+  orgId        String
+  userId       String
+  version      Int    @default(1)
+  encryptedKey String @db.Text /// @encrypted
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, userId, version])
+  @@map("org_keys")
+}
+
+model WorkspaceKey {
+  id           String @id @default(uuid())
+  workspaceId  String
+  userId       String
+  version      Int    @default(1)
+  encryptedKey String @db.Text /// @encrypted
+
+  workspace WorkSpace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId, version])
+  @@map("workspace_keys")
 }
 
 model Message {
@@ -357,8 +389,12 @@ model StoredFile {
   size         BigInt // Taille en octets (BigInt pour les fichiers > 2GB)
 
   // Sécurité & Intégrité
-  hash        String /// @encrypted
-  isEncrypted Boolean @default(true)
+  hash             String /// @encrypted
+  isEncrypted      Boolean @default(true) // SSE (Legacy) ou E2EE
+  isE2EE           Boolean @default(false)
+  encryptedFileKey String? @db.Text /// @encrypted
+  keyVersion       Int?    @default(1)
+  iv               String? /// @encrypted // IV for file decryption
 
   ownerId String
   owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)

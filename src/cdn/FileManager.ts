@@ -29,6 +29,10 @@ export interface FileContext {
     messageId?: string;
     folderId?: string;
     dmMessageId?: string;
+    isE2EE?: boolean;
+    encryptedFileKey?: string;
+    keyVersion?: number;
+    iv?: string;
 }
 
 /**
@@ -154,14 +158,24 @@ class FileManager
         // Vérifier que le fichier source existe
         const stats = await fs.stat(sourceFilePath);
         
-        // Chiffrer le fichier avec vérification d'intégrité
-        const { metadata, encryptedDataSize } = await encryptFile(
-            sourceFilePath, 
-            encryptedFilePath, 
-            this.encryptionKey
-        );
+        let encryptedDataSize = stats.size;
+        let metadata_crypto = undefined;
 
-        // Vérifier que le fichier chiffré a bien été créé
+        if (context.isE2EE) {
+            // Fichier déjà chiffré par le client, on le copie simplement
+            await fs.copyFile(sourceFilePath, encryptedFilePath);
+        } else {
+            // Chiffrement serveur (SSE) - Legacy
+            const result = await encryptFile(
+                sourceFilePath, 
+                encryptedFilePath, 
+                this.encryptionKey
+            );
+            metadata_crypto = result.metadata;
+            encryptedDataSize = result.encryptedDataSize;
+        }
+
+        // Vérifier que le fichier final a bien été créé
         await fs.access(encryptedFilePath);
         
         // Calculer le hash du fichier original (pour vérification future)
@@ -187,7 +201,11 @@ class FileManager
                 messageId: context?.messageId || undefined,
                 dmMessageId: context?.dmMessageId || undefined,
                 folderId: context?.folderId || undefined,
-                isEncrypted: true,
+                isEncrypted: !context.isE2EE, // False si E2EE pour indiquer que ce n'est pas le serveur qui l'a chiffré
+                isE2EE: context.isE2EE || false,
+                encryptedFileKey: context.encryptedFileKey || null,
+                keyVersion: context.keyVersion || 1,
+                iv: context.iv || null,
                 hash: fileHash
             }
         });
@@ -196,8 +214,84 @@ class FileManager
 
         return {
             ...fileRecord,
-            encryptionMetadata: metadata
+            encryptionMetadata: metadata_crypto
         };
+    }
+
+    /**
+     * Met à jour le contenu physique d'un fichier chiffré existant
+     * 
+     * Processus:
+     * 1. Vérifie l'existence des métadonnées
+     * 2. Chiffre le nouveau fichier avec AES-256-GCM + HMAC-SHA512
+     * 3. Remplace de manière atomique l'ancien fichier
+     * 4. Met à jour les métadonnées dans la base de données
+     * 
+     * @param id - ID du fichier à mettre à jour
+     * @param sourceFilePath - Chemin du nouveau fichier non chiffré
+     * @param mimeType - Nouveau type MIME (optionnel)
+     * @returns Promise<StoredFileMetadata>
+     */
+    public async updateFileContent(
+        id: string,
+        sourceFilePath: string,
+        mimeType?: string
+    ): Promise<StoredFileMetadata> {
+        
+        if (!id || typeof id !== 'string') {
+            throw new CryptoError("L'ID du fichier doit être une chaîne de caractères non vide");
+        }
+
+        const metadata = await this.getMetadata(id);
+        const encryptedFilePath = this.getEncryptedPath(id);
+        const tempEncryptedFilePath = encryptedFilePath + '.tmp';
+        
+        const stats = await fs.stat(sourceFilePath);
+        
+        try {
+            // Chiffrer le nouveau fichier dans un fichier temporaire
+            await encryptFile(
+                sourceFilePath, 
+                tempEncryptedFilePath, 
+                this.encryptionKey
+            );
+
+            // Vérifier que le fichier chiffré temporaire a bien été créé
+            await fs.access(tempEncryptedFilePath);
+
+            // Calculer le hash du nouveau fichier original
+            const fileHash = await calculateFileHash(sourceFilePath);
+            
+            // Remplacer l'ancien fichier de manière atomique (sur le même système de fichiers)
+            await fs.rename(tempEncryptedFilePath, encryptedFilePath);
+
+            // Mettre à jour la base de données
+            const updatedFile = await prisma.storedFile.update({
+                where: { id },
+                data: {
+                    size: BigInt(stats.size),
+                    hash: fileHash,
+                    mimeType: mimeType || metadata.mimeType,
+                }
+            });
+
+            console.log(`[FileManager] Contenu mis à jour: ${id} (${stats.size} octets)`);
+            return updatedFile as StoredFileMetadata;
+
+        } catch (error) {
+            // Nettoyer le fichier chiffré temporaire en cas d'erreur
+            try {
+                await fs.unlink(tempEncryptedFilePath);
+            } catch (err) { }
+            throw error;
+        } finally {
+            // Nettoyer le fichier source non chiffré
+            try {
+                await fs.unlink(sourceFilePath);
+            } catch (err) {
+                console.warn(`[FileManager] Impossible de supprimer le fichier temporaire: ${sourceFilePath}`);
+            }
+        }
     }
 
     /**
@@ -285,17 +379,25 @@ class FileManager
             throw new CryptoError(`[FileManager] Fichier non trouvé sur disque: ${id}`);
         }
 
-        // Vérifier l'intégrité du fichier avant de le déchiffrer
-        const isIntegrityValid = await verifyFileIntegrity(encryptedPath, this.encryptionKey);
-        if (!isIntegrityValid) {
-            throw new IntegrityError(`Fichier ${id} corrompu ou modifié - intégrité compromise`);
-        }
+        let stream: NodeJS.ReadableStream;
 
-        // Créer le stream de déchiffrement avec vérification complète
-        const { stream } = await createDecryptStream(
-            encryptedPath,
-            this.encryptionKey
-        );
+        if (metadata.isE2EE) {
+            // Fichier chiffré de bout en bout, on renvoie directement le flux brut
+            stream = createReadStream(encryptedPath);
+        } else {
+            // Vérifier l'intégrité du fichier avant de le déchiffrer
+            const isIntegrityValid = await verifyFileIntegrity(encryptedPath, this.encryptionKey);
+            if (!isIntegrityValid) {
+                throw new IntegrityError(`Fichier ${id} corrompu ou modifié - intégrité compromise`);
+            }
+
+            // Créer le stream de déchiffrement avec vérification complète
+            const result = await createDecryptStream(
+                encryptedPath,
+                this.encryptionKey
+            );
+            stream = result.stream;
+        }
 
         return { 
             decryptedStream: stream, 

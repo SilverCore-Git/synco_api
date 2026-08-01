@@ -10,7 +10,7 @@ const router = Router();
 router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<void> => {
   try {
     const orgId = String(req.params.orgId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     let { messages } = req.body;
 
     if (!userId) {

@@ -7,7 +7,7 @@ const router = Router();
 router.post('/messages/:messageId/reactions', async (req: Request, res: Response): Promise<void> => {
   try {
     const messageId = String(req.params.messageId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const { emoji } = req.body;
 
     if (!userId) {
@@ -116,7 +116,7 @@ router.post('/messages/:messageId/reactions', async (req: Request, res: Response
 router.delete('/messages/:messageId/reactions/:emoji', async (req: Request, res: Response): Promise<void> => {
   try {
     const messageId = String(req.params.messageId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const emoji = req.params.emoji;
 
     if (!userId) {
@@ -206,7 +206,7 @@ router.get('/messages/:messageId/reactions', async (req: Request, res: Response)
 router.post('/dm/:dmMessageId/reactions', async (req: Request, res: Response): Promise<void> => {
   try {
     const dmMessageId = String(req.params.dmMessageId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const { emoji } = req.body;
 
     if (!userId) {
@@ -313,7 +313,7 @@ router.post('/dm/:dmMessageId/reactions', async (req: Request, res: Response): P
 router.delete('/dm/:dmMessageId/reactions/:emoji', async (req: Request, res: Response): Promise<void> => {
   try {
     const dmMessageId = String(req.params.dmMessageId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const emoji = req.params.emoji;
 
     if (!userId) {

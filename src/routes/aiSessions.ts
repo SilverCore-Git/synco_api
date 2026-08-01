@@ -7,7 +7,7 @@ const router = Router({ mergeParams: true });
 // Check permissions middleware (must be called after authMiddleware)
 const checkOrgMember = async (req: Request, res: Response, next: Function) => {
     try {
-        const userId = req.user.sub;
+        const userId = req.user!.sub;
         const orgId = String(req.params.orgId);
 
         const member = await prisma.orgMember.findUnique({

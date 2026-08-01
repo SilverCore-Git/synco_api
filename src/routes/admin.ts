@@ -2,30 +2,29 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import fs from 'fs';
 import path from 'path';
+import fsPromises from 'fs/promises';
 import { getAdminClient } from '@/lib/keycloak.js';
 
 const router = Router();
 
 const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
-// Deprecated fs logic removed
+const adminsFilePath = path.join(process.cwd(), 'admins.json');
+
+const getAdminsList = (): string[] => {
+    if (!fs.existsSync(adminsFilePath)) return [];
+    try {
+        return JSON.parse(fs.readFileSync(adminsFilePath, 'utf8'));
+    } catch (e) {
+        return [];
+    }
+};
+
+const saveAdminsList = (list: string[]) => {
+    fs.writeFileSync(adminsFilePath, JSON.stringify(list, null, 2));
+};
 
 router.get('/admins', async (_req: Request, res: Response): Promise<void> => {
-    try {
-        const admins = await prisma.user.findMany({
-            where: { isSystemAdmin: true },
-            select: { id: true }
-        });
-        const adminsList = admins.map(a => a.id);
-        
-        // Always include SUPER_ADMIN_ID for fallback protection
-        if (!adminsList.includes(SUPER_ADMIN_ID)) {
-            adminsList.push(SUPER_ADMIN_ID);
-        }
-        
-        res.json(adminsList);
-    } catch (error) {
-        res.status(500).json({ error: 'Erreur interne' });
-    }
+    res.json(getAdminsList());
 });
 
 router.post('/admins/:id', async (req: Request, res: Response): Promise<void> => {
@@ -35,21 +34,12 @@ router.post('/admins/:id', async (req: Request, res: Response): Promise<void> =>
             return;
         }
         const userId = String(req.params.id);
-        
-        await prisma.user.update({
-            where: { id: userId },
-            data: { isSystemAdmin: true }
-        });
-        
-        const admins = await prisma.user.findMany({
-            where: { isSystemAdmin: true },
-            select: { id: true }
-        });
-        
-        const adminsList = admins.map(a => a.id);
-        if (!adminsList.includes(SUPER_ADMIN_ID)) adminsList.push(SUPER_ADMIN_ID);
-        
-        res.json({ success: true, admins: adminsList });
+        const admins = getAdminsList();
+        if (!admins.includes(userId)) {
+            admins.push(userId);
+            saveAdminsList(admins);
+        }
+        res.json({ success: true, admins });
     } catch (error) {
         console.error('[ADMIN] Erreur lors de l\'ajout d\'un administrateur:', error);
         res.status(500).json({ error: 'Erreur interne' });
@@ -67,21 +57,10 @@ router.delete('/admins/:id', async (req: Request, res: Response): Promise<void> 
             res.status(400).json({ error: 'Impossible de retirer le super-admin.' });
             return;
         }
-        
-        await prisma.user.update({
-            where: { id: userId },
-            data: { isSystemAdmin: false }
-        });
-        
-        const admins = await prisma.user.findMany({
-            where: { isSystemAdmin: true },
-            select: { id: true }
-        });
-        
-        const adminsList = admins.map(a => a.id);
-        if (!adminsList.includes(SUPER_ADMIN_ID)) adminsList.push(SUPER_ADMIN_ID);
-        
-        res.json({ success: true, admins: adminsList });
+        let admins = getAdminsList();
+        admins = admins.filter(id => id !== userId);
+        saveAdminsList(admins);
+        res.json({ success: true, admins });
     } catch (error) {
         console.error('[ADMIN] Erreur lors du retrait d\'un administrateur:', error);
         res.status(500).json({ error: 'Erreur interne' });
@@ -253,6 +232,31 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
     console.error('[ADMIN] Erreur lors de la récupération des organisations:', error);
     res.status(500).json({ error: 'Erreur interne du serveur' });
   }
+});
+
+// GET /api/admin/system-storage - Renvoie les statistiques de stockage alloué à Synco
+router.get('/system-storage', async (_req: Request, res: Response): Promise<void> => {
+    try {
+        // Le quota total alloué à l'instance Synco (par défaut 4 To = 4096 Go)
+        const maxStorageGB = Number(process.env.SYNCO_MAX_STORAGE_GB) || 4096;
+        const totalDiskSpace = maxStorageGB * 1024 * 1024 * 1024;
+        
+        // Calculer l'espace réellement utilisé par tous les fichiers
+        const storageAgg = await prisma.storedFile.aggregate({
+            _sum: { size: true }
+        });
+        const usedStorage = Number(storageAgg._sum.size || 0);
+        const freeDiskSpace = Math.max(0, totalDiskSpace - usedStorage);
+
+        res.json({
+            totalDiskSpace: totalDiskSpace.toString(),
+            freeDiskSpace: freeDiskSpace.toString(),
+            usedStorage: usedStorage.toString()
+        });
+    } catch (error) {
+        console.error('[ADMIN] Erreur lors de la récupération du stockage système:', error);
+        res.status(500).json({ error: 'Erreur interne du serveur' });
+    }
 });
 
 // PATCH /api/admin/organizations/:id - Mettre à jour les quotas d'une organisation

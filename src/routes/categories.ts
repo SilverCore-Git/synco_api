@@ -37,7 +37,7 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const categories = await prisma.category.findMany({
       where: { workspaceId: spaceId, membersId: { has: userId } },
@@ -63,7 +63,7 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
 
       const orgId = String(req.params.orgId);
       const { name, index } = req.body;
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
 
       // Check if org exists
       const org = await prisma.organization.findUnique({ 
@@ -109,7 +109,7 @@ router.post('/space/:spaceId', validateRequest(validators.createCategorySchema),
 
       const spaceId = String(req.params.spaceId);
       const { name, index } = req.body;
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
 
       // Check if space exists
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });

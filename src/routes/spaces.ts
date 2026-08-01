@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import express, { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
@@ -7,8 +7,114 @@ import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import { z } from 'zod';
+import { fileManager } from '@/cdn/FileManager.js';
 
 const router = Router();
+
+// ============================================
+// Workspace Keys (E2EE)
+// ============================================
+
+// GET /api/spaces/:spaceId/key - Get the user's encrypted WorkspaceKey
+router.get('/:spaceId/key', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user!.sub;
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // Get the latest version of the key for this user
+    const key = await prisma.workspaceKey.findFirst({
+      where: { workspaceId: spaceId, userId },
+      orderBy: { version: 'desc' }
+    });
+
+    if (!key) {
+      res.status(404).json({ error: 'Key not found' });
+      return;
+    }
+
+    res.json(key);
+  } catch (error) {
+    console.error("GET Workspace Key Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/spaces/:spaceId/members-keys - Get all members' public keys
+router.get('/:spaceId/members-keys', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user!.sub;
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const workspace = await prisma.workSpace.findUnique({
+      where: { id: spaceId },
+      select: { membersId: true }
+    });
+
+    if (!workspace) {
+      res.status(404).json({ error: 'Workspace not found' });
+      return;
+    }
+
+    const users = await prisma.user.findMany({
+      where: { id: { in: workspace.membersId } },
+      select: { id: true, publicKey: true }
+    });
+
+    res.json(users);
+  } catch (error) {
+    console.error("GET Members Keys Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/spaces/:spaceId/key - Distribute a new WorkspaceKey version
+router.post('/:spaceId/key', express.json(), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const spaceId = String(req.params.spaceId);
+    const userId = req.user!.sub;
+    const { keys, version } = req.body; // keys is an array of { userId, encryptedKey }
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm || !perm.canUpdate) {
+      res.status(403).json({ error: 'Unauthorized. Only admins can distribute keys.' });
+      return;
+    }
+
+    if (!keys || !Array.isArray(keys) || typeof version !== 'number') {
+      res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
+
+    const createData = keys.map((k: any) => ({
+      workspaceId: spaceId,
+      userId: k.userId,
+      version: version,
+      encryptedKey: k.encryptedKey
+    }));
+
+    await prisma.workspaceKey.createMany({
+      data: createData,
+      skipDuplicates: true
+    });
+
+    res.status(201).json({ success: true, version });
+  } catch (error) {
+    console.error("POST Workspace Key Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
 
 // GET /api/spaces/:spaceId - Get workspace with categories and threads
 router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
@@ -16,7 +122,7 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const workspace = await prisma.workSpace.findUnique({
       where: { id: spaceId, membersId: { has: userId } },
@@ -54,7 +160,7 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
 
@@ -103,7 +209,7 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
 
     const spaceId = String(req.params.spaceId);
     const fileId = String(req.params.fileId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
 
@@ -147,7 +253,7 @@ router.get('/:spaceId/files/:fileId/messages', checkFilesEnabled, async (req: Re
 
     const spaceId = String(req.params.spaceId);
     const fileId = String(req.params.fileId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
 
@@ -240,7 +346,7 @@ router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validato
   try {
   
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const { fileId, folderId } = req.body;
 
@@ -285,7 +391,7 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const { folderId, parentId } = req.body;
 
     if (folderId === parentId) 
@@ -325,7 +431,7 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const { name, parentId, orgId } = req.body;
 
@@ -369,7 +475,7 @@ router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Reque
 
     const spaceId = String(req.params.spaceId);
     const folderId = String(req.params.folderId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     
     const { name, color, orgId } = req.body;
 
@@ -411,13 +517,39 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
 
     const spaceId = String(req.params.spaceId);
     const folderId = String(req.params.folderId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
     if (!perm || !perm.canDelete) 
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
+    }
+
+    const allFolders = await prisma.folder.findMany({
+      where: { workspaceId: spaceId }
+    });
+
+    const getChildFolderIds = (parentId: string): string[] => {
+      const children = allFolders.filter(f => f.parentId === parentId);
+      let ids = [parentId];
+      children.forEach(child => {
+        ids = [...ids, ...getChildFolderIds(child.id)];
+      });
+      return ids;
+    };
+
+    const targetFolderIds = getChildFolderIds(folderId);
+
+    const filesToDelete = await prisma.storedFile.findMany({
+      where: {
+        workspaceId: spaceId,
+        folderId: { in: targetFolderIds }
+      }
+    });
+
+    for (const file of filesToDelete) {
+      await fileManager.deleteFile(file.id).catch(console.error);
     }
 
     await prisma.folder.delete({
@@ -438,7 +570,7 @@ router.get('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Res
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const spaceId = String(req.params.spaceId);
 
     const perm = await getPermission(userId, { spaceId });
@@ -468,7 +600,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
   try {
 
     const orgId = String(req.params.orgId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     const workspaces = await prisma.workSpace.findMany({
       where: { orgId, membersId: { has: userId } },
@@ -502,7 +634,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
     
     const orgId = String(req.params.orgId);
     const { name, logo, membersId } = req.body;
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     // Permission check: only ADMIN/OWNER can create workspaces
     const perm = await getPermission(userId, { orgId });
@@ -565,7 +697,7 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 
       const spaceId = String(req.params.spaceId);
       const { name, logo } = req.body;
-      const userId = req.user.sub;
+      const userId = req.user!.sub;
 
       // Permission check: must be space owner or org ADMIN/OWNER
       const perm = await getPermission(userId, { spaceId });
@@ -607,7 +739,7 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 // GET /api/spaces/:spaceId/keys - Get current user's keys for all threads in workspace
 router.get('/:spaceId/keys', async (req: Request, res: Response): Promise<void> => {
   try {
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const spaceId = String(req.params.spaceId);
 
     const keys = await prisma.threadKey.findMany({
@@ -629,7 +761,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
 
   try {
 
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
     const spaceId = String(req.params.spaceId);
     const { membersId, keys } = req.body;
 
@@ -725,7 +857,7 @@ router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> =>
   try {
 
     const spaceId = String(req.params.spaceId);
-    const userId = req.user.sub;
+    const userId = req.user!.sub;
 
     // Vérifier les permissions de l'utilisateur
     const perm = await getPermission(userId, { spaceId });
