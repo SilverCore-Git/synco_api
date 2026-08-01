@@ -234,21 +234,24 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
   }
 });
 
-// GET /api/admin/system-storage - Renvoie les statistiques de stockage du disque serveur
+// GET /api/admin/system-storage - Renvoie les statistiques de stockage alloué à Synco
 router.get('/system-storage', async (_req: Request, res: Response): Promise<void> => {
     try {
-        let dirPath = process.env.FM_DATA_DIR || './storage';
+        // Le quota total alloué à l'instance Synco (par défaut 4 To = 4096 Go)
+        const maxStorageGB = Number(process.env.SYNCO_MAX_STORAGE_GB) || 4096;
+        const totalDiskSpace = maxStorageGB * 1024 * 1024 * 1024;
         
-        // Si le dossier n'existe pas encore, on se rabat sur le dossier courant
-        if (!fs.existsSync(dirPath)) {
-            dirPath = '.';
-        }
+        // Calculer l'espace réellement utilisé par tous les fichiers
+        const storageAgg = await prisma.storedFile.aggregate({
+            _sum: { size: true }
+        });
+        const usedStorage = Number(storageAgg._sum.size || 0);
+        const freeDiskSpace = Math.max(0, totalDiskSpace - usedStorage);
 
-        const st = await fsPromises.statfs(dirPath);
-        
         res.json({
-            totalDiskSpace: (st.blocks * st.bsize).toString(),
-            freeDiskSpace: (st.bavail * st.bsize).toString(),
+            totalDiskSpace: totalDiskSpace.toString(),
+            freeDiskSpace: freeDiskSpace.toString(),
+            usedStorage: usedStorage.toString()
         });
     } catch (error) {
         console.error('[ADMIN] Erreur lors de la récupération du stockage système:', error);
