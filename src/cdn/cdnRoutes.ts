@@ -28,7 +28,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
     const ownerId = req.user.sub;
 
-    const { orgId, workspaceId, messageId, dmMessageId, folderId } = req.body;
+    const { orgId, workspaceId, messageId, dmMessageId, folderId, isE2EE, encryptedFileKey, keyVersion, iv } = req.body;
 
     const perm = await getPermission(ownerId, { orgId, spaceId: workspaceId });
     if (!perm) {
@@ -90,6 +90,10 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 messageId,
                 folderId,
                 dmMessageId,
+                isE2EE: isE2EE === 'true' || isE2EE === true,
+                encryptedFileKey,
+                keyVersion: keyVersion ? parseInt(keyVersion, 10) : undefined,
+                iv,
             }
         );
 

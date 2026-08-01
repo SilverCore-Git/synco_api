@@ -29,6 +29,10 @@ export interface FileContext {
     messageId?: string;
     folderId?: string;
     dmMessageId?: string;
+    isE2EE?: boolean;
+    encryptedFileKey?: string;
+    keyVersion?: number;
+    iv?: string;
 }
 
 /**
@@ -154,14 +158,24 @@ class FileManager
         // Vérifier que le fichier source existe
         const stats = await fs.stat(sourceFilePath);
         
-        // Chiffrer le fichier avec vérification d'intégrité
-        const { metadata, encryptedDataSize } = await encryptFile(
-            sourceFilePath, 
-            encryptedFilePath, 
-            this.encryptionKey
-        );
+        let encryptedDataSize = stats.size;
+        let metadata_crypto = undefined;
 
-        // Vérifier que le fichier chiffré a bien été créé
+        if (context.isE2EE) {
+            // Fichier déjà chiffré par le client, on le copie simplement
+            await fs.copyFile(sourceFilePath, encryptedFilePath);
+        } else {
+            // Chiffrement serveur (SSE) - Legacy
+            const result = await encryptFile(
+                sourceFilePath, 
+                encryptedFilePath, 
+                this.encryptionKey
+            );
+            metadata_crypto = result.metadata;
+            encryptedDataSize = result.encryptedDataSize;
+        }
+
+        // Vérifier que le fichier final a bien été créé
         await fs.access(encryptedFilePath);
         
         // Calculer le hash du fichier original (pour vérification future)
@@ -187,7 +201,11 @@ class FileManager
                 messageId: context?.messageId || undefined,
                 dmMessageId: context?.dmMessageId || undefined,
                 folderId: context?.folderId || undefined,
-                isEncrypted: true,
+                isEncrypted: !context.isE2EE, // False si E2EE pour indiquer que ce n'est pas le serveur qui l'a chiffré
+                isE2EE: context.isE2EE || false,
+                encryptedFileKey: context.encryptedFileKey || null,
+                keyVersion: context.keyVersion || 1,
+                iv: context.iv || null,
                 hash: fileHash
             }
         });
@@ -196,7 +214,7 @@ class FileManager
 
         return {
             ...fileRecord,
-            encryptionMetadata: metadata
+            encryptionMetadata: metadata_crypto
         };
     }
 
@@ -361,17 +379,25 @@ class FileManager
             throw new CryptoError(`[FileManager] Fichier non trouvé sur disque: ${id}`);
         }
 
-        // Vérifier l'intégrité du fichier avant de le déchiffrer
-        const isIntegrityValid = await verifyFileIntegrity(encryptedPath, this.encryptionKey);
-        if (!isIntegrityValid) {
-            throw new IntegrityError(`Fichier ${id} corrompu ou modifié - intégrité compromise`);
-        }
+        let stream: NodeJS.ReadableStream;
 
-        // Créer le stream de déchiffrement avec vérification complète
-        const { stream } = await createDecryptStream(
-            encryptedPath,
-            this.encryptionKey
-        );
+        if (metadata.isE2EE) {
+            // Fichier chiffré de bout en bout, on renvoie directement le flux brut
+            stream = createReadStream(encryptedPath);
+        } else {
+            // Vérifier l'intégrité du fichier avant de le déchiffrer
+            const isIntegrityValid = await verifyFileIntegrity(encryptedPath, this.encryptionKey);
+            if (!isIntegrityValid) {
+                throw new IntegrityError(`Fichier ${id} corrompu ou modifié - intégrité compromise`);
+            }
+
+            // Créer le stream de déchiffrement avec vérification complète
+            const result = await createDecryptStream(
+                encryptedPath,
+                this.encryptionKey
+            );
+            stream = result.stream;
+        }
 
         return { 
             decryptedStream: stream, 
