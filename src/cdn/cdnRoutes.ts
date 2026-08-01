@@ -10,8 +10,8 @@ import path from 'path';
 import { prisma } from '@/lib/prisma.js';
 import crypto from 'crypto';
 
-const tempDir = process.env?.FM_TEMP_DIR || './temp';
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const tempDir = path.join(__dirname, '../../temp');
 
 const upload = multer({
     dest: path.join(__dirname, '../../temp'),
