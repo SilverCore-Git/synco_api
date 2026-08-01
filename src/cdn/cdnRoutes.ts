@@ -80,13 +80,6 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
         
         const safeMimeType = typeInfo ? typeInfo.mime : req.file.mimetype;
 
-        const watermarkText = `CONFIDENTIEL - ${orgInfo.name.toUpperCase()}`;
-        if (safeMimeType.startsWith('image/')) {
-            await watermarkImage(req.file.path, watermarkText).catch(err => console.error("Watermark Image Error:", err));
-        } else if (safeMimeType === 'application/pdf') {
-            await watermarkPDF(req.file.path, watermarkText).catch(err => console.error("Watermark PDF Error:", err));
-        }
-
         const metadata = await fileManager.storeFile(
             req.file.path,
             req.file.originalname,
@@ -263,6 +256,91 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
         
     } catch (error: any) {
         res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
+        console.error('[CDNRoutes] ' + error);
+    }
+});
+
+router.post('/watermark/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
+    try {
+        const fileId = String(req.params.id);
+        const userId = req.user.sub;
+        const { text } = req.body;
+        
+        if (!text || typeof text !== 'string') {
+            res.status(400).json({ error: "Texte de filigrane invalide." });
+            return;
+        }
+
+        const metadata = await fileManager.getMetadata(fileId);
+        
+        if (!metadata) {
+            res.status(404).json({ error: "Fichier introuvable" });
+            return;
+        }
+
+        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (!perm && metadata.ownerId !== userId) {
+            res.status(403).json({ error: "Interdit : Vous n'avez pas la permission de modifier ce fichier" });
+            return;
+        }
+
+        // Decode into a temp file
+        const tempPath = path.join(tempDir, `wtmk_${crypto.randomUUID()}`);
+        const { decryptedStream } = await fileManager.getDownloadStream(fileId);
+        
+        const fs = await import('fs/promises');
+        const { createWriteStream } = await import('fs');
+        
+        await new Promise((resolve, reject) => {
+            const writeStream = createWriteStream(tempPath);
+            decryptedStream.pipe(writeStream);
+            decryptedStream.on('error', reject);
+            writeStream.on('error', reject);
+            writeStream.on('finish', resolve);
+        });
+
+        // Apply watermark
+        if (metadata.mimeType.startsWith('image/')) {
+            await watermarkImage(tempPath, text);
+        } else if (metadata.mimeType === 'application/pdf') {
+            await watermarkPDF(tempPath, text);
+        } else {
+            res.status(400).json({ error: "Type de fichier non supporté pour le filigrane." });
+            await fs.unlink(tempPath).catch(() => {});
+            return;
+        }
+
+        // Append ' - filigrané' to filename
+        const originalName = metadata.originalName;
+        const extIndex = originalName.lastIndexOf('.');
+        let newName = '';
+        if (extIndex !== -1) {
+            newName = `${originalName.substring(0, extIndex)} - filigrané${originalName.substring(extIndex)}`;
+        } else {
+            newName = `${originalName} - filigrané`;
+        }
+
+        // Store as a new file
+        const newMetadata = await fileManager.storeFile(
+            tempPath,
+            newName,
+            metadata.mimeType,
+            {
+                ownerId: userId, // The person creating the watermark is the owner of the copy
+                orgId: metadata.orgId,
+                workspaceId: metadata.workspaceId,
+                messageId: metadata.messageId,
+                folderId: metadata.folderId,
+                dmMessageId: metadata.dmMessageId,
+            }
+        );
+
+        await fs.unlink(tempPath).catch(() => {});
+
+        res.status(201).json({ ...newMetadata, size: Number(newMetadata.size) });
+        
+    } catch (error: any) {
+        res.status(500).json({ error: error.message || "Erreur lors de l'application du filigrane." });
         console.error('[CDNRoutes] ' + error);
     }
 });
