@@ -92,6 +92,7 @@ model Organization {
   todoLists      TodoList[]
   aiChatSessions AiChatSession[]
   orgKeys        OrgKey[]
+  roles          Role[]
 
   @@map("organizations")
 }
@@ -107,6 +108,7 @@ model OrgMember {
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   role String?
+  memberRoles MemberRole[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -136,6 +138,139 @@ model OrgInvite {
   @@map("org_invites")
 }
 
+// ============================================
+// Permissions System
+// ============================================
+
+/**
+ * Rôle personnalisé d'une organisation.
+ * Les rôles système (OWNER, ADMIN, MEMBER, GUEST) sont créés automatiquement
+ * et ne peuvent pas être supprimés.
+ */
+model Role {
+  id    String  @id @default(cuid())
+  name  String  /// @encrypted
+  color String? // Couleur hex (#RRGGBB)
+  icon  String? // Icône bootstrap (ex: bi-star)
+  isSystem Boolean @default(false) // true pour OWNER, ADMIN, MEMBER, GUEST
+
+  orgId        String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  // Permissions par défaut de ce rôle (un enregistrement par permission)
+  permissions RolePermission[]
+
+  // Membres portant ce rôle
+  memberRoles MemberRole[]
+
+  // Overrides sur les espaces
+  spacePermissions  SpacePermission[]
+  folderPermissions FolderPermission[]
+  filePermissions   FilePermission[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([orgId, name])
+  @@index([orgId])
+  @@map("roles")
+}
+
+/**
+ * Permission par défaut d'un rôle.
+ * Un enregistrement par (rôle × permission).
+ * La clé "permission" est un String (ex: 'VIEW', 'READ') pour éviter les migrations
+ * lors de l'ajout de nouvelles permissions dans le registre.
+ */
+model RolePermission {
+  id         String @id @default(cuid())
+  roleId     String
+  role       Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission String // Clé du PERMISSION_REGISTRY : 'VIEW' | 'READ' | ...
+  value      String @default("ALLOW") // 'ALLOW' | 'DENY' | 'INHERIT'
+
+  @@unique([roleId, permission])
+  @@index([roleId])
+  @@map("role_permissions")
+}
+
+/**
+ * Table de jonction Membre ↔ Rôle (many-to-many).
+ * Un membre peut avoir plusieurs rôles dans une organisation.
+ */
+model MemberRole {
+  id       String    @id @default(cuid())
+  memberId String
+  member   OrgMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  roleId   String
+  role     Role      @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  assignedAt DateTime @default(now())
+
+  @@unique([memberId, roleId])
+  @@index([memberId])
+  @@index([roleId])
+  @@map("member_roles")
+}
+
+/**
+ * Override de permission d'un rôle sur un espace.
+ * Priorité sur les RolePermission par défaut.
+ */
+model SpacePermission {
+  id         String    @id @default(cuid())
+  spaceId    String
+  space      WorkSpace @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  roleId     String?
+  role       Role?     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  userId     String?   // Override individuel (si null : override de rôle)
+  permission String    // Clé du PERMISSION_REGISTRY
+  value      String    // 'ALLOW' | 'DENY' | 'INHERIT'
+
+  @@unique([spaceId, roleId, userId, permission])
+  @@index([spaceId])
+  @@index([roleId])
+  @@map("space_permissions")
+}
+
+/**
+ * Override de permission d'un rôle sur un dossier.
+ * Priorité sur les SpacePermission.
+ */
+model FolderPermission {
+  id         String  @id @default(cuid())
+  folderId   String
+  folder     Folder  @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  roleId     String?
+  role       Role?   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  userId     String? // Override individuel
+  permission String  // Clé du PERMISSION_REGISTRY
+  value      String  // 'ALLOW' | 'DENY' | 'INHERIT'
+
+  @@unique([folderId, roleId, userId, permission])
+  @@index([folderId])
+  @@map("folder_permissions")
+}
+
+/**
+ * Override de permission sur un fichier individuel.
+ * Niveau le plus granulaire — priorité maximale.
+ */
+model FilePermission {
+  id         String     @id @default(cuid())
+  fileId     String
+  file       StoredFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  roleId     String?
+  role       Role?      @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  userId     String?    // Partage individuel
+  permission String     // Clé du PERMISSION_REGISTRY
+  value      String     // 'ALLOW' | 'DENY' | 'INHERIT'
+
+  @@unique([fileId, roleId, userId, permission])
+  @@index([fileId])
+  @@map("file_permissions")
+}
+
 // WorkSpace model
 model WorkSpace {
   id           String       @id @default(cuid())
@@ -161,6 +296,7 @@ model WorkSpace {
   todoLists     TodoList[]
   searchIndexes EncryptedSearchIndex[]
   workspaceKeys WorkspaceKey[]
+  spacePermissions SpacePermission[]
 
   @@map("workspaces")
 }
@@ -416,6 +552,7 @@ model StoredFile {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  filePermissions FilePermission[]
 
   @@index([ownerId])
   @@index([orgId])
@@ -441,6 +578,7 @@ model Folder {
 
   // Contenu
   files StoredFile[]
+  folderPermissions FolderPermission[]
 
   ownerId   String
   createdAt DateTime @default(now())

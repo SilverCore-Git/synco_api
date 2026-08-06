@@ -1,0 +1,315 @@
+import { prisma } from '@/lib/prisma.js';
+import {
+  type Permission,
+  type PermissionValue,
+  PERMISSION_KEYS,
+  SYSTEM_ROLE_DEFAULTS,
+} from '@/config/permissions.config.js';
+
+// ─── Types de résultat ──────────────────────────────────────────────────────
+
+/** Carte complète des permissions résolues pour un utilisateur sur une cible */
+export type ResolvedPermissions = Record<Permission, boolean>;
+
+/** Contexte cible pour la résolution */
+export interface PermissionTarget {
+  orgId: string;
+  spaceId?: string;
+  folderId?: string;
+  fileId?: string;
+}
+
+// ─── Fonction principale ────────────────────────────────────────────────────
+
+/**
+ * Résout toutes les permissions d'un utilisateur sur une cible donnée.
+ *
+ * Hiérarchie de résolution (du plus spécifique au plus général) :
+ *   1. Override fichier (FilePermission)
+ *   2. Override dossier (FolderPermission) — remonte les parents
+ *   3. Override espace (SpacePermission)
+ *   4. Permissions par défaut du/des rôle(s) (RolePermission)
+ *   5. Permissions système par défaut (SYSTEM_ROLE_DEFAULTS)
+ *
+ * Règle multi-rôles : DENY > ALLOW > INHERIT
+ *
+ * @returns null si l'utilisateur n'est pas membre de l'organisation
+ */
+export async function resolvePermissions(
+  userId: string,
+  target: PermissionTarget
+): Promise<ResolvedPermissions | null> {
+
+  // ── 0. Vérifier l'appartenance à l'organisation ──────────────────────────
+  const member = await prisma.orgMember.findFirst({
+    where: {
+      userId,
+      organizationId: target.orgId,
+    },
+    include: {
+      memberRoles: {
+        include: {
+          role: {
+            include: { permissions: true },
+          },
+        },
+      },
+      organization: { select: { ownerId: true } },
+    },
+  });
+
+  if (!member) return null;
+
+  // Owner bypass : toujours toutes les permissions
+  const isOrgOwner = member.userId === member.organization.ownerId;
+  if (isOrgOwner) {
+    return Object.fromEntries(
+      PERMISSION_KEYS.map(k => [k, true])
+    ) as ResolvedPermissions;
+  }
+
+  // ── 1. Collecter les rôles de l'utilisateur ──────────────────────────────
+  const userRoles = member.memberRoles.map(mr => mr.role);
+
+  // Fallback : si aucun rôle assigné via MemberRole, utiliser le champ legacy
+  if (userRoles.length === 0 && member.role) {
+    // Chercher le rôle système correspondant au legacy
+    const legacyRole = await prisma.role.findFirst({
+      where: {
+        orgId: target.orgId,
+        name: member.role,
+        isSystem: true,
+      },
+      include: { permissions: true },
+    });
+    if (legacyRole) userRoles.push(legacyRole);
+  }
+
+  // Si toujours pas de rôle, utiliser les defaults MEMBER
+  const roleNames = userRoles.length > 0
+    ? userRoles.map(r => r.name)
+    : ['MEMBER'];
+
+  // ── 2. Construire les permissions par défaut (depuis les rôles) ──────────
+  //
+  // Pour chaque permission, on collecte les valeurs de tous les rôles.
+  // Règle : DENY gagne toujours, puis ALLOW, puis INHERIT.
+
+  const roleDefaults: Record<string, PermissionValue> = {};
+
+  for (const perm of PERMISSION_KEYS) {
+    const values: PermissionValue[] = [];
+
+    for (const role of userRoles) {
+      // D'abord chercher dans les RolePermission DB
+      const dbPerm = role.permissions.find(rp => rp.permission === perm);
+      if (dbPerm) {
+        values.push(dbPerm.value as PermissionValue);
+      } else {
+        // Fallback sur les defaults système
+        const systemDefaults = SYSTEM_ROLE_DEFAULTS[role.name];
+        if (systemDefaults) {
+          values.push(systemDefaults[perm]);
+        }
+      }
+    }
+
+    // Si aucun rôle DB, utiliser les defaults système par nom
+    if (values.length === 0) {
+      for (const rn of roleNames) {
+        const sd = SYSTEM_ROLE_DEFAULTS[rn];
+        if (sd) values.push(sd[perm]);
+      }
+    }
+
+    roleDefaults[perm] = mergeValues(values);
+  }
+
+  // ── 3. Collecter les overrides (du plus général au plus spécifique) ──────
+  const roleIds = userRoles.map(r => r.id);
+
+  // 3a. Overrides Espace
+  let spaceOverrides: Record<string, PermissionValue> = {};
+  if (target.spaceId) {
+    const spacePerms = await prisma.spacePermission.findMany({
+      where: {
+        spaceId: target.spaceId,
+        OR: [
+          { roleId: { in: roleIds } },
+          { userId },
+        ],
+      },
+    });
+    spaceOverrides = buildOverrideMap(spacePerms, userId);
+  }
+
+  // 3b. Overrides Dossier (+ remontée des parents)
+  let folderOverrides: Record<string, PermissionValue> = {};
+  if (target.folderId) {
+    folderOverrides = await resolveFolderOverrides(
+      target.folderId, roleIds, userId
+    );
+  }
+
+  // 3c. Overrides Fichier
+  let fileOverrides: Record<string, PermissionValue> = {};
+  if (target.fileId) {
+    const filePerms = await prisma.filePermission.findMany({
+      where: {
+        fileId: target.fileId,
+        OR: [
+          { roleId: { in: roleIds } },
+          { userId },
+        ],
+      },
+    });
+    fileOverrides = buildOverrideMap(filePerms, userId);
+  }
+
+  // ── 4. Résolution finale ────────────────────────────────────────────────
+  // Priorité : fileOverride > folderOverride > spaceOverride > roleDefault
+  const result: Partial<ResolvedPermissions> = {};
+
+  for (const perm of PERMISSION_KEYS) {
+    const finalValue = resolveChain(perm, [
+      fileOverrides,    // Priorité 1 (plus spécifique)
+      folderOverrides,  // Priorité 2
+      spaceOverrides,   // Priorité 3
+      roleDefaults,     // Priorité 4 (plus général)
+    ]);
+    result[perm] = finalValue === 'ALLOW';
+  }
+
+  return result as ResolvedPermissions;
+}
+
+// ─── Résolution d'une permission unique (raccourci) ─────────────────────────
+
+/**
+ * Vérifie si un utilisateur a une permission spécifique sur une cible.
+ * Raccourci pour `resolvePermissions()[permission]`.
+ */
+export async function hasPermission(
+  userId: string,
+  target: PermissionTarget,
+  permission: Permission
+): Promise<boolean> {
+  const resolved = await resolvePermissions(userId, target);
+  if (!resolved) return false;
+  return resolved[permission];
+}
+
+// ─── Fonctions utilitaires internes ─────────────────────────────────────────
+
+/**
+ * Fusionne les valeurs de permission de plusieurs rôles.
+ * Règle : DENY > ALLOW > INHERIT
+ */
+function mergeValues(values: PermissionValue[]): PermissionValue {
+  if (values.includes('DENY')) return 'DENY';
+  if (values.includes('ALLOW')) return 'ALLOW';
+  return 'INHERIT';
+}
+
+/**
+ * Construit une map permission → valeur à partir d'une liste d'overrides.
+ * Les overrides individuels (userId) ont priorité sur les overrides de rôle.
+ */
+function buildOverrideMap(
+  perms: Array<{ permission: string; value: string; roleId: string | null; userId: string | null }>,
+  targetUserId: string
+): Record<string, PermissionValue> {
+  const map: Record<string, PermissionValue> = {};
+
+  // D'abord les overrides de rôle (moins prioritaires)
+  const rolePerms = perms.filter(p => p.roleId && !p.userId);
+  for (const perm of PERMISSION_KEYS) {
+    const values = rolePerms
+      .filter(p => p.permission === perm)
+      .map(p => p.value as PermissionValue);
+    if (values.length > 0) {
+      map[perm] = mergeValues(values);
+    }
+  }
+
+  // Puis les overrides individuels (plus prioritaires — écrasent)
+  const userPerms = perms.filter(p => p.userId === targetUserId);
+  for (const up of userPerms) {
+    if (up.value !== 'INHERIT') {
+      map[up.permission] = up.value as PermissionValue;
+    }
+  }
+
+  return map;
+}
+
+/**
+ * Résout les overrides dossier en remontant l'arborescence.
+ * Le dossier le plus profond gagne (override le plus spécifique).
+ */
+async function resolveFolderOverrides(
+  folderId: string,
+  roleIds: string[],
+  userId: string
+): Promise<Record<string, PermissionValue>> {
+  // Collecter la chaîne de dossiers (enfant → racine)
+  const folderChain: string[] = [];
+  let currentId: string | null = folderId;
+
+  // Limite de profondeur pour éviter les boucles infinies
+  let depth = 0;
+  while (currentId && depth < 20) {
+    folderChain.push(currentId);
+    const folder: { parentId: string | null } | null = await prisma.folder.findUnique({
+      where: { id: currentId },
+      select: { parentId: true },
+    });
+    currentId = folder?.parentId ?? null;
+    depth++;
+  }
+
+  // Récupérer toutes les permissions de tous les dossiers en une seule requête
+  const allPerms = await prisma.folderPermission.findMany({
+    where: {
+      folderId: { in: folderChain },
+      OR: [
+        { roleId: { in: roleIds } },
+        { userId },
+      ],
+    },
+  });
+
+  // Résoudre du plus général (parent racine) au plus spécifique (dossier cible)
+  // Le plus spécifique écrase le plus général
+  const result: Record<string, PermissionValue> = {};
+
+  for (const fid of folderChain.reverse()) {
+    const folderPerms = allPerms.filter(p => p.folderId === fid);
+    const folderMap = buildOverrideMap(folderPerms, userId);
+    for (const [perm, val] of Object.entries(folderMap)) {
+      if (val !== 'INHERIT') {
+        result[perm] = val;
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Résout la valeur finale d'une permission à travers la chaîne de priorité.
+ * Le premier niveau non-INHERIT gagne.
+ */
+function resolveChain(
+  perm: string,
+  chain: Record<string, PermissionValue>[]
+): PermissionValue {
+  for (const layer of chain) {
+    const val = layer[perm];
+    if (val && val !== 'INHERIT') {
+      return val;
+    }
+  }
+  // Aucun override explicite — deny par défaut (sécurité)
+  return 'DENY';
+}
