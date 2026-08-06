@@ -173,10 +173,12 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
     const [folders, files] = await Promise.all([
       prisma.folder.findMany({
         where: { workspaceId: spaceId },
+        include: { _count: { select: { folderPermissions: true } } },
         orderBy: { name: 'asc' }
       }),
       prisma.storedFile.findMany({
         where: { workspaceId: spaceId },
+        include: { _count: { select: { filePermissions: true } } },
         orderBy: { createdAt: 'desc' }
       })
     ]);

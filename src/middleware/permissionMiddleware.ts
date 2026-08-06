@@ -29,7 +29,7 @@ declare global {
  */
 export function requirePermission(
   permissions: Permission | Permission[],
-  targetExtractor: (req: Request) => PermissionTarget
+  targetExtractor: (req: Request) => PermissionTarget | Promise<PermissionTarget>
 ) {
   const requiredPerms = Array.isArray(permissions) ? permissions : [permissions];
 
@@ -43,9 +43,17 @@ export function requirePermission(
         return;
       }
 
-      const target = targetExtractor(req);
+      let target = await targetExtractor(req);
+      
+      // Auto-resolve orgId if missing but we have spaceId, folderId or fileId
       if (!target.orgId) {
-        res.status(400).json({ error: 'Organisation non spécifiée' });
+        if (target.fileId) target.orgId = await findOrgIdByFileId(target.fileId) || '';
+        else if (target.folderId) target.orgId = await findOrgIdByFolderId(target.folderId) || '';
+        else if (target.spaceId) target.orgId = await findOrgIdBySpaceId(target.spaceId) || '';
+      }
+
+      if (!target.orgId) {
+        res.status(400).json({ error: 'Organisation introuvable pour cette ressource' });
         return;
       }
 
@@ -95,6 +103,24 @@ export async function findOrgIdBySpaceId(spaceId: string): Promise<string | null
     select: { orgId: true },
   });
   return space?.orgId ?? null;
+}
+
+export async function findOrgIdByFolderId(folderId: string): Promise<string | null> {
+  const { prisma } = await import('@/lib/prisma.js');
+  const folder = await prisma.folder.findUnique({
+    where: { id: folderId },
+    select: { orgId: true },
+  });
+  return folder?.orgId ?? null;
+}
+
+export async function findOrgIdByFileId(fileId: string): Promise<string | null> {
+  const { prisma } = await import('@/lib/prisma.js');
+  const file = await prisma.storedFile.findUnique({
+    where: { id: fileId },
+    select: { orgId: true },
+  });
+  return file?.orgId ?? null;
 }
 
 /**
