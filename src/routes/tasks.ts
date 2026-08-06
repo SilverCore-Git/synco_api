@@ -247,7 +247,7 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
                     await createAndSendNotification({
                         userId: assigneeId,
                         senderId: userId,
-                        type: 'TODO_ASSIGNED',
+                        type: 'CUSTOM',
                         title: 'Nouvelle tâche',
                         body: `Une tâche vous a été assignée : ${task.title}`
                     });
@@ -293,7 +293,7 @@ router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: R
                     await createAndSendNotification({
                         userId: assigneeId,
                         senderId: userId,
-                        type: 'TODO_ASSIGNED',
+                        type: 'CUSTOM',
                         title: 'Nouvelle tâche',
                         body: `Une tâche vous a été assignée : ${task.title}`
                     });
