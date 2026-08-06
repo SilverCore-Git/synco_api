@@ -445,9 +445,9 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
 
     const perm = await getPermission(userId, { spaceId, orgId });
 
-    if (!perm) 
+    if (!perm || perm.permissions['CREATE_FOLDER'] !== 'ALLOW') 
     {
-      res.status(403).json({ error: 'Unauthorized' });
+      res.status(403).json({ error: 'Unauthorized: You do not have permission to create folders' });
       return;
     }
 
@@ -638,10 +638,10 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
     const { name, logo, membersId } = req.body;
     const userId = req.user!.sub;
 
-    // Permission check: only ADMIN/OWNER can create workspaces
+    // Permission check: check if the user has CREATE_SPACE permission
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
-      res.status(403).json({ error: 'Forbidden: only admins can create workspaces' });
+    if (!perm || perm.permissions['CREATE_SPACE'] !== 'ALLOW') {
+      res.status(403).json({ error: 'Forbidden: you do not have permission to create workspaces' });
       return;
     }
 

@@ -133,9 +133,9 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
 
     const perm = await getPermission(inviterUserId, { orgId });
 
-    if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN'))
+    if (!perm || perm.permissions['INVITE_USERS'] !== 'ALLOW')
     {
-      res.status(403).json({ error: 'Unauthorized' });
+      res.status(403).json({ error: 'Unauthorized: you do not have permission to invite users' });
       return;
     }
 

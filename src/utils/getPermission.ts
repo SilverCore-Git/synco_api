@@ -64,7 +64,8 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
         canDelete: resolved['DELETE'],
         canWrite: resolved['WRITE'],
         canUpdate: resolved['MANAGE'],
-        isTargetOwner: false
+        isTargetOwner: false,
+        permissions: resolved // Pass all resolved permissions
     };
 }
 
