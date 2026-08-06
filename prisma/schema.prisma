@@ -48,6 +48,10 @@ model User {
   searchIndexes     EncryptedSearchIndex[]
   aiChatSessions    AiChatSession[]
 
+  // Notion Integration
+  notionAccessToken String? /// @encrypted
+  notionWorkspaceId String? /// @encrypted
+
   orgKeys           OrgKey[]
   workspaceKeys     WorkspaceKey[]
 

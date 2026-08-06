@@ -38,6 +38,7 @@ import tasksRouter from './routes/tasks.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import aiSessionsRouter from './routes/aiSessions.js';
+import integrationsRouter from './routes/integrations.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -167,6 +168,7 @@ app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
 app.use('/api/search-index', searchIndexRouter);
+app.use('/api/integrations', integrationsRouter);
 
 // Routes Admin
 app.use('/api/admin', authMiddleware, adminMiddleware, adminRouter);
