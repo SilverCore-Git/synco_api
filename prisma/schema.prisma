@@ -149,7 +149,7 @@ model OrgInvite {
  */
 model Role {
   id    String  @id @default(cuid())
-  name  String  /// @encrypted
+  name  String
   color String? // Couleur hex (#RRGGBB)
   icon  String? // Icône bootstrap (ex: bi-star)
   isSystem Boolean @default(false) // true pour OWNER, ADMIN, MEMBER, GUEST
