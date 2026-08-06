@@ -8,6 +8,7 @@ import {
   permissionSchema,
   permissionValueSchema,
 } from '@/config/permissions.config.js';
+import { io } from '@/websocket/ws.js';
 
 
 const router = Router();
@@ -104,6 +105,8 @@ router.post('/:orgId/roles', async (req: Request, res: Response): Promise<void> 
       include: { permissions: true },
     });
 
+    io.to(`org:${orgId}`).emit('roles:updated');
+
     res.status(201).json(role);
 
   } catch (error) {
@@ -181,6 +184,8 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
       include: { permissions: true },
     });
 
+    io.to(`org:${orgId}`).emit('roles:updated');
+
     res.json(result);
 
   } catch (error) {
@@ -214,6 +219,9 @@ router.delete('/:orgId/roles/:roleId', async (req: Request, res: Response): Prom
     }
 
     await prisma.role.delete({ where: { id: roleId } });
+    
+    io.to(`org:${orgId}`).emit('roles:updated');
+    
     res.status(204).send();
 
   } catch (error) {
