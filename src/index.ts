@@ -38,6 +38,7 @@ import tasksRouter from './routes/tasks.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import aiSessionsRouter from './routes/aiSessions.js';
+import rolesRouter from './routes/roles.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -167,6 +168,7 @@ app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
 app.use('/api/search-index', searchIndexRouter);
+app.use('/api/orgs', rolesRouter);
 
 // Routes Admin
 app.use('/api/admin', authMiddleware, adminMiddleware, adminRouter);
@@ -179,10 +181,15 @@ server.listen(PORT, process.env.HOST, async () => {
   try {
     // Initialisation de votre gestionnaire de fichiers
     await fileManager.init();
+
+    // Migration automatique : créer les rôles système pour les orgs existantes
+    const { migrateExistingOrgs } = await import('./services/roleService.js');
+    await migrateExistingOrgs();
+
     const protocol = USE_HTTPS ? 'HTTPS' : 'HTTP';
     console.log(`🚀 Server running on ${protocol}://192.168.1.200:${PORT}`);
   } catch (error) {
-    console.error("❌ Erreur lors de l'initialisation du fileManager:", error);
+    console.error("❌ Erreur lors de l'initialisation du serveur:", error);
   }
 });
 

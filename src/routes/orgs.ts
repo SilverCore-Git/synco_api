@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import parsePrismaOrg from '@/utils/parsePrismaOrg.js';
 import getPermission from '@/utils/getPermission.js';
 import { getAdminClient } from '@/lib/keycloak.js';
+import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
 
 
 const router = Router();
@@ -188,6 +189,13 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
           }
         },
       });
+
+      // Créer les rôles système et assigner le rôle OWNER au créateur
+      await createSystemRoles(org.id);
+      const ownerMember = org.members[0];
+      if (ownerMember) {
+        await assignSystemRole(org.id, ownerMember.id, 'OWNER');
+      }
 
       res.status(201).json(parsePrismaOrg(org));
 
