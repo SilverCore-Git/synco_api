@@ -784,7 +784,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
       // Déjà au format Synco
     } else if (isDiscordPayload(payload)) {
       finalPayload = mapDiscordToSynco(payload);
-    } else if (isGitHubPayload(payload)) {
+    } else if (req.isGithubWebhook || isGitHubPayload(payload)) {
       finalPayload = mapGitHubToSynco(payload, payload._synco?.mappings);
     }
     
@@ -841,7 +841,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
       data: {
         threadId: targetThreadId,
         senderId: userId,
-        content: finalPayload.content || '[Webhook message]',
+        content: finalPayload.content || '',
         nonce: payload.nonce || crypto.randomBytes(16).toString('base64'),
         isWebhook: true,
         webhookId: webhook.id,
@@ -892,12 +892,20 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     );
     
     // 9. Envoyer le message via WebSocket aux clients connectés au thread
-    io.to(targetThreadId).emit('new:message', {
-      message,
-      threadId: targetThreadId,
-      fromWebhook: true,
-      webhookId: webhook.id,
-      webhookName: webhook.name
+    const messageWithSender = {
+      ...message,
+      sender: {
+        id: userId,
+        name: finalPayload.username || webhook.name,
+        avatarUrl: finalPayload.avatar_url || ''
+      }
+    };
+
+    io.to(`thread:${targetThreadId}`).emit('new-message', messageWithSender);
+    
+    io.to(`space:${webhook.workspaceId}`).emit("notif:new-message", { 
+      message: messageWithSender,
+      spaceId: webhook.workspaceId
     });
     
     res.status(200).json({

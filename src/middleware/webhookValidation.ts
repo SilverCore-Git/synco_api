@@ -118,6 +118,12 @@ export function webhookValidation(req: Request, res: Response, next: NextFunctio
         message: `Maximum payload size is ${MAX_PAYLOAD_SIZE / 1024 / 1024}MB`
       });
     }
+
+    // Bypass Zod validation pour GitHub qui a un format très différent et géré côté mapper
+    if ((req as any).isGithubWebhook) {
+      (req as any).validatedPayload = req.body;
+      return next();
+    }
     
     // Valider avec Zod
     const payload = webhookPayloadSchema.parse(req.body);
