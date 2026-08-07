@@ -512,5 +512,83 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
 })
 
 
+// /api/orgs/users/:orgId/role/:memberId update member role
+router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const orgId = String(req.params.orgId);
+    const memberId = String(req.params.memberId);
+    const { roleId } = req.body;
+
+    if (!roleId) {
+      res.status(400).json({ error: 'roleId requis' });
+      return;
+    }
+
+    const perm = await getPermission(userId, { orgId });
+    if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+      res.status(403).json({ error: 'Unauthorized: you do not have permission to manage roles' });
+      return;
+    }
+
+    const targetMember = await prisma.orgMember.findUnique({
+      where: { id: memberId },
+      include: { user: true }
+    });
+
+    if (!targetMember || targetMember.organizationId !== orgId) {
+      res.status(404).json({ error: 'Membre introuvable' });
+      return;
+    }
+
+    if (targetMember.role === 'OWNER' && perm.role !== 'OWNER') {
+      res.status(403).json({ error: 'Seul le propriétaire peut modifier le rôle du propriétaire' });
+      return;
+    }
+
+    const newRole = await prisma.role.findUnique({
+      where: { id: roleId }
+    });
+
+    if (!newRole || newRole.orgId !== orgId) {
+      res.status(404).json({ error: 'Rôle introuvable' });
+      return;
+    }
+
+    if (newRole.isSystem && newRole.name === 'OWNER' && perm.role !== 'OWNER') {
+      res.status(403).json({ error: 'Seul le propriétaire peut assigner le rôle OWNER' });
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      // Mettre à jour le rôle legacy pour la rétrocompatibilité (fallback)
+      await tx.orgMember.update({
+        where: { id: memberId },
+        data: {
+          role: newRole.isSystem ? newRole.name : 'MEMBER'
+        }
+      });
+      // Remplacer les associations de rôle
+      await tx.memberRole.deleteMany({
+        where: { memberId }
+      });
+      await tx.memberRole.create({
+        data: {
+          memberId,
+          roleId
+        }
+      });
+    });
+
+    io.to(`org:${orgId}`).emit('roles:updated');
+
+    res.status(200).json({ success: true });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+
 export default router;
 

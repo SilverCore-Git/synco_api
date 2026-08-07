@@ -41,7 +41,14 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
           orderBy: { index: 'asc' }, 
         },
 
-        members: { include: { user: true } },
+        members: { 
+          include: { 
+            user: true,
+            memberRoles: {
+              include: { role: true }
+            }
+          } 
+        },
 
         workspaces: {
 

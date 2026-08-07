@@ -56,7 +56,7 @@ const createRoleSchema = z.object({
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   icon: z.string().max(32).optional(),
   permissions: z.record(
-    permissionSchema,
+    z.string(),
     permissionValueSchema
   ).optional(),
 });
@@ -121,7 +121,7 @@ const updateRoleSchema = z.object({
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().nullable(),
   icon: z.string().max(32).optional().nullable(),
   permissions: z.record(
-    permissionSchema,
+    z.string(),
     permissionValueSchema
   ).optional(),
 });
@@ -171,6 +171,7 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
     // Mettre à jour les permissions si fournies
     if (permUpdates) {
       for (const [permKey, value] of Object.entries(permUpdates)) {
+        if (!PERMISSION_KEYS.includes(permKey as any)) continue;
         await prisma.rolePermission.upsert({
           where: { roleId_permission: { roleId, permission: permKey } },
           create: { roleId, permission: permKey, value },
