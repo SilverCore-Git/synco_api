@@ -13,6 +13,12 @@ const router = Router();
 // Cette route doit être montée AVANT le middleware authMiddleware global
 // ============================================
 
+// Middleware pour tagger les requêtes GitHub
+const tagGithubWebhook = (req: any, _res: any, next: any) => {
+  req.isGithubWebhook = true;
+  next();
+};
+
 // POST /api/webhooks/:webhookId/:token - Recevoir un message via webhook
 // Middlewares appliqués dans l'ordre:
 // 1. webhookIPLimiter - Limite par IP (1000/min)
@@ -31,8 +37,19 @@ router.post(
   receiveWebhook
 );
 
+router.post(
+  '/:webhookId/:token/github',
+  webhookIPLimiter,
+  extractRawBody(),
+  webhookLimiter,
+  webhookAuth,
+  tagGithubWebhook,
+  webhookValidation,
+  receiveWebhook
+);
+
 // Middleware pour gérer les méthodes non autorisées sur cette route
-router.all('/:webhookId/:token', (_req, res) => {
+router.all(['/:webhookId/:token', '/:webhookId/:token/github'], (_req, res) => {
   res.status(405).json({
     success: false,
     error: 'Method not allowed',

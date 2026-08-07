@@ -784,7 +784,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
       // Déjà au format Synco
     } else if (isDiscordPayload(payload)) {
       finalPayload = mapDiscordToSynco(payload);
-    } else if (isGitHubPayload(payload)) {
+    } else if (req.isGithubWebhook || isGitHubPayload(payload)) {
       finalPayload = mapGitHubToSynco(payload, payload._synco?.mappings);
     }
     
