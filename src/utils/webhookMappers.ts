@@ -363,11 +363,6 @@ export function mapGitHubToSynco(
   const embed = formatGitHubEmbed(githubPayload, embedType);
   payload.embeds = [embed];
   
-  // Avatar seulement (ne pas écraser le nom du webhook avec le login GitHub)
-  if (githubPayload.sender) {
-    payload.avatar_url = githubPayload.sender.avatar_url || undefined;
-  }
-  
   // Marquer comme non chiffré
   payload.encrypted = false;
   
