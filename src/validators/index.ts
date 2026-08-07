@@ -130,4 +130,5 @@ export const updateUserSchema = z.object({
     sound: z.boolean().optional(),
     mentionsOnly: z.boolean().optional(),
   }).optional(),
+  data: z.record(z.string(), z.any()).optional(),
 });

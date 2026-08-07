@@ -346,6 +346,15 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         };
       }
 
+      const { data } = req.body;
+      let newData = user.data;
+      if (data) {
+        newData = {
+          ...(typeof user.data === 'object' && user.data ? user.data : {}),
+          ...data
+        };
+      }
+
       user = await prisma.user.update({
         where: { id: user.id },
         data: { 
@@ -354,7 +363,8 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
           ...(avatarUrl && { avatarUrl }), 
           ...(job !== undefined && { job }), 
           ...(description !== undefined && { description }),
-          ...(notificationPreferences && { notificationPreferences: newNotificationPreferences })
+          ...(notificationPreferences && { notificationPreferences: newNotificationPreferences }),
+          ...(data && { data: newData })
         },
       });
 
