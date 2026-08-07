@@ -194,19 +194,25 @@ function formatGitHubEmbed(
   
   switch (type) {
     case 'push':
-      embed.title = '📤 Push Event';
-      embed.color = '#28a745';
       const commits = payload.commits || [];
       const commitCount = commits.length;
       const branch = payload.ref?.split('/').pop() || 'unknown';
-      embed.description = `**${commitCount} commit(s)** pushed to \`${branch}\` in [${repoName}](${repoUrl})`;
+      
+      embed.title = `[${repoName}:${branch}] ${commitCount} new commit(s)`;
+      embed.url = payload.compare || repoUrl;
+      // embed.color = '#28a745'; 
       
       if (commits.length > 0) {
-        embed.fields = commits.slice(0, 5).map((commit: any) => ({
-          name: commit.id?.substring(0, 7) || 'Unknown',
-          value: commit.message?.split('\n')[0] || 'No message',
-          inline: false
-        }));
+        embed.description = commits.slice(0, 5).map((commit: any) => {
+          const id = commit.id?.substring(0, 7) || 'Unknown';
+          const msg = commit.message?.split('\n')[0] || 'No message';
+          const truncatedMsg = msg.length > 50 ? msg.substring(0, 47) + '...' : msg;
+          const author = commit.author?.name || 'Unknown';
+          const url = commit.url || '#';
+          return `[\`${id}\`](${url}) ${truncatedMsg} - ${author}`;
+        }).join('\n');
+      } else {
+         embed.description = `**${commitCount} commit(s)** pushed to \`${branch}\` in [${repoName}](${repoUrl})`;
       }
       break;
     
