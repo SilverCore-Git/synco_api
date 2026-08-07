@@ -76,7 +76,43 @@ export default (io: Server, socket: Socket) => {
 
         return 0;
 
-    })
+    });
+
+    socket.on('update-categories', async (
+        { orgId, spaceId, categories }: 
+        { orgId: string, spaceId: string, categories: Category[] }
+    ) => {
+        const userId = socket.data.userId;
+        const perm = await getPermission(userId, { orgId, spaceId });
+        
+        if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
+
+        if (!categories || !Array.isArray(categories)) return;
+
+        try {
+            const updatePromises = categories.map((cat: Category) => 
+                prisma.category.update({
+                    where: { id: cat.id },
+                    data: { index: cat.index }
+                })
+            );
+
+            await prisma.$transaction(updatePromises);
+
+            if (spaceId) {
+                io.to(`space:${spaceId}`).emit('categories-updated', { categories, spaceId, orgId });
+            } else {
+                io.to(`org:${orgId}`).emit('categories-updated', { categories, spaceId: null, orgId });
+            }
+        }
+        catch (err) 
+        {
+            console.error("[WS] Erreur update-categories:", err);
+            socket.emit('error', 'Erreur lors de la mise à jour des catégories.');
+        }
+
+        return 0;
+    });
 
 
     socket.on('voc:update', async ({ participants, threadId, orgId, spaceId }: { 
