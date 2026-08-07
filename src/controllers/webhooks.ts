@@ -903,6 +903,11 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
 
     io.to(`thread:${targetThreadId}`).emit('new-message', messageWithSender);
     
+    io.to(`space:${webhook.workspaceId}`).emit("notif:new-message", { 
+      message: messageWithSender,
+      spaceId: webhook.workspaceId
+    });
+    
     res.status(200).json({
       success: true,
       messageId: message.id,
