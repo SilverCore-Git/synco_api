@@ -38,6 +38,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
         },
 
         homeThreads: { 
+          where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
           orderBy: { index: 'asc' }, 
         },
 
@@ -59,12 +60,14 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
               orderBy: { index: 'asc' },
               include: { 
                 threads: { 
+                  where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
                   orderBy: { index: 'asc' }
                 }
               },
             },
 
             threads: { 
+              where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
               orderBy: { index: 'asc' }
             }
 

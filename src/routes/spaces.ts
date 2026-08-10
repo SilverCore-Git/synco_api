@@ -131,6 +131,7 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
           orderBy: { index: 'asc' },
         },
         threads: {
+          where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
           orderBy: { index: 'asc' },
         },
       },
@@ -611,6 +612,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
           orderBy: { index: 'asc' },
         },
         threads: {
+          where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
           orderBy: { index: 'asc' },
         },
       },
@@ -719,6 +721,7 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
             orderBy: { index: 'asc' },
           },
           threads: {
+            where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
             orderBy: { index: 'asc' },
           },
         },
@@ -814,7 +817,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
       }),
 
       prisma.thread.updateMany({
-        where: { workspaceId: spaceId },
+        where: { workspaceId: spaceId, isPrivate: false },
         data: { membersId }
       }),
 

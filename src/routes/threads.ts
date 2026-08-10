@@ -104,7 +104,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
     try {
 
       const orgId = String(req.params.orgId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
       const userId = req.user!.sub;
 
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -122,9 +122,12 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
         return;
       }
 
-      const calculatedMembers: string[] = keys && keys.length > 0 
-        ? keys.map((k: any) => k.userId) 
-        : [userId];
+      let calculatedMembers: string[] = [];
+      if (isPrivate) {
+        calculatedMembers = accessMembersId || [];
+      } else {
+        calculatedMembers = keys && keys.length > 0 ? keys.map((k: any) => k.userId) : [userId];
+      }
 
       if (!calculatedMembers.includes(userId)) 
       {
@@ -141,6 +144,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
           membersId: calculatedMembers,
           organizationId: orgId,
           isReadOnly: isReadOnly || false,
+          isPrivate: isPrivate || false,
           writersId: writersId || [],
           e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
@@ -169,7 +173,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
   try {
 
       const spaceId = String(req.params.spaceId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
       const userId = req.user!.sub;
 
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
@@ -188,9 +192,12 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
         return;
       }
 
-      const calculatedMembers: string[] = keys && keys.length > 0 
-        ? keys.map((k: any) => k.userId) 
-        : [userId];
+      let calculatedMembers: string[] = [];
+      if (isPrivate) {
+        calculatedMembers = accessMembersId || [];
+      } else {
+        calculatedMembers = keys && keys.length > 0 ? keys.map((k: any) => k.userId) : [userId];
+      }
 
       if (!calculatedMembers.includes(userId)) 
       {
@@ -207,6 +214,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           membersId: calculatedMembers,
           workspaceId: spaceId,
           isReadOnly: isReadOnly || false,
+          isPrivate: isPrivate || false,
           writersId: writersId || [],
           e2eeKeys: type === 'text' ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
@@ -237,7 +245,7 @@ router.patch(
     try {
       const threadId = String(req.params.threadId);
       const userId = req.user!.sub;
-      const { name, type, index, categoryId, isReadOnly, writersId } = req.body;
+      const { name, type, index, categoryId, isReadOnly, writersId, isPrivate } = req.body;
 
       if (!userId) {
         res.status(401).json({ error: 'Unauthorized' });
@@ -258,6 +266,7 @@ router.patch(
           ...(index !== undefined && { index }),
           ...(categoryId && { categoryId }),
           ...(isReadOnly !== undefined && { isReadOnly }),
+          ...(isPrivate !== undefined && { isPrivate }),
           ...(writersId && { writersId }),
         },
       });

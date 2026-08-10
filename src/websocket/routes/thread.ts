@@ -187,6 +187,12 @@ export default (io: Server, socket: Socket) => {
                 return;
             }
 
+            const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+            if (!thread || (thread.isPrivate && !thread.membersId.includes(userId))) {
+                socket.emit("error", "Accès refusé au salon privé.");
+                return;
+            }
+
             socket.join(`thread:${threadId}`);
 
             const messages = await prisma.message.findMany({
@@ -263,6 +269,12 @@ export default (io: Server, socket: Socket) => {
             if (!perm) {
                 console.warn(`[WS] load-more denied: user ${userId} has no access to thread ${threadId}`);
                 socket.emit("error", "Accès refusé au salon.");
+                return;
+            }
+
+            const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+            if (!thread || (thread.isPrivate && !thread.membersId.includes(userId))) {
+                socket.emit("error", "Accès refusé au salon privé.");
                 return;
             }
 
@@ -352,6 +364,23 @@ export default (io: Server, socket: Socket) => {
             if (!perms) {
                 if (callback) callback({ error: "Interdit" });
                 return socket.emit("error", "Interdit.");
+            }
+
+            const thread = await prisma.thread.findUnique({ where: { id: payload.threadId } });
+            if (!thread || (thread.isPrivate && !thread.membersId.includes(userId))) {
+                if (callback) callback({ error: "Accès refusé" });
+                return socket.emit("error", "Accès refusé au salon privé.");
+            }
+
+            if (thread.isReadOnly) {
+                const canWrite = thread.ownerId === userId || 
+                                 thread.writersId.includes(userId) || 
+                                 perms.role === 'OWNER' || 
+                                 perms.permissions['ADMIN'] === 'ALLOW';
+                if (!canWrite) {
+                    if (callback) callback({ error: "Ce salon est en lecture seule" });
+                    return socket.emit("error", "Ce salon est en lecture seule.");
+                }
             }
 
             const newMessage = await prisma.message.create({
@@ -584,7 +613,9 @@ export default (io: Server, socket: Socket) => {
         try {
 
             const perms = await getPermission(userId, { threadId: threadId, orgId });
-            if (!perms) return socket.emit("error", "Interdit.");
+            if (!perms || (perms.role !== 'OWNER' && perms.permissions['FOLDER_DELETE'] !== 'ALLOW')) {
+                return socket.emit("error", "Interdit.");
+            }
 
             await prisma.thread.delete({ where: { id: threadId } });
             console.log(`[WS] Emitting thread:deleted for threadId=${threadId} in orgId=${orgId}`);
@@ -606,7 +637,9 @@ export default (io: Server, socket: Socket) => {
         try {
 
             const perms = await getPermission(userId, { threadId: threadId, orgId });
-            if (!perms) return socket.emit("error", "Interdit.");
+            if (!perms || (perms.role !== 'OWNER' && perms.permissions['FOLDER_MANAGE'] !== 'ALLOW')) {
+                return socket.emit("error", "Interdit.");
+            }
 
             const thread = await prisma.thread.update({ 
                 where: { id: threadId },

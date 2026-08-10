@@ -172,7 +172,7 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
         }
       }),
       prisma.thread.updateMany({
-        where: { organizationId: orgId, workspaceId: null },
+        where: { organizationId: orgId, workspaceId: null, isPrivate: false },
         data: { membersId: { push: userId } }
       }),
       prisma.category.updateMany({
@@ -435,7 +435,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
         data: { uses: { increment: 1 } }
       }),
       prisma.thread.updateMany({
-        where: { organizationId: invite.organizationId, workspaceId: null },
+        where: { organizationId: invite.organizationId, workspaceId: null, isPrivate: false },
         data: { membersId: { push: user.id } }
       }),
       prisma.category.updateMany({
