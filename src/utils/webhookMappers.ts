@@ -196,7 +196,7 @@ function formatGitHubEmbed(
     case 'push':
       const commits = payload.commits || [];
       const commitCount = commits.length;
-      const branch = payload.ref?.split('/').pop() || 'unknown';
+      const branch = payload.ref?.replace('refs/heads/', '') || 'unknown';
       
       embed.title = `[${repoName}:${branch}] ${commitCount} new commit(s)`;
       embed.url = payload.compare || repoUrl;
