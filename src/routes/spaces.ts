@@ -8,6 +8,7 @@ import getPermission from '@/utils/getPermission.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import { z } from 'zod';
 import { fileManager } from '@/cdn/FileManager.js';
+import { io } from '@/websocket/ws.js';
 
 const router = Router();
 
@@ -241,6 +242,10 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
 
     res.status(204).send();
 
+    if (file) {
+      io.to(`org:${file.orgId}`).emit('file-deleted', { fileId, workspaceId: spaceId });
+    }
+
   } 
   catch (error) {
     console.error("Delete File Error:", error);
@@ -377,7 +382,9 @@ router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validato
       }
     });
 
-    res.json({ ...updatedFile, size: typeof updatedFile.size === 'bigint' ? Number(updatedFile.size) : updatedFile.size, });
+    const updatedFileFormatted = { ...updatedFile, size: typeof updatedFile.size === 'bigint' ? Number(updatedFile.size) : updatedFile.size };
+    res.json(updatedFileFormatted);
+    io.to(`org:${updatedFile.orgId}`).emit('file-moved', { file: updatedFileFormatted });
 
   } 
   catch (error) 
@@ -421,6 +428,7 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
     });
 
     res.json(updatedFolder);
+    io.to(`org:${updatedFolder.orgId}`).emit('folder-moved', { folder: updatedFolder });
 
   } catch (error) {
     res.status(500).json({ error: 'Internal Server Error' });
@@ -463,6 +471,7 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
     });
 
     res.status(201).json(newFolder);
+    io.to(`org:${newFolder.orgId}`).emit('folder-added', { folder: newFolder });
 
   } catch (error) {
     console.error("Erreur création dossier:", error);
@@ -505,6 +514,7 @@ router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Reque
     });
 
     res.status(201).json(newFolder);
+    io.to(`org:${newFolder.orgId}`).emit('folder-updated', { folder: newFolder });
 
   } catch (error) {
     console.error("Erreur création dossier:", error);
@@ -560,6 +570,15 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
     });
 
     res.status(204).send();
+
+    const folder = await prisma.folder.findUnique({ where: { id: folderId } });
+    if (folder) {
+      io.to(`org:${folder.orgId}`).emit('folder-deleted', { folderId, workspaceId: spaceId });
+    } else {
+      // Find orgId from space since folder is deleted
+      const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
+      if (space) io.to(`org:${space.orgId}`).emit('folder-deleted', { folderId, workspaceId: spaceId });
+    }
 
   } catch (error) {
     console.error("Delete Folder Error:", error);

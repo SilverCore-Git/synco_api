@@ -9,6 +9,7 @@ import { dirname } from 'path';
 import path from 'path';
 import { prisma } from '@/lib/prisma.js';
 import crypto from 'crypto';
+import { io } from '@/websocket/ws.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const tempDir = path.join(__dirname, '../../temp');
@@ -97,7 +98,12 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
             }
         );
 
-        res.status(201).json({ ...metadata, size: Number(metadata.size) });
+        const responseMeta = { ...metadata, size: Number(metadata.size) };
+        res.status(201).json(responseMeta);
+
+        if (orgId) {
+            io.to(`org:${orgId}`).emit('file-added', { file: responseMeta });
+        }
 
     }
     catch (error: any) {
@@ -216,7 +222,12 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
         }
 
         const updatedMetadata = await fileManager.updateMetadata(id, metadata, update);
-        res.status(200).json({ ...updatedMetadata, size: Number(updatedMetadata.size) });
+        const responseMeta = { ...updatedMetadata, size: Number(updatedMetadata.size) };
+        res.status(200).json(responseMeta);
+        
+        if (metadata.orgId) {
+            io.to(`org:${metadata.orgId}`).emit('file-updated', { file: responseMeta });
+        }
 
     } catch (error: any) {
         res.status(404).json({ error: error.message || "Métadonnées introuvables." });
@@ -255,7 +266,12 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
         
         const updatedMetadata = await fileManager.updateFileContent(fileId, tempPath);
         
-        res.status(200).json({ ...updatedMetadata, size: Number(updatedMetadata.size) });
+        const responseMeta = { ...updatedMetadata, size: Number(updatedMetadata.size) };
+        res.status(200).json(responseMeta);
+        
+        if (metadata.orgId) {
+            io.to(`org:${metadata.orgId}`).emit('file-updated', { file: responseMeta });
+        }
         
     } catch (error: any) {
         res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
@@ -289,6 +305,11 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
 
         await fileManager.deleteFile(fileId);
         res.status(200).json({ message: `Fichier ${req.params.id} supprimé avec succès.` });
+        
+        if (metadata.orgId) {
+            io.to(`org:${metadata.orgId}`).emit('file-deleted', { fileId: fileId, workspaceId: metadata.workspaceId });
+        }
+        
     } catch (error: any) {
         res.status(500).json({ error: error.message || "Erreur lors de la suppression." });
         console.error('[CDNRoutes] ' + error);
