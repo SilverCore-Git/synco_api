@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
+import { io } from '@/websocket/ws.js';
 
 const router = Router();
 
@@ -157,6 +158,15 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
 
       const response: Thread = parsePrismaThread(thread);
 
+      const eventPayload = { orgId, thread: response };
+      if (response.isPrivate) {
+          response.membersId.forEach(uid => {
+              io.to(`user:${uid}`).emit("thread:created", eventPayload);
+          });
+      } else {
+          io.to(`org:${orgId}`).emit("thread:created", eventPayload);
+      }
+
       res.status(201).json(response);
 
     } 
@@ -226,6 +236,15 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
       });
 
       const response: Thread = parsePrismaThread(thread);
+
+      const eventPayload = { orgId: space.orgId, thread: response };
+      if (response.isPrivate) {
+          response.membersId.forEach(uid => {
+              io.to(`user:${uid}`).emit("thread:created", eventPayload);
+          });
+      } else {
+          io.to(`org:${space.orgId}`).emit("thread:created", eventPayload);
+      }
 
       res.status(201).json(response);
 
