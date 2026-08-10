@@ -337,6 +337,7 @@ model Thread {
   type  String @default("text") // 'text' or 'vocal'
 
   isReadOnly Boolean  @default(false)
+  isPrivate  Boolean  @default(false)
   writersId  String[] @default([])
 
   e2eeKeys ThreadKey[]

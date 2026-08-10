@@ -38,10 +38,18 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
         },
 
         homeThreads: { 
+          where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
           orderBy: { index: 'asc' }, 
         },
 
-        members: { include: { user: true } },
+        members: { 
+          include: { 
+            user: true,
+            memberRoles: {
+              include: { role: true }
+            }
+          } 
+        },
 
         workspaces: {
 
@@ -52,12 +60,14 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
               orderBy: { index: 'asc' },
               include: { 
                 threads: { 
+                  where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
                   orderBy: { index: 'asc' }
                 }
               },
             },
 
             threads: { 
+              where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
               orderBy: { index: 'asc' }
             }
 
@@ -226,7 +236,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         return;
       }
 
-      if (perm.role !== 'OWNER' && perm.role !== 'ADMIN')
+      if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_GENERAL'] !== 'ALLOW'))
       {
         res.status(403).json({ error: 'Unauthorized' });
         return;
@@ -314,7 +324,7 @@ router.patch('/:orgId/stats', validateRequest(validators.updateOrgStatsSchema), 
       }
 
       const perm = await getPermission(userId, { orgId });
-      if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+      if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_GENERAL'] !== 'ALLOW')) {
         res.status(403).json({ error: 'Unauthorized' });
         return;
       }
@@ -367,7 +377,7 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
       }
 
       const perm = await getPermission(userId, { orgId });
-      if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+      if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_STORAGE'] !== 'ALLOW')) {
         res.status(403).json({ error: 'Unauthorized' });
         return;
       }
@@ -412,7 +422,7 @@ router.get('/:orgId/files', async (req: Request, res: Response): Promise<void> =
 
     const perm = await getPermission(userId, { orgId });
 
-    if (!perm || (perm.role !== 'ADMIN' && perm.role !== 'OWNER')) {
+    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_STORAGE'] !== 'ALLOW')) {
       res.status(403).json({ error: 'Unauthorized: only admins can view all files' });
       return;
     }

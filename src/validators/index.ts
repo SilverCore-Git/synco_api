@@ -73,6 +73,7 @@ export const createThreadSchema = z.object({
   index: z.number().int().min(0),
   categoryId: z.string().cuid(),
   isReadOnly: z.boolean().optional(),
+  isPrivate: z.boolean().optional(),
   writersId: z.array(z.string()).optional(),
 });
 
@@ -82,6 +83,7 @@ export const updateThreadSchema = z.object({
   index: z.number().int().min(0).optional(),
   categoryId: z.string().cuid().optional(),
   isReadOnly: z.boolean().optional(),
+  isPrivate: z.boolean().optional(),
   writersId: z.array(z.string()).optional(),
 });
 

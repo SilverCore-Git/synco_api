@@ -87,7 +87,7 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
     const { keys, version } = req.body; // keys is an array of { userId, encryptedKey }
 
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || !perm.canUpdate) {
+    if (!perm || perm.permissions['SPACE_MANAGE'] !== 'ALLOW') {
       res.status(403).json({ error: 'Unauthorized. Only admins can distribute keys.' });
       return;
     }
@@ -131,6 +131,7 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
           orderBy: { index: 'asc' },
         },
         threads: {
+          where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
           orderBy: { index: 'asc' },
         },
       },
@@ -215,7 +216,7 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
 
     const perm = await getPermission(userId, { spaceId });
 
-    if (!perm || !perm.canDelete) {
+    if (!perm || perm.permissions['CONTENT_DELETE'] !== 'ALLOW') {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
@@ -445,7 +446,7 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
 
     const perm = await getPermission(userId, { spaceId, orgId });
 
-    if (!perm || perm.permissions['CREATE_FOLDER'] !== 'ALLOW') 
+    if (!perm || perm.permissions['FOLDER_CREATE'] !== 'ALLOW') 
     {
       res.status(403).json({ error: 'Unauthorized: You do not have permission to create folders' });
       return;
@@ -522,7 +523,7 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || !perm.canDelete) 
+    if (!perm || perm.permissions['FOLDER_DELETE'] !== 'ALLOW') 
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -611,6 +612,7 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
           orderBy: { index: 'asc' },
         },
         threads: {
+          where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
           orderBy: { index: 'asc' },
         },
       },
@@ -640,7 +642,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
 
     // Permission check: check if the user has CREATE_SPACE permission
     const perm = await getPermission(userId, { orgId });
-    if (!perm || perm.permissions['CREATE_SPACE'] !== 'ALLOW') {
+    if (!perm || perm.permissions['SPACE_CREATE'] !== 'ALLOW') {
       res.status(403).json({ error: 'Forbidden: you do not have permission to create workspaces' });
       return;
     }
@@ -703,7 +705,7 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
 
       // Permission check: must be space owner or org ADMIN/OWNER
       const perm = await getPermission(userId, { spaceId });
-      if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) {
+      if (!perm || (perm.role !== 'OWNER' && perm.permissions['SPACE_MANAGE'] !== 'ALLOW')) {
         res.status(403).json({ error: 'Forbidden: you do not have permission to update this workspace' });
         return;
       }
@@ -719,6 +721,7 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
             orderBy: { index: 'asc' },
           },
           threads: {
+            where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
             orderBy: { index: 'asc' },
           },
         },
@@ -814,7 +817,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
       }),
 
       prisma.thread.updateMany({
-        where: { workspaceId: spaceId },
+        where: { workspaceId: spaceId, isPrivate: false },
         data: { membersId }
       }),
 
@@ -863,7 +866,7 @@ router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> =>
 
     // Vérifier les permissions de l'utilisateur
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || !perm.canDelete) {
+    if (!perm || (perm.role !== 'OWNER' && perm.permissions['SPACE_DELETE'] !== 'ALLOW')) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this workspace' });
       return;
     }

@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
+import { io } from '@/websocket/ws.js';
 
 const router = Router();
 
@@ -104,7 +105,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
     try {
 
       const orgId = String(req.params.orgId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
       const userId = req.user!.sub;
 
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -122,9 +123,12 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
         return;
       }
 
-      const calculatedMembers: string[] = keys && keys.length > 0 
-        ? keys.map((k: any) => k.userId) 
-        : [userId];
+      let calculatedMembers: string[] = [];
+      if (isPrivate) {
+        calculatedMembers = accessMembersId || [];
+      } else {
+        calculatedMembers = keys && keys.length > 0 ? keys.map((k: any) => k.userId) : [userId];
+      }
 
       if (!calculatedMembers.includes(userId)) 
       {
@@ -141,6 +145,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
           membersId: calculatedMembers,
           organizationId: orgId,
           isReadOnly: isReadOnly || false,
+          isPrivate: isPrivate || false,
           writersId: writersId || [],
           e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
@@ -152,6 +157,15 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
       });
 
       const response: Thread = parsePrismaThread(thread);
+
+      const eventPayload = { orgId, thread: response };
+      if (response.isPrivate) {
+          response.membersId.forEach(uid => {
+              io.to(`user:${uid}`).emit("thread:created", eventPayload);
+          });
+      } else {
+          io.to(`org:${orgId}`).emit("thread:created", eventPayload);
+      }
 
       res.status(201).json(response);
 
@@ -169,7 +183,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
   try {
 
       const spaceId = String(req.params.spaceId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
       const userId = req.user!.sub;
 
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
@@ -188,9 +202,12 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
         return;
       }
 
-      const calculatedMembers: string[] = keys && keys.length > 0 
-        ? keys.map((k: any) => k.userId) 
-        : [userId];
+      let calculatedMembers: string[] = [];
+      if (isPrivate) {
+        calculatedMembers = accessMembersId || [];
+      } else {
+        calculatedMembers = keys && keys.length > 0 ? keys.map((k: any) => k.userId) : [userId];
+      }
 
       if (!calculatedMembers.includes(userId)) 
       {
@@ -207,6 +224,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           membersId: calculatedMembers,
           workspaceId: spaceId,
           isReadOnly: isReadOnly || false,
+          isPrivate: isPrivate || false,
           writersId: writersId || [],
           e2eeKeys: type === 'text' ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
@@ -218,6 +236,15 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
       });
 
       const response: Thread = parsePrismaThread(thread);
+
+      const eventPayload = { orgId: space.orgId, thread: response };
+      if (response.isPrivate) {
+          response.membersId.forEach(uid => {
+              io.to(`user:${uid}`).emit("thread:created", eventPayload);
+          });
+      } else {
+          io.to(`org:${space.orgId}`).emit("thread:created", eventPayload);
+      }
 
       res.status(201).json(response);
 
@@ -237,7 +264,7 @@ router.patch(
     try {
       const threadId = String(req.params.threadId);
       const userId = req.user!.sub;
-      const { name, type, index, categoryId, isReadOnly, writersId } = req.body;
+      const { name, type, index, categoryId, isReadOnly, writersId, isPrivate } = req.body;
 
       if (!userId) {
         res.status(401).json({ error: 'Unauthorized' });
@@ -245,7 +272,7 @@ router.patch(
       }
 
       const perm = await getPermission(userId, { threadId });
-      if (!perm || perm.role !== 'OWNER' && perm.role !== 'ADMIN') {
+      if (!perm || (perm.role !== 'OWNER' && perm.permissions['FOLDER_MANAGE'] !== 'ALLOW')) {
         res.status(403).json({ error: 'Forbidden: You do not have permission to update this thread' });
         return;
       }
@@ -258,6 +285,7 @@ router.patch(
           ...(index !== undefined && { index }),
           ...(categoryId && { categoryId }),
           ...(isReadOnly !== undefined && { isReadOnly }),
+          ...(isPrivate !== undefined && { isPrivate }),
           ...(writersId && { writersId }),
         },
       });
@@ -285,7 +313,7 @@ router.delete('/:threadId', async (req: Request, res: Response): Promise<void> =
     }
 
     const perm = await getPermission(userId, { threadId });
-    if (!perm || !perm.canDelete) {
+    if (!perm || (perm.role !== 'OWNER' && perm.permissions['FOLDER_DELETE'] !== 'ALLOW')) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this thread' });
       return;
     }
