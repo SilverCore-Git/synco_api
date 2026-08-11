@@ -20,7 +20,7 @@ export const PERMISSION_REGISTRY = {
   ORG_ROLES: { label: 'Rôles & Permissions', icon: 'bi-shield-lock', description: 'Gérer les rôles et permissions' },
   ORG_WEBHOOKS: { label: 'Webhooks', icon: 'bi-hdd-network', description: 'Configurer les webhooks' },
   ORG_STORAGE: { label: 'Stockage & Quotas', icon: 'bi-server', description: 'Gérer l\'espace de stockage de l\'organisation' },
-  ORG_AI: { label: 'Synco IA', icon: 'bi-robot', description: 'Configurer l\'assistant Syncoraï' },
+  ORG_AI: { label: 'Synco IA', icon: 'bi-robot', description: 'Configurer l\'assistant Synco IA' },
 
   // Espaces de travail
   SPACE_CREATE: { label: 'Créer un espace', icon: 'bi-grid-plus', description: 'Créer de nouveaux espaces de travail' },

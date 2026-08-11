@@ -510,10 +510,10 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
     const userId = req.user!.sub;
     const orgId = String(req.params.orgId);
     const memberId = String(req.params.memberId);
-    const { roleId } = req.body;
+    const { roleIds } = req.body;
 
-    if (!roleId) {
-      res.status(400).json({ error: 'roleId requis' });
+    if (!Array.isArray(roleIds)) {
+      res.status(400).json({ error: 'roleIds doit être un tableau' });
       return;
     }
 
@@ -533,43 +533,66 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
       return;
     }
 
-    if (targetMember.role === 'OWNER' && perm.role !== 'OWNER') {
-      res.status(403).json({ error: 'Seul le propriétaire peut modifier le rôle du propriétaire' });
-      return;
-    }
-
-    const newRole = await prisma.role.findUnique({
-      where: { id: roleId }
+    // Récupérer les rôles demandés
+    const newRoles = await prisma.role.findMany({
+      where: { id: { in: roleIds }, orgId }
     });
 
-    if (!newRole || newRole.orgId !== orgId) {
-      res.status(404).json({ error: 'Rôle introuvable' });
+    if (newRoles.length !== roleIds.length) {
+      res.status(404).json({ error: 'Un ou plusieurs rôles sont introuvables ou n\'appartiennent pas à cette organisation' });
       return;
     }
 
-    if (newRole.isSystem && newRole.name === 'OWNER' && perm.role !== 'OWNER') {
-      res.status(403).json({ error: 'Seul le propriétaire peut assigner le rôle OWNER' });
-      return;
+    // Trouver le rôle OWNER de l'organisation
+    const ownerRole = await prisma.role.findFirst({
+      where: { orgId, name: 'OWNER' }
+    });
+
+    // Si le membre cible est le propriétaire actuel
+    const isTargetOwner = targetMember.role === 'OWNER';
+    
+    if (isTargetOwner) {
+      if (perm.role !== 'OWNER') {
+        res.status(403).json({ error: 'Seul le propriétaire peut modifier ses propres rôles' });
+        return;
+      }
+      // Le propriétaire DOIT conserver le rôle OWNER
+      if (ownerRole && !roleIds.includes(ownerRole.id)) {
+        roleIds.push(ownerRole.id);
+        newRoles.push(ownerRole);
+      }
+    } else {
+      // Si on essaie d'assigner le rôle OWNER à quelqu'un d'autre
+      const assignsOwner = newRoles.some(r => r.name === 'OWNER');
+      if (assignsOwner && perm.role !== 'OWNER') {
+        res.status(403).json({ error: 'Seul le propriétaire peut assigner le rôle OWNER' });
+        return;
+      }
     }
 
     await prisma.$transaction(async (tx) => {
-      // Mettre à jour le rôle legacy pour la rétrocompatibilité (fallback)
+      // Déterminer le rôle principal (legacy fallback)
+      const isOwnerNow = newRoles.some(r => r.name === 'OWNER');
+      const legacyRole = isOwnerNow ? 'OWNER' : 'MEMBER';
+
       await tx.orgMember.update({
         where: { id: memberId },
-        data: {
-          role: newRole.isSystem ? newRole.name : 'MEMBER'
-        }
+        data: { role: legacyRole }
       });
+
       // Remplacer les associations de rôle
       await tx.memberRole.deleteMany({
         where: { memberId }
       });
-      await tx.memberRole.create({
-        data: {
-          memberId,
-          roleId
-        }
-      });
+      
+      if (roleIds.length > 0) {
+        await tx.memberRole.createMany({
+          data: roleIds.map(rId => ({
+            memberId,
+            roleId: rId
+          }))
+        });
+      }
     });
 
     io.to(`org:${orgId}`).emit('roles:updated');

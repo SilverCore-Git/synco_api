@@ -146,7 +146,7 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
     }
 
     // Protéger le rôle OWNER
-    if (role.isSystem && role.name === 'OWNER') {
+    if (role.name === 'OWNER') {
       res.status(403).json({ error: 'Le rôle OWNER ne peut pas être modifié' });
       return;
     }
@@ -163,7 +163,7 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
     await prisma.role.update({
       where: { id: roleId },
       data: {
-        ...(name !== undefined && !role.isSystem ? { name } : {}),
+        ...(name !== undefined && role.name !== 'OWNER' ? { name } : {}),
         ...(color !== undefined ? { color } : {}),
         ...(icon !== undefined ? { icon } : {}),
       },
@@ -263,8 +263,8 @@ router.delete('/:orgId/roles/:roleId', async (req: Request, res: Response): Prom
       return;
     }
 
-    if (role.isSystem) {
-      res.status(403).json({ error: 'Les rôles système ne peuvent pas être supprimés' });
+    if (role.name === 'OWNER') {
+      res.status(403).json({ error: 'Le rôle OWNER ne peut pas être supprimé' });
       return;
     }
 

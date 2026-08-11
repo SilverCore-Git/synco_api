@@ -41,7 +41,7 @@ export async function createSystemRoles(orgId: string): Promise<void> {
       data: {
         name: roleName,
         orgId,
-        isSystem: true,
+        isSystem: roleName === 'OWNER',
         color: roleColors[roleName] || null,
         icon: roleIcons[roleName] || null,
         position: rolePositions[roleName] || 0,
@@ -66,7 +66,7 @@ export async function assignSystemRole(
   roleName: string
 ): Promise<void> {
   const role = await prisma.role.findFirst({
-    where: { orgId, name: roleName, isSystem: true },
+    where: { orgId, name: roleName },
   });
 
   if (!role) {

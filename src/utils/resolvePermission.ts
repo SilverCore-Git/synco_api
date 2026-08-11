@@ -78,7 +78,6 @@ export async function resolvePermissions(
       where: {
         orgId: target.orgId,
         name: member.role,
-        isSystem: true,
       },
       include: { permissions: true },
     });
