@@ -65,7 +65,8 @@ router.get('/:orgId/lists/me', checkTodoEnabled, async (req: Request | any, res:
                     include: {
                         assignees: { select: { id: true, name: true, avatarUrl: true } },
                         creator: { select: { id: true, name: true, avatarUrl: true } },
-                        subtasks: true
+                        subtasks: { include: { assignees: { select: { id: true, name: true, avatarUrl: true } } } },
+                        parentTask: { select: { id: true, title: true } }
                     },
                     orderBy: { createdAt: 'desc' }
                 }
@@ -86,7 +87,8 @@ router.get('/:orgId/lists/me', checkTodoEnabled, async (req: Request | any, res:
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 space: { select: { id: true, name: true } },
-                subtasks: true
+                subtasks: { include: { assignees: { select: { id: true, name: true, avatarUrl: true } } } },
+                parentTask: { select: { id: true, title: true } }
             },
             orderBy: { createdAt: 'desc' }
         });
@@ -115,7 +117,8 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
                     include: {
                         assignees: { select: { id: true, name: true, avatarUrl: true } },
                         creator: { select: { id: true, name: true, avatarUrl: true } },
-                        subtasks: true
+                        subtasks: { include: { assignees: { select: { id: true, name: true, avatarUrl: true } } } },
+                        parentTask: { select: { id: true, title: true } }
                     },
                     orderBy: { createdAt: 'desc' }
                 }
@@ -132,12 +135,42 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
             include: {
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
-                subtasks: true
+                subtasks: { include: { assignees: { select: { id: true, name: true, avatarUrl: true } } } },
+                parentTask: { select: { id: true, title: true } }
             },
             orderBy: { createdAt: 'desc' }
         });
 
         res.json({ lists, unlistedTasks });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// GET /:orgId/tasks/:taskId
+router.get('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId, taskId } = req.params;
+        const task = await prisma.task.findUnique({
+            where: {
+                id: taskId,
+                organizationId: orgId
+            },
+            include: {
+                assignees: { select: { id: true, name: true, avatarUrl: true } },
+                creator: { select: { id: true, name: true, avatarUrl: true } },
+                space: { select: { id: true, name: true } },
+                subtasks: { include: { assignees: { select: { id: true, name: true, avatarUrl: true } } } },
+                parentTask: { select: { id: true, title: true } }
+            }
+        });
+        
+        if (!task) {
+            return res.status(404).json({ error: 'Task not found' });
+        }
+        
+        res.json(task);
     } catch (error) {
         console.error(error);
         res.status(500).json({ error: 'Server error' });
