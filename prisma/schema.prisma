@@ -451,6 +451,9 @@ model Message {
   webhookAvatar String?
   embeds        Json?
 
+  @@index([threadId])
+  @@index([createdAt])
+  @@index([threadId, createdAt])
   @@map("messages")
 }
 
