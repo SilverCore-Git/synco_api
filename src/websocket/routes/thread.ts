@@ -421,11 +421,26 @@ export default (io: Server, socket: Socket) => {
 
             io.to(`thread:${payload.threadId}`).emit("new-message", messageWithSender);
             
+            let orgId = threadData?.organizationId;
+            if (threadData?.workspaceId && !orgId) {
+                const space = await prisma.workSpace.findUnique({ where: { id: threadData.workspaceId }, select: { orgId: true } });
+                orgId = space?.orgId || null;
+            }
+
             if (threadData?.workspaceId) 
             {
                 io.to(`space:${threadData.workspaceId}`).emit("notif:new-message", { 
                     message: messageWithSender, 
-                    spaceId: threadData.workspaceId 
+                    spaceId: threadData.workspaceId,
+                    orgId
+                });
+            }
+            else if (orgId)
+            {
+                io.to(`org:${orgId}`).emit("notif:new-message", { 
+                    message: messageWithSender, 
+                    spaceId: 'home',
+                    orgId
                 });
             }
 

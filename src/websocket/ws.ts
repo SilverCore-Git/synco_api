@@ -124,6 +124,21 @@ io.on("connection", (socket) => {
 
     if (userId) {
         socket.join(`user:${userId}`);
+        
+        // Auto-join all authorized workspaces and organizations to ensure global notifications
+        prisma.workspaceKey.findMany({
+            where: { userId },
+            select: { workspaceId: true }
+        }).then(keys => {
+            keys.forEach(k => socket.join(`space:${k.workspaceId}`));
+        }).catch(err => console.error("[WS] Error auto-joining spaces:", err));
+
+        prisma.orgKey.findMany({
+            where: { userId },
+            select: { orgId: true }
+        }).then(keys => {
+            keys.forEach(k => socket.join(`org:${k.orgId}`));
+        }).catch(err => console.error("[WS] Error auto-joining orgs:", err));
     }
 
     // Rate Limiting and Payload Size Validation (MED-02)
