@@ -197,7 +197,7 @@ export default (io: Server, socket: Socket) => {
 
             const messages = await prisma.message.findMany({
                 where: { threadId: threadId },
-                take: 40,
+                take: 20,
                 orderBy: { createdAt: "desc" },
                 include: {
 
