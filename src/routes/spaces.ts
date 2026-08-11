@@ -175,9 +175,8 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
     const [folders, files] = await Promise.all([
       prisma.folder.findMany({
         where: { workspaceId: spaceId },
-        include: { _count: { select: { folderPermissions: true } } },
-        orderBy: { name: 'asc' }
-      }),
+        include: { _count: { select: { folderPermissions: true } } }
+      }).then(f => f.sort((a, b) => a.name.localeCompare(b.name))),
       prisma.storedFile.findMany({
         where: { workspaceId: spaceId },
         include: { _count: { select: { filePermissions: true } } },
@@ -603,9 +602,10 @@ router.get('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Res
     }
 
     const folders = await prisma.folder.findMany({
-      where: { workspaceId: spaceId, parentId: null },
-      orderBy: { name: 'asc' }
+      where: { workspaceId: spaceId, parentId: null }
     });
+    
+    folders.sort((a, b) => a.name.localeCompare(b.name));
 
     res.json(folders);
 
