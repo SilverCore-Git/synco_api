@@ -154,6 +154,7 @@ model Role {
   color String? // Couleur hex (#RRGGBB)
   icon  String? // Icône bootstrap (ex: bi-star)
   isSystem Boolean @default(false) // true pour OWNER, ADMIN, MEMBER, GUEST
+  position Int     @default(0) // Hiérarchie : plus le chiffre est grand, plus le rôle est haut placé
 
   orgId        String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)

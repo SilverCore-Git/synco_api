@@ -9,6 +9,30 @@ import { createAndSendNotification } from '../services/notificationService.js';
 const router = Router();
 router.use(authMiddleware);
 
+import getPermission from '../utils/getPermission.js';
+
+// Helper pour récupérer la position hiérarchique maximale d'un utilisateur
+async function getUserMaxRolePosition(orgId: string, userId: string): Promise<number> {
+    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } });
+    if (org?.ownerId === userId) return 9999; // Propriétaire absolu
+    
+    const member = await prisma.orgMember.findFirst({
+        where: { organizationId: orgId, userId },
+        include: {
+            memberRoles: {
+                include: { role: { select: { position: true } } }
+            }
+        }
+    });
+    if (!member) return -1;
+    if (member.memberRoles.length === 0) {
+        // Chercher le rôle MEMBER système par défaut
+        const sysRole = await prisma.role.findFirst({ where: { orgId, name: 'MEMBER', isSystem: true }});
+        return sysRole ? sysRole.position : 10;
+    }
+    return Math.max(...member.memberRoles.map(mr => mr.role.position));
+}
+
 // Schemas
 const createListSchema = z.object({
     title: z.string().min(1),
@@ -258,10 +282,34 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         const userId = req.user!.sub;
         const validated = createTaskSchema.parse(req.body);
 
-        const { assigneeIds, ...taskData } = validated;
+        const { assigneeIds, parentTaskId, ...taskData } = validated;
+
+        if (parentTaskId) {
+            const parentTask = await prisma.task.findUnique({ where: { id: parentTaskId, organizationId: orgId } });
+            if (!parentTask) return res.status(404).json({ error: 'Parent task not found' });
+
+            const isCreator = parentTask.creatorId === userId;
+            const perm = await getPermission(userId, { orgId });
+
+            if (!isCreator && !perm?.isOwner) {
+                if (!perm?.permissions['TASK_SUBTASK_ALL']) {
+                    if (perm?.permissions['TASK_SUBTASK_LOWER']) {
+                        const myPosition = await getUserMaxRolePosition(orgId, userId);
+                        const creatorPosition = await getUserMaxRolePosition(orgId, parentTask.creatorId);
+                        if (myPosition <= creatorPosition) {
+                            return res.status(403).json({ error: 'Vous ne pouvez créer des sous-tâches que sur les tâches de rôles inférieurs.' });
+                        }
+                    } else {
+                        return res.status(403).json({ error: 'Vous n\'avez pas la permission de créer une sous-tâche.' });
+                    }
+                }
+            }
+        }
+
         const task = await prisma.task.create({
             data: {
                 ...taskData,
+                parentTaskId,
                 todoListId: listId,
                 creatorId: userId,
                 organizationId: orgId,
@@ -306,7 +354,30 @@ router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: R
         const userId = req.user!.sub;
         const validated = createTaskSchema.parse(req.body);
 
-        const { assigneeIds, ...taskData } = validated;
+        const { assigneeIds, parentTaskId, ...taskData } = validated;
+
+        if (parentTaskId) {
+            const parentTask = await prisma.task.findUnique({ where: { id: parentTaskId, organizationId: orgId } });
+            if (!parentTask) return res.status(404).json({ error: 'Parent task not found' });
+
+            const isCreator = parentTask.creatorId === userId;
+            const perm = await getPermission(userId, { orgId });
+
+            if (!isCreator && !perm?.isOwner) {
+                if (!perm?.permissions['TASK_SUBTASK_ALL']) {
+                    if (perm?.permissions['TASK_SUBTASK_LOWER']) {
+                        const myPosition = await getUserMaxRolePosition(orgId, userId);
+                        const creatorPosition = await getUserMaxRolePosition(orgId, parentTask.creatorId);
+                        if (myPosition <= creatorPosition) {
+                            return res.status(403).json({ error: 'Vous ne pouvez créer des sous-tâches que sur les tâches de rôles inférieurs.' });
+                        }
+                    } else {
+                        return res.status(403).json({ error: 'Vous n\'avez pas la permission de créer une sous-tâche.' });
+                    }
+                }
+            }
+        }
+
         const task = await prisma.task.create({
             data: {
                 ...taskData,
@@ -348,8 +419,43 @@ router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: R
 router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, taskId } = req.params;
+        const userId = req.user!.sub;
         const validated = updateTaskSchema.parse(req.body);
         
+        const existingTask = await prisma.task.findUnique({ where: { id: taskId, organizationId: orgId } });
+        if (!existingTask) return res.status(404).json({ error: 'Task not found' });
+
+        const isCreator = existingTask.creatorId === userId;
+        const perm = await getPermission(userId, { orgId });
+
+        if (!isCreator && !perm?.isOwner) {
+            // Identifier si on modifie juste le statut ou d'autres champs
+            const { assigneeIds, ...taskData } = validated;
+            const onlyStatusUpdate = Object.keys(taskData).length === 1 && 'status' in taskData && !assigneeIds;
+            
+            if (onlyStatusUpdate) {
+                if (!perm?.permissions['TASK_STATUS_ALL']) {
+                    if (perm?.permissions['TASK_STATUS_LOWER']) {
+                        const myPosition = await getUserMaxRolePosition(orgId, userId);
+                        const creatorPosition = await getUserMaxRolePosition(orgId, existingTask.creatorId);
+                        if (myPosition <= creatorPosition) return res.status(403).json({ error: 'Vous ne pouvez modifier le statut que des tâches de rôles inférieurs.' });
+                    } else {
+                        return res.status(403).json({ error: 'Vous n\'avez pas la permission de modifier le statut de cette tâche.' });
+                    }
+                }
+            } else {
+                if (!perm?.permissions['TASK_UPDATE_ALL']) {
+                    if (perm?.permissions['TASK_UPDATE_LOWER']) {
+                        const myPosition = await getUserMaxRolePosition(orgId, userId);
+                        const creatorPosition = await getUserMaxRolePosition(orgId, existingTask.creatorId);
+                        if (myPosition <= creatorPosition) return res.status(403).json({ error: 'Vous ne pouvez modifier que les tâches de rôles inférieurs.' });
+                    } else {
+                        return res.status(403).json({ error: 'Vous n\'avez pas la permission de modifier cette tâche.' });
+                    }
+                }
+            }
+        }
+
         const { assigneeIds, ...taskData } = validated;
         const task = await prisma.task.update({
             where: { id: taskId, organizationId: orgId },
@@ -393,6 +499,25 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
 router.delete('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, taskId } = req.params;
+        
+        const userId = req.user!.sub;
+        const existingTask = await prisma.task.findUnique({ where: { id: taskId, organizationId: orgId } });
+        if (!existingTask) return res.status(404).json({ error: 'Task not found' });
+
+        const isCreator = existingTask.creatorId === userId;
+        const perm = await getPermission(userId, { orgId });
+
+        if (!isCreator && !perm?.isOwner) {
+            if (!perm?.permissions['TASK_DELETE_ALL']) {
+                if (perm?.permissions['TASK_DELETE_LOWER']) {
+                    const myPosition = await getUserMaxRolePosition(orgId, userId);
+                    const creatorPosition = await getUserMaxRolePosition(orgId, existingTask.creatorId);
+                    if (myPosition <= creatorPosition) return res.status(403).json({ error: 'Vous ne pouvez supprimer que les tâches de rôles inférieurs.' });
+                } else {
+                    return res.status(403).json({ error: 'Vous n\'avez pas la permission de supprimer cette tâche.' });
+                }
+            }
+        }
         
         // Find all direct subtasks to emit WS events for them too
         const subtasks = await prisma.task.findMany({

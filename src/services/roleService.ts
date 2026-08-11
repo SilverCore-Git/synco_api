@@ -27,6 +27,13 @@ export async function createSystemRoles(orgId: string): Promise<void> {
     GUEST: 'bi-eye-fill',
   };
 
+  const rolePositions: Record<string, number> = {
+    OWNER: 100,
+    ADMIN: 90,
+    MEMBER: 10,
+    GUEST: 0,
+  };
+
   for (const roleName of SYSTEM_ROLES) {
     const defaults = SYSTEM_ROLE_DEFAULTS[roleName];
 
@@ -37,10 +44,11 @@ export async function createSystemRoles(orgId: string): Promise<void> {
         isSystem: true,
         color: roleColors[roleName] || null,
         icon: roleIcons[roleName] || null,
+        position: rolePositions[roleName] || 0,
         permissions: {
           create: PERMISSION_KEYS.map(perm => ({
             permission: perm,
-            value: defaults[perm],
+            value: defaults[perm] || 'DENY',
           })),
         },
       },

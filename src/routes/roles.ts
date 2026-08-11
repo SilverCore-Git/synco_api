@@ -35,7 +35,7 @@ router.get('/:orgId/roles', async (req: Request, res: Response): Promise<void> =
         permissions: true,
         _count: { select: { memberRoles: true } },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: { position: 'desc' },
     });
 
     res.json(roles.map(r => ({
@@ -95,6 +95,7 @@ router.post('/:orgId/roles', async (req: Request, res: Response): Promise<void> 
         color: color || null,
         icon: icon || null,
         isSystem: false,
+        position: 50,
         permissions: {
           create: PERMISSION_KEYS.map(perm => ({
             permission: perm,
@@ -191,6 +192,54 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
 
   } catch (error) {
     console.error('PATCH Role Error:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// PUT /api/orgs/:orgId/roles/reorder — Réorganiser les rôles (hiérarchie)
+const reorderRolesSchema = z.object({
+  roleIds: z.array(z.string()), // ID des rôles ordonnés (du plus haut = index 0, au plus bas = fin du tableau)
+});
+
+router.put('/:orgId/roles/reorder', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const orgId = String(req.params.orgId);
+    const userId = req.user!.sub;
+
+    const perm = await getPermission(userId, { orgId });
+    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+      res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les rôles' });
+      return;
+    }
+
+    const parsed = reorderRolesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Données invalides', details: parsed.error.flatten() });
+      return;
+    }
+
+    const { roleIds } = parsed.data;
+
+    // Pour que la hiérarchie soit "le plus grand nombre = le plus fort",
+    // si l'index 0 est le plus haut rôle dans l'UI, on lui donne position = (total - index)
+    // Mais on peut simplement dire : position = (total - index) * 10
+    const total = roleIds.length;
+
+    await prisma.$transaction(
+      roleIds.map((id, index) =>
+        prisma.role.update({
+          where: { id, orgId },
+          data: { position: (total - index) * 10 },
+        })
+      )
+    );
+
+    io.to(`org:${orgId}`).emit('roles:updated');
+
+    res.status(200).json({ message: 'Rôles réordonnés avec succès' });
+
+  } catch (error) {
+    console.error('PUT Role Reorder Error:', error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
