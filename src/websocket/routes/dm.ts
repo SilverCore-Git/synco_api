@@ -27,7 +27,7 @@ export default (io: Server, socket: Socket) => {
                         { senderId: recipientId, recipientId: userId }
                     ]
                 },
-                take: safeLimit,
+                take: safeLimit + 1,
                 orderBy: { createdAt: 'desc' },
                 include: {
                     sender: true,
@@ -48,20 +48,13 @@ export default (io: Server, socket: Socket) => {
                 }
             });
 
-            // Check if there are more messages available
-            const totalCount = await prisma.dMMessage.count({
-                where: {
-                    OR: [
-                        { senderId: userId, recipientId: recipientId },
-                        { senderId: recipientId, recipientId: userId }
-                    ]
-                }
-            });
+            const hasMore = lastMessages.length > safeLimit;
+            const messagesToSend = hasMore ? lastMessages.slice(0, -1) : lastMessages;
 
             socket.emit("dm:history", {
                 recipientId: recipientId,
-                messages: lastMessages.reverse(),
-                hasMore: totalCount > safeLimit
+                messages: messagesToSend.reverse(),
+                hasMore
             });
 
         }

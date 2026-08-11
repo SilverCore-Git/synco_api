@@ -251,12 +251,15 @@ router.get('/me/dms/recent', async (req: Request, res: Response): Promise<void> 
     }
 
     const recentInteractions: any[] = await prisma.$queryRaw`
-      SELECT 
-          CASE WHEN "senderId" = ${userId} THEN "recipientId" ELSE "senderId" END as "userId",
-          MAX("createdAt") as "lastInteraction"
-      FROM "DMMessage"
-      WHERE "senderId" = ${userId} OR "recipientId" = ${userId}
-      GROUP BY CASE WHEN "senderId" = ${userId} THEN "recipientId" ELSE "senderId" END
+      SELECT "userId", MAX("createdAt") as "lastInteraction"
+      FROM (
+          SELECT 
+              CASE WHEN "senderId" = ${userId} THEN "recipientId" ELSE "senderId" END as "userId",
+              "createdAt"
+          FROM "dmmessages"
+          WHERE "senderId" = ${userId} OR "recipientId" = ${userId}
+      ) as dm
+      GROUP BY "userId"
       ORDER BY "lastInteraction" DESC
     `;
 
