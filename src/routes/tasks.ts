@@ -393,10 +393,21 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
 router.delete('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, taskId } = req.params;
+        
+        // Find all direct subtasks to emit WS events for them too
+        const subtasks = await prisma.task.findMany({
+            where: { parentTaskId: taskId, organizationId: orgId }
+        });
+
         await prisma.task.delete({ where: { id: taskId, organizationId: orgId } });
 
-        // Emit delete to org
+        // Emit delete to org for the main task
         io.to(`org:${orgId}`).emit('todo-deleted', { taskId });
+
+        // Emit delete to org for all subtasks
+        for (const subtask of subtasks) {
+            io.to(`org:${orgId}`).emit('todo-deleted', { taskId: subtask.id });
+        }
 
         res.status(204).send();
     } catch (error) {
