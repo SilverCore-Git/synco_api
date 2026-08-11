@@ -35,6 +35,7 @@ export default function parsePrismaOrg(org: any): Org
       orgId: m.organizationId,
       userId: m.userId,
       role: m.role,
+      memberRoles: m.memberRoles,
       createdAt: m.createdAt,
       updatedAt: m.updatedAt,
       user: {
