@@ -59,6 +59,7 @@ export default (io: Server, socket: Socket) => {
             });
 
             socket.emit("dm:history", {
+                recipientId: recipientId,
                 messages: lastMessages.reverse(),
                 hasMore: totalCount > safeLimit
             });

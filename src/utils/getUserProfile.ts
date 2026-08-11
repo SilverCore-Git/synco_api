@@ -24,6 +24,7 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
       update: {
         email: email,
         name: name,
+        pseudo: username,
         data: { 
             ...(existingUser?.data as any),
             status: newStatus 
@@ -33,6 +34,7 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
         id: userId,
         email: email,
         name: name,
+        pseudo: username,
         avatarUrl: "",
         data: {
           status: 'offline'
@@ -44,6 +46,7 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
       id: user.id,
       email: user.email,
       name: user.name || name || undefined,
+      pseudo: user.pseudo || undefined,
       avatarUrl: user.avatarUrl || undefined,
       data: { ...user.data as Object, username },
       publicKey: user.publicKey?.trim() || undefined,

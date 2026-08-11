@@ -83,6 +83,7 @@ export interface User {
   id: string;
   email: string;
   name: string;
+  pseudo?: string;
   avatarUrl?: string;
 
   publicKey?: string; // Format JWK (string JSON)

@@ -252,7 +252,7 @@ export default (io: Server, socket: Socket) => {
                 }
             });
 
-            socket.emit("thread-history", messages);
+            socket.emit("thread-history", { threadId, messages });
 
         } catch (error) {
             console.error("Erreur dans join-thread:", error);

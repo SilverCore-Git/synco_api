@@ -14,6 +14,7 @@ model User {
   id          String   @id
   email       String /// @encrypted
   name        String /// @encrypted
+  pseudo      String? @unique /// @encrypted
   avatarUrl   String? /// @encrypted
   job         String? /// @encrypted
   description String?  @db.Text /// @encrypted
@@ -502,6 +503,8 @@ model DMMessage {
   reactions DMMessageReaction[]
 
   @@index([senderId, recipientId])
+  @@index([recipientId])
+  @@index([createdAt(sort: Desc)])
   @@map("dmmessages")
 }
 
