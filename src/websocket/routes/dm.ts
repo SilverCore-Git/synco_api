@@ -176,6 +176,10 @@ export default (io: Server, socket: Socket) => {
                     senderName: newMessage.sender.name,
                     senderAvatar: newMessage.sender.avatarUrl
                 }
+            }).then((notification) => {
+                if (notification) {
+                    io.to(`user:${validated.recipientId}`).emit('notification:push', notification);
+                }
             }).catch(err => console.error("[WS] Error sending DM notification", err));
 
         }

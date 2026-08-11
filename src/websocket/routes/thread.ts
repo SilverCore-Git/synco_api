@@ -434,7 +434,7 @@ export default (io: Server, socket: Socket) => {
                 
                 Promise.all(otherMembers.map(async (memberId) => {
                     try {
-                        await createAndSendNotification({
+                        const notification = await createAndSendNotification({
                             userId: memberId,
                             senderId: userId,
                             type: 'MESSAGE',
@@ -452,6 +452,10 @@ export default (io: Server, socket: Socket) => {
                                 spaceName: threadData.name
                             }
                         });
+                        
+                        if (notification) {
+                            io.to(`user:${memberId}`).emit('notification:push', notification);
+                        }
                     } catch (err) {
                         console.error("[WS] Error sending notification to member", memberId, err);
                     }
