@@ -1,8 +1,25 @@
 import { resolvePermissions, type PermissionTarget } from './resolvePermission.js';
 import { prisma } from "@/lib/prisma.js";
+import { LRUCache } from 'lru-cache';
+
+// Permission cache with short TTL to avoid redundant DB queries during rapid WS events
+// TTL 30s is safe: permission changes are rare and propagate on next cache miss
+const permissionCache = new LRUCache<string, any>({
+    max: 500,
+    ttl: 1000 * 30, // 30 seconds
+});
+
+function buildCacheKey(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string }): string {
+    return `${userId}:${target.orgId || ''}:${target.spaceId || ''}:${target.threadId || ''}:${target.folderId || ''}:${target.fileId || ''}`;
+}
 
 async function getPermission(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string }) 
 {
+    // Check cache first
+    const cacheKey = buildCacheKey(userId, target);
+    const cached = permissionCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
     // Auto-resolve orgId if missing
     let orgId = target.orgId;
     if (!orgId) {
@@ -38,7 +55,10 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
         orgId = member?.organizationId;
     }
 
-    if (!orgId) return null;
+    if (!orgId) {
+        permissionCache.set(cacheKey, null);
+        return null;
+    }
 
     const permissionTarget: PermissionTarget = {
         orgId,
@@ -48,17 +68,23 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
     };
 
     const resolved = await resolvePermissions(userId, permissionTarget);
-    if (!resolved) return null;
+    if (!resolved) {
+        permissionCache.set(cacheKey, null);
+        return null;
+    }
 
     const member = await prisma.orgMember.findFirst({
         where: { userId, organizationId: orgId },
         include: { organization: true }
     });
 
-    if (!member) return null;
+    if (!member) {
+        permissionCache.set(cacheKey, null);
+        return null;
+    }
     const isOrgOwner = member.userId === member.organization.ownerId;
 
-    return {
+    const result = {
         role: member.role,
         isOwner: isOrgOwner,
         canDelete: resolved['DELETE'],
@@ -67,6 +93,9 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
         isTargetOwner: false,
         permissions: resolved // Pass all resolved permissions
     };
+
+    permissionCache.set(cacheKey, result);
+    return result;
 }
 
 export default getPermission;

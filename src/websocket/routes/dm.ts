@@ -3,6 +3,37 @@ import { prisma } from "@/lib/prisma.js";
 import { z } from "zod";
 import { createAndSendNotification } from "../../services/notificationService.js";
 
+// Reusable select fragments — only fetch fields needed for display
+// Avoids prisma-field-encryption decrypting heavy fields (encryptedPrivateKey, keyIv, pinSalt, etc.)
+const userSelectLight = {
+    id: true,
+    name: true,
+    avatarUrl: true,
+    publicKey: true,
+} as const;
+
+const userSelectMinimal = {
+    id: true,
+    name: true,
+    avatarUrl: true,
+} as const;
+
+const dmMessageInclude = {
+    sender: { select: userSelectLight },
+    recipient: { select: userSelectMinimal },
+    replyMessage: {
+        include: {
+            sender: { select: userSelectMinimal },
+        }
+    },
+    files: true,
+    reactions: {
+        include: {
+            user: { select: userSelectMinimal }
+        }
+    }
+} as const;
+
 export default (io: Server, socket: Socket) => {
 
     socket.on("join-dm", async ({ recipientId, limit = 40 }: { recipientId: string; limit?: number }) => {
@@ -29,23 +60,7 @@ export default (io: Server, socket: Socket) => {
                 },
                 take: safeLimit + 1,
                 orderBy: { createdAt: 'desc' },
-                include: {
-                    sender: true,
-                    recipient: true,
-                    replyMessage: true,
-                    files: true,
-                    reactions: {
-                        include: {
-                            user: {
-                                select: {
-                                    id: true,
-                                    name: true,
-                                    avatarUrl: true
-                                }
-                            }
-                        }
-                    }
-                }
+                include: dmMessageInclude
             });
 
             const hasMore = lastMessages.length > safeLimit;
@@ -92,23 +107,7 @@ export default (io: Server, socket: Socket) => {
                 take: safeLimit + 1, // Take one extra to check if there are more
                 cursor: { id: before },
                 orderBy: { createdAt: 'desc' },
-                include: {
-                    sender: true,
-                    recipient: true,
-                    replyMessage: true,
-                    files: true,
-                    reactions: {
-                        include: {
-                            user: {
-                                select: {
-                                    id: true,
-                                    name: true,
-                                    avatarUrl: true
-                                }
-                            }
-                        }
-                    }
-                }
+                include: dmMessageInclude
             });
 
             // hasMore is true if we got more messages than the limit (meaning there are more to load)
@@ -156,33 +155,7 @@ export default (io: Server, socket: Socket) => {
                     selfEncryptedAesKey: validated.selfEncryptedAesKey,
                     replyToId: validated.replyToId || null
                 },
-                include: {
-                    sender: true,
-                    recipient: true,
-                    replyMessage: {
-                        include: {
-                            sender: {
-                                select: {
-                                    id: true,
-                                    name: true,
-                                    avatarUrl: true
-                                }
-                            }
-                        }
-                    },
-                    files: true,
-                    reactions: {
-                        include: {
-                            user: {
-                                select: {
-                                    id: true,
-                                    name: true,
-                                    avatarUrl: true
-                                }
-                            }
-                        }
-                    }
-                }
+                include: dmMessageInclude
             });
 
             io.to(dmRoomId).emit("dm:new-message", newMessage);
@@ -267,23 +240,7 @@ export default (io: Server, socket: Socket) => {
                     nonce: payload.nonce,
                     edited: true
                 },
-                include: { 
-                    sender: true, 
-                    recipient: true, 
-                    replyMessage: true, 
-                    files: true,
-                    reactions: {
-                        include: {
-                            user: {
-                                select: {
-                                    id: true,
-                                    name: true,
-                                    avatarUrl: true
-                                }
-                            }
-                        }
-                    }
-                }
+                include: dmMessageInclude
             });
 
             io.to(dmRoomId).emit("dm:edit-message", updatedMessage);

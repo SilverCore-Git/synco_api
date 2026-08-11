@@ -7,6 +7,13 @@ import { createAndSendNotification } from "../../services/notificationService.js
 
 import { LRUCache } from 'lru-cache';
 
+// Reusable select fragment — only fetch fields needed for display
+const userSelectMinimal = {
+    id: true,
+    name: true,
+    avatarUrl: true,
+} as const;
+
 const globalUserCache = new LRUCache<string, any>({
     max: 1000,
     ttl: 1000 * 60 * 5, // 5 minutes
@@ -201,32 +208,20 @@ export default (io: Server, socket: Socket) => {
                 orderBy: { createdAt: "desc" },
                 include: {
 
-                    sender: true,
+                    sender: { select: userSelectMinimal },
                     files: true,
                     reactions: {
                         include: {
-                            user: {
-                                select: {
-                                    id: true,
-                                    name: true,
-                                    avatarUrl: true
-                                }
-                            }
+                            user: { select: userSelectMinimal }
                         }
                     },
 
                     replyMessage: {
                         include: {
-                            sender: true,
+                            sender: { select: userSelectMinimal },
                             reactions: {
                                 include: {
-                                    user: {
-                                        select: {
-                                            id: true,
-                                            name: true,
-                                            avatarUrl: true
-                                        }
-                                    }
+                                    user: { select: userSelectMinimal }
                                 }
                             }
                         }
@@ -234,16 +229,10 @@ export default (io: Server, socket: Socket) => {
 
                     transferMessage: {
                         include: {
-                            sender: true,
+                            sender: { select: userSelectMinimal },
                             reactions: {
                                 include: {
-                                    user: {
-                                        select: {
-                                            id: true,
-                                            name: true,
-                                            avatarUrl: true
-                                        }
-                                    }
+                                    user: { select: userSelectMinimal }
                                 }
                             }
                         }
@@ -494,16 +483,10 @@ export default (io: Server, socket: Socket) => {
                 where: { id },
                 data: { content: newContent, edited: true },
                 include: {
-                    sender: true,
+                    sender: { select: userSelectMinimal },
                     reactions: {
                         include: {
-                            user: {
-                                select: {
-                                    id: true,
-                                    name: true,
-                                    avatarUrl: true
-                                }
-                            }
+                            user: { select: userSelectMinimal }
                         }
                     }
                 }
