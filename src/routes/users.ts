@@ -240,6 +240,33 @@ router.post('/me/update-attr', async (req: Request, res: Response): Promise<void
 })
 
 
+// GET /api/users/me/dms/recent - Get recent DMs for sorting
+router.get('/me/dms/recent', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const recentInteractions: any[] = await prisma.$queryRaw`
+      SELECT 
+          CASE WHEN "senderId" = ${userId} THEN "recipientId" ELSE "senderId" END as "userId",
+          MAX("createdAt") as "lastInteraction"
+      FROM "DMMessage"
+      WHERE "senderId" = ${userId} OR "recipientId" = ${userId}
+      GROUP BY CASE WHEN "senderId" = ${userId} THEN "recipientId" ELSE "senderId" END
+      ORDER BY "lastInteraction" DESC
+    `;
+
+    res.json(recentInteractions);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // GET /api/users/:userId - Get user profile with steams user id
 router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
  
