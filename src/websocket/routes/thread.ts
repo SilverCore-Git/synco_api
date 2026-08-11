@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
 import { Folder, StoredFile } from "@/types/types.js";
 import { createAndSendNotification } from "../../services/notificationService.js";
+import parsePrismaThread from "@/utils/parsePrismaThread.js";
 
 import { LRUCache } from 'lru-cache';
 
@@ -637,7 +638,17 @@ export default (io: Server, socket: Socket) => {
                 }
             });
 
-            io.to(`org:${orgId}`).emit("thread:updated", thread);
+            const parsedThread = parsePrismaThread(thread);
+
+            const payload = { orgId, thread: parsedThread };
+
+            if (parsedThread.isPrivate) {
+                parsedThread.membersId.forEach(uid => {
+                    io.to(`user:${uid}`).emit("thread:updated", payload);
+                });
+            } else {
+                io.to(`org:${orgId}`).emit("thread:updated", payload);
+            }
 
         } 
         catch (error) {

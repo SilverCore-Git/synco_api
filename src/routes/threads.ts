@@ -292,6 +292,20 @@ router.patch(
 
       const response: Thread = parsePrismaThread(thread);
 
+      const orgIdToEmit = thread.organizationId || 
+        (thread.workspaceId ? (await prisma.workSpace.findUnique({ where: { id: thread.workspaceId } }))?.orgId : null);
+
+      if (orgIdToEmit) {
+        const eventPayload = { orgId: orgIdToEmit, thread: response };
+        if (response.isPrivate) {
+            response.membersId.forEach(uid => {
+                io.to(`user:${uid}`).emit("thread:updated", eventPayload);
+            });
+        } else {
+            io.to(`org:${orgIdToEmit}`).emit("thread:updated", eventPayload);
+        }
+      }
+
       res.json(response);
     } catch (error) {
       console.error(error);
