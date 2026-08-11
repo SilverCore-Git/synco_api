@@ -282,7 +282,8 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
                         senderId: userId,
                         type: 'CUSTOM',
                         title: 'Nouvelle tâche',
-                        body: `Une tâche vous a été assignée : ${task.title}`
+                        body: `Une tâche vous a été assignée : ${task.title}`,
+                        data: { type: 'TASK_UPDATE' }
                     });
                     // Only emit specific user event if needed, but emitting to org is better
                 }
@@ -328,7 +329,8 @@ router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: R
                         senderId: userId,
                         type: 'CUSTOM',
                         title: 'Nouvelle tâche',
-                        body: `Une tâche vous a été assignée : ${task.title}`
+                        body: `Une tâche vous a été assignée : ${task.title}`,
+                        data: { type: 'TASK_UPDATE' }
                     });
                 }
             }
@@ -364,6 +366,22 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
 
         // Emit update to org
         io.to(`org:${orgId}`).emit('todo-updated', { task });
+
+        // Notify assignees (excluding the user making the change)
+        if (task.assignees && task.assignees.length > 0) {
+            for (const assignee of task.assignees) {
+                if (assignee.id !== req.user!.sub) {
+                    await createAndSendNotification({
+                        userId: assignee.id,
+                        senderId: req.user!.sub,
+                        type: 'CUSTOM',
+                        title: 'Tâche modifiée',
+                        body: `La tâche "${task.title}" a été modifiée.`,
+                        data: { type: 'TASK_UPDATE' }
+                    });
+                }
+            }
+        }
 
         res.json(task);
     } catch (error) {
