@@ -318,7 +318,8 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
             include: {
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
-                subtasks: true
+                subtasks: true,
+                parentTask: { select: { id: true, title: true } }
             }
         });
 
@@ -389,7 +390,8 @@ router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: R
             include: {
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
-                subtasks: true
+                subtasks: true,
+                parentTask: { select: { id: true, title: true } }
             }
         });
 
