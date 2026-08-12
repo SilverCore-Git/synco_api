@@ -86,7 +86,6 @@ router.get('/:orgId/lists/me', checkTodoEnabled, async (req: Request | any, res:
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 space: { select: { id: true, name: true } },
                 tasks: {
-                    where: { parentTaskId: null },
                     include: {
                         assignees: { select: { id: true, name: true, avatarUrl: true } },
                         creator: { select: { id: true, name: true, avatarUrl: true } },
@@ -103,7 +102,6 @@ router.get('/:orgId/lists/me', checkTodoEnabled, async (req: Request | any, res:
             where: {
                 organizationId: orgId,
                 todoListId: null,
-                parentTaskId: null,
                 OR: [
                     { assignees: { some: { id: userId } } },
                     { creatorId: userId, spaceId: null }
@@ -140,7 +138,6 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
                 assignee: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 tasks: {
-                    where: { parentTaskId: null },
                     include: {
                         assignees: { select: { id: true, name: true, avatarUrl: true } },
                         creator: { select: { id: true, name: true, avatarUrl: true } },
@@ -157,8 +154,7 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
             where: {
                 organizationId: orgId,
                 spaceId: spaceId,
-                todoListId: null,
-                parentTaskId: null
+                todoListId: null
             },
             include: {
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
