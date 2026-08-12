@@ -136,8 +136,24 @@ io.on("connection", (socket) => {
         prisma.orgKey.findMany({
             where: { userId },
             select: { orgId: true }
-        }).then(keys => {
-            keys.forEach(k => socket.join(`org:${k.orgId}`));
+        }).then(async (keys) => {
+            const orgIds = keys.map(k => k.orgId);
+            orgIds.forEach(orgId => socket.join(`org:${orgId}`));
+            
+            // Restore status globally on connection
+            const user = await prisma.user.findUnique({ where: { id: userId }, select: { data: true } });
+            if (user && user.data) {
+                const lastStatus = (user.data as { lastStatus?: string }).lastStatus || 'online';
+                await prisma.user.update({
+                    where: { id: userId },
+                    data: { data: { ...user.data as Object, status: lastStatus } }
+                });
+                
+                // Broadcast restored status to all joined orgs
+                orgIds.forEach(orgId => {
+                    io.to(`org:${orgId}`).emit('user-status-changed', { userId, status: lastStatus });
+                });
+            }
         }).catch(err => console.error("[WS] Error auto-joining orgs:", err));
     }
 
