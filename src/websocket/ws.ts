@@ -143,7 +143,9 @@ io.on("connection", (socket) => {
             // Restore status globally on connection
             const user = await prisma.user.findUnique({ where: { id: userId }, select: { data: true } });
             if (user && user.data) {
-                const lastStatus = (user.data as { lastStatus?: string }).lastStatus || 'online';
+                let lastStatus = (user.data as { lastStatus?: string }).lastStatus || 'online';
+                if (lastStatus === 'offline') lastStatus = 'online';
+
                 await prisma.user.update({
                     where: { id: userId },
                     data: { data: { ...user.data as Object, status: lastStatus } }
