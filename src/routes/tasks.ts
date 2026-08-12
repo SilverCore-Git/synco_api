@@ -385,6 +385,7 @@ router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: R
         const task = await prisma.task.create({
             data: {
                 ...taskData,
+                parentTaskId,
                 creatorId: userId,
                 organizationId: orgId,
                 assignees: assigneeIds ? { connect: assigneeIds.map(id => ({ id })) } : undefined
