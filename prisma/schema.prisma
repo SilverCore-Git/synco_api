@@ -782,6 +782,7 @@ model Task {
   title       String    @db.Text /// @encrypted
   description String?   @db.Text /// @encrypted
   status      String    @default("TODO") // TODO, IN_PROGRESS, DONE
+  statusChangedAt DateTime @default(now())
   dueDate     DateTime?
 
   assignees User[] @relation("AssignedTasks")
