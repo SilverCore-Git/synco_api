@@ -7,6 +7,12 @@ export default (io: Server, socket: Socket) => {
     socket.on('update-status', async ({ orgId, status }: { orgId: string, status: string }) => {
 
         const userId = socket.data.userId;
+        
+        // Valider le statut
+        const validStatuses = ['online', 'idle', 'dnd', 'offline'];
+        if (!validStatuses.includes(status)) {
+            return socket.emit('error', 'Statut invalide. Les valeurs autorisées sont : online, idle, dnd, offline.');
+        }
 
         const user = await prisma.user.findUnique({
             where: { id: userId },
@@ -20,8 +26,8 @@ export default (io: Server, socket: Socket) => {
             data: { 
                 data: { 
                     ...user.data as Object, 
-                    status: status,
-                    lastStatus: status
+                    status: status
+                    // ❌ Ne pas mettre à jour lastStatus ici (géré dans org.ts à la déconnexion)
                 } 
             }
         });

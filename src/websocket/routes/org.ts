@@ -26,7 +26,9 @@ export default (io: Server, socket: Socket) => {
         const userId = socket.data.userId;
         if (!userId) return;
 
-        const orgRoom = Array.from(socket.rooms).find((r: any) => r.startsWith('org:'));
+        // Récupérer les rooms 'org:*' avant que le client ne les quitte
+        const rooms = Array.from(socket.rooms).filter((r: any) => r.startsWith('org:'));
+        if (rooms.length === 0) return;
 
         const userData = await prisma.user.findUnique({
             where: { id: userId },
@@ -46,23 +48,15 @@ export default (io: Server, socket: Socket) => {
             }
         });
 
-        const rooms = Array.from(socket.rooms).filter((r: any) => r.startsWith('org:'));
+        // Émettre UNE SEULE FOIS vers toutes les organisations
         rooms.forEach(orgRoom => {
-            socket.to(orgRoom).emit('user-status-changed', {
+            io.to(orgRoom).emit('user-status-changed', {
                 userId: userId,
                 status: 'offline'
             });
         });
 
         console.log(`[WS] User ${userId} disconnected.`);
-
-        if (!orgRoom) return 404;
-        io.to(orgRoom).emit('user-status-changed', {
-            userId: userId,
-            status: 'offline'
-        });
-
-        return 0;
 
     });
     

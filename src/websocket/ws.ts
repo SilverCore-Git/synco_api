@@ -138,26 +138,43 @@ io.on("connection", (socket) => {
             select: { orgId: true }
         }).then(async (keys) => {
             const orgIds = keys.map(k => k.orgId);
+            // Stocker les orgIds dans socket.data pour les utiliser à la déconnexion
+            socket.data.orgIds = orgIds;
             orgIds.forEach(orgId => socket.join(`org:${orgId}`));
             
             // Restore status globally on connection
             const user = await prisma.user.findUnique({ where: { id: userId }, select: { data: true } });
             if (user && user.data) {
+                // Utiliser lastStatus si disponible, sinon 'online' par défaut
                 let lastStatus = (user.data as { lastStatus?: string }).lastStatus || 'online';
-                if (lastStatus === 'offline') lastStatus = 'online';
+                // ❌ Ne pas forcer 'online' si lastStatus === 'offline' (l'utilisateur peut vouloir rester invisible)
 
                 await prisma.user.update({
                     where: { id: userId },
                     data: { data: { ...user.data as Object, status: lastStatus } }
                 });
                 
-                // Broadcast restored status to all joined orgs
-                orgIds.forEach(orgId => {
-                    io.to(`org:${orgId}`).emit('user-status-changed', { userId, status: lastStatus });
-                });
+                // ❌ Ne pas émettre user-status-changed ici : le client n'est pas encore dans les rooms
+                // Le client émettra 'request-status-sync' après avoir rejoint les rooms
             }
         }).catch(err => console.error("[WS] Error auto-joining orgs:", err));
     }
+
+    // Écouteur pour la synchronisation des statuts après que le client ait rejoint les rooms
+    socket.on('request-status-sync', async ({ orgId }: { orgId: string }) => {
+        const userId = socket.data.userId;
+        if (!userId) return;
+        
+        const user = await prisma.user.findUnique({
+            where: { id: userId },
+            select: { data: true }
+        });
+        
+        if (user?.data) {
+            const status = (user.data as { status?: string }).status || 'online';
+            io.to(`org:${orgId}`).emit('user-status-changed', { userId, status });
+        }
+    });
 
     // Rate Limiting and Payload Size Validation (MED-02)
     socket.use(([event, ...args], next) => {
@@ -201,5 +218,6 @@ const host = process.env.SOCKETIO_HOST || '0.0.0.0';
 httpServer.listen(port, host, () => {
     console.log(`WebSocket server is running on ${isHTTPS ? 'HTTPS' : 'HTTP'}://${host}:${port}`);
 });
+
 
 export { io };
