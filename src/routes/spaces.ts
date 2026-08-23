@@ -88,7 +88,7 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
     const { keys, version } = req.body; // keys is an array of { userId, encryptedKey }
 
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || perm.permissions['SPACE_MANAGE'] !== 'ALLOW') {
+    if (!perm || !perm.permissions['SPACE_MANAGE']) {
       res.status(403).json({ error: 'Unauthorized. Only admins can distribute keys.' });
       return;
     }
@@ -216,7 +216,7 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
 
     const perm = await getPermission(userId, { spaceId });
 
-    if (!perm || perm.permissions['CONTENT_DELETE'] !== 'ALLOW') {
+    if (!perm || !perm.permissions['CONTENT_DELETE']) {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
@@ -453,7 +453,7 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
 
     const perm = await getPermission(userId, { spaceId, orgId });
 
-    if (!perm || perm.permissions['FOLDER_CREATE'] !== 'ALLOW') 
+    if (!perm || !perm.permissions['FOLDER_CREATE'])
     {
       res.status(403).json({ error: 'Unauthorized: You do not have permission to create folders' });
       return;
@@ -532,7 +532,7 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || perm.permissions['FOLDER_DELETE'] !== 'ALLOW') 
+    if (!perm || !perm.permissions['FOLDER_DELETE'])
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -661,7 +661,7 @@ router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), as
 
     // Permission check: check if the user has CREATE_SPACE permission
     const perm = await getPermission(userId, { orgId });
-    if (!perm || perm.permissions['SPACE_CREATE'] !== 'ALLOW') {
+    if (!perm || !perm.permissions['SPACE_CREATE']) {
       res.status(403).json({ error: 'Forbidden: you do not have permission to create workspaces' });
       return;
     }

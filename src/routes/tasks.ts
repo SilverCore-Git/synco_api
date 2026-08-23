@@ -460,10 +460,12 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
         }
 
         const { assigneeIds, ...taskData } = validated;
+        const statusChanged = 'status' in taskData && taskData.status !== existingTask.status;
         const task = await prisma.task.update({
             where: { id: taskId, organizationId: orgId },
             data: {
                 ...taskData,
+                ...(statusChanged ? { statusChangedAt: new Date() } : {}),
                 assignees: assigneeIds ? { set: assigneeIds.map(id => ({ id })) } : undefined
             },
             include: {
