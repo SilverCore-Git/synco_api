@@ -14,3 +14,4 @@ certs/*.key
 certs/*.crt
 .claude
 CLAUDE.md
+data/
