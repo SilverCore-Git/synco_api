@@ -14,5 +14,18 @@ services:
       - pgdata:/var/lib/postgresql/data
     restart: unless-stopped
 
+  onlyoffice:
+    image: onlyoffice/documentserver:latest
+    container_name: synco_onlyoffice
+    ports:
+      - "8080:80"
+    environment:
+      - JWT_SECRET=synco_secret_key_123
+      - JWT_HEADER=Authorization
+      - NODE_TLS_REJECT_UNAUTHORIZED=0
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
 volumes:
   pgdata:

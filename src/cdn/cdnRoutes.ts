@@ -316,4 +316,136 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
     }
 });
 
+router.post('/disable-e2ee/:id', upload.single('file'), async (req: Request, res: Response): Promise<void> => {
+    try {
+        const fileId = String(req.params.id);
+        const userId = req.user!.sub;
+
+        if (!req.file) {
+            res.status(400).json({ error: "Aucun fichier n'a été fourni." });
+            return;
+        }
+
+        const metadata = await fileManager.getMetadata(fileId);
+        
+        if (!metadata) {
+            res.status(404).json({ error: "Fichier introuvable" });
+            return;
+        }
+
+        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (!perm && metadata.ownerId !== userId) {
+            res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
+            return;
+        }
+
+        const updatedMetadata = await fileManager.updateFileContent(fileId, req.file.path);
+        
+        const finalMetadata = await fileManager.updateMetadata(fileId, updatedMetadata, {
+            isE2EE: false,
+            encryptedFileKey: null,
+            iv: null
+        });
+
+        const responseMeta = { ...finalMetadata, size: Number(finalMetadata.size) };
+        res.status(200).json(responseMeta);
+        
+        if (metadata.orgId) {
+            io.to(`org:${metadata.orgId}`).emit('file-updated', { file: responseMeta });
+        }
+        
+    } catch (error: any) {
+        res.status(500).json({ error: error.message || "Erreur lors de la désactivation de l'E2EE." });
+        console.error('[CDNRoutes] ' + error);
+    } finally {
+        if (req.file && req.file.path) {
+            try {
+                await fs.unlink(req.file.path);
+            } catch { }
+        }
+    }
+});
+
+import jwt from 'jsonwebtoken';
+
+router.post('/onlyoffice-config', express.json(), async (req: Request, res: Response) => {
+    try {
+        const config = req.body;
+        const secret = process.env.ONLYOFFICE_JWT_SECRET || 'synco_secret_key_123';
+        
+        // OnlyOffice expects the payload to be the config object itself
+        const token = jwt.sign(config, secret, { expiresIn: '5m' });
+        
+        res.json({ token });
+    } catch (err) {
+        res.status(500).json({ error: "Failed to generate token" });
+    }
+});
+
+router.post('/onlyoffice-callback/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
+    try {
+        const fileId = String(req.params.id);
+        
+        const tokenHeader = req.headers.authorization || req.headers[process.env.JWT_HEADER?.toLowerCase() || 'authorization'] as string;
+        let token = typeof tokenHeader === 'string' && tokenHeader.startsWith('Bearer ') ? tokenHeader.split(' ')[1] : tokenHeader;
+        
+        // If there's no token in header, OnlyOffice sometimes sends it in the body.token
+        if (!token && req.body.token) {
+            token = req.body.token;
+        }
+
+        let body = req.body;
+
+        const secret = process.env.ONLYOFFICE_JWT_SECRET || 'synco_secret_key_123';
+        if (token) {
+            try {
+                const decoded = jwt.verify(token, secret) as any;
+                if (decoded.payload) {
+                    body = decoded.payload;
+                } else {
+                    body = decoded;
+                }
+            } catch (err) {
+                console.error('[CDNRoutes] OnlyOffice JWT Error:', err);
+                res.status(403).json({ error: 1, message: "Invalid JWT" });
+                return;
+            }
+        } else {
+            res.status(403).json({ error: 1, message: "Missing JWT token from OnlyOffice" });
+            return;
+        }
+
+        const metadata = await fileManager.getMetadata(fileId);
+        if (!metadata) {
+            res.status(404).json({ error: "Fichier introuvable" });
+            return;
+        }
+
+        if (body.status === 2 || body.status === 3) {
+            const downloadUrl = body.url;
+            
+            const response = await fetch(downloadUrl);
+            if (!response.ok) {
+                throw new Error(`Erreur lors du téléchargement depuis OnlyOffice: ${response.statusText}`);
+            }
+
+            const tempPath = path.join(tempDir, `oo_save_${crypto.randomUUID()}`);
+            const arrayBuffer = await response.arrayBuffer();
+            await fs.writeFile(tempPath, Buffer.from(arrayBuffer));
+            
+            const updatedMetadata = await fileManager.updateFileContent(fileId, tempPath);
+            
+            if (metadata.orgId) {
+                const responseMeta = { ...updatedMetadata, size: Number(updatedMetadata.size) };
+                io.to(`org:${metadata.orgId}`).emit('file-updated', { file: responseMeta });
+            }
+        }
+
+        res.status(200).json({ error: 0 });
+    } catch (error: any) {
+        console.error('[CDNRoutes] OnlyOffice Callback Error: ' + error);
+        res.status(500).json({ error: 1 });
+    }
+});
+
 export default router;
