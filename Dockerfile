@@ -10,6 +10,7 @@ RUN bun install --frozen-lockfile
 
 # ── dev : source montée en volume, hot-reload ────────────────────────────
 FROM deps AS dev
+ENV NODE_ENV=development
 COPY . .
 RUN bunx prisma generate
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
