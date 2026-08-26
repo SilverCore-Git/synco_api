@@ -58,7 +58,7 @@ router.get('/:spaceId/members-keys', async (req: Request, res: Response): Promis
       return;
     }
 
-    const workspace = await prisma.workSpace.findUnique({
+    const workspace = await prisma.workSpace.findFirst({
       where: { id: spaceId },
       select: { membersId: true }
     });
@@ -125,7 +125,7 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
-    const workspace = await prisma.workSpace.findUnique({
+    const workspace = await prisma.workSpace.findFirst({
       where: { id: spaceId, membersId: { has: userId } },
       include: {
         categories: {
@@ -564,7 +564,7 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
       await fileManager.deleteFile(file.id).catch(console.error);
     }
 
-    await prisma.folder.delete({
+    await prisma.folder.deleteMany({
       where: { id: folderId, workspaceId: spaceId }
     });
 
@@ -575,7 +575,7 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
       io.to(`org:${folder.orgId}`).emit('folder-deleted', { folderId, workspaceId: spaceId });
     } else {
       // Find orgId from space since folder is deleted
-      const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
+      const space = await prisma.workSpace.findFirst({ where: { id: spaceId } });
       if (space) io.to(`org:${space.orgId}`).emit('folder-deleted', { folderId, workspaceId: spaceId });
     }
 
@@ -807,7 +807,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const workspace = await prisma.workSpace.findUnique({ where: { id: spaceId } });
+    const workspace = await prisma.workSpace.findFirst({ where: { id: spaceId } });
     if (!workspace) 
     {
       res.status(404).json({ error: 'WorkSpace not found' });

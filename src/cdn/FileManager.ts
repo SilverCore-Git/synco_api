@@ -50,6 +50,9 @@ export interface StoredFileMetadata {
     dmMessageId?: string;
     folderId?: string;
     isEncrypted: boolean;
+    isE2EE: boolean;
+    encryptedFileKey?: string | null;
+    iv?: string | null;
     hash: string;
     createdAt: Date;
     updatedAt: Date;

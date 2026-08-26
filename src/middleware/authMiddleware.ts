@@ -45,8 +45,20 @@ const isValidJwtPayload = (decoded: unknown): decoded is KeycloakJwtPayload => {
 
 
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
+    // Les callbacks d'OnlyOffice utilisent leur propre signature JWT (via synco_secret_key), on skip Keycloak
+    if (req.path.includes('/onlyoffice-callback')) {
+        return next();
+    }
 
-    const authHeader = req.headers?.authorization || req.query.token;
+    let authHeader = req.headers?.authorization;
+    if (req.query.kc_token) {
+        authHeader = Array.isArray(req.query.kc_token) ? req.query.kc_token[0] as string : req.query.kc_token as string;
+    } else if (req.query.token) {
+        const t = Array.isArray(req.query.token) ? req.query.token[0] as string : req.query.token as string;
+        if (t.startsWith('Bearer ')) {
+            authHeader = t;
+        }
+    }
 
     if (!authHeader?.startsWith('Bearer ')) {
         return res.status(401).json({ error: 'Missing or invalid authorization header. Token must be provided in the Authorization header as Bearer <token>.' });

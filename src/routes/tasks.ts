@@ -250,8 +250,11 @@ router.put('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | any,
         const { orgId, listId } = req.params;
         const validated = updateListSchema.parse(req.body);
         
+        const existingList = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
+        if (!existingList) return res.status(404).json({ error: 'List not found' });
+
         const list = await prisma.todoList.update({
-            where: { id: listId, organizationId: orgId },
+            where: { id: listId },
             data: validated,
             include: {
                 assignee: { select: { id: true, name: true, avatarUrl: true } },
@@ -268,7 +271,8 @@ router.put('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | any,
 router.delete('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, listId } = req.params;
-        await prisma.todoList.delete({ where: { id: listId, organizationId: orgId } });
+        const result = await prisma.todoList.deleteMany({ where: { id: listId, organizationId: orgId } });
+        if (result.count === 0) return res.status(404).json({ error: 'List not found' });
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Server error' });
@@ -285,7 +289,7 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         const { assigneeIds, parentTaskId, ...taskData } = validated;
 
         if (parentTaskId) {
-            const parentTask = await prisma.task.findUnique({ where: { id: parentTaskId, organizationId: orgId } });
+            const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
             if (!parentTask) return res.status(404).json({ error: 'Parent task not found' });
 
             const isCreator = parentTask.creatorId === userId;
@@ -358,7 +362,7 @@ router.post('/:orgId/tasks', checkTodoEnabled, async (req: Request | any, res: R
         const { assigneeIds, parentTaskId, ...taskData } = validated;
 
         if (parentTaskId) {
-            const parentTask = await prisma.task.findUnique({ where: { id: parentTaskId, organizationId: orgId } });
+            const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
             if (!parentTask) return res.status(404).json({ error: 'Parent task not found' });
 
             const isCreator = parentTask.creatorId === userId;
@@ -425,7 +429,7 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
         const userId = req.user!.sub;
         const validated = updateTaskSchema.parse(req.body);
         
-        const existingTask = await prisma.task.findUnique({ where: { id: taskId, organizationId: orgId } });
+        const existingTask = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
         if (!existingTask) return res.status(404).json({ error: 'Task not found' });
 
         const isCreator = existingTask.creatorId === userId;
@@ -462,7 +466,7 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
         const { assigneeIds, ...taskData } = validated;
         const statusChanged = 'status' in taskData && taskData.status !== existingTask.status;
         const task = await prisma.task.update({
-            where: { id: taskId, organizationId: orgId },
+            where: { id: taskId },
             data: {
                 ...taskData,
                 ...(statusChanged ? { statusChangedAt: new Date() } : {}),
@@ -496,6 +500,7 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
 
         res.json(task);
     } catch (error) {
+        console.error("PUT TASK ERROR:", error);
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -506,7 +511,7 @@ router.delete('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | a
         const { orgId, taskId } = req.params;
         
         const userId = req.user!.sub;
-        const existingTask = await prisma.task.findUnique({ where: { id: taskId, organizationId: orgId } });
+        const existingTask = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
         if (!existingTask) return res.status(404).json({ error: 'Task not found' });
 
         const isCreator = existingTask.creatorId === userId;
@@ -529,7 +534,7 @@ router.delete('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | a
             where: { parentTaskId: taskId, organizationId: orgId }
         });
 
-        await prisma.task.delete({ where: { id: taskId, organizationId: orgId } });
+        await prisma.task.delete({ where: { id: taskId } });
 
         // Emit delete to org for the main task
         io.to(`org:${orgId}`).emit('todo-deleted', { taskId });

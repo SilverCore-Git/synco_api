@@ -68,8 +68,48 @@ export async function resolvePermissions(
     ) as ResolvedPermissions;
   }
 
+  // Target Owner & Role Hierarchy Bypass
+  let targetOwnerId: string | null = null;
+  if (target.fileId) {
+    const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { ownerId: true } });
+    targetOwnerId = f?.ownerId || null;
+  } else if (target.folderId) {
+    const f = await prisma.folder.findUnique({ where: { id: target.folderId }, select: { ownerId: true } });
+    targetOwnerId = f?.ownerId || null;
+  } else if (target.spaceId) {
+    const s = await prisma.workSpace.findUnique({ where: { id: target.spaceId }, select: { ownerId: true } });
+    targetOwnerId = s?.ownerId || null;
+  }
+
+  if (targetOwnerId === userId) {
+    // L'utilisateur est le propriétaire du fichier/dossier/espace : FULL ACCESS
+    return Object.fromEntries(
+      PERMISSION_KEYS.map(k => [k, true])
+    ) as ResolvedPermissions;
+  }
+
   // ── 1. Collecter les rôles de l'utilisateur ──────────────────────────────
   const userRoles = member.memberRoles.map(mr => mr.role);
+
+  if (targetOwnerId) {
+    // Vérifier si l'utilisateur a un rôle strictement supérieur au propriétaire
+    const ownerMember = await prisma.orgMember.findFirst({
+      where: { userId: targetOwnerId, organizationId: target.orgId },
+      include: { memberRoles: { include: { role: true } } }
+    });
+    if (ownerMember) {
+      const userMaxPosition = userRoles.length > 0 ? Math.max(...userRoles.map(r => r.position)) : 0;
+      const ownerRoles = ownerMember.memberRoles.map(mr => mr.role);
+      const ownerMaxPosition = ownerRoles.length > 0 ? Math.max(...ownerRoles.map(r => r.position)) : 0;
+      
+      if (userMaxPosition > ownerMaxPosition) {
+        // L'utilisateur est hiérarchiquement au-dessus du propriétaire : FULL ACCESS
+        return Object.fromEntries(
+          PERMISSION_KEYS.map(k => [k, true])
+        ) as ResolvedPermissions;
+      }
+    }
+  }
 
   // Fallback : si aucun rôle assigné via MemberRole, utiliser le champ legacy
   if (userRoles.length === 0 && member.role) {

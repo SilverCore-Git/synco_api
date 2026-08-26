@@ -78,7 +78,7 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
     const threadId = String(req.params.threadId);
     const userId = req.user!.sub;
 
-    const thread = await prisma.thread.findUnique({
+    const thread = await prisma.thread.findFirst({
       where: { id: threadId, membersId: { has: userId } },
     });
 
