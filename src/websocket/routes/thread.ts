@@ -398,16 +398,17 @@ export default (io: Server, socket: Socket) => {
             });
 
             const sender = await getUser(userId);
-            const messageWithSender = { 
+            const messageWithSender = {
                 id: newMessage.id,
                 threadId: newMessage.threadId,
+                senderId: newMessage.senderId,
                 content: newMessage.content,
                 iv: newMessage.iv,
                 nonce: newMessage.nonce,
                 replyToId: newMessage.replyToId,
                 replyMessage: newMessage.replyMessage,
                 createdAt: newMessage.createdAt,
-                sender 
+                sender
             };
 
             if (callback) {
