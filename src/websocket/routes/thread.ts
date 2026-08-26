@@ -363,10 +363,10 @@ export default (io: Server, socket: Socket) => {
             }
 
             if (thread.isReadOnly) {
-                const canWrite = thread.ownerId === userId || 
-                                 thread.writersId.includes(userId) || 
-                                 perms.role === 'OWNER' || 
-                                 perms.permissions['ADMIN'] === 'ALLOW';
+                const canWrite = thread.ownerId === userId ||
+                                 thread.writersId.includes(userId) ||
+                                 perms.role === 'OWNER' ||
+                                 perms.permissions['FOLDER_MANAGE'] === 'ALLOW';
                 if (!canWrite) {
                     if (callback) callback({ error: "Ce salon est en lecture seule" });
                     return socket.emit("error", "Ce salon est en lecture seule.");
