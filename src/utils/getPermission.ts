@@ -87,9 +87,7 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
     const result = {
         role: member.role,
         isOwner: isOrgOwner,
-        canDelete: resolved['DELETE'],
         canWrite: resolved['WRITE'],
-        canUpdate: resolved['MANAGE'],
         isTargetOwner: false,
         permissions: resolved // Pass all resolved permissions
     };

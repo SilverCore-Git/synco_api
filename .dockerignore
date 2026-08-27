@@ -1,0 +1,13 @@
+node_modules
+dist
+.git
+.env
+.env.local
+.env.*.local
+*.log
+.vscode
+.idea
+data
+cdn
+.claude
+CLAUDE.md

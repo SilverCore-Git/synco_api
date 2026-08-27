@@ -363,10 +363,10 @@ export default (io: Server, socket: Socket) => {
             }
 
             if (thread.isReadOnly) {
-                const canWrite = thread.ownerId === userId || 
-                                 thread.writersId.includes(userId) || 
-                                 perms.role === 'OWNER' || 
-                                 perms.permissions['ADMIN'] === 'ALLOW';
+                const canWrite = thread.ownerId === userId ||
+                                 thread.writersId.includes(userId) ||
+                                 perms.role === 'OWNER' ||
+                                 perms.permissions['FOLDER_MANAGE'] === 'ALLOW';
                 if (!canWrite) {
                     if (callback) callback({ error: "Ce salon est en lecture seule" });
                     return socket.emit("error", "Ce salon est en lecture seule.");
@@ -398,16 +398,17 @@ export default (io: Server, socket: Socket) => {
             });
 
             const sender = await getUser(userId);
-            const messageWithSender = { 
+            const messageWithSender = {
                 id: newMessage.id,
                 threadId: newMessage.threadId,
+                senderId: newMessage.senderId,
                 content: newMessage.content,
                 iv: newMessage.iv,
                 nonce: newMessage.nonce,
                 replyToId: newMessage.replyToId,
                 replyMessage: newMessage.replyMessage,
                 createdAt: newMessage.createdAt,
-                sender 
+                sender
             };
 
             if (callback) {
@@ -489,7 +490,7 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on("edit-message", async ({ id, newContent }: { id: string, newContent: string }) => {
+    socket.on("edit-message", async ({ id, content, iv }: { id: string, content: string, iv: string }) => {
 
         const userId = socket.data.userId;
 
@@ -501,7 +502,7 @@ export default (io: Server, socket: Socket) => {
 
             const updatedMessage = await prisma.message.update({
                 where: { id },
-                data: { content: newContent, edited: true },
+                data: { content, iv, edited: true },
                 include: {
                     sender: { select: userSelectMinimal },
                     reactions: {

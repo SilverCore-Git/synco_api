@@ -59,7 +59,7 @@ export default (io: Server, socket: Socket) => {
                 });
 
                 if (message) {
-                    io.to(`thread-${message.threadId}`).emit("message-reaction-updated", {
+                    io.to(`thread:${message.threadId}`).emit("message-reaction-updated", {
                         messageId,
                         reactions: groupedReactions
                     });
@@ -121,7 +121,7 @@ export default (io: Server, socket: Socket) => {
             });
 
             if (message) {
-                io.to(`thread-${message.threadId}`).emit("message-reaction-updated", {
+                io.to(`thread:${message.threadId}`).emit("message-reaction-updated", {
                     messageId,
                     reactions: groupedReactions
                 });
