@@ -490,7 +490,7 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on("edit-message", async ({ id, newContent }: { id: string, newContent: string }) => {
+    socket.on("edit-message", async ({ id, content, iv }: { id: string, content: string, iv: string }) => {
 
         const userId = socket.data.userId;
 
@@ -502,7 +502,7 @@ export default (io: Server, socket: Socket) => {
 
             const updatedMessage = await prisma.message.update({
                 where: { id },
-                data: { content: newContent, edited: true },
+                data: { content, iv, edited: true },
                 include: {
                     sender: { select: userSelectMinimal },
                     reactions: {
