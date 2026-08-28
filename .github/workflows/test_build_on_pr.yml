@@ -1,0 +1,29 @@
+name: Build Check
+
+on:
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout du code
+        uses: actions/checkout@v4
+
+      - name: Installation de Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Installation des dépendances
+        run: bun install
+
+      - name: Génération du client Prisma
+        env:
+          DATABASE_URL: "postgresql://user:password@localhost:5432/db"
+        run: bun run prisma:generate
+
+      - name: Vérification du Build
+        run: bun run build
