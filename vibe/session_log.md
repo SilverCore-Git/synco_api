@@ -244,5 +244,37 @@ npm run dev
 
 ---
 
+## 📅 **30 Août 2026 - Archivage des Tâches (Todo Module)**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐ (Haute)  
+**Complexité** : Moyenne  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Ajouter un état "archivé" indépendant de `status` sur le modèle `Task`, pour permettre au frontend (`synco_app/vibe/features/TODO_MODULE_FEATURE.md`, section 6) de sortir une tâche du Kanban sans la supprimer.
+
+### **Fichiers Modifiés**
+| Fichier | Modification |
+|---------|--------------|
+| `prisma/schema.prisma` | Ajout de `archived` (Boolean, défaut `false`) et `archivedAt` (DateTime, nullable) sur `Task`, + index `@@index([archived])`. |
+| `src/routes/tasks.ts` | Filtrage `archived: false` sur les listings existants (`/lists/me`, `/spaces/:spaceId/lists`) ; ajout de `archived` à `updateTaskSchema` avec gestion de `archivedAt` dans `PUT /:orgId/tasks/:taskId` ; nouvelles routes `GET /:orgId/archived/me` et `GET /:orgId/spaces/:spaceId/archived`. |
+
+### **Fonctionnalités Implémentées**
+✅ **Archivage réversible** : `archived`/`archivedAt` indépendants de `status` — une tâche `DONE` archivée reste `DONE` en base mais disparaît des listings par défaut.  
+✅ **Permissions** : le changement de `archived` seul (comme `status` seul) est soumis à `TASK_STATUS_ALL` / `TASK_STATUS_LOWER`, pas besoin de nouvelle permission.  
+✅ **Consultation** : deux routes dédiées pour lister les tâches archivées d'un espace ou de l'utilisateur courant.  
+✅ **Schéma appliqué** : `prisma db push` + `prisma generate` exécutés sur la base locale.
+
+### **Commit**
+```bash
+git commit -m "feat(tasks): add archived state for tasks"
+```
+**Date** : 30 Août 2026
+
+### **Prochaines Étapes**
+1. Si besoin, exposer aussi les tâches archivées appartenant à une `TodoList` (actuellement seules les tâches non-listées sont concernées, comme pour le Kanban).
+---
+
 **Document maintenu par Mistral Vibe**  
 **Prochaine mise à jour** : Après la prochaine session de développement
