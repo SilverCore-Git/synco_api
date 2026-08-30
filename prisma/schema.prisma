@@ -785,6 +785,9 @@ model Task {
   statusChangedAt DateTime @default(now())
   dueDate     DateTime?
 
+  archived   Boolean   @default(false)
+  archivedAt DateTime?
+
   assignees User[] @relation("AssignedTasks")
 
   creatorId String
@@ -810,6 +813,7 @@ model Task {
   @@index([spaceId])
   @@index([organizationId])
   @@index([todoListId])
+  @@index([archived])
   @@map("tasks")
 }
 

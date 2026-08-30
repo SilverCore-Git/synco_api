@@ -63,7 +63,8 @@ const updateTaskSchema = z.object({
     status: z.enum(['TODO', 'IN_PROGRESS', 'DONE']).optional(),
     dueDate: z.string().datetime().optional().nullable(),
     assigneeIds: z.array(z.string()).optional(),
-    todoListId: z.string().optional().nullable() // For moving tasks between lists
+    todoListId: z.string().optional().nullable(), // For moving tasks between lists
+    archived: z.boolean().optional()
 });
 
 // GET /:orgId/lists/me
@@ -86,6 +87,7 @@ router.get('/:orgId/lists/me', checkTodoEnabled, async (req: Request | any, res:
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 space: { select: { id: true, name: true } },
                 tasks: {
+                    where: { archived: false },
                     include: {
                         assignees: { select: { id: true, name: true, avatarUrl: true } },
                         creator: { select: { id: true, name: true, avatarUrl: true } },
@@ -102,6 +104,7 @@ router.get('/:orgId/lists/me', checkTodoEnabled, async (req: Request | any, res:
             where: {
                 organizationId: orgId,
                 todoListId: null,
+                archived: false,
                 OR: [
                     { assignees: { some: { id: userId } } },
                     { creatorId: userId, spaceId: null }
@@ -138,6 +141,7 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
                 assignee: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 tasks: {
+                    where: { archived: false },
                     include: {
                         assignees: { select: { id: true, name: true, avatarUrl: true } },
                         creator: { select: { id: true, name: true, avatarUrl: true } },
@@ -154,7 +158,8 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
             where: {
                 organizationId: orgId,
                 spaceId: spaceId,
-                todoListId: null
+                todoListId: null,
+                archived: false
             },
             include: {
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
@@ -166,6 +171,65 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
         });
 
         res.json({ lists, unlistedTasks });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// GET /:orgId/archived/me - Tâches archivées visibles par l'utilisateur (hors espace)
+router.get('/:orgId/archived/me', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId } = req.params;
+        const userId = req.user!.sub;
+
+        const archivedTasks = await prisma.task.findMany({
+            where: {
+                organizationId: orgId,
+                todoListId: null,
+                archived: true,
+                OR: [
+                    { assignees: { some: { id: userId } } },
+                    { creatorId: userId, spaceId: null }
+                ]
+            },
+            include: {
+                assignees: { select: { id: true, name: true, avatarUrl: true } },
+                creator: { select: { id: true, name: true, avatarUrl: true } },
+                space: { select: { id: true, name: true } },
+                parentTask: { select: { id: true, title: true } }
+            },
+            orderBy: { archivedAt: 'desc' }
+        });
+
+        res.json({ archivedTasks });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// GET /:orgId/spaces/:spaceId/archived - Tâches archivées d'un espace
+router.get('/:orgId/spaces/:spaceId/archived', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId, spaceId } = req.params;
+
+        const archivedTasks = await prisma.task.findMany({
+            where: {
+                organizationId: orgId,
+                spaceId: spaceId,
+                todoListId: null,
+                archived: true
+            },
+            include: {
+                assignees: { select: { id: true, name: true, avatarUrl: true } },
+                creator: { select: { id: true, name: true, avatarUrl: true } },
+                parentTask: { select: { id: true, title: true } }
+            },
+            orderBy: { archivedAt: 'desc' }
+        });
+
+        res.json({ archivedTasks });
     } catch (error) {
         console.error(error);
         res.status(500).json({ error: 'Server error' });
@@ -436,10 +500,11 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
         const perm = await getPermission(userId, { orgId });
 
         if (!isCreator && !perm?.isOwner) {
-            // Identifier si on modifie juste le statut ou d'autres champs
+            // Identifier si on modifie juste le statut/archivage ou d'autres champs
             const { assigneeIds, ...taskData } = validated;
-            const onlyStatusUpdate = Object.keys(taskData).length === 1 && 'status' in taskData && !assigneeIds;
-            
+            const statusLikeKeys = ['status', 'archived'];
+            const onlyStatusUpdate = Object.keys(taskData).length > 0 && Object.keys(taskData).every(k => statusLikeKeys.includes(k)) && !assigneeIds;
+
             if (onlyStatusUpdate) {
                 if (!perm?.permissions['TASK_STATUS_ALL']) {
                     if (perm?.permissions['TASK_STATUS_LOWER']) {
@@ -465,11 +530,13 @@ router.put('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any,
 
         const { assigneeIds, ...taskData } = validated;
         const statusChanged = 'status' in taskData && taskData.status !== existingTask.status;
+        const archivedChanged = 'archived' in taskData && taskData.archived !== existingTask.archived;
         const task = await prisma.task.update({
             where: { id: taskId },
             data: {
                 ...taskData,
                 ...(statusChanged ? { statusChangedAt: new Date() } : {}),
+                ...(archivedChanged ? { archivedAt: taskData.archived ? new Date() : null } : {}),
                 assignees: assigneeIds ? { set: assigneeIds.map(id => ({ id })) } : undefined
             },
             include: {
