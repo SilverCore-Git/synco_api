@@ -67,6 +67,10 @@ const updateTaskSchema = z.object({
     archived: z.boolean().optional()
 });
 
+const taskOrderSchema = z.object({
+    orderedTaskIds: z.array(z.string()).min(1)
+});
+
 // GET /:orgId/lists/me
 router.get('/:orgId/lists/me', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
@@ -233,6 +237,60 @@ router.get('/:orgId/spaces/:spaceId/archived', checkTodoEnabled, async (req: Req
     } catch (error) {
         console.error(error);
         res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// GET /:orgId/task-order - Ordre personnel de l'utilisateur pour ses tâches de cette organisation
+router.get('/:orgId/task-order', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId } = req.params;
+        const userId = req.user!.sub;
+
+        const orders = await prisma.taskOrder.findMany({
+            where: { userId, task: { organizationId: orgId } },
+            select: { taskId: true, position: true }
+        });
+
+        res.json(Object.fromEntries(orders.map(o => [o.taskId, o.position])));
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// PUT /:orgId/task-order - Réordonne les tâches d'une colonne pour l'utilisateur courant uniquement
+router.put('/:orgId/task-order', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId } = req.params;
+        const userId = req.user!.sub;
+        const { orderedTaskIds } = taskOrderSchema.parse(req.body);
+
+        const member = await prisma.orgMember.findFirst({ where: { organizationId: orgId, userId } });
+        if (!member) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
+        const validCount = await prisma.task.count({ where: { id: { in: orderedTaskIds }, organizationId: orgId } });
+        if (validCount !== orderedTaskIds.length) {
+            return res.status(400).json({ error: 'Une ou plusieurs tâches sont invalides.' });
+        }
+
+        await prisma.$transaction(
+            orderedTaskIds.map((taskId, index) =>
+                prisma.taskOrder.upsert({
+                    where: { userId_taskId: { userId, taskId } },
+                    create: { userId, taskId, position: index },
+                    update: { position: index }
+                })
+            )
+        );
+
+        res.status(204).send();
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            res.status(400).json({ error: 'Invalid data', details: (error as any).errors });
+        } else {
+            console.error('[PUT /task-order]', error);
+            res.status(500).json({ error: 'Server error' });
+        }
     }
 });
 

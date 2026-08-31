@@ -46,6 +46,7 @@ model User {
   createdTasks      Task[]                 @relation("CreatedTasks")
   createdTodoLists  TodoList[]             @relation("CreatedTodoLists")
   assignedTodoLists TodoList[]             @relation("AssignedTodoLists")
+  taskOrders        TaskOrder[]
   searchIndexes     EncryptedSearchIndex[]
   aiChatSessions    AiChatSession[]
 
@@ -806,6 +807,8 @@ model Task {
   parentTask   Task?   @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
   subtasks     Task[]  @relation("TaskSubtasks")
 
+  orders TaskOrder[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -815,6 +818,25 @@ model Task {
   @@index([todoListId])
   @@index([archived])
   @@map("tasks")
+}
+
+// Ordre d'affichage des tâches, propre à chaque utilisateur (n'affecte jamais les autres membres)
+model TaskOrder {
+  id String @id @default(uuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  taskId String
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  position Float
+
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, taskId])
+  @@index([userId])
+  @@map("task_orders")
 }
 
 model TodoList {
