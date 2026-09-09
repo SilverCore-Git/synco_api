@@ -143,18 +143,16 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             args,
             category: spec.category,
             mutating: spec.mutating,
+            interactive: !!spec.interactive,
         };
         await persistence.persist({
             appendMessages: [assistantMsg],
             status: spec.category === 'server' ? 'awaiting_confirmation' : 'awaiting_client_tool',
             pendingToolCall: pending,
         });
-        yield {
-            type: spec.category === 'server' ? 'tool_call_pending' : 'tool_call_client_required',
-            toolCallId: pendingCall.id,
-            name: pendingCall.name,
-            args,
-        };
+        yield spec.category === 'server'
+            ? { type: 'tool_call_pending', toolCallId: pendingCall.id, name: pendingCall.name, args }
+            : { type: 'tool_call_client_required', toolCallId: pendingCall.id, name: pendingCall.name, args, mutating: spec.mutating, interactive: !!spec.interactive };
         return;
     }
 }
