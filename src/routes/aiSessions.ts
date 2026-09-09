@@ -94,7 +94,13 @@ router.get('/:sessionId', async (req: Request, res: Response): Promise<void> => 
             return;
         }
 
-        res.json(session);
+        let messages: any[] = [];
+        try {
+            const parsed = JSON.parse(session.messages);
+            if (Array.isArray(parsed)) messages = parsed;
+        } catch { /* messages reste [] */ }
+
+        res.json({ ...session, messages });
     } catch (error) {
         res.status(500).json({ error: 'Erreur lors de la récupération de la session' });
     }
@@ -110,13 +116,13 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
         const session = await prisma.aiChatSession.create({
             data: {
                 title: title || 'Nouvelle session',
-                messages: messages || [],
+                messages: JSON.stringify(messages || []),
                 userId,
                 orgId
             }
         });
 
-        res.status(201).json(session);
+        res.status(201).json({ ...session, messages: messages || [] });
     } catch (error) {
         res.status(500).json({ error: 'Erreur lors de la création de la session' });
     }
@@ -142,14 +148,14 @@ router.patch('/:sessionId', async (req: Request, res: Response): Promise<void> =
 
         const dataToUpdate: any = {};
         if (title !== undefined) dataToUpdate.title = title;
-        if (messages !== undefined) dataToUpdate.messages = messages;
+        if (messages !== undefined) dataToUpdate.messages = JSON.stringify(messages);
 
         const updated = await prisma.aiChatSession.update({
             where: { id: sessionId },
             data: dataToUpdate
         });
 
-        res.json(updated);
+        res.json({ ...updated, messages: messages !== undefined ? messages : JSON.parse(updated.messages) });
     } catch (error) {
         res.status(500).json({ error: 'Erreur lors de la mise à jour de la session' });
     }

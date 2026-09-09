@@ -898,9 +898,16 @@ model EncryptedSearchIndex {
 // ============================================
 
 model AiChatSession {
-  id       String @id @default(uuid())
-  title    String @default("Nouvelle session") /// @encrypted
-  messages Json   @default("[]")
+  id    String @id @default(uuid())
+  title String @default("Nouvelle session") /// @encrypted
+
+  // JSON-stringifié (StoredMessage[]) — prisma-field-encryption ne chiffre que les champs String, pas Json.
+  messages String @default("[]") @db.Text /// @encrypted
+
+  // Machine à états de la boucle d'agent serveur (providers OpenAI/Mistral/Gemini uniquement — les modes
+  // pilotés client (local/Ollama/custom) ne l'utilisent pas, leur boucle tourne dans le navigateur).
+  status          String  @default("idle") // 'idle' | 'awaiting_confirmation' | 'awaiting_client_tool'
+  pendingToolCall Json?
 
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)

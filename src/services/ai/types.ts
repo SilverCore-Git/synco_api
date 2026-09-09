@@ -1,0 +1,39 @@
+export type ToolCallStatus = 'pending' | 'accepted' | 'rejected' | 'executing' | 'done' | 'error';
+
+export interface StoredToolCall {
+    id: string;
+    name: string;
+    arguments: any;
+    category: 'server' | 'client';
+    mutating: boolean;
+    status: ToolCallStatus;
+}
+
+export interface StoredMessage {
+    id: string;
+    role: 'user' | 'assistant' | 'tool';
+    content: string | null;
+    toolCalls?: StoredToolCall[];
+    toolCallId?: string;
+    toolResult?: any;
+    createdAt: string;
+}
+
+export interface PendingToolCall {
+    id: string;
+    name: string;
+    args: any;
+    category: 'server' | 'client';
+    mutating: boolean;
+}
+
+export type SessionStatus = 'idle' | 'awaiting_confirmation' | 'awaiting_client_tool';
+
+/** Événements envoyés au frontend en SSE (une ligne `data: <json>` par événement). */
+export type WireEvent =
+    | { type: 'text'; delta: string }
+    | { type: 'tool_call_result'; toolCallId: string; name: string; mutating: false; result: any }
+    | { type: 'tool_call_pending'; toolCallId: string; name: string; args: any }
+    | { type: 'tool_call_client_required'; toolCallId: string; name: string; args: any }
+    | { type: 'done'; sessionId: string }
+    | { type: 'error'; error: string };
