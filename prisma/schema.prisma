@@ -53,6 +53,9 @@ model User {
   orgKeys           OrgKey[]
   workspaceKeys     WorkspaceKey[]
 
+  cardVotes     CardVote[]
+  authoredCards Card[]     @relation("CardAuthor")
+
   // Quotas & Pricing
   maxOrgs       Int    @default(0) // Nombre max d'organisations qu'il peut créer
   orgMaxUsers   Int    @default(100) // Nombre max d'utilisateurs par défaut pour les orgs créées
@@ -337,7 +340,10 @@ model Thread {
 
   index Int
   name  String /// @encrypted
-  type  String @default("text") // 'text' or 'vocal'
+  type  String @default("text") // 'text', 'vocal' or 'board'
+
+  // Only set when type = 'board' — brainstorm category, drives the AI's context (not E2E sensitive, kept in clear)
+  boardCategory String?
 
   isReadOnly Boolean  @default(false)
   isPrivate  Boolean  @default(false)
@@ -358,6 +364,7 @@ model Thread {
 
   // Relations
   messages Message[]
+  cards    Card[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -914,4 +921,70 @@ model AiChatSession {
   @@index([userId])
   @@index([orgId])
   @@map("ai_chat_sessions")
+}
+
+// ============================================
+// Cahier des charges & Brainstorming (Board = Thread type "board")
+// ============================================
+
+model Card {
+  id String @id @default(cuid())
+
+  threadId String
+  thread   Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  // CONTEXT | SCOPE | FUNCTIONAL | TECHNICAL | CONSTRAINTS
+  step String
+
+  // Chiffré côté client avec la clé E2EE du salon (comme Message), puis re-chiffré au repos comme le reste
+  content String  @db.Text /// @encrypted
+  nonce   String? @db.Text /// @encrypted
+  iv      String? @db.Text /// @encrypted
+
+  authorId      String?
+  author        User?   @relation("CardAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  isAiGenerated Boolean @default(false)
+
+  // PENDING | VALIDATED | REJECTED | MERGED
+  status        String    @default("PENDING")
+  moderatedById String?
+  moderatedAt   DateTime?
+
+  // Suggestion de doublon posée par l'IA — le Owner décide de fusionner ou d'ignorer
+  similarToCardId String?
+  similarToCard   Card?   @relation("CardSimilarity", fields: [similarToCardId], references: [id], onDelete: SetNull)
+  similarCards    Card[]  @relation("CardSimilarity")
+
+  mergedIntoId String?
+  mergedInto   Card?  @relation("CardMerges", fields: [mergedIntoId], references: [id], onDelete: SetNull)
+  mergedFrom   Card[] @relation("CardMerges")
+
+  votes CardVote[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([threadId])
+  @@index([threadId, step])
+  @@index([threadId, status])
+  @@map("board_cards")
+}
+
+model CardVote {
+  id String @id @default(cuid())
+
+  cardId String
+  card   Card   @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  value Int // 1 (upvote) ou -1 (downvote) — poids égal pour tous
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([cardId, userId])
+  @@index([cardId])
+  @@map("board_card_votes")
 }
