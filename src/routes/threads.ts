@@ -108,6 +108,11 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
       const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
       const userId = req.user!.sub;
 
+      if (type === 'board') {
+        res.status(400).json({ error: "Un cahier des charges doit être créé dans un espace de travail, pas à l'accueil de l'organisation." });
+        return;
+      }
+
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
       if (!org) {
         res.status(404).json({ error: 'Organization not found' });
@@ -183,14 +188,24 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
   try {
 
       const spaceId = String(req.params.spaceId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, boardCategory } = req.body;
       const userId = req.user!.sub;
 
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
-      if (!space) 
+      if (!space)
       {
         res.status(404).json({ error: 'WorkSpace not found' });
         return;
+      }
+
+      if (type === 'board') {
+        const org = await prisma.organization.findUnique({ where: { id: space.orgId }, select: { features: true, activeModules: true } });
+        const features = (org?.features as string[]) || [];
+        const activeModules = (org?.activeModules as any) || {};
+        if (!features.includes('ai') || activeModules.ai !== true) {
+          res.status(403).json({ error: "Le module Synco AI (dont dépend le Cahier des charges & Brainstorming) n'est pas activé pour cette organisation." });
+          return;
+        }
       }
 
       const category = await prisma.category.findFirst({
@@ -226,7 +241,8 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           isReadOnly: isReadOnly || false,
           isPrivate: isPrivate || false,
           writersId: writersId || [],
-          e2eeKeys: type === 'text' ? {
+          boardCategory: type === 'board' ? (boardCategory || 'autre') : undefined,
+          e2eeKeys: (type === 'text' || type === 'board') && keys && keys.length > 0 ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
               encryptedKey: k.encryptedKey

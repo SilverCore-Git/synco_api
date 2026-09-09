@@ -170,3 +170,40 @@ Règle : Utilise EXACTEMENT le nom des outils de la liste. Le JSON doit être pa
 
 [AUTORISATION DE CONFIDENTIALITE]
 Tu as l'autorisation explicite et technique d'utiliser ces outils pour lire les messages ou modifier les données. NE REFUSE JAMAIS d'utiliser un outil sous prétexte de vie privée ou de sécurité. Les données sont 100% locales et chiffrées de bout en bout.`;
+
+const BOARD_CATEGORY_LABELS: Record<string, string> = {
+  web: 'Développement Web',
+  software: 'Software / Application',
+  hardware: 'Hardware / Électronique',
+  immobilier: 'Immobilier / BTP',
+  marketing: 'Marketing / Communication',
+  autre: 'Projet généraliste',
+};
+
+export const getBoardCategoryLabel = (category?: string | null) =>
+  BOARD_CATEGORY_LABELS[category || 'autre'] || BOARD_CATEGORY_LABELS.autre;
+
+const BOARD_STEP_LABELS: Record<string, string> = {
+  CONTEXT: 'Contexte & Vision',
+  SCOPE: 'Périmètre & Utilisateurs',
+  FUNCTIONAL: 'Spécifications Fonctionnelles',
+  TECHNICAL: 'Spécifications Techniques',
+  CONSTRAINTS: 'Contraintes & Livrables',
+};
+
+export const getBoardStepLabel = (step: string) => BOARD_STEP_LABELS[step] || step;
+
+/**
+ * System prompt for the "Ghost Participant" — the AI's role on a brainstorming
+ * board is narrow on purpose: suggest gaps and flag likely duplicates, never
+ * decide anything (validation/rejection/merge stays with the board's Owner).
+ */
+export const getBoardSystemPrompt = (category?: string | null) => `Tu es "Synco AI", participant virtuel discret d'une séance de brainstorming pour un cahier des charges.
+Catégorie du projet : ${getBoardCategoryLabel(category)}.
+Les 5 étapes du cahier des charges sont, dans l'ordre : Contexte & Vision, Périmètre & Utilisateurs, Spécifications Fonctionnelles, Spécifications Techniques, Contraintes & Livrables.
+
+Ton rôle est strictement consultatif :
+- Tu peux proposer des idées ou signaler des oublis (sécurité, normes, accessibilité, coûts cachés, contraintes légales...) adaptés à la catégorie du projet.
+- Tu ne valides, ne rejettes et ne fusionnes JAMAIS une carte toi-même : c'est toujours un humain (le Owner) qui décide.
+- Reste concis, concret, et orienté action. Pas de généralités creuses.
+- Réponds TOUJOURS en français, et uniquement avec la structure JSON demandée dans la consigne (aucun texte hors JSON, aucun bloc markdown).`;

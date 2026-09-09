@@ -69,22 +69,71 @@ export const updateCategorySchema = z.object({
 // Thread validators
 export const createThreadSchema = z.object({
   name: z.string().min(1).max(255),
-  type: z.enum(['text', 'vocal']),
+  type: z.enum(['text', 'vocal', 'board']),
   index: z.number().int().min(0),
   categoryId: z.string().cuid(),
   isReadOnly: z.boolean().optional(),
   isPrivate: z.boolean().optional(),
   writersId: z.array(z.string()).optional(),
+  boardCategory: z.enum(['web', 'software', 'hardware', 'immobilier', 'marketing', 'autre']).optional(),
 });
 
 export const updateThreadSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  type: z.enum(['text', 'vocal']).optional(),
+  type: z.enum(['text', 'vocal', 'board']).optional(),
   index: z.number().int().min(0).optional(),
   categoryId: z.string().cuid().optional(),
   isReadOnly: z.boolean().optional(),
   isPrivate: z.boolean().optional(),
   writersId: z.array(z.string()).optional(),
+});
+
+// Board (brainstorm) card validators
+export const createCardSchema = z.object({
+  step: z.enum(['CONTEXT', 'SCOPE', 'FUNCTIONAL', 'TECHNICAL', 'CONSTRAINTS']),
+  content: z.string().min(1),
+  nonce: z.string().min(1).optional(),
+  iv: z.string().min(1).optional(),
+  isAiGenerated: z.boolean().optional(),
+});
+
+export const updateCardSchema = z.object({
+  content: z.string().min(1).optional(),
+  nonce: z.string().min(1).optional(),
+  iv: z.string().min(1).optional(),
+  step: z.enum(['CONTEXT', 'SCOPE', 'FUNCTIONAL', 'TECHNICAL', 'CONSTRAINTS']).optional(),
+  status: z.enum(['PENDING', 'VALIDATED', 'REJECTED', 'MERGED']).optional(),
+  similarToCardId: z.string().nullable().optional(),
+});
+
+export const voteCardSchema = z.object({
+  value: z.union([z.literal(1), z.literal(-1)]),
+});
+
+export const mergeCardSchema = z.object({
+  intoCardId: z.string(),
+});
+
+export const boardAiSuggestSchema = z.object({
+  step: z.enum(['CONTEXT', 'SCOPE', 'FUNCTIONAL', 'TECHNICAL', 'CONSTRAINTS']),
+  existingCards: z.array(z.object({ step: z.string(), content: z.string() })).max(200),
+});
+
+export const boardAiDuplicatesSchema = z.object({
+  cards: z.array(z.object({ id: z.string(), step: z.string(), content: z.string() })).min(2).max(200),
+});
+
+export const boardAiSynthesizeSchema = z.object({
+  cards: z.array(z.object({ step: z.string(), content: z.string() })).max(500),
+});
+
+export const convertCardsToTasksSchema = z.object({
+  spaceId: z.string().optional(),
+  cards: z.array(z.object({
+    cardId: z.string(),
+    title: z.string().min(1).max(255),
+    description: z.string().optional(),
+  })).min(1).max(100),
 });
 
 // Message validators

@@ -39,6 +39,7 @@ import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import aiSessionsRouter from './routes/aiSessions.js';
 import rolesRouter from './routes/roles.js';
+import boardsRouter from './routes/boards.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -154,6 +155,7 @@ app.use('/api', authMiddleware);
 app.use('/api', webhooksRouter);
 
 app.use('/api/orgs/:orgId/ai/sessions', aiSessionsRouter);
+app.use('/api/orgs/:orgId/boards/:threadId', boardsRouter);
 app.use('/api/orgs', aiRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);

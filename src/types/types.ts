@@ -1,4 +1,4 @@
-export type ThreadType = 'text' | 'vocal';
+export type ThreadType = 'text' | 'vocal' | 'board';
 export type UserStatus = 'online' | 'dnd' | 'idle' | 'offline';
 
 export interface StoredFile {
@@ -29,6 +29,7 @@ export interface Thread {
   ownerId: string;
   membersId: string[];
   type: ThreadType;
+  boardCategory?: string;
   isReadOnly: boolean;
   isPrivate: boolean;
   writersId: string[];
@@ -128,6 +129,37 @@ export interface Message {
   edited?: boolean;
   files?: StoredFile[];
   reactions?: MessageReaction[];
+  createdAt: string | Date;
+  updatedAt: string | Date;
+}
+
+export type BoardStep = 'CONTEXT' | 'SCOPE' | 'FUNCTIONAL' | 'TECHNICAL' | 'CONSTRAINTS';
+export type CardStatus = 'PENDING' | 'VALIDATED' | 'REJECTED' | 'MERGED';
+
+export interface CardVote {
+  id: string;
+  cardId: string;
+  userId: string;
+  value: 1 | -1;
+}
+
+export interface Card {
+  id: string;
+  threadId: string;
+  step: BoardStep;
+  content: string; // Encrypted
+  nonce?: string | null;
+  iv?: string | null;
+  authorId?: string | null;
+  isAiGenerated: boolean;
+  status: CardStatus;
+  moderatedById?: string | null;
+  moderatedAt?: string | Date | null;
+  similarToCardId?: string | null;
+  mergedIntoId?: string | null;
+  votes?: CardVote[];
+  score?: number;
+  myVote?: 1 | -1 | null;
   createdAt: string | Date;
   updatedAt: string | Date;
 }
