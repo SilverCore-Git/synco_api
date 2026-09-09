@@ -128,13 +128,16 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
     }
 });
 
-// PATCH /api/orgs/:orgId/ai/sessions/:sessionId -> Update a session (messages or title)
+// PATCH /api/orgs/:orgId/ai/sessions/:sessionId -> Update a session (messages, title, or agent-loop state)
+// status/pendingToolCall existent pour les appelants qui pilotent leur propre boucle d'agent en
+// externe (ex: la passerelle Synco AI Gateway auto-hébergée) et doivent persister la même machine
+// à états qu'AiTurnRunner gère nativement en interne (idle / awaiting_confirmation / awaiting_client_tool).
 router.patch('/:sessionId', async (req: Request, res: Response): Promise<void> => {
     try {
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
         const sessionId = req.params.sessionId;
-        const { title, messages } = req.body;
+        const { title, messages, status, pendingToolCall } = req.body;
 
         // Verify ownership
         const existing = await prisma.aiChatSession.findFirst({
@@ -149,6 +152,8 @@ router.patch('/:sessionId', async (req: Request, res: Response): Promise<void> =
         const dataToUpdate: any = {};
         if (title !== undefined) dataToUpdate.title = title;
         if (messages !== undefined) dataToUpdate.messages = JSON.stringify(messages);
+        if (status !== undefined) dataToUpdate.status = status;
+        if (pendingToolCall !== undefined) dataToUpdate.pendingToolCall = pendingToolCall;
 
         const updated = await prisma.aiChatSession.update({
             where: { id: sessionId },

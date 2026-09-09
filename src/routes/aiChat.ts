@@ -1,7 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma.js';
-import { toolRegistry } from '@/services/ai/toolRegistry.js';
+import { toolRegistry, getToolSpec } from '@/services/ai/toolRegistry.js';
+import getPermission from '@/utils/getPermission.js';
 import { startTurn, resumeTurn, type TurnContext } from '@/services/ai/aiTurnRunner.js';
 import { loadOrCreateSession, getOwnedSession, makePersistence } from '@/services/aiChatSessionsService.js';
 import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
@@ -179,6 +180,70 @@ router.get('/tools', async (_req: Request, res: Response): Promise<void> => {
         interactive: !!interactive,
         parameters: z.toJSONSchema(parameters as any),
     })));
+});
+
+async function checkAiModuleEnabled(orgId: string): Promise<{ error: string; status: number } | null> {
+    const org = await prisma.organization.findUnique({
+        where: { id: orgId },
+        select: { features: true, activeModules: true },
+    });
+    if (!org) return { error: 'Organisation introuvable', status: 404 };
+
+    const features = (org.features as string[]) || [];
+    if (!features.includes('ai')) {
+        return { error: "Le module Synco AI n'est pas inclus dans l'abonnement de cette organisation.", status: 403 };
+    }
+
+    const activeModules = (org.activeModules as any) || {};
+    if (activeModules.ai !== true) {
+        return { error: "Le module Synco AI n'est pas activé pour cette organisation.", status: 403 };
+    }
+
+    return null;
+}
+
+const executeToolSchema = z.object({
+    args: z.any().optional(),
+});
+
+// POST /api/orgs/:orgId/ai/tools/:name/execute — exécute un tool 'server' pour un appelant externe
+// (ex: la passerelle Synco AI Gateway auto-hébergée, qui n'a pas d'accès direct à la base et délègue
+// toute la logique métier/permissions ici, exactement comme le fait AiTurnRunner en interne).
+router.post('/tools/:name/execute', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const orgId = String(req.params.orgId);
+        const userId = req.user!.sub;
+        const name = String(req.params.name);
+        const { args } = executeToolSchema.parse(req.body);
+
+        const moduleError = await checkAiModuleEnabled(orgId);
+        if (moduleError) {
+            res.status(moduleError.status).json({ error: moduleError.error });
+            return;
+        }
+
+        const perm = await getPermission(userId, { orgId });
+        if (!perm) {
+            res.status(403).json({ error: 'Accès refusé.' });
+            return;
+        }
+
+        const spec = getToolSpec(name);
+        if (!spec || spec.category !== 'server' || !spec.execute) {
+            res.status(400).json({ error: `Outil "${name}" introuvable ou non exécutable côté serveur.` });
+            return;
+        }
+
+        const result = await spec.execute({ orgId, userId, args: args || {} });
+        if (!result.ok) {
+            res.status(result.status).json({ error: result.error });
+            return;
+        }
+        res.json({ data: result.data });
+    } catch (error: any) {
+        console.error('[aiChat] /tools/:name/execute error:', error);
+        res.status(500).json({ error: 'Erreur serveur.' });
+    }
 });
 
 export default router;
