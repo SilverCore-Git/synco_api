@@ -5,17 +5,21 @@ import { toolRegistry } from '@/services/ai/toolRegistry.js';
 import { startTurn, resumeTurn, type TurnContext } from '@/services/ai/aiTurnRunner.js';
 import { loadOrCreateSession, getOwnedSession, makePersistence } from '@/services/aiChatSessionsService.js';
 import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
+import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js';
+import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
 import type { ProviderAdapter } from '@/services/ai/providerAdapters/types.js';
 
 // Mounted at /api/orgs/:orgId/ai (mergeParams to read :orgId)
 const router = Router({ mergeParams: true });
 
-// Providers dont la boucle d'agent tourne côté serveur. Les autres (ollama/custom/local) restent
-// pilotés par le navigateur — cf. plan de refonte, décision validée avec l'utilisateur.
-const SERVER_ORCHESTRATED_PROVIDERS = new Set(['openai']); // 'mistral' et 'gemini' rejoignent en Phase 3
+// Providers dont la boucle d'agent tourne côté serveur. Ollama/custom/local restent pilotés par
+// le navigateur — cf. plan de refonte, décision validée avec l'utilisateur.
+const SERVER_ORCHESTRATED_PROVIDERS = new Set(['openai', 'mistral', 'gemini']);
 
 function getAdapterForProvider(provider: string): ProviderAdapter | null {
     if (provider === 'openai') return createOpenAiAdapter();
+    if (provider === 'mistral') return createMistralAdapter();
+    if (provider === 'gemini') return createGeminiAdapter();
     return null;
 }
 

@@ -1,6 +1,7 @@
 import { z, type ZodTypeAny } from 'zod';
-import { createTask, listMyTasks } from '../tasksService.js';
-import { createSpaceMeta } from '../spacesService.js';
+import { createTask, updateTask, deleteTask, getTask, listMyTasks } from '../tasksService.js';
+import { createSpaceMeta, updateSpaceMeta } from '../spacesService.js';
+import { listSpaces, listThreads, listMembers } from '../orgInfoService.js';
 import type { ServiceResult } from './serviceResult.js';
 
 export type ToolCategory = 'server' | 'client';
@@ -26,10 +27,6 @@ export interface ToolSpec {
     execute?: (ctx: ToolExecutionContext) => Promise<ServiceResult<any>>;
 }
 
-/**
- * Registre v1 — reprend les 7 tools existants, réévalués en category/mutating.
- * La liste sera étendue (Phase 3) une fois la boucle d'agent serveur en place.
- */
 export const toolRegistry: ToolSpec[] = [
     {
         name: 'create_space',
@@ -91,6 +88,80 @@ export const toolRegistry: ToolSpec[] = [
         category: 'server',
         mutating: false,
         execute: async ({ orgId, userId }) => listMyTasks(userId, orgId),
+    },
+    {
+        name: 'get_task',
+        description: "Lire le détail d'une tâche précise (titre, description, statut, assignés) à partir de son identifiant.",
+        parameters: z.object({ taskId: z.string() }),
+        category: 'server',
+        mutating: false,
+        execute: async ({ orgId, args }) => getTask(orgId, args.taskId),
+    },
+    {
+        name: 'list_spaces',
+        description: "Lister les espaces de travail existants dans l'organisation.",
+        parameters: z.object({}),
+        category: 'server',
+        mutating: false,
+        execute: async ({ orgId }) => listSpaces(orgId),
+    },
+    {
+        name: 'list_threads',
+        description: "Lister les salons (textuels ou vocaux) d'un espace, ou les salons publics de l'accueil de l'organisation si aucun espace n'est précisé.",
+        parameters: z.object({ spaceId: z.string().optional() }),
+        category: 'server',
+        mutating: false,
+        execute: async ({ orgId, args }) => listThreads(orgId, args.spaceId),
+    },
+    {
+        name: 'list_members',
+        description: "Lister les membres de l'organisation.",
+        parameters: z.object({}),
+        category: 'server',
+        mutating: false,
+        execute: async ({ orgId }) => listMembers(orgId),
+    },
+    {
+        name: 'update_task',
+        description: "Modifier le titre, la description, l'échéance ou les assignés d'une tâche existante.",
+        parameters: z.object({
+            taskId: z.string(),
+            title: z.string().optional(),
+            description: z.string().optional(),
+        }),
+        category: 'server',
+        mutating: true,
+        execute: async ({ orgId, userId, args }) =>
+            updateTask(userId, orgId, args.taskId, { title: args.title, description: args.description }),
+    },
+    {
+        name: 'complete_task',
+        description: "Marquer une tâche comme terminée (statut DONE).",
+        parameters: z.object({ taskId: z.string() }),
+        category: 'server',
+        mutating: true,
+        execute: async ({ orgId, userId, args }) =>
+            updateTask(userId, orgId, args.taskId, { status: 'DONE' }),
+    },
+    {
+        name: 'delete_task',
+        description: "Supprimer définitivement une tâche.",
+        parameters: z.object({ taskId: z.string() }),
+        category: 'server',
+        mutating: true,
+        execute: async ({ orgId, userId, args }) => deleteTask(userId, orgId, args.taskId),
+    },
+    {
+        name: 'update_space',
+        description: "Renommer un espace de travail existant ou changer son icône.",
+        parameters: z.object({
+            spaceId: z.string(),
+            name: z.string().optional(),
+            logo: z.string().optional(),
+        }),
+        category: 'server',
+        mutating: true,
+        execute: async ({ userId, args }) => updateSpaceMeta(userId, args.spaceId, { name: args.name, logo: args.logo }),
     },
     {
         name: 'request_image_upload',
