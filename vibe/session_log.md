@@ -276,5 +276,54 @@ git commit -m "feat(tasks): add archived state for tasks"
 1. Si besoin, exposer aussi les tâches archivées appartenant à une `TodoList` (actuellement seules les tâches non-listées sont concernées, comme pour le Kanban).
 ---
 
+## 📅 **10 Septembre 2026 - Chiffrement des sessions IA (côté synco_api, provider gateway)**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Élevée  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Implémenter la part `synco_api` du plan `E2EE_PLAN.md` (un des 3 plans jumeaux avec `Synco_AI_Gateway` et `synco_app`) : faire en sorte que `synco_api` ne puisse jamais déchiffrer le contenu des sessions IA du provider `gateway`, sans toucher aux providers OpenAI/Mistral/Gemini (hors périmètre, cf. §5 du plan).
+
+### **Fichiers Créés**
+| Fichier | Description |
+|---------|-------------|
+| `src/routes/aiSessionKey.ts` | `GET`/`POST /api/orgs/:orgId/ai/key` — distribution de `AiSessionKey` (clé enveloppée RSA par membre), calqué sur `distribute-thread-keys` (websocket/routes/thread.ts) : le distributeur doit déjà détenir sa propre clé, la cible doit être membre de l'org. |
+| `src/routes/aiSessionsE2ee.test.ts` | Tests d'intégration (Express + Postgres local réel, pas de mock) : garde-fou anti-downgrade de `encryptionScheme`, permissions `AiSessionKey`. |
+| `src/services/aiChatSessionsService.test.ts` | Tests unitaires de `deriveTitle()` : dérivé pour une session legacy, sauté pour une session chiffrée. |
+
+### **Fichiers Modifiés**
+| Fichier | Modification |
+|---------|--------------|
+| `prisma/schema.prisma` | `AiChatSession.encryptionScheme` (marqueur nullable) + nouveau modèle `AiSessionKey` (forme calquée sur `OrgKey` : `orgId+userId+version`). Appliqué via `prisma db push` (ce repo n'a pas d'historique de migrations — `prisma/migrations` n'existe pas). |
+| `src/routes/aiSessions.ts` | `POST /` accepte `encryptionScheme` optionnel ; `GET /` l'expose par item ; `PATCH /:sessionId` refuse tout downgrade (null ou valeur différente) une fois posé. |
+| `src/services/aiChatSessionsService.ts` | `persist()` ne dérive plus le titre depuis `content` quand `encryptionScheme` est posé (ce serait un extrait de ciphertext illisible). |
+| `src/index.ts` | Montage de `aiSessionKeyRouter` sur `/api/orgs/:orgId/ai/key`, avant le routeur générique `/api/orgs/:orgId/ai`. |
+| `tsconfig.json` | Ajout de `"types": ["node", "bun"]` — nécessaire pour que `tsc --noEmit` résolve `bun:test` (aucun fichier de test n'existait avant dans ce repo, donc ce trou était latent). |
+| `package.json` / `bun.lock` | Ajout de `@types/bun@1.3.14` (devDependency) — épinglé sur la version alignée avec le runtime bun installé (1.3.14) plutôt que la dernière (1.4.2, publiée il y a 2 jours, en dessous du seuil des 7 jours). |
+
+### **Fonctionnalités Implémentées**
+✅ **Marqueur E2EE** : `AiChatSession.encryptionScheme` distingue les sessions chiffrées (provider `gateway`) des sessions legacy en clair (sous la seule couche `prisma-field-encryption`).  
+✅ **Anti-downgrade** : une fois `encryptionScheme` posé, aucun PATCH ne peut l'effacer ni le changer.  
+✅ **Distribution de clé** : `AiSessionKey` + routes dédiées, avec la même logique de confiance que `distribute-thread-keys` (websocket) — jamais de clé brute côté serveur.  
+✅ **Titre non cassé** : `deriveTitle()` ne tente plus de lire du ciphertext comme du texte pour les sessions chiffrées.  
+✅ **Audit §6** : vérifié qu'aucun autre endroit du repo (admin, export, cron) ne lit `AiChatSession.messages` en attendant du JSON en clair, et qu'aucun log applicatif ne dump `content`/`messages`.  
+✅ **Tests §7** : 9 tests passants couvrant le garde-fou anti-downgrade, les permissions `AiSessionKey`, et le comportement de `deriveTitle()`.
+
+### **Commits**
+```bash
+git commit -m "feat(ai): add encryptionScheme marker + AiSessionKey model (E2EE plan §3)"
+git commit -m "feat(ai): wire encryptionScheme guard + AiSessionKey distribution routes (E2EE plan §4)"
+git commit -m "test(ai): cover E2EE plan §7 — downgrade guard, key permissions, title derivation"
+```
+**Date** : 10 Septembre 2026
+
+### **Prochaines Étapes**
+1. Les 2 plans jumeaux (`Synco_AI_Gateway`, `synco_app`) doivent être implémentés séparément — ce repo ne fait jamais transiter la clé en clair et n'a pas besoin du format wire détaillé (§2 du plan).
+2. Non traité ici (audit de sécurité `audits/audit_pentest_2026-09-10.md`, hors périmètre de cette session) : CRIT-01 (`POST /api/livekit/token` sans contrôle d'autorisation) et CRIT-02 (`getPermission()` retombe sur une org arbitraire quand seul `threadId` est fourni) restent non corrigés dans le code actuel.
+
+---
+
 **Document maintenu par Mistral Vibe**  
 **Prochaine mise à jour** : Après la prochaine session de développement
