@@ -52,6 +52,7 @@ model User {
 
   orgKeys           OrgKey[]
   workspaceKeys     WorkspaceKey[]
+  aiSessionKeys     AiSessionKey[]
 
   // Quotas & Pricing
   maxOrgs       Int    @default(0) // Nombre max d'organisations qu'il peut créer
@@ -94,6 +95,7 @@ model Organization {
   todoLists      TodoList[]
   aiChatSessions AiChatSession[]
   orgKeys        OrgKey[]
+  aiSessionKeys  AiSessionKey[]
   roles          Role[]
 
   @@map("organizations")
@@ -909,6 +911,12 @@ model AiChatSession {
   status          String  @default("idle") // 'idle' | 'awaiting_confirmation' | 'awaiting_client_tool'
   pendingToolCall Json?
 
+  // Schéma de chiffrement E2EE appliqué au contenu sensible des messages (content/toolResult/
+  // arguments), pour les sessions utilisant le provider `gateway`. null/absent = session legacy,
+  // contenu en clair sous la seule couche prisma-field-encryption habituelle. Une fois posé, ne
+  // doit plus jamais être effacé/changé (cf. PATCH /:sessionId) — empêche un downgrade vers du clair.
+  encryptionScheme String?
+
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -921,4 +929,21 @@ model AiChatSession {
   @@index([userId])
   @@index([orgId])
   @@map("ai_chat_sessions")
+}
+
+// Clé symétrique de session IA (provider `gateway`), partagée par organisation, distribuée à
+// chaque membre chiffrée avec sa clé publique RSA (enveloppe) — jamais en clair pour synco_api.
+// Forme calquée sur OrgKey (même granularité orgId+userId+version).
+model AiSessionKey {
+  id           String @id @default(uuid())
+  orgId        String
+  userId       String
+  version      Int    @default(1)
+  encryptedKey String @db.Text /// @encrypted
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, userId, version])
+  @@map("ai_session_keys")
 }
