@@ -1,4 +1,5 @@
 import { Server, Socket } from "socket.io";
+import crypto from 'crypto';
 import { prisma } from "@/lib/prisma.js";
 import { z } from "zod";
 import { createAndSendNotification } from "../../services/notificationService.js";
@@ -186,6 +187,94 @@ export default (io: Server, socket: Socket) => {
         catch (error) {
             console.error("Erreur Create DM:", error);
             socket.emit("error", "Erreur d'envoi du message chiffré.");
+        }
+
+        return 0;
+    });
+
+    // Schéma de validation pour les invitations à un salon vocal
+    const voiceInviteSchema = z.object({
+      recipientId: z.string(),
+      threadId: z.string()
+    });
+
+    socket.on("dm:send-voice-invite", async (payload) => {
+        try {
+            const validated = voiceInviteSchema.parse(payload);
+            const userId = socket.data.userId;
+
+            const thread = await prisma.thread.findUnique({
+                where: { id: validated.threadId },
+                select: { type: true, name: true, organizationId: true, workspaceId: true }
+            });
+
+            if (!thread || thread.type !== 'vocal') {
+                return socket.emit("error", "Ce salon vocal est introuvable.");
+            }
+
+            const realOrgId = thread.organizationId
+                ?? (thread.workspaceId
+                    ? (await prisma.workSpace.findUnique({ where: { id: thread.workspaceId }, select: { orgId: true } }))?.orgId
+                    : undefined);
+
+            if (!realOrgId) {
+                return socket.emit("error", "Ce salon vocal est introuvable.");
+            }
+
+            const [senderMember, recipientMember] = await Promise.all([
+                prisma.orgMember.findFirst({ where: { userId, organizationId: realOrgId } }),
+                prisma.orgMember.findFirst({ where: { userId: validated.recipientId, organizationId: realOrgId } })
+            ]);
+
+            if (!senderMember || !recipientMember) {
+                return socket.emit("error", "Ce membre n'a pas accès à cette organisation.");
+            }
+
+            const dmRoomId = `dm:${[userId, validated.recipientId].sort().join('_')}`;
+
+            const newMessage = await prisma.dMMessage.create({
+                data: {
+                    recipientId: validated.recipientId,
+                    senderId: userId,
+                    isE2EE: false,
+                    content: `🔊 Invitation à rejoindre le salon vocal « ${thread.name} »`,
+                    nonce: crypto.randomUUID(),
+                    type: 'voice_invite',
+                    voiceInviteThreadId: validated.threadId,
+                    voiceInviteOrgId: realOrgId,
+                    voiceInviteSpaceId: thread.workspaceId,
+                    voiceInviteThreadName: thread.name
+                },
+                include: dmMessageInclude
+            });
+
+            io.to(dmRoomId).emit("dm:new-message", newMessage);
+            io.to(`user:${validated.recipientId}`).emit("notif:dm:new-message", newMessage);
+
+            createAndSendNotification({
+                userId: validated.recipientId,
+                senderId: userId,
+                type: 'MESSAGE',
+                title: `Invitation à un salon vocal`,
+                body: `T'invite à rejoindre le salon vocal « ${thread.name} »`,
+                data: {
+                    dmUserId: userId,
+                    route: `/chat/dm/${userId}`
+                },
+                metadata: {
+                    senderName: newMessage.sender.name,
+                    senderAvatar: newMessage.sender.avatarUrl
+                }
+            }).then((notification) => {
+                if (notification) {
+                    io.to(`user:${validated.recipientId}`).emit('notification:push', notification);
+                }
+            }).catch(err => console.error("[WS] Error sending voice invite notification", err));
+
+        }
+        catch (error) {
+            console.error("Erreur Create Voice Invite:", error);
+            socket.emit("error", "Erreur d'envoi de l'invitation.");
         }
 
         return 0;
