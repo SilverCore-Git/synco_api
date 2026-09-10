@@ -1,5 +1,6 @@
 import getUserProfile from '@/utils/getUserProfile.js';
 import getPermission from '@/utils/getPermission.js';
+import { prisma } from '@/lib/prisma.js';
 import { Router, Request, Response } from 'express';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 
@@ -26,34 +27,60 @@ router.post('/token', async (req: Request, res: Response) => {
         const { threadId } = req.body;
         const userId = req.user!.sub;
 
-        if (!threadId || !userId) 
+        if (!threadId || !userId)
         {
             return res.status(400).json({ error: "threadId et userId sont requis." });
         }
 
+        // Was previously missing: any authenticated user could request a
+        // token for any threadId, regardless of actual thread membership.
+        const perm = await getPermission(userId, { threadId });
+        if (!perm)
+        {
+            return res.status(403).json({ error: "Vous n'êtes pas membre de ce salon." });
+        }
+
         const userProfile = await getUserProfile(userId);
 
-        if (!userProfile) 
+        if (!userProfile)
         {
             return res.status(404).json({ error: "Utilisateur non trouvé." });
         }
 
-        const at = new AccessToken(API_KEY, API_SECRET, { 
+        const at = new AccessToken(API_KEY, API_SECRET, {
             identity: userProfile.id,
             name: userProfile.name,
-            ttl: '2h' 
+            ttl: '2h'
         });
 
-        at.addGrant({ 
-            roomJoin: true, 
-            room: threadId, 
-            canPublish: true, 
+        at.addGrant({
+            roomJoin: true,
+            room: threadId,
+            canPublish: true,
             canSubscribe: true,
             canUpdateOwnMetadata: true
         });
 
         const token = await at.toJwt();
-        return res.json({ url: `${wsProtocol}://${LIVEKIT_HOST}`, token });
+
+        // E2EE media key for this room: reuses the thread's existing E2EE
+        // key material (ThreadKey) rather than any new secret. It's the
+        // same AES key already used for this thread's text messages,
+        // already securely distributed to every member individually via
+        // RSA-OAEP (cf. encryptThreadKeyForMember on the frontend) — the
+        // opaque ciphertext returned here is meaningless without the
+        // recipient's own RSA private key. Threads without E2EE messaging
+        // enabled simply have no ThreadKey row, so calls there fall back
+        // to unencrypted-at-app-layer (DTLS-SRTP only), same as before.
+        const threadKey = await prisma.threadKey.findUnique({
+            where: { threadId_userId: { threadId, userId } }
+        });
+
+        return res.json({
+            url: `${wsProtocol}://${LIVEKIT_HOST}`,
+            token,
+            e2eeKey: threadKey?.encryptedKey ?? null
+        });
 
     } 
     catch (error) 

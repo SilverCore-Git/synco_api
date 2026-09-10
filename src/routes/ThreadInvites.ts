@@ -219,12 +219,23 @@ router.post('/invites/:code/join', async (req: Request, res: Response) => {
         });
 
         const token = await at.toJwt();
-        
-        return res.json({ 
-            url: `${wsProtocol}://${LIVEKIT_HOST}`, 
+
+        // Same reuse of the thread's ThreadKey as /api/livekit/token — a
+        // guest joining via invite link is essentially never a member the
+        // thread's E2EE key was distributed to, so this is normally null
+        // and the call falls back to unencrypted-at-app-layer, honestly,
+        // rather than the previous behavior of deriving a "shared" key
+        // from public orgId/threadId that any outsider could compute too.
+        const threadKey = await prisma.threadKey.findUnique({
+            where: { threadId_userId: { threadId: invite.thread.id, userId } }
+        });
+
+        return res.json({
+            url: `${wsProtocol}://${LIVEKIT_HOST}`,
             token,
             threadId: invite.thread.id,
-            orgId: org?.id
+            orgId: org?.id,
+            e2eeKey: threadKey?.encryptedKey ?? null
         });
 
     } catch (error) {
