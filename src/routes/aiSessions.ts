@@ -66,6 +66,7 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
         res.json(sessions.map(s => ({
             id: s.id,
             title: s.title,
+            encryptionScheme: s.encryptionScheme,
             createdAt: s.createdAt,
             updatedAt: s.updatedAt
         })));
@@ -111,12 +112,13 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
     try {
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
-        const { title, messages } = req.body;
+        const { title, messages, encryptionScheme } = req.body;
 
         const session = await prisma.aiChatSession.create({
             data: {
                 title: title || 'Nouvelle session',
                 messages: JSON.stringify(messages || []),
+                encryptionScheme: encryptionScheme ?? null,
                 userId,
                 orgId
             }
@@ -137,7 +139,7 @@ router.patch('/:sessionId', async (req: Request, res: Response): Promise<void> =
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
         const sessionId = req.params.sessionId;
-        const { title, messages, status, pendingToolCall } = req.body;
+        const { title, messages, status, pendingToolCall, encryptionScheme } = req.body;
 
         // Verify ownership
         const existing = await prisma.aiChatSession.findFirst({
@@ -149,11 +151,19 @@ router.patch('/:sessionId', async (req: Request, res: Response): Promise<void> =
             return;
         }
 
+        // Once a session is flagged E2EE (gateway provider), the scheme can never be cleared or
+        // changed by a later PATCH — prevents an accidental/malicious downgrade back to plaintext.
+        if (existing.encryptionScheme && encryptionScheme !== undefined && encryptionScheme !== existing.encryptionScheme) {
+            res.status(400).json({ error: 'encryptionScheme ne peut pas être modifié une fois défini' });
+            return;
+        }
+
         const dataToUpdate: any = {};
         if (title !== undefined) dataToUpdate.title = title;
         if (messages !== undefined) dataToUpdate.messages = JSON.stringify(messages);
         if (status !== undefined) dataToUpdate.status = status;
         if (pendingToolCall !== undefined) dataToUpdate.pendingToolCall = pendingToolCall;
+        if (!existing.encryptionScheme && encryptionScheme !== undefined) dataToUpdate.encryptionScheme = encryptionScheme;
 
         const updated = await prisma.aiChatSession.update({
             where: { id: sessionId },

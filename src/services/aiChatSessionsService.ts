@@ -67,7 +67,10 @@ export function makePersistence(sessionId: string): TurnPersistence {
                 pendingToolCall: update.pendingToolCall ?? null,
             };
 
-            if (existing.title === 'Nouvelle session') {
+            // Sessions with an encryptionScheme carry only opaque ciphertext in `content` — deriving
+            // a title from it would produce an unreadable base64 excerpt. The browser handles the
+            // title for those via an explicit PATCH instead (see PATCH /:sessionId).
+            if (existing.title === 'Nouvelle session' && !existing.encryptionScheme) {
                 const derived = deriveTitle(merged);
                 if (derived) data.title = derived;
             }
