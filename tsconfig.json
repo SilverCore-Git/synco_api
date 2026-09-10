@@ -8,6 +8,7 @@
     "paths": {
       "@/*": ["src/*"]
     },
+    "types": ["node", "bun"],
     "outDir": "./dist",
     "rootDir": "./src",
     "strict": true,

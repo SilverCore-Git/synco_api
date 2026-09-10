@@ -38,6 +38,8 @@ import tasksRouter from './routes/tasks.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import aiSessionsRouter from './routes/aiSessions.js';
+import aiSessionKeyRouter from './routes/aiSessionKey.js';
+import aiChatRouter from './routes/aiChat.js';
 import rolesRouter from './routes/roles.js';
 
 import './websocket/ws.js';
@@ -154,6 +156,8 @@ app.use('/api', authMiddleware);
 app.use('/api', webhooksRouter);
 
 app.use('/api/orgs/:orgId/ai/sessions', aiSessionsRouter);
+app.use('/api/orgs/:orgId/ai/key', aiSessionKeyRouter);
+app.use('/api/orgs/:orgId/ai', aiChatRouter);
 app.use('/api/orgs', aiRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);

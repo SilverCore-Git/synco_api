@@ -9,6 +9,7 @@ import { checkFilesEnabled } from '../middleware/filesModule.js';
 import { z } from 'zod';
 import { fileManager } from '@/cdn/FileManager.js';
 import { io } from '@/websocket/ws.js';
+import { createSpaceMeta, updateSpaceMeta } from '../services/spacesService.js';
 
 const router = Router();
 
@@ -654,62 +655,24 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
 router.post('/org/:orgId', validateRequest(validators.createWorkSpaceSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
-    
+
     const orgId = String(req.params.orgId);
     const { name, logo, membersId } = req.body;
     const userId = req.user!.sub;
 
-    // Permission check: check if the user has CREATE_SPACE permission
-    const perm = await getPermission(userId, { orgId });
-    if (!perm || !perm.permissions['SPACE_CREATE']) {
-      res.status(403).json({ error: 'Forbidden: you do not have permission to create workspaces' });
+    const result = await createSpaceMeta(userId, orgId, { name, logo, membersId });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
+    res.status(201).json(result.data);
 
-    const org = await prisma.organization.findUnique({ where: { id: orgId } });
-    if (!org) {
-      res.status(404).json({ error: 'Organization not found' });
-      return;
-    }
-
-    const workspace = await prisma.workSpace.create({
-        data: {
-          orgId,
-          name,
-          ownerId: userId,
-          membersId: membersId,
-          logo: logo || '',
-          categories: {
-            create: [
-              { 
-                name: 'Salons textuels',
-                index: 0,
-                ownerId: userId,
-                membersId: membersId, 
-              },
-              { 
-                name: 'Salons vocaux',
-                index: 1,
-                ownerId: userId,
-                membersId: membersId, 
-              }
-            ]
-          }
-        },
-        include: { categories: true }
-      });
-
-    if (!workspace) throw new Error("Workspace creation failed");
-
-    const response: WorkSpace = parsePrismaWorkSpace(workspace);
-    res.status(201).json(response);
-
-  } 
+  }
   catch (error) {
     console.error("Erreur création Workspace:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
-  
+
 });
 
 
@@ -722,35 +685,15 @@ router.patch('/:spaceId', validateRequest(validators.updateWorkSpaceSchema), asy
       const { name, logo } = req.body;
       const userId = req.user!.sub;
 
-      // Permission check: must be space owner or org ADMIN/OWNER
-      const perm = await getPermission(userId, { spaceId });
-      if (!perm || (perm.role !== 'OWNER' && perm.permissions['SPACE_MANAGE'] !== 'ALLOW')) {
-        res.status(403).json({ error: 'Forbidden: you do not have permission to update this workspace' });
+      const result = await updateSpaceMeta(userId, spaceId, { name, logo });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
         return;
       }
 
-      const workspace = await prisma.workSpace.update({
-        where: { id: spaceId },
-        data: {
-          ...(name && { name }),
-          ...(logo && { logo }),
-        },
-        include: {
-          categories: {
-            orderBy: { index: 'asc' },
-          },
-          threads: {
-            where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
-            orderBy: { index: 'asc' },
-          },
-        },
-      });
+      res.json(result.data);
 
-      const response: WorkSpace = parsePrismaWorkSpace(workspace);
-
-      res.json(response);
-
-    } 
+    }
     catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });

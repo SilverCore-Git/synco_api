@@ -1,0 +1,216 @@
+import { z } from 'zod';
+import { toolRegistry, getToolSpec } from './toolRegistry.js';
+import { getAgentSystemPrompt } from '@/utils/aiPrompt.js';
+import type { ProviderAdapter } from './providerAdapters/types.js';
+import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
+
+function newId(prefix: string) {
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function safeJsonParse(text: string): any {
+    try {
+        return JSON.parse(text);
+    } catch {
+        return {};
+    }
+}
+
+const toolManifest = toolRegistry.map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: z.toJSONSchema(t.parameters as any),
+}));
+
+export interface TurnContext {
+    orgId: string;
+    userId: string;
+    sessionId: string;
+    apiKey: string;
+    modelId: string;
+    adapter: ProviderAdapter;
+}
+
+export interface TurnPersistence {
+    /** Ajoute des messages à la transcription persistée et met à jour le statut/pendingToolCall. */
+    persist(update: {
+        appendMessages: StoredMessage[];
+        status: 'idle' | 'awaiting_confirmation' | 'awaiting_client_tool';
+        pendingToolCall?: PendingToolCall | null;
+    }): Promise<void>;
+}
+
+/**
+ * Boucle interne partagée par startTurn/resumeTurn : appelle le provider, exécute les tools
+ * 'server' non-mutants immédiatement puis relance un appel, et s'arrête (fin du stream SSE) dès
+ * qu'un tool mutant ou 'client' doit être confirmé/exécuté ailleurs.
+ */
+async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages: StoredMessage[]): AsyncGenerator<WireEvent> {
+    while (true) {
+        let textBuffer = '';
+        let pendingCall: { id: string; name: string; argsJson: string } | null = null;
+        let finishReason = 'stop';
+
+        try {
+            for await (const ev of ctx.adapter.createCompletion({
+                apiKey: ctx.apiKey,
+                modelId: ctx.modelId,
+                systemPrompt: getAgentSystemPrompt(),
+                messages,
+                tools: toolManifest,
+            })) {
+                if (ev.type === 'text') {
+                    textBuffer += ev.delta;
+                    yield { type: 'text', delta: ev.delta };
+                } else if (ev.type === 'tool_call') {
+                    pendingCall = ev;
+                } else if (ev.type === 'done') {
+                    finishReason = ev.finishReason;
+                }
+            }
+        } catch (e: any) {
+            yield { type: 'error', error: e?.message || "Erreur lors de l'appel au provider IA." };
+            return;
+        }
+
+        if (finishReason !== 'tool_calls' || !pendingCall) {
+            const assistantMsg: StoredMessage = {
+                id: newId('msg'),
+                role: 'assistant',
+                content: textBuffer,
+                createdAt: new Date().toISOString(),
+            };
+            await persistence.persist({ appendMessages: [assistantMsg], status: 'idle', pendingToolCall: null });
+            yield { type: 'done', sessionId: ctx.sessionId };
+            return;
+        }
+
+        const args = safeJsonParse(pendingCall.argsJson);
+        const spec = getToolSpec(pendingCall.name);
+
+        const assistantMsg: StoredMessage = {
+            id: newId('msg'),
+            role: 'assistant',
+            content: textBuffer || null,
+            toolCalls: [{
+                id: pendingCall.id,
+                name: pendingCall.name,
+                arguments: args,
+                category: spec?.category || 'server',
+                mutating: spec?.mutating ?? true,
+                status: spec ? 'pending' : 'error',
+            }],
+            createdAt: new Date().toISOString(),
+        };
+        messages.push(assistantMsg);
+
+        if (!spec) {
+            const toolMsg: StoredMessage = {
+                id: newId('msg'),
+                role: 'tool',
+                content: null,
+                toolCallId: pendingCall.id,
+                toolResult: { error: `Outil inconnu: ${pendingCall.name}` },
+                createdAt: new Date().toISOString(),
+            };
+            messages.push(toolMsg);
+            await persistence.persist({ appendMessages: [assistantMsg, toolMsg], status: 'idle', pendingToolCall: null });
+            yield { type: 'tool_call_result', toolCallId: pendingCall.id, name: pendingCall.name, mutating: false, result: toolMsg.toolResult };
+            continue;
+        }
+
+        if (spec.category === 'server' && !spec.mutating) {
+            const result = await spec.execute!({ orgId: ctx.orgId, userId: ctx.userId, args });
+            const toolResult = result.ok ? result.data : { error: result.error };
+            const toolMsg: StoredMessage = {
+                id: newId('msg'),
+                role: 'tool',
+                content: null,
+                toolCallId: pendingCall.id,
+                toolResult,
+                createdAt: new Date().toISOString(),
+            };
+            messages.push(toolMsg);
+            await persistence.persist({ appendMessages: [assistantMsg, toolMsg], status: 'idle', pendingToolCall: null });
+            yield { type: 'tool_call_result', toolCallId: pendingCall.id, name: pendingCall.name, mutating: false, result: toolResult };
+            continue;
+        }
+
+        // Tool mutant (serveur) ou tool 'client' : on met la session en pause et on termine le stream.
+        const pending: PendingToolCall = {
+            id: pendingCall.id,
+            name: pendingCall.name,
+            args,
+            category: spec.category,
+            mutating: spec.mutating,
+            interactive: !!spec.interactive,
+        };
+        await persistence.persist({
+            appendMessages: [assistantMsg],
+            status: spec.category === 'server' ? 'awaiting_confirmation' : 'awaiting_client_tool',
+            pendingToolCall: pending,
+        });
+        yield spec.category === 'server'
+            ? { type: 'tool_call_pending', toolCallId: pendingCall.id, name: pendingCall.name, args }
+            : { type: 'tool_call_client_required', toolCallId: pendingCall.id, name: pendingCall.name, args, mutating: spec.mutating, interactive: !!spec.interactive };
+        return;
+    }
+}
+
+export function startTurn(ctx: TurnContext, persistence: TurnPersistence, history: StoredMessage[], userText: string): AsyncGenerator<WireEvent> {
+    const userMsg: StoredMessage = { id: newId('msg'), role: 'user', content: userText, createdAt: new Date().toISOString() };
+    const messages = [...history, userMsg];
+    return (async function* () {
+        await persistence.persist({ appendMessages: [userMsg], status: 'idle', pendingToolCall: null });
+        yield* runLoop(ctx, persistence, messages);
+    })();
+}
+
+export interface ResumeDecision {
+    /** Pour un tool serveur mutant : accepté ou refusé par l'utilisateur. */
+    accepted?: boolean;
+    /** Pour un tool 'client' : résultat déjà produit par le frontend. */
+    clientResult?: any;
+}
+
+export function resumeTurn(
+    ctx: TurnContext,
+    persistence: TurnPersistence,
+    history: StoredMessage[],
+    pending: PendingToolCall,
+    decision: ResumeDecision
+): AsyncGenerator<WireEvent> {
+    return (async function* () {
+        const messages = [...history];
+        const spec = getToolSpec(pending.name);
+        let toolResult: any;
+
+        if (pending.category === 'client') {
+            toolResult = decision.clientResult ?? { error: 'Aucun résultat fourni par le client.' };
+        } else if (decision.accepted) {
+            if (!spec?.execute) {
+                toolResult = { error: `Outil non exécutable côté serveur: ${pending.name}` };
+            } else {
+                const result = await spec.execute({ orgId: ctx.orgId, userId: ctx.userId, args: pending.args });
+                toolResult = result.ok ? result.data : { error: result.error };
+            }
+        } else {
+            toolResult = { error: "Action refusée par l'utilisateur." };
+        }
+
+        const toolMsg: StoredMessage = {
+            id: newId('msg'),
+            role: 'tool',
+            content: null,
+            toolCallId: pending.id,
+            toolResult,
+            createdAt: new Date().toISOString(),
+        };
+        messages.push(toolMsg);
+
+        await persistence.persist({ appendMessages: [toolMsg], status: 'idle', pendingToolCall: null });
+        yield { type: 'tool_call_result', toolCallId: pending.id, name: pending.name, mutating: false, result: toolResult } as WireEvent;
+
+        yield* runLoop(ctx, persistence, messages);
+    })();
+}
