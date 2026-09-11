@@ -69,14 +69,7 @@ export async function sendAPNSToToken(
   }
 
   try {
-    // `notification` n'a délibérément pas de `token` (il est passé séparément,
-    // cf. SendAPNSNotificationSchema = APNSNotificationSchema.omit({ token: true })) —
-    // valider contre le schéma complet ici échouait systématiquement à l'exécution.
     const validated = SendAPNSNotificationSchema.parse(notification);
-
-    // node-apn's ResponseSent only carries back the device token, not a
-    // notification id — generate one ourselves so we can report it in the result.
-    const notificationId = crypto.randomUUID();
 
     const apnsNotification = new apn.Notification({
       id: notificationId,
@@ -110,7 +103,6 @@ export async function sendAPNSToToken(
     if (result.sent.length > 0) {
       return APNSResultSchema.parse({
         success: true,
-        notificationId,
       });
     }
 

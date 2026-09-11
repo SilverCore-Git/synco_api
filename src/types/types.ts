@@ -53,7 +53,7 @@ export interface Org {
   stats: {
     memberCount: number;
     onlineCount: number;
-    totalStorageUsed?: number;
+    totalStorageUsed: number;
   };
   maxUsers: number;
   maxStorage: number | string | bigint;
@@ -61,6 +61,7 @@ export interface Org {
     maxUsers: number;
     maxStorage: string;
   };
+  activeModules?: Record<string, unknown>;
   features: string[];
   activeModules?: Record<string, unknown>;
   home: {

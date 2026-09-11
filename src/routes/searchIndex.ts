@@ -4,7 +4,7 @@ import { prisma } from '@/lib/prisma.js';
 const router = Router();
 
 // Récupérer les index d'un Workspace
-router.get('/workspace/:workspaceId', async (req: Request, res: Response): Promise<void> => {
+router.get('/workspace/:workspaceId', async (req: Request, res: Response) => {
   try {
     const workspaceId = String(req.params.workspaceId);
     const userId = req.user?.sub;
@@ -42,15 +42,15 @@ router.get('/workspace/:workspaceId', async (req: Request, res: Response): Promi
       }
     });
 
-    res.json({ indexes, threadKeys });
+    return res.json({ indexes, threadKeys });
   } catch (error) {
     console.error('[SearchIndex] Error fetching workspace indexes:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Récupérer les index d'un Thread
-router.get('/thread/:threadId', async (req: Request, res: Response): Promise<void> => {
+router.get('/thread/:threadId', async (req: Request, res: Response) => {
   try {
     const threadId = String(req.params.threadId);
     const userId = req.user?.sub;
@@ -64,15 +64,15 @@ router.get('/thread/:threadId', async (req: Request, res: Response): Promise<voi
       where: { threadId }
     });
 
-    res.json(indexes);
+    return res.json(indexes);
   } catch (error) {
     console.error('[SearchIndex] Error fetching thread indexes:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Récupérer les index personnels (DMs)
-router.get('/user', async (req: Request, res: Response): Promise<void> => {
+router.get('/user', async (req: Request, res: Response) => {
   try {
     const userId = req.user?.sub;
 
@@ -85,15 +85,15 @@ router.get('/user', async (req: Request, res: Response): Promise<void> => {
       where: { userId }
     });
 
-    res.json(indexes);
+    return res.json(indexes);
   } catch (error) {
     console.error('[SearchIndex] Error fetching user indexes:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Créer ou Mettre à jour un index vectoriel
-router.post('/', async (req: Request, res: Response): Promise<void> => {
+router.post('/', async (req: Request, res: Response) => {
   try {
     const userId = req.user?.sub;
     if (!userId) {
@@ -138,10 +138,10 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
       }
     });
 
-    res.status(201).json(index);
+    return res.status(201).json(index);
   } catch (error) {
     console.error('[SearchIndex] Error saving index:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

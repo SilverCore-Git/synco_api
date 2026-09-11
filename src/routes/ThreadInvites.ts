@@ -21,7 +21,7 @@ const wsProtocol = isLocal ? 'ws' : 'wss';
 router.post('/:threadId/invites', async (req: Request, res: Response) => {
     try {
         const threadId = String(req.params.threadId);
-        const { expiresIn } = req.body; // hours
+        const { expiresIn, maxUses } = req.body; // hours
         const userId = req.user?.sub;
 
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
@@ -38,23 +38,21 @@ router.post('/:threadId/invites', async (req: Request, res: Response) => {
         // Générer un code unique (16 chars)
         const code = crypto.randomBytes(8).toString('hex');
 
-        // Expiration
+        // Expiration — bornée à 30 jours : "jamais" n'est pas un choix sûr pour
+        // un lien d'accès à un appel vocal (cf. audit L7).
         const expiresAt = new Date();
         const hours = typeof expiresIn === 'number' ? expiresIn : 24;
-        
-        if (hours === 0) {
-            // "Jamais" -> 100 ans
-            expiresAt.setFullYear(expiresAt.getFullYear() + 100);
-        } else {
-            expiresAt.setHours(expiresAt.getHours() + hours);
-        }
+        const MAX_HOURS = 24 * 30;
+        const effectiveHours = hours === 0 ? MAX_HOURS : Math.min(hours, MAX_HOURS);
+        expiresAt.setHours(expiresAt.getHours() + effectiveHours);
 
         const invite = await prisma.threadInvite.create({
             data: {
                 code,
                 threadId,
                 creatorId: userId,
-                expiresAt
+                expiresAt,
+                maxUses: typeof maxUses === 'number' && maxUses > 0 ? Math.floor(maxUses) : null
             }
         });
 
@@ -92,6 +90,29 @@ router.get('/:threadId/invites', async (req: Request, res: Response) => {
 
     } catch (error) {
         console.error('Erreur listage ThreadInvites:', error);
+        return res.status(500).json({ error: 'Erreur serveur.' });
+    }
+});
+
+/**
+ * Lister tous les liens d'invitation actifs créés par l'appelant, tous
+ * salons confondus — pour permettre une révocation en masse.
+ * GET /api/threads/invites/me
+ */
+router.get('/invites/me', async (req: Request, res: Response) => {
+    try {
+        const userId = req.user?.sub;
+        if (!userId) return res.status(401).json({ error: 'Non autorisé' });
+
+        const invites = await prisma.threadInvite.findMany({
+            where: { creatorId: userId, expiresAt: { gt: new Date() } },
+            orderBy: { createdAt: 'desc' }
+        });
+
+        return res.json({ invites });
+
+    } catch (error) {
+        console.error('Erreur listage ThreadInvites (me):', error);
         return res.status(500).json({ error: 'Erreur serveur.' });
     }
 });
@@ -193,10 +214,19 @@ router.post('/invites/:code/join', async (req: Request, res: Response) => {
         });
 
         if (!invite) return res.status(404).json({ error: 'Invitation introuvable' });
-        
+
         if (invite.expiresAt < new Date()) {
             return res.status(410).json({ error: 'Invitation expirée' });
         }
+
+        if (invite.maxUses && invite.uses >= invite.maxUses) {
+            return res.status(410).json({ error: "Ce lien a atteint sa limite d'utilisations." });
+        }
+
+        await prisma.threadInvite.update({
+            where: { code },
+            data: { uses: { increment: 1 } }
+        });
 
         const userProfile = await getUserProfile(userId);
         if (!userProfile) return res.status(404).json({ error: 'Profil utilisateur introuvable.' });
@@ -219,12 +249,23 @@ router.post('/invites/:code/join', async (req: Request, res: Response) => {
         });
 
         const token = await at.toJwt();
-        
-        return res.json({ 
-            url: `${wsProtocol}://${LIVEKIT_HOST}`, 
+
+        // Same reuse of the thread's ThreadKey as /api/livekit/token — a
+        // guest joining via invite link is essentially never a member the
+        // thread's E2EE key was distributed to, so this is normally null
+        // and the call falls back to unencrypted-at-app-layer, honestly,
+        // rather than the previous behavior of deriving a "shared" key
+        // from public orgId/threadId that any outsider could compute too.
+        const threadKey = await prisma.threadKey.findUnique({
+            where: { threadId_userId: { threadId: invite.thread.id, userId } }
+        });
+
+        return res.json({
+            url: `${wsProtocol}://${LIVEKIT_HOST}`,
             token,
             threadId: invite.thread.id,
-            orgId: org?.id
+            orgId: org?.id,
+            e2eeKey: threadKey?.encryptedKey ?? null
         });
 
     } catch (error) {

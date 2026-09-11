@@ -55,8 +55,11 @@ const createRoleSchema = z.object({
   name: z.string().min(1).max(32),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   icon: z.string().max(32).optional(),
+  // A custom role can never reach ADMIN (90) nor exceed MEMBER (10) without an
+  // explicit decision from someone entitled to make it (see audit H2).
+  position: z.number().int().min(1).max(89).optional(),
   permissions: z.record(
-    z.string(),
+    permissionSchema,
     permissionValueSchema
   ).optional(),
 });
@@ -67,7 +70,7 @@ router.post('/:orgId/roles', async (req: Request, res: Response): Promise<void> 
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent créer des rôles' });
       return;
     }
@@ -78,7 +81,22 @@ router.post('/:orgId/roles', async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const { name, color, icon, permissions: permOverrides } = parsed.data;
+    const { name, color, icon, position, permissions: permOverrides } = parsed.data;
+
+    // On ne peut pas accorder à un rôle une permission qu'on ne détient pas
+    // soi-même. Sans cette borne, ORG_ROLES devient une prise de contrôle
+    // complète dès que la comparaison booléenne de H1 est corrigée.
+    if (!perm.isOwner) {
+      const escalating = Object.entries(permOverrides ?? {})
+        .filter(([k, v]) => v === 'ALLOW' && !perm.permissions[k as keyof typeof perm.permissions]);
+      if (escalating.length > 0) {
+        res.status(403).json({
+          error: 'Vous ne pouvez pas accorder une permission que vous ne possédez pas',
+          permissions: escalating.map(([k]) => k),
+        });
+        return;
+      }
+    }
 
     // Vérifier l'unicité du nom dans l'organisation
     const existing = await prisma.role.findFirst({ where: { orgId, name } });
@@ -95,7 +113,7 @@ router.post('/:orgId/roles', async (req: Request, res: Response): Promise<void> 
         color: color || null,
         icon: icon || null,
         isSystem: false,
-        position: 50,
+        position: position ?? 20,
         permissions: {
           create: PERMISSION_KEYS.map(perm => ({
             permission: perm,
@@ -122,7 +140,7 @@ const updateRoleSchema = z.object({
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().nullable(),
   icon: z.string().max(32).optional().nullable(),
   permissions: z.record(
-    z.string(),
+    permissionSchema,
     permissionValueSchema
   ).optional(),
 });
@@ -134,7 +152,7 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les rôles' });
       return;
     }
@@ -158,6 +176,20 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
     }
 
     const { name, color, icon, permissions: permUpdates } = parsed.data;
+
+    // Même borne anti-escalade qu'à la création (cf. H1/H2) : on ne peut pas
+    // accorder par édition une permission qu'on ne détient pas soi-même.
+    if (!perm.isOwner) {
+      const escalating = Object.entries(permUpdates ?? {})
+        .filter(([k, v]) => v === 'ALLOW' && !perm.permissions[k as keyof typeof perm.permissions]);
+      if (escalating.length > 0) {
+        res.status(403).json({
+          error: 'Vous ne pouvez pas accorder une permission que vous ne possédez pas',
+          permissions: escalating.map(([k]) => k),
+        });
+        return;
+      }
+    }
 
     // Mettre à jour les métadonnées du rôle
     await prisma.role.update({
@@ -207,7 +239,7 @@ router.put('/:orgId/roles/reorder', async (req: Request, res: Response): Promise
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les rôles' });
       return;
     }
@@ -252,7 +284,7 @@ router.delete('/:orgId/roles/:roleId', async (req: Request, res: Response): Prom
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent supprimer des rôles' });
       return;
     }
@@ -331,7 +363,7 @@ router.post('/:orgId/roles/:roleId/members', async (req: Request, res: Response)
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent assigner des rôles' });
       return;
     }
@@ -388,7 +420,7 @@ router.delete('/:orgId/roles/:roleId/members/:memberId', async (req: Request, re
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent retirer des rôles' });
       return;
     }
@@ -452,7 +484,7 @@ router.put('/:orgId/spaces/:spaceId/permissions', async (req: Request, res: Resp
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId, spaceId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
       return;
     }
@@ -532,7 +564,7 @@ router.put('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId, spaceId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
       return;
     }
@@ -609,7 +641,7 @@ router.put('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
       return;
     }

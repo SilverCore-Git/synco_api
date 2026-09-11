@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 
-export const handleErrors = (err: any, req: Request, res: Response, _next: NextFunction): void => {
+export const handleErrors = (err: any, req: Request, res: Response, _next: NextFunction) => {
   // Erreurs de validation Zod
   if (err.isZodError) {
     res.status(400).json({ error: 'Validation Error', details: err.errors });
@@ -30,7 +30,7 @@ export const handleErrors = (err: any, req: Request, res: Response, _next: NextF
   const isDev = process.env.NODE_ENV === 'development';
   const errorMessage = isDev ? err.message : 'Internal Server Error';
 
-  res.status(status).json({
+  return res.status(status).json({
     error: errorMessage
   });
 };

@@ -1,5 +1,6 @@
 import getUserProfile from '@/utils/getUserProfile.js';
 import getPermission from '@/utils/getPermission.js';
+import { prisma } from '@/lib/prisma.js';
 import { Router, Request, Response } from 'express';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 
@@ -32,8 +33,9 @@ router.post('/token', async (req: Request, res: Response) => {
         }
 
         const perm = await getPermission(userId, { threadId });
-        if (!perm) {
-            return res.status(403).json({ error: "Forbidden: You do not have access to this thread" });
+        if (!perm)
+        {
+            return res.status(403).json({ error: "Vous n'êtes pas membre de ce salon." });
         }
 
         const userProfile = await getUserProfile(userId);
@@ -43,22 +45,50 @@ router.post('/token', async (req: Request, res: Response) => {
             return res.status(404).json({ error: "Utilisateur non trouvé." });
         }
 
-        const at = new AccessToken(API_KEY, API_SECRET, { 
+        const at = new AccessToken(API_KEY, API_SECRET, {
             identity: userProfile.id,
             name: userProfile.name,
-            ttl: '2h' 
+            ttl: '2h'
         });
 
-        at.addGrant({ 
-            roomJoin: true, 
-            room: threadId, 
-            canPublish: true, 
+        // WRITE mirrors the text-channel permission model: a GUEST or a
+        // non-writer on a read-only thread shouldn't be able to broadcast
+        // audio/video merely because voice access was already granted (M5).
+        const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+        const canPublish = !!perm.permissions['WRITE']
+            && !(thread?.isReadOnly
+                && thread.ownerId !== userId
+                && !thread.writersId.includes(userId)
+                && !perm.permissions['FOLDER_MANAGE']);
+
+        at.addGrant({
+            roomJoin: true,
+            room: threadId,
+            canPublish,
             canSubscribe: true,
             canUpdateOwnMetadata: true
         });
 
         const token = await at.toJwt();
-        return res.json({ url: `${wsProtocol}://${LIVEKIT_HOST}`, token });
+
+        // E2EE media key for this room: reuses the thread's existing E2EE
+        // key material (ThreadKey) rather than any new secret. It's the
+        // same AES key already used for this thread's text messages,
+        // already securely distributed to every member individually via
+        // RSA-OAEP (cf. encryptThreadKeyForMember on the frontend) — the
+        // opaque ciphertext returned here is meaningless without the
+        // recipient's own RSA private key. Threads without E2EE messaging
+        // enabled simply have no ThreadKey row, so calls there fall back
+        // to unencrypted-at-app-layer (DTLS-SRTP only), same as before.
+        const threadKey = await prisma.threadKey.findUnique({
+            where: { threadId_userId: { threadId, userId } }
+        });
+
+        return res.json({
+            url: `${wsProtocol}://${LIVEKIT_HOST}`,
+            token,
+            e2eeKey: threadKey?.encryptedKey ?? null
+        });
 
     } 
     catch (error) 
@@ -86,7 +116,7 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
         }
 
         const perm = await getPermission(userId, { threadId });
-        if (!perm || (perm.role !== 'OWNER' && perm.permissions['FOLDER_MANAGE'] !== 'ALLOW')) {
+        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_MANAGE'])) {
             return res.status(403).json({ error: "Forbidden: You do not have permission to kick this participant" });
         }
 

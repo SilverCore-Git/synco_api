@@ -1,28 +1,18 @@
 import { Request, Response, NextFunction } from 'express';
-import fs from 'fs';
-import path from 'path';
+import { prisma } from '@/lib/prisma.js';
 
 export const adminMiddleware = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user?.sub;
-    
+
     if (!userId) {
       res.status(401).json({ error: 'Non authentifié' });
       return;
     }
 
-    const adminsFilePath = path.join(process.cwd(), 'admins.json');
-    
-    if (!fs.existsSync(adminsFilePath)) {
-      console.warn('[ADMIN] Le fichier admins.json est introuvable.');
-      res.status(403).json({ error: 'Accès administrateur refusé' });
-      return;
-    }
+    const grant = await prisma.adminGrant.findUnique({ where: { userId } });
 
-    const adminsData = fs.readFileSync(adminsFilePath, 'utf8');
-    const adminsList: string[] = JSON.parse(adminsData);
-
-    if (adminsList.includes(userId)) {
+    if (grant) {
       next();
     } else {
       res.status(403).json({ error: 'Accès administrateur refusé' });

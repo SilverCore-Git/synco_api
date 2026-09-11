@@ -1,15 +1,5 @@
-import type { Request, Response, NextFunction } from 'express';
-import type { Notification, NotificationToken } from '@prisma/client';
+import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../lib/prisma.js';
-
-declare global {
-  namespace Express {
-    interface Request {
-      notification?: Notification;
-      token?: NotificationToken;
-    }
-  }
-}
 
 export const notificationPermission = (type: string) => {
   return async (req: Request, res: Response, next: NextFunction) => {
@@ -20,7 +10,7 @@ export const notificationPermission = (type: string) => {
       return next();
     }
 
-    if (!getPermission(userId, resourceUserId, type)) {
+    if (!checkNotificationPermission(userId, resourceUserId, type)) {
       return res.status(403).json({
         error: 'Forbidden: You do not have permission to access this resource'
       });
@@ -30,12 +20,12 @@ export const notificationPermission = (type: string) => {
   };
 };
 
-export const validateNotificationOwnership = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  const id = String(req.params.id);
+export const validateNotificationOwnership = async (req: Request, res: Response, next: NextFunction) => {
+  const { id } = req.params;
 
   try {
     const notification = await prisma.notification.findUnique({
-      where: { id }
+      where: { id: String(id) }
     });
 
     if (!notification) {
@@ -50,19 +40,19 @@ export const validateNotificationOwnership = async (req: Request, res: Response,
       return;
     }
 
-    req.notification = notification;
-    next();
+    (req as any).notification = notification;
+    return next();
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
-export const validateTokenOwnership = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  const id = String(req.params.id);
+export const validateTokenOwnership = async (req: Request, res: Response, next: NextFunction) => {
+  const { id } = req.params;
 
   try {
     const token = await prisma.notificationToken.findUnique({
-      where: { id }
+      where: { id: String(id) }
     });
 
     if (!token) {
@@ -77,13 +67,13 @@ export const validateTokenOwnership = async (req: Request, res: Response, next: 
       return;
     }
 
-    req.token = token;
-    next();
+    (req as any).token = token;
+    return next();
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
-const getPermission = (_userId: string, _resourceUserId: string, _type: string): boolean => {
+const checkNotificationPermission = (_userId: string, _resourceUserId: string, _type: string): boolean => {
   return false;
 };

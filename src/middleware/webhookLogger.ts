@@ -138,7 +138,7 @@ export async function webhookErrorLogger(err: Error, req: Request, _res: Respons
         action: 'call',
         ipAddress: getClientIp(req),
         userAgent: req.get('User-Agent'),
-        userId: req.user?.sub,
+        userId: req.user?.sub || undefined,
         success: false,
         errorMessage: err.message,
         metadata: {
@@ -181,7 +181,7 @@ export async function logWebhookRequest(
         action,
         ipAddress: getClientIp(req),
         userAgent: req.get('User-Agent'),
-        userId: options.userId || req.user?.sub,
+        userId: options.userId || req.user?.sub || undefined,
         success: options.success !== undefined ? options.success : true,
         errorMessage: options.errorMessage,
         metadata: options.metadata

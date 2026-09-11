@@ -99,25 +99,13 @@ export async function resolvePermissions(
   // ── 1. Collecter les rôles de l'utilisateur ──────────────────────────────
   const userRoles = member.memberRoles.map(mr => mr.role);
 
-  if (targetOwnerId) {
-    // Vérifier si l'utilisateur a un rôle strictement supérieur au propriétaire
-    const ownerMember = await prisma.orgMember.findFirst({
-      where: { userId: targetOwnerId, organizationId: target.orgId },
-      include: { memberRoles: { include: { role: true } } }
-    });
-    if (ownerMember) {
-      const userMaxPosition = userRoles.length > 0 ? Math.max(...userRoles.map(r => r.position)) : 0;
-      const ownerRoles = ownerMember.memberRoles.map(mr => mr.role);
-      const ownerMaxPosition = ownerRoles.length > 0 ? Math.max(...ownerRoles.map(r => r.position)) : 0;
-      
-      if (userMaxPosition > ownerMaxPosition) {
-        // L'utilisateur est hiérarchiquement au-dessus du propriétaire : FULL ACCESS
-        return Object.fromEntries(
-          PERMISSION_KEYS.map(k => [k, true])
-        ) as ResolvedPermissions;
-      }
-    }
-  }
+  // NB (audit H2) : un rôle hiérarchiquement supérieur au propriétaire de la
+  // ressource ne confère PAS d'accès total par court-circuit. Un rôle
+  // personnalisé de position 50 (> MEMBER=10) obtenait ainsi un accès complet
+  // à toute ressource d'un simple membre, DENY explicites compris. La
+  // résolution normale ci-dessous (rôle → overrides espace/dossier/fichier)
+  // suffit : un ADMIN accède déjà via ses permissions de rôle habituelles,
+  // et un DENY explicite reste respecté.
 
   // Fallback : si aucun rôle assigné via MemberRole, utiliser le champ legacy
   if (userRoles.length === 0 && member.role) {

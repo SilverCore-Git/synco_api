@@ -59,6 +59,12 @@ export const webhookPayloadSchema = z.object({
   avatar_url: z.string().url().optional(),
   encrypted: z.boolean().optional().default(false),
   nonce: z.string().max(64).optional(),
+  tag: z.string().max(64).optional(),
+  // ECDH P-256 (SPKI/PEM) ephemeral public key + HKDF salt used to derive the
+  // AES key for this message — required for `encrypted: true` payloads since
+  // the webhook's own key pair is now a real asymmetric ECDH pair (see H4).
+  senderPublicKey: z.string().max(512).optional(),
+  salt: z.string().max(64).optional(),
   ephemeral: z.boolean().optional().default(false),
   _synco: z.object({
     encrypted: z.boolean().optional(),

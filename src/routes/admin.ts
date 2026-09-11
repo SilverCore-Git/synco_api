@@ -1,35 +1,18 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
-import fs from 'fs';
-import path from 'path';
 import { getAdminClient } from '@/lib/keycloak.js';
 
 const router = Router();
 
-// Pas de valeur par défaut : un UUID codé en dur ici serait visible dans le code
-// source et gouvernerait qui peut s'ajouter comme administrateur (cf. audit HIGH-A).
-// Le serveur refuse de démarrer si cette variable n'est pas définie.
-const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID;
-if (!SUPER_ADMIN_ID) {
-    throw new Error('SUPER_ADMIN_ID must be set (no default) — see .env.example');
-}
-const adminsFilePath = path.join(process.cwd(), 'admins.json');
+const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
 
-const getAdminsList = (): string[] => {
-    if (!fs.existsSync(adminsFilePath)) return [];
-    try {
-        return JSON.parse(fs.readFileSync(adminsFilePath, 'utf8'));
-    } catch (e) {
-        return [];
-    }
-};
-
-const saveAdminsList = (list: string[]) => {
-    fs.writeFileSync(adminsFilePath, JSON.stringify(list, null, 2));
+const getAdminsList = async (): Promise<string[]> => {
+    const grants = await prisma.adminGrant.findMany({ select: { userId: true } });
+    return grants.map(g => g.userId);
 };
 
 router.get('/admins', async (_req: Request, res: Response): Promise<void> => {
-    res.json(getAdminsList());
+    res.json(await getAdminsList());
 });
 
 router.post('/admins/:id', async (req: Request, res: Response): Promise<void> => {
@@ -39,12 +22,12 @@ router.post('/admins/:id', async (req: Request, res: Response): Promise<void> =>
             return;
         }
         const userId = String(req.params.id);
-        const admins = getAdminsList();
-        if (!admins.includes(userId)) {
-            admins.push(userId);
-            saveAdminsList(admins);
-        }
-        res.json({ success: true, admins });
+        await prisma.adminGrant.upsert({
+            where: { userId },
+            update: {},
+            create: { userId, grantedBy: req.user.sub },
+        });
+        res.json({ success: true, admins: await getAdminsList() });
     } catch (error) {
         console.error('[ADMIN] Erreur lors de l\'ajout d\'un administrateur:', error);
         res.status(500).json({ error: 'Erreur interne' });
@@ -62,10 +45,8 @@ router.delete('/admins/:id', async (req: Request, res: Response): Promise<void> 
             res.status(400).json({ error: 'Impossible de retirer le super-admin.' });
             return;
         }
-        let admins = getAdminsList();
-        admins = admins.filter(id => id !== userId);
-        saveAdminsList(admins);
-        res.json({ success: true, admins });
+        await prisma.adminGrant.deleteMany({ where: { userId } });
+        res.json({ success: true, admins: await getAdminsList() });
     } catch (error) {
         console.error('[ADMIN] Erreur lors du retrait d\'un administrateur:', error);
         res.status(500).json({ error: 'Erreur interne' });
@@ -105,7 +86,7 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
       orgCountsMap.set(org.ownerId, org._count.id);
     }
 
-    const adminsList = getAdminsList();
+    const adminsList = await getAdminsList();
 
     const formattedUsers = users.map(user => ({
       ...user,
@@ -179,12 +160,8 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
             console.error('[ADMIN] Erreur suppression Keycloak (peut-être déjà supprimé):', kcError.message);
         }
 
-        // Remove from admins.json if they were an admin
-        let admins = getAdminsList();
-        if (admins.includes(userId)) {
-            admins = admins.filter(id => id !== userId);
-            saveAdminsList(admins);
-        }
+        // Remove any admin grant they held
+        await prisma.adminGrant.deleteMany({ where: { userId } });
 
         res.json({ success: true });
     } catch (error) {

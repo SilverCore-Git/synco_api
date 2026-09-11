@@ -1,7 +1,27 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
+import getPermission from '@/utils/getPermission.js';
 
 const router = Router();
+
+async function canAccessMessageThread(userId: string, messageId: string): Promise<boolean> {
+  const message = await prisma.message.findUnique({
+    where: { id: messageId },
+    select: { threadId: true },
+  });
+  if (!message) return false;
+  const perm = await getPermission(userId, { threadId: message.threadId });
+  return !!perm;
+}
+
+async function canAccessDmMessage(userId: string, dmMessageId: string): Promise<boolean> {
+  const dm = await prisma.dMMessage.findUnique({
+    where: { id: dmMessageId },
+    select: { senderId: true, recipientId: true },
+  });
+  if (!dm) return false;
+  return dm.senderId === userId || dm.recipientId === userId;
+}
 
 // POST /api/messages/:messageId/reactions - Add reaction to a thread message
 router.post('/messages/:messageId/reactions', async (req: Request, res: Response): Promise<void> => {
@@ -17,6 +37,11 @@ router.post('/messages/:messageId/reactions', async (req: Request, res: Response
 
     if (!emoji) {
       res.status(400).json({ error: 'Emoji is required' });
+      return;
+    }
+
+    if (!(await canAccessMessageThread(userId, messageId))) {
+      res.status(403).json({ error: 'Forbidden' });
       return;
     }
 
@@ -124,6 +149,11 @@ router.delete('/messages/:messageId/reactions/:emoji', async (req: Request, res:
       return;
     }
 
+    if (!(await canAccessMessageThread(userId, messageId))) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
     // Find and delete the specific reaction
     const reaction = await prisma.messageReaction.findUnique({
       where: {
@@ -170,6 +200,12 @@ router.delete('/messages/:messageId/reactions/:emoji', async (req: Request, res:
 router.get('/messages/:messageId/reactions', async (req: Request, res: Response): Promise<void> => {
   try {
     const messageId = String(req.params.messageId);
+    const userId = req.user!.sub;
+
+    if (!(await canAccessMessageThread(userId, messageId))) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
 
     const reactions = await prisma.messageReaction.findMany({
       where: { messageId },
@@ -216,6 +252,11 @@ router.post('/dm/:dmMessageId/reactions', async (req: Request, res: Response): P
 
     if (!emoji) {
       res.status(400).json({ error: 'Emoji is required' });
+      return;
+    }
+
+    if (!(await canAccessDmMessage(userId, dmMessageId))) {
+      res.status(403).json({ error: 'Forbidden' });
       return;
     }
 
@@ -321,6 +362,11 @@ router.delete('/dm/:dmMessageId/reactions/:emoji', async (req: Request, res: Res
       return;
     }
 
+    if (!(await canAccessDmMessage(userId, dmMessageId))) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
     // Find and delete the specific reaction
     const reaction = await prisma.dMMessageReaction.findUnique({
       where: {
@@ -367,6 +413,12 @@ router.delete('/dm/:dmMessageId/reactions/:emoji', async (req: Request, res: Res
 router.get('/dm/:dmMessageId/reactions', async (req: Request, res: Response): Promise<void> => {
   try {
     const dmMessageId = String(req.params.dmMessageId);
+    const userId = req.user!.sub;
+
+    if (!(await canAccessDmMessage(userId, dmMessageId))) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
 
     const reactions = await prisma.dMMessageReaction.findMany({
       where: { dmMessageId },
