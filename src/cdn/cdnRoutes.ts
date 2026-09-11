@@ -74,11 +74,60 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
             }
         }
 
+        // Each destination container must be checked separately: the permission
+        // check above only bounds orgId/workspaceId, not the more specific
+        // container the file will actually appear in (see audit H8).
+        if (folderId) {
+            const folder = await prisma.folder.findFirst({
+                where: { id: folderId, orgId }, select: { id: true },
+            });
+            if (!folder) {
+                res.status(403).json({ error: 'Invalid folder' });
+                return;
+            }
+        }
+
+        if (messageId) {
+            // Restricted to the message's own author: an attachment is added
+            // to a message one writes oneself, never to someone else's.
+            const msg = await prisma.message.findFirst({
+                where: { id: messageId, senderId: ownerId }, select: { id: true },
+            });
+            if (!msg) {
+                res.status(403).json({ error: 'Invalid message' });
+                return;
+            }
+        }
+
+        if (dmMessageId) {
+            const dm = await prisma.dMMessage.findFirst({
+                where: { id: dmMessageId, senderId: ownerId }, select: { id: true },
+            });
+            if (!dm) {
+                res.status(403).json({ error: 'Invalid DM message' });
+                return;
+            }
+        }
+
         // Validate MIME type
         const { fileTypeFromFile } = await import('file-type');
         const typeInfo = await fileTypeFromFile(req.file.path);
-        
-        const safeMimeType = typeInfo ? typeInfo.mime : req.file.mimetype;
+
+        // Structured text formats undetectable by binary signature: explicit
+        // allowlist rather than trusting the client-supplied Content-Type.
+        const TEXT_MIME_ALLOWLIST = new Set(['text/plain', 'text/csv', 'application/json']);
+        let safeMimeType: string;
+        let forceDownload = false;
+        if (typeInfo) {
+            safeMimeType = typeInfo.mime;
+        } else if (TEXT_MIME_ALLOWLIST.has(req.file.mimetype)) {
+            safeMimeType = req.file.mimetype;
+        } else {
+            // Unrecognized by signature AND outside the allowlist (SVG, HTML
+            // included): store as generic octet-stream, never inline-renderable.
+            safeMimeType = 'application/octet-stream';
+            forceDownload = true;
+        }
 
         const metadata = await fileManager.storeFile(
             req.file.path,
@@ -95,6 +144,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 encryptedFileKey,
                 keyVersion: keyVersion ? parseInt(keyVersion, 10) : undefined,
                 iv,
+                forceDownload,
             }
         );
 
@@ -140,8 +190,8 @@ router.get('/download/:id', async (req: Request, res: Response) => {
             return;
         }
 
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (!perm && metadata.ownerId !== userId) {
+        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['READ'])) {
             res.status(403).json({ error: "Forbidden: You do not have access to this file" });
             return;
         }
@@ -155,7 +205,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 
         const safeName = originalName.replace(/[^\w\s\-_.]/g, '_');
 
-        const disposition = req.query.inline === 'true' ? 'inline' : 'attachment';
+        const disposition = (!metadata.forceDownload && req.query.inline === 'true') ? 'inline' : 'attachment';
 
         res.setHeader('Content-Type', mimeType);
         res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
@@ -185,16 +235,17 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
     try {
         const userId = req.user!.sub;
-        const metadata = await fileManager.getMetadata(String(req.params.id));
+        const fileId = String(req.params.id);
+        const metadata = await fileManager.getMetadata(fileId);
 
         if (!metadata) {
             res.status(404).json({ error: 'Métadonnées introuvables.' });
             return;
         }
 
-        // Permission check: must have access to the workspace/org or be the file owner
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (!perm && metadata.ownerId !== userId) {
+        // Permission check: must have READ access, or be the file owner
+        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['READ'])) {
             res.status(403).json({ error: 'Forbidden: You do not have access to this file' });
             return;
         }
@@ -206,13 +257,25 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
     }
 });
 
+// Strict allowlist: orgId, ownerId, isE2EE, hash, size, etc. must never be
+// mutable by the client through this route (mass assignment, see M9).
+const updateFileMetaSchema = z.object({
+    originalName: z.string().min(1).max(255).optional(),
+    folderId: z.string().nullable().optional(),
+}).strict();
+
 router.patch('/meta/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
 
     const userId = req.user!.sub;
     const id = String(req.params.id);
-    const update = req.body.update;
 
     try {
+
+        const parsed = updateFileMetaSchema.safeParse(req.body.update);
+        if (!parsed.success) {
+            res.status(400).json({ error: 'Invalid update payload' });
+            return;
+        }
 
         const metadata = await fileManager.getMetadata(id);
 
@@ -221,7 +284,7 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
             return;
         }
 
-        const updatedMetadata = await fileManager.updateMetadata(id, metadata, update);
+        const updatedMetadata = await fileManager.updateMetadata(id, metadata, parsed.data);
         const responseMeta = { ...updatedMetadata, size: Number(updatedMetadata.size) };
         res.status(200).json(responseMeta);
         
@@ -255,8 +318,8 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
             return;
         }
 
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (!perm && metadata.ownerId !== userId) {
+        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'])) {
             res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
             return;
         }
@@ -298,7 +361,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
 
         const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
 
-        if (!perm || (perm.permissions['CONTENT_DELETE'] !== 'ALLOW' && metadata.ownerId !== userId)) {
+        if (!perm || (!perm.permissions['CONTENT_DELETE'] && metadata.ownerId !== userId)) {
             res.status(403).json({ error: "Forbidden: You do not have permission to delete this file" });
             return;
         }
@@ -333,8 +396,8 @@ router.post('/disable-e2ee/:id', upload.single('file'), async (req: Request, res
             return;
         }
 
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (!perm && metadata.ownerId !== userId) {
+        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'] || !perm.permissions['UPLOAD'])) {
             res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
             return;
         }
@@ -367,15 +430,77 @@ router.post('/disable-e2ee/:id', upload.single('file'), async (req: Request, res
 });
 
 import jwt from 'jsonwebtoken';
+import { z } from 'zod';
+
+const ONLYOFFICE_JWT_SECRET = process.env.ONLYOFFICE_JWT_SECRET;
+if (!ONLYOFFICE_JWT_SECRET) {
+    throw new Error('ONLYOFFICE_JWT_SECRET must be set (no default) — see .env.example');
+}
+
+const ONLYOFFICE_ALLOWED_HOSTS = new Set(
+    (process.env.ONLYOFFICE_HOST || 'localhost:8080,onlyoffice:80')
+        .split(',').map(h => h.trim()).filter(Boolean)
+);
+
+function isAllowedOnlyOfficeDownloadUrl(urlString: unknown): boolean {
+    if (typeof urlString !== 'string') return false;
+    try {
+        return ONLYOFFICE_ALLOWED_HOSTS.has(new URL(urlString).host);
+    } catch {
+        return false;
+    }
+}
+
+// .strict() is the point: it rejects any extra field (like a forged
+// `status`/`url` save command) smuggled alongside a legitimate editor config.
+const onlyOfficeConfigSchema = z.object({
+    fileId: z.string(),
+    document: z.object({
+        key: z.string().max(128),
+        fileType: z.string().max(16),
+        title: z.string().max(256),
+        url: z.string().url(),
+    }),
+    editorConfig: z.record(z.string(), z.unknown()).optional(),
+    documentType: z.enum(['word', 'cell', 'slide']),
+}).strict();
 
 router.post('/onlyoffice-config', express.json(), async (req: Request, res: Response) => {
     try {
-        const config = req.body;
-        const secret = process.env.ONLYOFFICE_JWT_SECRET || 'synco_secret_key_123';
-        
+        const parsed = onlyOfficeConfigSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({ error: "Invalid editor config" });
+            return;
+        }
+
+        const { fileId } = parsed.data;
+        const metadata = await fileManager.getMetadata(fileId).catch(() => null);
+        if (!metadata) {
+            res.status(404).json({ error: "Fichier introuvable" });
+            return;
+        }
+
+        // The requester must be allowed to edit the file it is opening a session for.
+        const perm = await getPermission(req.user!.sub, {
+            fileId,
+            orgId: metadata.orgId,
+            spaceId: metadata.workspaceId || undefined,
+        });
+        if (!perm || !perm.permissions['WRITE']) {
+            res.status(403).json({ error: "Forbidden" });
+            return;
+        }
+
+        // Bind this editing session's document key to the file, so the
+        // callback below can reject a token replayed against another fileId.
+        await prisma.storedFile.update({
+            where: { id: fileId },
+            data: { onlyOfficeKey: parsed.data.document.key },
+        });
+
         // OnlyOffice expects the payload to be the config object itself
-        const token = jwt.sign(config, secret, { expiresIn: '5m' });
-        
+        const token = jwt.sign(parsed.data, ONLYOFFICE_JWT_SECRET, { expiresIn: '5m' });
+
         res.json({ token });
     } catch (err) {
         res.status(500).json({ error: "Failed to generate token" });
@@ -385,10 +510,10 @@ router.post('/onlyoffice-config', express.json(), async (req: Request, res: Resp
 router.post('/onlyoffice-callback/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
     try {
         const fileId = String(req.params.id);
-        
+
         const tokenHeader = req.headers.authorization || req.headers[process.env.JWT_HEADER?.toLowerCase() || 'authorization'] as string;
         let token = typeof tokenHeader === 'string' && tokenHeader.startsWith('Bearer ') ? tokenHeader.split(' ')[1] : tokenHeader;
-        
+
         // If there's no token in header, OnlyOffice sometimes sends it in the body.token
         if (!token && req.body.token) {
             token = req.body.token;
@@ -396,10 +521,9 @@ router.post('/onlyoffice-callback/:id', express.json(), async (req: Request, res
 
         let body = req.body;
 
-        const secret = process.env.ONLYOFFICE_JWT_SECRET || 'synco_secret_key_123';
         if (token) {
             try {
-                const decoded = jwt.verify(token, secret) as any;
+                const decoded = jwt.verify(token, ONLYOFFICE_JWT_SECRET) as any;
                 if (decoded.payload) {
                     body = decoded.payload;
                 } else {
@@ -422,8 +546,19 @@ router.post('/onlyoffice-callback/:id', express.json(), async (req: Request, res
         }
 
         if (body.status === 2 || body.status === 3) {
+            // The token must designate THIS file, otherwise it is replayable
+            // against any other fileId.
+            if (!body.key || body.key !== metadata.onlyOfficeKey) {
+                res.status(403).json({ error: 1, message: "Token/file mismatch" });
+                return;
+            }
+
             const downloadUrl = body.url;
-            
+            if (!isAllowedOnlyOfficeDownloadUrl(downloadUrl)) {
+                res.status(400).json({ error: 1, message: "URL de téléchargement refusée" });
+                return;
+            }
+
             const response = await fetch(downloadUrl);
             if (!response.ok) {
                 throw new Error(`Erreur lors du téléchargement depuis OnlyOffice: ${response.statusText}`);

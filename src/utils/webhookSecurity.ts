@@ -138,17 +138,33 @@ export function hashSecret(secret: string): string {
 // Utilitaires pour Express
 // ============================================
 
+const MAX_RAW_BODY_BYTES = Number(process.env.WEBHOOK_MAX_BODY_BYTES) || 1024 * 1024;
+
 /**
  * Middleware helper pour extraire le raw body (nécessaire pour la vérification HMAC)
  * Doit être appelé AVANT express.json() pour les routes webhook
  */
 export function extractRawBody() {
-  return (req: any, _res: any, next: any) => {
-    let body = '';
+  return (req: any, res: any, next: any) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let aborted = false;
+
     req.on('data', (chunk: Buffer) => {
-      body += chunk.toString('utf8');
+      if (aborted) return;
+      size += chunk.length;
+      if (size > MAX_RAW_BODY_BYTES) {
+        aborted = true;
+        res.status(413).json({ success: false, error: 'Payload too large' });
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
     });
+
     req.on('end', () => {
+      if (aborted) return;
+      const body = Buffer.concat(chunks).toString('utf8');
       req.rawBody = body;
       try {
         req.body = body ? JSON.parse(body) : {};
@@ -156,6 +172,10 @@ export function extractRawBody() {
         req.body = {};
       }
       next();
+    });
+
+    req.on('error', () => {
+      if (!aborted) next();
     });
   };
 }

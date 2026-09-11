@@ -7,7 +7,18 @@ import routes from "./routes/index.js";
 import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
 import { prisma } from "@/lib/prisma.js";
+import { LRUCache } from 'lru-cache';
 import "dotenv/config";
+
+// Keyed by userId rather than per-socket: a client opening several
+// simultaneous connections with the same token must not multiply its
+// effective event quota (see audit M8). Local to this process — a
+// multi-instance deployment would need a shared store (e.g. Redis) to close
+// the gap across instances.
+const userRateLimits = new LRUCache<string, { count: number; resetTime: number }>({
+    max: 5000,
+    ttl: 1000 * 90,
+});
 
 
 // Use HTTPS only if explicitly enabled and SSL certificates are available
@@ -67,6 +78,26 @@ const getKey = (header: any, callback: any) => {
     });
 };
 
+// Extracted so both the handshake middleware and the auth:refresh handler
+// (used to keep a session alive past the JWT's short expiry without
+// reconnecting) share the exact same verification logic — see H6.
+function verifyToken(rawToken: string): Promise<{ sub: string; exp: number }> {
+    const cleanToken = rawToken.startsWith('Bearer ') ? rawToken.split(' ')[1] : rawToken;
+    return new Promise((resolve, reject) => {
+        jwt.verify(cleanToken, getKey, {
+            issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
+            algorithms: ['RS256'],
+            // See audit M4 — same opt-in audience check as authMiddleware.ts.
+            ...(process.env.KEYCLOAK_CLIENT_ID ? { audience: process.env.KEYCLOAK_CLIENT_ID } : {})
+        }, (err, decoded: any) => {
+            if (err || !decoded?.sub || !decoded?.exp) {
+                return reject(err ?? new Error('Invalid token'));
+            }
+            resolve({ sub: decoded.sub, exp: decoded.exp });
+        });
+    });
+}
+
 io.use((socket: any, next: any) => {
 
     const token = socket.handshake.auth.token;
@@ -75,46 +106,27 @@ io.use((socket: any, next: any) => {
         return next(new Error("Unauthorized: No token provided"));
     }
 
-    const cleanToken = token.startsWith('Bearer ') ? token.split(' ')[1] : token;
-
-    try {
-
-        jwt.verify(cleanToken, getKey, {
-            issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
-            algorithms: ['RS256']
-        }, async (err, decoded: any) => {
-
-            if (err) {
-                console.error("[WS] Auth error:", err.message);
-                return next(new Error("Unauthorized: Invalid token"));
+    verifyToken(token).then(async ({ sub, exp }) => {
+        try {
+            const dbUser = await prisma.user.findUnique({ where: { id: sub } });
+            if (!dbUser) {
+                console.error("[WS] User not found:", sub);
+                return next(new Error("Unauthorized: User not found in database"));
             }
-
-            try {
-                const keycloakId = decoded.sub;
-
-                const dbUser = await prisma.user.findUnique({
-                    where: { id: keycloakId }
-                });
-
-                if (!dbUser) {
-                    console.error("[WS] User not found:", keycloakId);
-                    return next(new Error("Unauthorized: User not found in database"));
-                }
-
-                socket.data.userId = dbUser.id;
-                next();
-            } catch (dbErr: any) {
-                console.error("[WS] DB error:", dbErr.message);
-                next(new Error("Unauthorized: Internal error"));
-            }
-
-        });
-
-    }
-    catch (error: any) {
-        console.error("Erreur d'auth Socket.io :", error.message);
-        next(new Error("Unauthorized: Authentication failed"));
-    }
+            socket.data.userId = dbUser.id;
+            // The handshake token expires; without revalidation the session
+            // would outlive it indefinitely regardless of expiry or
+            // revocation (see audit H6).
+            socket.data.tokenExp = exp;
+            next();
+        } catch (dbErr: any) {
+            console.error("[WS] DB error:", dbErr.message);
+            next(new Error("Unauthorized: Internal error"));
+        }
+    }).catch((error: any) => {
+        console.error("[WS] Auth error:", error?.message);
+        next(new Error("Unauthorized: Invalid token"));
+    });
 
 });
 
@@ -133,11 +145,14 @@ io.on("connection", (socket) => {
             keys.forEach(k => socket.join(`space:${k.workspaceId}`));
         }).catch(err => console.error("[WS] Error auto-joining spaces:", err));
 
-        prisma.orgKey.findMany({
+        // Active membership (OrgMember) governs room joins, not mere
+        // historical possession of an encryption key (OrgKey) — a kicked
+        // member's OrgKey isn't guaranteed to be cleaned up (see audit L4).
+        prisma.orgMember.findMany({
             where: { userId },
-            select: { orgId: true }
-        }).then(async (keys) => {
-            const orgIds = keys.map(k => k.orgId);
+            select: { organizationId: true }
+        }).then(async (memberships) => {
+            const orgIds = memberships.map(m => m.organizationId);
             orgIds.forEach(orgId => socket.join(`org:${orgId}`));
             
             // Restore status globally on connection
@@ -159,17 +174,56 @@ io.on("connection", (socket) => {
         }).catch(err => console.error("[WS] Error auto-joining orgs:", err));
     }
 
-    // Rate Limiting and Payload Size Validation (MED-02)
-    socket.use(([event, ...args], next) => {
-        const now = Date.now();
-        // Initialize rate limit data for this socket if not present
-        if (!socket.data.rateLimit || socket.data.rateLimit.resetTime < now) {
-            socket.data.rateLimit = { count: 0, resetTime: now + 60000 }; // 1 minute window
+    // Periodically re-check the session: the handshake token expires and
+    // revocation (kicked from an org, account disabled, JWKS rotation) must
+    // eventually close the socket instead of leaving it open forever (H6).
+    const revalidate = setInterval(async () => {
+        if (Date.now() / 1000 >= socket.data.tokenExp) {
+            socket.emit('auth:expired');
+            socket.disconnect(true);
+            return;
         }
+        const stillValid = await prisma.user.findUnique({
+            where: { id: socket.data.userId },
+            select: { id: true },
+        }).catch(() => null);
+        if (!stillValid) socket.disconnect(true);
+    }, 60_000);
 
-        socket.data.rateLimit.count++;
+    socket.on('disconnect', () => clearInterval(revalidate));
 
-        if (socket.data.rateLimit.count > 120) { // Max 120 events per minute
+    // Lets a legitimate client renew its session before expiry without
+    // dropping the connection.
+    socket.on('auth:refresh', async (token: string, ack?: (r: unknown) => void) => {
+        try {
+            const fresh = await verifyToken(token);
+            if (fresh.sub !== socket.data.userId) {
+                // A refresh must not change identity — reject and close.
+                socket.disconnect(true);
+                return;
+            }
+            socket.data.tokenExp = fresh.exp;
+            ack?.({ ok: true });
+        } catch {
+            socket.disconnect(true);
+        }
+    });
+
+    // Rate Limiting and Payload Size Validation (MED-02)
+    socket.use(([_event, ...args], next) => {
+        const now = Date.now();
+        // Keyed by userId, shared across every connection of that user
+        // (falls back to socket.id if somehow unauthenticated, which
+        // shouldn't happen past io.use()).
+        const rateLimitKey = userId || socket.id;
+        let bucket = userRateLimits.get(rateLimitKey);
+        if (!bucket || bucket.resetTime < now) {
+            bucket = { count: 0, resetTime: now + 60000 }; // 1 minute window
+        }
+        bucket.count++;
+        userRateLimits.set(rateLimitKey, bucket);
+
+        if (bucket.count > 120) { // Max 120 events per minute per user, all connections combined
             return next(new Error("Rate limit exceeded"));
         }
 

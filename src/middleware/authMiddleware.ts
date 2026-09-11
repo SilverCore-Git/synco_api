@@ -44,9 +44,11 @@ const isValidJwtPayload = (decoded: unknown): decoded is KeycloakJwtPayload => {
 };
 
 
+const ONLYOFFICE_CALLBACK_PATH = /^\/onlyoffice-callback\/[^/]+$/;
+
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
     // Les callbacks d'OnlyOffice utilisent leur propre signature JWT (via synco_secret_key), on skip Keycloak
-    if (req.path.includes('/onlyoffice-callback')) {
+    if (ONLYOFFICE_CALLBACK_PATH.test(req.path)) {
         return next();
     }
 
@@ -72,7 +74,12 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
         {
             issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
             algorithms: ['RS256'],
-            clockTolerance: 30
+            clockTolerance: 30,
+            // Without this, any token signed by the realm is accepted regardless
+            // of which Keycloak client it was issued for (see audit M4). Opt-in
+            // via env var since the exact `aud` value depends on the realm's
+            // audience mapper config and must be verified before enforcing.
+            ...(process.env.KEYCLOAK_CLIENT_ID ? { audience: process.env.KEYCLOAK_CLIENT_ID } : {})
         },
         (err, decoded) => {
 

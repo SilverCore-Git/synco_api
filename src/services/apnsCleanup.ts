@@ -1,7 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import { sendAPNSToToken } from './apnsService.js';
 import { isAPNSConfigured } from '../config/apns.js';
-import { APNSNotificationSchema } from '../schemas/apns.js';
+import { SendAPNSNotificationSchema } from '../schemas/apns.js';
 
 /**
  * Nettoyer les tokens APNS invalides
@@ -31,16 +31,15 @@ export async function cleanupInvalidAPNSTokens(): Promise<{
     let invalidCount = 0;
     const invalidTokenIds: string[] = [];
 
-    const testNotification = APNSNotificationSchema.parse({
+    const testNotification = SendAPNSNotificationSchema.parse({
       title: 'Token Validation',
       body: 'This is a test notification to verify token validity',
       badge: 0,
       sound: 'default',
-      token: '', // Will be overridden
     });
 
     for (const { id, token } of tokens) {
-      const result = await sendAPNSToToken(token, { ...testNotification, token });
+      const result = await sendAPNSToToken(token, testNotification);
 
       if (!result.success) {
         invalidCount++;

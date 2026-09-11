@@ -4,7 +4,7 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
-import { getAdminClient, updateUserSettings } from '@/lib/keycloak.js';
+import { updateUserSettings } from '@/lib/keycloak.js';
 import { z } from 'zod';
 import { io } from '../websocket/ws.js';
 

@@ -53,9 +53,15 @@ export interface Org {
   stats: {
     memberCount: number;
     onlineCount: number;
+    totalStorageUsed: number;
   };
   maxUsers: number;
   maxStorage: number | string | bigint;
+  config?: {
+    maxUsers: number;
+    maxStorage: string;
+  };
+  activeModules?: Record<string, unknown>;
   features: string[];
   home: {
     categories: Category[];

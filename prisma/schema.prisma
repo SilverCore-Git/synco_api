@@ -62,6 +62,16 @@ model User {
   @@map("users")
 }
 
+// Platform-level admin grant. Replaces the previous admins.json file store —
+// synchronous, non-atomic, and untracked (see audit L1).
+model AdminGrant {
+  userId    String   @id
+  grantedBy String
+  grantedAt DateTime @default(now())
+
+  @@map("admin_grants")
+}
+
 // Organization model
 model Organization {
   id      String  @id @default(cuid())
@@ -375,6 +385,8 @@ model ThreadInvite {
   thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
   creatorId String
   expiresAt DateTime
+  maxUses   Int? // null = unlimited within the validity window
+  uses      Int  @default(0)
 
   createdAt DateTime @default(now())
 
@@ -542,6 +554,11 @@ model StoredFile {
   encoding     String? // ex: 7bit, utf8
   mimeType     String // ex: application/pdf
   size         BigInt // Taille en octets (BigInt pour les fichiers > 2GB)
+  // Set when the MIME type couldn't be verified by binary signature and
+  // isn't on the plain-text allowlist (e.g. SVG, HTML) — forces
+  // Content-Disposition: attachment on download regardless of ?inline=true,
+  // since such a file could smuggle a stored XSS if rendered inline (L5).
+  forceDownload Boolean @default(false)
 
   // Sécurité & Intégrité
   hash             String /// @encrypted
@@ -550,6 +567,11 @@ model StoredFile {
   encryptedFileKey String? @db.Text /// @encrypted
   keyVersion       Int?    @default(1)
   iv               String? /// @encrypted // IV for file decryption
+
+  // OnlyOffice — document key issued when an editing session is opened via
+  // /cdn/onlyoffice-config, compared against the callback's `body.key` to
+  // stop a signed config token from being replayed against another file.
+  onlyOfficeKey String?
 
   ownerId String
   owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)

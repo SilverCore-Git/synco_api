@@ -32,8 +32,6 @@ router.post('/token', async (req: Request, res: Response) => {
             return res.status(400).json({ error: "threadId et userId sont requis." });
         }
 
-        // Was previously missing: any authenticated user could request a
-        // token for any threadId, regardless of actual thread membership.
         const perm = await getPermission(userId, { threadId });
         if (!perm)
         {
@@ -53,10 +51,20 @@ router.post('/token', async (req: Request, res: Response) => {
             ttl: '2h'
         });
 
+        // WRITE mirrors the text-channel permission model: a GUEST or a
+        // non-writer on a read-only thread shouldn't be able to broadcast
+        // audio/video merely because voice access was already granted (M5).
+        const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+        const canPublish = !!perm.permissions['WRITE']
+            && !(thread?.isReadOnly
+                && thread.ownerId !== userId
+                && !thread.writersId.includes(userId)
+                && !perm.permissions['FOLDER_MANAGE']);
+
         at.addGrant({
             roomJoin: true,
             room: threadId,
-            canPublish: true,
+            canPublish,
             canSubscribe: true,
             canUpdateOwnMetadata: true
         });
@@ -108,7 +116,7 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
         }
 
         const perm = await getPermission(userId, { threadId });
-        if (!perm || (perm.role !== 'OWNER' && perm.permissions['FOLDER_MANAGE'] !== 'ALLOW')) {
+        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_MANAGE'])) {
             return res.status(403).json({ error: "Forbidden: You do not have permission to kick this participant" });
         }
 
