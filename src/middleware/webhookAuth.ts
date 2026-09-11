@@ -21,24 +21,25 @@ function getClientIp(req: Request): string {
  * 3. Le timestamp anti-replay (si présent)
  * 4. Le statut actif du webhook
  */
-// @ts-ignore - All code paths return value
-export async function webhookAuth(req: Request, res: Response, next: NextFunction) {
+export async function webhookAuth(req: Request, res: Response, next: NextFunction): Promise<Response | void> {
   try {
     const { webhookId, token } = req.params;
-    
-    if (!webhookId || !token) {
+    // req.params can technically be string | string[] depending on route
+    // config — decide explicitly instead of masking with @ts-ignore.
+    const webhookIdStr = Array.isArray(webhookId) ? webhookId[0] : webhookId;
+    const tokenStr = Array.isArray(token) ? token[0] : token;
+
+    if (!webhookIdStr || !tokenStr) {
       return res.status(400).json({
         success: false,
         error: 'Bad Request',
         message: 'webhookId and token are required in the URL'
       });
     }
-    
+
     // 1. Vérification du token URL
-    // @ts-ignore - webhookId peut être string | string[]
     const webhook = await prisma.webhook.findUnique({
-      // @ts-ignore - id peut être string | string[]
-      where: { id: webhookId }
+      where: { id: webhookIdStr }
     });
     
     if (!webhook) {
@@ -59,7 +60,7 @@ export async function webhookAuth(req: Request, res: Response, next: NextFunctio
       });
     }
     
-    if (webhook.token !== token) {
+    if (webhook.token !== tokenStr) {
       await logWebhookRequest(req, webhook, 'failed', 'Invalid token');
       return res.status(401).json({
         success: false,
@@ -226,17 +227,16 @@ export function checkWebhookPermission(permission: string) {
  */
 export async function checkRateLimit(req: Request, res: Response, next: NextFunction): Promise<void> {
   const { webhookId } = req.params;
-  
-  if (!webhookId) {
+  const webhookIdStr = Array.isArray(webhookId) ? webhookId[0] : webhookId;
+
+  if (!webhookIdStr) {
     next();
     return;
   }
-  
+
   try {
-    // @ts-ignore - webhookId peut être string | string[]
     const webhook = await prisma.webhook.findUnique({
-      // @ts-ignore - id peut être string | string[]
-      where: { id: webhookId }
+      where: { id: webhookIdStr }
     });
     
     if (webhook && webhook.isRateLimited) {
