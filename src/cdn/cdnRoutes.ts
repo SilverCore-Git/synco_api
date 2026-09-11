@@ -140,8 +140,8 @@ router.get('/download/:id', async (req: Request, res: Response) => {
             return;
         }
 
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (!perm && metadata.ownerId !== userId) {
+        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['READ'])) {
             res.status(403).json({ error: "Forbidden: You do not have access to this file" });
             return;
         }
@@ -185,16 +185,17 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
     try {
         const userId = req.user!.sub;
-        const metadata = await fileManager.getMetadata(String(req.params.id));
+        const fileId = String(req.params.id);
+        const metadata = await fileManager.getMetadata(fileId);
 
         if (!metadata) {
             res.status(404).json({ error: 'Métadonnées introuvables.' });
             return;
         }
 
-        // Permission check: must have access to the workspace/org or be the file owner
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (!perm && metadata.ownerId !== userId) {
+        // Permission check: must have READ access, or be the file owner
+        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['READ'])) {
             res.status(403).json({ error: 'Forbidden: You do not have access to this file' });
             return;
         }
@@ -255,8 +256,8 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
             return;
         }
 
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (!perm && metadata.ownerId !== userId) {
+        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'])) {
             res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
             return;
         }
@@ -333,8 +334,8 @@ router.post('/disable-e2ee/:id', upload.single('file'), async (req: Request, res
             return;
         }
 
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (!perm && metadata.ownerId !== userId) {
+        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'] || !perm.permissions['UPLOAD'])) {
             res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
             return;
         }
