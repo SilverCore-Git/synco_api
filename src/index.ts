@@ -71,10 +71,21 @@ if (USE_HTTPS) {
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
+  // COOP/COEP restent désactivés délibérément : cette API sert des ressources
+  // (fichiers CDN, éditeur OnlyOffice, appels LiveKit) intégrées cross-origin
+  // par synco_app et par le Document Server OnlyOffice, qui n'envoient pas les
+  // en-têtes CORP nécessaires pour survivre à un COEP strict (cf. audit HIGH-C).
   crossOriginOpenerPolicy: false,
   crossOriginEmbedderPolicy: false,
-  contentSecurityPolicy: false,
-  frameguard: false
+  // API JSON pure : aucune page HTML n'est censée être servie ni chargée dans
+  // une frame, donc une CSP minimale et frameguard n'ont aucun coût fonctionnel.
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+    },
+  },
+  frameguard: { action: 'deny' }
 }));
 
 // Configuration CORS sécurisée
