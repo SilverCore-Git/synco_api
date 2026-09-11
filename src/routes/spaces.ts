@@ -756,10 +756,48 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
       res.status(404).json({ error: 'WorkSpace not found' });
       return;
     }
-    if (workspace.ownerId !== userId) 
+    if (workspace.ownerId !== userId)
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
+    }
+
+    const submittedKeys = parsed.data.keys ?? [];
+
+    // 1. Every targeted thread must belong to THIS space. The Zod schema
+    //    only validates that threadId is a string, never its scope.
+    const submittedThreadIds = [...new Set(submittedKeys.map(t => t.threadId))];
+    if (submittedThreadIds.length > 0) {
+      const validThreads = await prisma.thread.count({
+        where: { id: { in: submittedThreadIds }, workspaceId: spaceId }
+      });
+      if (validThreads !== submittedThreadIds.length) {
+        res.status(403).json({ error: "Un ou plusieurs salons n'appartiennent pas à cet espace" });
+        return;
+      }
+    }
+
+    // 2. Every key recipient must be a member of the organization.
+    const recipientIds = [...new Set(submittedKeys.flatMap(t => t.keys.map(k => k.userId)))];
+    if (recipientIds.length > 0) {
+      const validMembers = await prisma.orgMember.count({
+        where: { userId: { in: recipientIds }, organizationId: workspace.orgId }
+      });
+      if (validMembers !== recipientIds.length) {
+        res.status(403).json({ error: "Un ou plusieurs destinataires ne sont pas membres de l'organisation" });
+        return;
+      }
+    }
+
+    // 3. Same for members assigned to the space itself.
+    if (parsed.data.membersId.length > 0) {
+      const validSpaceMembers = await prisma.orgMember.count({
+        where: { userId: { in: parsed.data.membersId }, organizationId: workspace.orgId }
+      });
+      if (validSpaceMembers !== parsed.data.membersId.length) {
+        res.status(400).json({ error: "Un ou plusieurs membres ne font pas partie de l'organisation" });
+        return;
+      }
     }
 
     const threads = await prisma.thread.findMany({
@@ -767,7 +805,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
     });
 
     const operations = [
-      
+
       prisma.workSpace.update({
         where: { id: spaceId },
         data: { membersId }
@@ -783,8 +821,8 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
         data: { membersId }
       }),
 
-      ...(keys || []).flatMap((threadKeys: any) =>
-        threadKeys.keys.map((k: { userId: string; encryptedKey: string }) =>
+      ...submittedKeys.flatMap((threadKeys) =>
+        threadKeys.keys.map((k) =>
           prisma.threadKey.upsert({
             where: {
               threadId_userId: {
