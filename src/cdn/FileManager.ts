@@ -33,6 +33,7 @@ export interface FileContext {
     encryptedFileKey?: string;
     keyVersion?: number;
     iv?: string;
+    forceDownload?: boolean;
 }
 
 /**
@@ -55,6 +56,7 @@ export interface StoredFileMetadata {
     iv?: string | null;
     hash: string;
     onlyOfficeKey?: string | null;
+    forceDownload: boolean;
     createdAt: Date;
     updatedAt: Date;
 }
@@ -210,7 +212,8 @@ class FileManager
                 encryptedFileKey: context.encryptedFileKey || null,
                 keyVersion: context.keyVersion || 1,
                 iv: context.iv || null,
-                hash: fileHash
+                hash: fileHash,
+                forceDownload: context.forceDownload || false
             }
         });
 

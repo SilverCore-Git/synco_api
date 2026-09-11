@@ -112,8 +112,22 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
         // Validate MIME type
         const { fileTypeFromFile } = await import('file-type');
         const typeInfo = await fileTypeFromFile(req.file.path);
-        
-        const safeMimeType = typeInfo ? typeInfo.mime : req.file.mimetype;
+
+        // Structured text formats undetectable by binary signature: explicit
+        // allowlist rather than trusting the client-supplied Content-Type.
+        const TEXT_MIME_ALLOWLIST = new Set(['text/plain', 'text/csv', 'application/json']);
+        let safeMimeType: string;
+        let forceDownload = false;
+        if (typeInfo) {
+            safeMimeType = typeInfo.mime;
+        } else if (TEXT_MIME_ALLOWLIST.has(req.file.mimetype)) {
+            safeMimeType = req.file.mimetype;
+        } else {
+            // Unrecognized by signature AND outside the allowlist (SVG, HTML
+            // included): store as generic octet-stream, never inline-renderable.
+            safeMimeType = 'application/octet-stream';
+            forceDownload = true;
+        }
 
         const metadata = await fileManager.storeFile(
             req.file.path,
@@ -130,6 +144,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 encryptedFileKey,
                 keyVersion: keyVersion ? parseInt(keyVersion, 10) : undefined,
                 iv,
+                forceDownload,
             }
         );
 
@@ -190,7 +205,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
 
         const safeName = originalName.replace(/[^\w\s\-_.]/g, '_');
 
-        const disposition = req.query.inline === 'true' ? 'inline' : 'attachment';
+        const disposition = (!metadata.forceDownload && req.query.inline === 'true') ? 'inline' : 'attachment';
 
         res.setHeader('Content-Type', mimeType);
         res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
