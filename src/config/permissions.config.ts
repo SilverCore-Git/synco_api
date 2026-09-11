@@ -21,6 +21,8 @@ export const PERMISSION_REGISTRY = {
   ORG_WEBHOOKS: { label: 'Webhooks', icon: 'bi-hdd-network', description: 'Configurer les webhooks' },
   ORG_STORAGE: { label: 'Stockage & Quotas', icon: 'bi-server', description: 'Gérer l\'espace de stockage de l\'organisation' },
   ORG_AI: { label: 'Synco IA', icon: 'bi-robot', description: 'Configurer l\'assistant Synco IA' },
+  ORG_REPOS: { label: 'Repos', icon: 'bi-git', description: 'Voir le module Repos (connexions, dépôts, branches)' },
+  ORG_REPOS_MANAGE: { label: 'Gérer les Repos', icon: 'bi-diagram-2', description: 'Créer/éditer/supprimer les connexions Git, projets, statuts et tags' },
 
   // Espaces de travail
   SPACE_CREATE: { label: 'Créer un espace', icon: 'bi-grid-plus', description: 'Créer de nouveaux espaces de travail' },
@@ -98,6 +100,8 @@ export const SYSTEM_ROLE_DEFAULTS: Record<string, DefaultRolePermissions> = {
     ORG_WEBHOOKS: 'DENY',
     ORG_STORAGE: 'DENY',
     ORG_AI: 'DENY',
+    ORG_REPOS: 'ALLOW',
+    ORG_REPOS_MANAGE: 'DENY',
     SPACE_CREATE: 'DENY',
     SPACE_MANAGE: 'DENY',
     SPACE_DELETE: 'DENY',
@@ -127,6 +131,8 @@ export const SYSTEM_ROLE_DEFAULTS: Record<string, DefaultRolePermissions> = {
     ORG_WEBHOOKS: 'DENY',
     ORG_STORAGE: 'DENY',
     ORG_AI: 'DENY',
+    ORG_REPOS: 'DENY',
+    ORG_REPOS_MANAGE: 'DENY',
     SPACE_CREATE: 'DENY',
     SPACE_MANAGE: 'DENY',
     SPACE_DELETE: 'DENY',

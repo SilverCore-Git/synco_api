@@ -29,6 +29,12 @@ RUN bun run build
 FROM oven/bun:1-slim AS prod
 WORKDIR /app
 ENV NODE_ENV=production
+
+# oven/bun:1-slim est basée sur Debian et n'embarque pas `git` — requis par
+# le module Repos (src/services/git/gitRemoteClient.ts) pour la plomberie
+# git read-only (ls-remote, fetch --filter=tree:0, merge-base, rev-list, log).
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/prisma ./prisma
