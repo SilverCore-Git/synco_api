@@ -62,6 +62,16 @@ model User {
   @@map("users")
 }
 
+// Platform-level admin grant. Replaces the previous admins.json file store —
+// synchronous, non-atomic, and untracked (see audit L1).
+model AdminGrant {
+  userId    String   @id
+  grantedBy String
+  grantedAt DateTime @default(now())
+
+  @@map("admin_grants")
+}
+
 // Organization model
 model Organization {
   id      String  @id @default(cuid())
