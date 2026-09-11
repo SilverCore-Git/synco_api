@@ -510,6 +510,14 @@ model DMMessage {
   encryptedAesKey     String? /// @encrypted
   selfEncryptedAesKey String? /// @encrypted
 
+  // Message riche façon "invitation à un salon vocal" (Discord-like).
+  // Champs dénormalisés au moment de l'envoi (snapshot), pas de fetch à l'affichage.
+  type                  String  @default("text") // 'text' | 'voice_invite'
+  voiceInviteThreadId   String?
+  voiceInviteOrgId      String?
+  voiceInviteSpaceId    String?
+  voiceInviteThreadName String? /// @encrypted
+
   edited Boolean? @default(false)
 
   createdAt DateTime @default(now())

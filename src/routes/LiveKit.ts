@@ -33,8 +33,9 @@ router.post('/token', async (req: Request, res: Response) => {
         }
 
         const perm = await getPermission(userId, { threadId });
-        if (!perm) {
-            return res.status(403).json({ error: "Forbidden: You do not have access to this thread" });
+        if (!perm)
+        {
+            return res.status(403).json({ error: "Vous n'êtes pas membre de ce salon." });
         }
 
         const userProfile = await getUserProfile(userId);
@@ -69,7 +70,25 @@ router.post('/token', async (req: Request, res: Response) => {
         });
 
         const token = await at.toJwt();
-        return res.json({ url: `${wsProtocol}://${LIVEKIT_HOST}`, token });
+
+        // E2EE media key for this room: reuses the thread's existing E2EE
+        // key material (ThreadKey) rather than any new secret. It's the
+        // same AES key already used for this thread's text messages,
+        // already securely distributed to every member individually via
+        // RSA-OAEP (cf. encryptThreadKeyForMember on the frontend) — the
+        // opaque ciphertext returned here is meaningless without the
+        // recipient's own RSA private key. Threads without E2EE messaging
+        // enabled simply have no ThreadKey row, so calls there fall back
+        // to unencrypted-at-app-layer (DTLS-SRTP only), same as before.
+        const threadKey = await prisma.threadKey.findUnique({
+            where: { threadId_userId: { threadId, userId } }
+        });
+
+        return res.json({
+            url: `${wsProtocol}://${LIVEKIT_HOST}`,
+            token,
+            e2eeKey: threadKey?.encryptedKey ?? null
+        });
 
     } 
     catch (error) 
