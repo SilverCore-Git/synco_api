@@ -13,8 +13,16 @@ const KEY_LENGTH = 32; // 256 bits
 // DOIT être configurée dans .env
 const SYNCO_MASTER_KEY = process.env.SYNCO_WEBHOOK_MASTER_KEY || '';
 
-if (!SYNCO_MASTER_KEY || SYNCO_MASTER_KEY.length < 44) {
-  console.warn('[WEBHOOKS] SYNCO_WEBHOOK_MASTER_KEY non configuré ou trop court! Min 44 chars base64 (32 bytes).');
+// This module is also run directly to generate a fresh master key (see
+// generateMasterKey()/main() below) — in that one case there's no key yet
+// by design, so the fail-fast check below must not block it.
+const isDirectRun = import.meta.url === `file://${process.argv[1]}`;
+
+if (!isDirectRun && (!SYNCO_MASTER_KEY || SYNCO_MASTER_KEY.length < 44)) {
+  throw new Error(
+    'SYNCO_WEBHOOK_MASTER_KEY must be set (min 44 base64 chars / 32 bytes) — ' +
+    'generate with: bun run src/utils/webhookCrypto.ts — see .env.example'
+  );
 }
 
 // ============================================
