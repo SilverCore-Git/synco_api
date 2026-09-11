@@ -1,10 +1,9 @@
 import apn from 'apn';
 import { getAPNProvider, getAPNSTopic, isAPNSConfigured } from '../config/apns.js';
 import { prisma } from '../lib/prisma.js';
-import { APNSNotificationSchema, SendAPNSNotificationSchema, APNSResultSchema } from '../schemas/apns.js';
+import { SendAPNSNotificationSchema, APNSResultSchema } from '../schemas/apns.js';
 import type { z } from 'zod';
 
-type APNSNotification = z.infer<typeof APNSNotificationSchema>;
 type SendAPNSNotification = z.infer<typeof SendAPNSNotificationSchema>;
 type APNSResult = z.infer<typeof APNSResultSchema>;
 
@@ -57,7 +56,7 @@ export async function sendAPNSNotification(
  */
 export async function sendAPNSToToken(
   token: string,
-  notification: APNSNotification
+  notification: SendAPNSNotification
 ): Promise<APNSResult> {
   const provider = getAPNProvider();
 
@@ -69,7 +68,7 @@ export async function sendAPNSToToken(
   }
 
   try {
-    const validated = APNSNotificationSchema.parse(notification);
+    const validated = SendAPNSNotificationSchema.parse(notification);
 
     const apnsNotification = new apn.Notification({
       alert: {
@@ -102,7 +101,6 @@ export async function sendAPNSToToken(
     if (result.sent.length > 0) {
       return APNSResultSchema.parse({
         success: true,
-        notificationId: result.sent[0].uuid,
       });
     }
 
@@ -167,13 +165,13 @@ export async function sendAPNSToToken(
  */
 export async function sendAPNSToMultipleTokens(
   tokens: string[],
-  notification: APNSNotification
+  notification: SendAPNSNotification
 ): Promise<{
   successCount: number;
   failureCount: number;
   errors: APNSResult[];
 }> {
-  const validated = APNSNotificationSchema.parse(notification);
+  const validated = SendAPNSNotificationSchema.parse(notification);
   const results = await Promise.all(
     tokens.map(t => sendAPNSToToken(t, validated))
   );
