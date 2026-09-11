@@ -54,6 +54,7 @@ export interface StoredFileMetadata {
     encryptedFileKey?: string | null;
     iv?: string | null;
     hash: string;
+    onlyOfficeKey?: string | null;
     createdAt: Date;
     updatedAt: Date;
 }

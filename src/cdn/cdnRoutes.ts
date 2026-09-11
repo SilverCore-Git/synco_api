@@ -367,15 +367,77 @@ router.post('/disable-e2ee/:id', upload.single('file'), async (req: Request, res
 });
 
 import jwt from 'jsonwebtoken';
+import { z } from 'zod';
+
+const ONLYOFFICE_JWT_SECRET = process.env.ONLYOFFICE_JWT_SECRET;
+if (!ONLYOFFICE_JWT_SECRET) {
+    throw new Error('ONLYOFFICE_JWT_SECRET must be set (no default) — see .env.example');
+}
+
+const ONLYOFFICE_ALLOWED_HOSTS = new Set(
+    (process.env.ONLYOFFICE_HOST || 'localhost:8080,onlyoffice:80')
+        .split(',').map(h => h.trim()).filter(Boolean)
+);
+
+function isAllowedOnlyOfficeDownloadUrl(urlString: unknown): boolean {
+    if (typeof urlString !== 'string') return false;
+    try {
+        return ONLYOFFICE_ALLOWED_HOSTS.has(new URL(urlString).host);
+    } catch {
+        return false;
+    }
+}
+
+// .strict() is the point: it rejects any extra field (like a forged
+// `status`/`url` save command) smuggled alongside a legitimate editor config.
+const onlyOfficeConfigSchema = z.object({
+    fileId: z.string(),
+    document: z.object({
+        key: z.string().max(128),
+        fileType: z.string().max(16),
+        title: z.string().max(256),
+        url: z.string().url(),
+    }),
+    editorConfig: z.record(z.string(), z.unknown()).optional(),
+    documentType: z.enum(['word', 'cell', 'slide']),
+}).strict();
 
 router.post('/onlyoffice-config', express.json(), async (req: Request, res: Response) => {
     try {
-        const config = req.body;
-        const secret = process.env.ONLYOFFICE_JWT_SECRET || 'synco_secret_key_123';
-        
+        const parsed = onlyOfficeConfigSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({ error: "Invalid editor config" });
+            return;
+        }
+
+        const { fileId } = parsed.data;
+        const metadata = await fileManager.getMetadata(fileId).catch(() => null);
+        if (!metadata) {
+            res.status(404).json({ error: "Fichier introuvable" });
+            return;
+        }
+
+        // The requester must be allowed to edit the file it is opening a session for.
+        const perm = await getPermission(req.user!.sub, {
+            fileId,
+            orgId: metadata.orgId,
+            spaceId: metadata.workspaceId || undefined,
+        });
+        if (!perm || !perm.permissions['WRITE']) {
+            res.status(403).json({ error: "Forbidden" });
+            return;
+        }
+
+        // Bind this editing session's document key to the file, so the
+        // callback below can reject a token replayed against another fileId.
+        await prisma.storedFile.update({
+            where: { id: fileId },
+            data: { onlyOfficeKey: parsed.data.document.key },
+        });
+
         // OnlyOffice expects the payload to be the config object itself
-        const token = jwt.sign(config, secret, { expiresIn: '5m' });
-        
+        const token = jwt.sign(parsed.data, ONLYOFFICE_JWT_SECRET, { expiresIn: '5m' });
+
         res.json({ token });
     } catch (err) {
         res.status(500).json({ error: "Failed to generate token" });
@@ -385,10 +447,10 @@ router.post('/onlyoffice-config', express.json(), async (req: Request, res: Resp
 router.post('/onlyoffice-callback/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
     try {
         const fileId = String(req.params.id);
-        
+
         const tokenHeader = req.headers.authorization || req.headers[process.env.JWT_HEADER?.toLowerCase() || 'authorization'] as string;
         let token = typeof tokenHeader === 'string' && tokenHeader.startsWith('Bearer ') ? tokenHeader.split(' ')[1] : tokenHeader;
-        
+
         // If there's no token in header, OnlyOffice sometimes sends it in the body.token
         if (!token && req.body.token) {
             token = req.body.token;
@@ -396,10 +458,9 @@ router.post('/onlyoffice-callback/:id', express.json(), async (req: Request, res
 
         let body = req.body;
 
-        const secret = process.env.ONLYOFFICE_JWT_SECRET || 'synco_secret_key_123';
         if (token) {
             try {
-                const decoded = jwt.verify(token, secret) as any;
+                const decoded = jwt.verify(token, ONLYOFFICE_JWT_SECRET) as any;
                 if (decoded.payload) {
                     body = decoded.payload;
                 } else {
@@ -422,8 +483,19 @@ router.post('/onlyoffice-callback/:id', express.json(), async (req: Request, res
         }
 
         if (body.status === 2 || body.status === 3) {
+            // The token must designate THIS file, otherwise it is replayable
+            // against any other fileId.
+            if (!body.key || body.key !== metadata.onlyOfficeKey) {
+                res.status(403).json({ error: 1, message: "Token/file mismatch" });
+                return;
+            }
+
             const downloadUrl = body.url;
-            
+            if (!isAllowedOnlyOfficeDownloadUrl(downloadUrl)) {
+                res.status(400).json({ error: 1, message: "URL de téléchargement refusée" });
+                return;
+            }
+
             const response = await fetch(downloadUrl);
             if (!response.ok) {
                 throw new Error(`Erreur lors du téléchargement depuis OnlyOffice: ${response.statusText}`);

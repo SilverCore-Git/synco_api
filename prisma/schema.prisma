@@ -543,6 +543,11 @@ model StoredFile {
   keyVersion       Int?    @default(1)
   iv               String? /// @encrypted // IV for file decryption
 
+  // OnlyOffice — document key issued when an editing session is opened via
+  // /cdn/onlyoffice-config, compared against the callback's `body.key` to
+  // stop a signed config token from being replayed against another file.
+  onlyOfficeKey String?
+
   ownerId String
   owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
