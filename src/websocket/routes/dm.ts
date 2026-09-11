@@ -34,12 +34,30 @@ const dmMessageInclude = {
     }
 } as const;
 
+// A DM (or an incoming call) may only be initiated between users who share
+// at least one organization — without this, any account can message or
+// ring any other user on the platform with no prior relationship (see M11).
+async function sharesOrgWith(userId: string, otherUserId: string): Promise<boolean> {
+    const shared = await prisma.orgMember.findFirst({
+        where: {
+            userId,
+            organization: { members: { some: { userId: otherUserId } } },
+        },
+        select: { id: true },
+    });
+    return !!shared;
+}
+
 export default (io: Server, socket: Socket) => {
 
     socket.on("join-dm", async ({ recipientId, limit = 40 }: { recipientId: string; limit?: number }) => {
 
         const userId = socket.data.userId;
         const safeLimit = Math.min(limit, 100);
+
+        if (!(await sharesOrgWith(userId, recipientId))) {
+            return socket.emit("error", "Impossible d'accéder à cette conversation.");
+        }
 
         const dmRoomId = `dm:${[userId, recipientId].sort().join('_')}`;
 
@@ -142,6 +160,11 @@ export default (io: Server, socket: Socket) => {
         try {
             const validated = dmMessageSchema.parse(payload);
             const userId = socket.data.userId;
+
+            if (!(await sharesOrgWith(userId, validated.recipientId))) {
+                return socket.emit("error", "Impossible d'envoyer un message à cet utilisateur.");
+            }
+
             const dmRoomId = `dm:${[userId, validated.recipientId].sort().join('_')}`;
 
             const newMessage = await prisma.dMMessage.create({
