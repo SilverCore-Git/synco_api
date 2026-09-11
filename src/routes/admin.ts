@@ -7,7 +7,13 @@ import { getAdminClient } from '@/lib/keycloak.js';
 
 const router = Router();
 
-const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
+// Pas de valeur par défaut : un UUID codé en dur ici serait visible dans le code
+// source et gouvernerait qui peut s'ajouter comme administrateur (cf. audit HIGH-A).
+// Le serveur refuse de démarrer si cette variable n'est pas définie.
+const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID;
+if (!SUPER_ADMIN_ID) {
+    throw new Error('SUPER_ADMIN_ID must be set (no default) — see .env.example');
+}
 const adminsFilePath = path.join(process.cwd(), 'admins.json');
 
 const getAdminsList = (): string[] => {
