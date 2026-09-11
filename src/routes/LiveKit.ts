@@ -1,5 +1,6 @@
 import getUserProfile from '@/utils/getUserProfile.js';
 import getPermission from '@/utils/getPermission.js';
+import { prisma } from '@/lib/prisma.js';
 import { Router, Request, Response } from 'express';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 
@@ -26,28 +27,43 @@ router.post('/token', async (req: Request, res: Response) => {
         const { threadId } = req.body;
         const userId = req.user!.sub;
 
-        if (!threadId || !userId) 
+        if (!threadId || !userId)
         {
             return res.status(400).json({ error: "threadId et userId sont requis." });
         }
 
+        const perm = await getPermission(userId, { threadId });
+        if (!perm) {
+            return res.status(403).json({ error: "Forbidden: You do not have access to this thread" });
+        }
+
         const userProfile = await getUserProfile(userId);
 
-        if (!userProfile) 
+        if (!userProfile)
         {
             return res.status(404).json({ error: "Utilisateur non trouvé." });
         }
 
-        const at = new AccessToken(API_KEY, API_SECRET, { 
+        const at = new AccessToken(API_KEY, API_SECRET, {
             identity: userProfile.id,
             name: userProfile.name,
-            ttl: '2h' 
+            ttl: '2h'
         });
 
-        at.addGrant({ 
-            roomJoin: true, 
-            room: threadId, 
-            canPublish: true, 
+        // WRITE mirrors the text-channel permission model: a GUEST or a
+        // non-writer on a read-only thread shouldn't be able to broadcast
+        // audio/video merely because voice access was already granted (M5).
+        const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+        const canPublish = !!perm.permissions['WRITE']
+            && !(thread?.isReadOnly
+                && thread.ownerId !== userId
+                && !thread.writersId.includes(userId)
+                && !perm.permissions['FOLDER_MANAGE']);
+
+        at.addGrant({
+            roomJoin: true,
+            room: threadId,
+            canPublish,
             canSubscribe: true,
             canUpdateOwnMetadata: true
         });
