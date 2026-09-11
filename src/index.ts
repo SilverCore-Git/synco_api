@@ -68,6 +68,11 @@ if (USE_HTTPS) {
 }
 
 // Middleware
+// Le format 'dev' loggue l'URL complète, query string incluse — or certaines
+// routes (ex. /cdn/download/:id) acceptent un token JWT en query string (cf.
+// authMiddleware.ts). On redéfinit le token `:url` pour ne jamais logger la
+// query string, quelle que soit la route (cf. audit MED-C).
+morgan.token('url', (req) => req.originalUrl?.split('?')[0] ?? req.url);
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
