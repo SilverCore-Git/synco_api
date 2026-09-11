@@ -13,9 +13,15 @@ export interface PermissionResult {
     permissions: ResolvedPermissions;
 }
 
+// LRUCache's value type must extend {} (it can't store null/undefined itself —
+// those mean "absent" to the cache), so a denied/unresolvable lookup is
+// cached as this sentinel rather than null.
+const DENIED = Symbol('denied');
+type CachedPermission = PermissionResult | typeof DENIED;
+
 // Permission cache with short TTL to avoid redundant DB queries during rapid WS events
 // TTL 30s is safe: permission changes are rare and propagate on next cache miss
-const permissionCache = new LRUCache<string, PermissionResult | null>({
+const permissionCache = new LRUCache<string, CachedPermission>({
     max: 500,
     ttl: 1000 * 30, // 30 seconds
 });
@@ -32,7 +38,7 @@ async function getPermission(
     // Check cache first
     const cacheKey = buildCacheKey(userId, target);
     const cached = permissionCache.get(cacheKey);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return cached === DENIED ? null : cached;
 
     // Auto-resolve orgId if missing
     let orgId = target.orgId;
@@ -56,7 +62,7 @@ async function getPermission(
     }
 
     if (!orgId) {
-        permissionCache.set(cacheKey, null);
+        permissionCache.set(cacheKey, DENIED);
         return null;
     }
 
@@ -69,7 +75,7 @@ async function getPermission(
 
     const resolved = await resolvePermissions(userId, permissionTarget);
     if (!resolved) {
-        permissionCache.set(cacheKey, null);
+        permissionCache.set(cacheKey, DENIED);
         return null;
     }
 
@@ -79,7 +85,7 @@ async function getPermission(
     });
 
     if (!member) {
-        permissionCache.set(cacheKey, null);
+        permissionCache.set(cacheKey, DENIED);
         return null;
     }
     const isOrgOwner = member.userId === member.organization.ownerId;
