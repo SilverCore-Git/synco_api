@@ -81,7 +81,7 @@ if (USE_HTTPS) {
 // routes (ex. /cdn/download/:id) acceptent un token JWT en query string (cf.
 // authMiddleware.ts). On redéfinit le token `:url` pour ne jamais logger la
 // query string, quelle que soit la route (cf. audit MED-C).
-morgan.token('url', (req) => req.originalUrl?.split('?')[0] ?? req.url);
+morgan.token('url', (req: express.Request) => (req.originalUrl ?? req.url ?? '').split('?')[0]);
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
