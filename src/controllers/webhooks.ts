@@ -1,14 +1,16 @@
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
+import getPermission from '@/utils/getPermission.js';
 import {
   generateToken,
   generateSecret
 } from '@/utils/webhookSecurity.js';
 import {
   encryptPrivateKey,
-  generateKeyPair,
+  generateECDHKeyPair,
   decryptPrivateKey,
-  decryptMessage
+  decryptMessage,
+  deriveWebhookAESKeyFromECDH
 } from '@/utils/webhookCrypto.js';
 import {
   mapDiscordToSynco,
@@ -48,53 +50,50 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
       e2eeEnabled = false
     } = req.body;
     const creatorId = req.user!.sub;
-    
-    // Vérifier que l'utilisateur a les droits sur le WorkSpace
-    const workspaceMember = await prisma.orgMember.findFirst({
-      where: {
-        userId: creatorId,
-        organization: {
-          workspaces: {
-            some: { id: workspaceId }
-          }
-        }
-      }
+
+    const workspace = await prisma.workSpace.findUnique({
+      where: { id: workspaceId },
+      include: { organization: true }
     });
-    
-    if (!workspaceMember) {
-      // Vérification alternative: chercher le workspace directement
-      const workspace = await prisma.workSpace.findUnique({
-        where: { id: workspaceId },
-        include: { organization: true }
+
+    if (!workspace) {
+      res.status(404).json({
+        success: false,
+        error: 'Not found',
+        message: 'Workspace not found'
       });
-      
-      if (!workspace) {
-        res.status(404).json({
-          success: false,
-          error: 'Not found',
-          message: 'Workspace not found'
-        });
-        return;
-      }
-      
-      // Vérifier que l'utilisateur fait partie de l'organisation
-      const orgMember = await prisma.orgMember.findFirst({
-        where: {
-          userId: creatorId,
-          organizationId: workspace.orgId
-        }
+      return;
+    }
+
+    const perm = await getPermission(creatorId, { spaceId: workspaceId });
+    if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: 'Permission ORG_WEBHOOKS requise'
       });
-      
-      if (!orgMember) {
-        res.status(403).json({
+      return;
+    }
+
+
+    // Le salon par défaut, s'il est fourni, doit appartenir à cet espace —
+    // sinon le webhook pourrait poster dans un salon d'une organisation tierce.
+    const targetChannelId: string | undefined = req.validatedWebhookData.targetChannelId;
+    if (targetChannelId) {
+      const validThread = await prisma.thread.findFirst({
+        where: { id: targetChannelId, workspaceId },
+        select: { id: true },
+      });
+      if (!validThread) {
+        res.status(400).json({
           success: false,
-          error: 'Forbidden',
-          message: 'You do not have permission to create webhooks in this workspace'
+          error: 'Bad Request',
+          message: 'targetChannelId does not belong to this workspace'
         });
         return;
       }
     }
-    
+
     // Générer token et secret
     const token = generateToken();
     const secret = generateSecret();
@@ -105,9 +104,11 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
     let keyIv: string | null = null;
     
     if (e2eeEnabled) {
-      const keyPair = await generateKeyPair();
+      // ECDH P-256 : la clé publique peut être diffusée sans risque à
+      // l'intégration externe, la clé privée ne quitte jamais le serveur (cf. H4).
+      const keyPair = await generateECDHKeyPair();
       publicKey = keyPair.publicKey;
-      
+
       const encrypted = await encryptPrivateKey(keyPair.privateKey);
       privateKey = encrypted.encrypted;
       keyIv = encrypted.iv;
@@ -120,7 +121,7 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
         creatorId,
         name,
         description,
-        defaultThreadId: req.validatedWebhookData.targetChannelId,
+        defaultThreadId: targetChannelId,
         token,
         secret,
         e2eeEnabled,
@@ -203,42 +204,32 @@ export async function listWebhooks(req: any, res: Response): Promise<void> {
     }
     
     // Vérifier les permissions
-    const isMember = workspace.membersId.includes(userId);
-    if (!isMember) {
-      // Vérifier via l'organisation
-      const orgMember = await prisma.orgMember.findFirst({
-        where: {
-          userId,
-          organizationId: workspace.orgId
-        }
+    const perm = await getPermission(userId, { spaceId: workspaceId });
+    if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: 'Permission ORG_WEBHOOKS requise'
       });
-      if (!orgMember) {
-        res.status(403).json({
-          success: false,
-          error: 'Forbidden',
-          message: 'You do not have permission to view webhooks in this workspace'
-        });
-        return;
-      }
+      return;
     }
-    
+
     const webhooks = await prisma.webhook.findMany({
       where: { workspaceId },
       orderBy: { createdAt: 'desc' }
     });
-    
-    // Masquer les secrets
-    const sanitizedWebhooks = webhooks.map(wh => ({
+
+    // L'URL complète (jeton compris) n'est révélée qu'à la création et à la
+    // régénération explicite — jamais dans un listing (cf. audit H3).
+    const result = webhooks.map(wh => ({
       ...wh,
-      secret: '***' // Toujours masqué dans la liste
+      secret: undefined,
+      token: undefined,
+      privateKey: undefined,
+      keyIv: undefined,
+      urlPreview: `${API_URL}/api/webhooks/${wh.id}/${'•'.repeat(24)}`
     }));
-    
-    // Ajouter les URLs
-    const result = sanitizedWebhooks.map(wh => ({
-      ...wh,
-      url: `${API_URL}/api/webhooks/${wh.id}/${wh.token}`
-    }));
-    
+
     res.json({
       success: true,
       webhooks: result
@@ -277,17 +268,11 @@ export async function getWebhook(req: any, res: Response): Promise<void> {
       return;
     }
     
-    // Vérifier les permissions (seul le créateur ou les membres du workspace peuvent voir)
+    // Vérifier les permissions (seul le créateur ou un porteur d'ORG_WEBHOOKS peuvent voir)
     const isCreator = webhook.creatorId === userId;
     if (!isCreator) {
-      // Vérifier si l'utilisateur fait partie du workspace
-      const workspaceMember = await prisma.orgMember.findFirst({
-        where: {
-          userId,
-          organizationId: webhook.workspace.orgId
-        }
-      });
-      if (!workspaceMember) {
+      const perm = await getPermission(userId, { spaceId: webhook.workspaceId });
+      if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
         res.status(403).json({
           success: false,
           error: 'Forbidden',
@@ -296,15 +281,19 @@ export async function getWebhook(req: any, res: Response): Promise<void> {
         return;
       }
     }
-    
+
     res.json({
       success: true,
       webhook: {
         ...webhook,
-        secret: '***' // Toujours masqué
+        secret: '***', // Toujours masqué
+        token: isCreator ? webhook.token : undefined,
+        privateKey: undefined, // jamais renvoyée après création
+        keyIv: undefined
       }
     });
-    
+
+
   } catch (error: any) {
     console.error('[WebhookController] getWebhook error:', error);
     res.status(500).json({
@@ -362,7 +351,23 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
     if (permissions !== undefined) updateData.permissions = permissions;
     if (isActive !== undefined) updateData.isActive = isActive;
     if (e2eeEnabled !== undefined) updateData.e2eeEnabled = e2eeEnabled;
-    if (targetChannelId !== undefined) updateData.defaultThreadId = targetChannelId;
+    if (targetChannelId !== undefined) {
+      if (targetChannelId !== null) {
+        const validThread = await prisma.thread.findFirst({
+          where: { id: targetChannelId, workspaceId: webhook.workspaceId },
+          select: { id: true },
+        });
+        if (!validThread) {
+          res.status(400).json({
+            success: false,
+            error: 'Bad Request',
+            message: 'targetChannelId does not belong to this workspace'
+          });
+          return;
+        }
+      }
+      updateData.defaultThreadId = targetChannelId;
+    }
     
     // Mettre à jour
     const updatedWebhook = await prisma.webhook.update({
@@ -692,6 +697,9 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     
     // Pour le test interne, on by-pass la validation HMAC et on appelle directement receiveWebhook
     // On doit juste valider le payload
+    // Le test ne sert qu'à valider la configuration : il n'a aucune raison
+    // d'accepter une destination différente de celle du webhook.
+    delete (req.body as Record<string, unknown>)._synco;
     const payload = webhookPayloadSchema.parse(req.body);
     
     // receiveWebhook va s'occuper d'envoyer la réponse HTTP via `res`
@@ -740,14 +748,26 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     // 1. Déchiffrement E2EE si nécessaire
     if (payload.encrypted && webhook.e2eeEnabled && webhook.privateKey && webhook.keyIv) {
       try {
-        const privateKey = await decryptPrivateKey(webhook.privateKey, webhook.keyIv);
+        if (!payload.senderPublicKey || !payload.salt || !payload.tag) {
+          throw new Error('Missing senderPublicKey/salt/tag for encrypted payload');
+        }
+
+        // Notre clé privée ECDH (PEM), déchiffrée depuis son stockage protégé
+        // par la clé maître — jamais la clé AES elle-même (cf. H4).
+        const ourPrivateKeyPem = await decryptPrivateKey(webhook.privateKey, webhook.keyIv);
+        const aesKey = deriveWebhookAESKeyFromECDH(
+          ourPrivateKeyPem,
+          payload.senderPublicKey,
+          payload.salt
+        );
+
         const decryptedContent = await decryptMessage(
           payload.content || '',
           payload.nonce || '',
-          '', // tag non utilisé dans cette implémentation simple
-          privateKey
+          payload.tag,
+          aesKey.toString('base64')
         );
-        
+
         processedPayload = {
           ...payload,
           content: decryptedContent,
@@ -792,7 +812,34 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     // Par défaut, on envoie dans le premier thread du workspace
     // Ou utiliser _synco.targetThreadId si spécifié
     let targetThreadId = payload._synco?.targetThreadId || webhook.defaultThreadId;
-    
+
+    // The target thread must belong to the webhook's workspace. Without this
+    // check, an anonymous caller can pick any destination on the platform.
+    if (targetThreadId) {
+      const allowedThread = await prisma.thread.findFirst({
+        where: { id: targetThreadId, workspaceId: webhook.workspaceId },
+        select: { id: true },
+      });
+      if (!allowedThread) {
+        await prisma.webhookAuditLog.create({
+          data: {
+            webhookId: webhook.id,
+            action: 'call',
+            ipAddress: getClientIp(req),
+            userAgent: req.get('User-Agent'),
+            success: false,
+            errorMessage: 'Target thread outside webhook workspace'
+          }
+        });
+        res.status(403).json({
+          success: false,
+          error: 'Forbidden',
+          message: 'Target thread does not belong to this webhook workspace'
+        });
+        return;
+      }
+    }
+
     if (!targetThreadId) {
       // Trouver le premier thread du workspace
       const workspace = await prisma.workSpace.findUnique({
@@ -944,8 +991,6 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
 // ============================================
 // Utilitaires
 // ============================================
-
-import crypto from 'node:crypto';
 
 // Utilitaire pour obtenir l'IP comme string
 function getClientIp(req: any): string {

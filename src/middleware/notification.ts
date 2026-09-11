@@ -1,7 +1,8 @@
+import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../lib/prisma.js';
 
-export const notificationPermission = (type) => {
-  return async (req, res, next) => {
+export const notificationPermission = (type: string) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     const userId = req.user!.sub;
     const resourceUserId = req.params.userId || req.body.userId;
 
@@ -9,7 +10,7 @@ export const notificationPermission = (type) => {
       return next();
     }
 
-    if (!getPermission(userId, resourceUserId, type)) {
+    if (!checkNotificationPermission(userId, resourceUserId, type)) {
       return res.status(403).json({
         error: 'Forbidden: You do not have permission to access this resource'
       });
@@ -19,12 +20,12 @@ export const notificationPermission = (type) => {
   };
 };
 
-export const validateNotificationOwnership = async (req, res, next) => {
+export const validateNotificationOwnership = async (req: Request, res: Response, next: NextFunction) => {
   const { id } = req.params;
 
   try {
     const notification = await prisma.notification.findUnique({
-      where: { id }
+      where: { id: String(id) }
     });
 
     if (!notification) {
@@ -37,19 +38,19 @@ export const validateNotificationOwnership = async (req, res, next) => {
       });
     }
 
-    req.notification = notification;
-    next();
+    (req as any).notification = notification;
+    return next();
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
-export const validateTokenOwnership = async (req, res, next) => {
+export const validateTokenOwnership = async (req: Request, res: Response, next: NextFunction) => {
   const { id } = req.params;
 
   try {
     const token = await prisma.notificationToken.findUnique({
-      where: { id }
+      where: { id: String(id) }
     });
 
     if (!token) {
@@ -62,13 +63,13 @@ export const validateTokenOwnership = async (req, res, next) => {
       });
     }
 
-    req.token = token;
-    next();
+    (req as any).token = token;
+    return next();
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
-const getPermission = (userId, resourceUserId, type) => {
+const checkNotificationPermission = (_userId: string, _resourceUserId: string, _type: string): boolean => {
   return false;
 };

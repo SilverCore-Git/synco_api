@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { ZodSchema } from 'zod';
+import { z, ZodSchema } from 'zod';
 
 export const validateRequest = (schema: ZodSchema) => {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -7,10 +7,17 @@ export const validateRequest = (schema: ZodSchema) => {
       await schema.parseAsync(req.body);
       next();
     } catch (error: any) {
-      res.status(400).json({
-        error: 'Validation Error',
-        details: error,
-      });
+      if (error instanceof z.ZodError) {
+        res.status(400).json({
+          error: 'Validation Error',
+          details: error.issues.map(issue => ({
+            path: issue.path.join('.'),
+            message: issue.message,
+          })),
+        });
+        return;
+      }
+      res.status(400).json({ error: 'Validation Error' });
     }
   };
 };

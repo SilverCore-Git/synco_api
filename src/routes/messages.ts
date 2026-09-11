@@ -90,6 +90,26 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
         return;
       }
 
+      // Verify access to the thread's org BEFORE any write. getPermission derives
+      // the thread's real orgId itself and refuses if the caller isn't a member.
+      const perm = await getPermission(senderId, { threadId });
+      if (!perm) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+
+      // A private thread requires explicit membership: org membership alone
+      // is not enough to access it.
+      if (thread.isPrivate && !thread.membersId.includes(senderId)) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+
+      if (!perm.permissions['WRITE']) {
+        res.status(403).json({ error: 'Forbidden: write permission required' });
+        return;
+      }
+
       if (thread.isReadOnly) {
         let canWrite = false;
         if (thread.ownerId === senderId) {
@@ -257,7 +277,7 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
 
     // Vérifier que l'utilisateur est le propriétaire du message OU a la permission CONTENT_DELETE sur le thread
     const perm = await getPermission(userId, { threadId: message.threadId });
-    if (!perm || (message.senderId !== userId && perm.permissions['CONTENT_DELETE'] !== 'ALLOW')) {
+    if (!perm || (message.senderId !== userId && !perm.permissions['CONTENT_DELETE'])) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this message' });
       return;
     }

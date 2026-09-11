@@ -1,5 +1,4 @@
 import { prisma } from '@/lib/prisma.js';
-import getPermission from '@/utils/getPermission.js';
 import { Router, Request, Response } from 'express';
 
 const router = Router({ mergeParams: true });
@@ -80,7 +79,7 @@ router.get('/:sessionId', async (req: Request, res: Response): Promise<void> => 
     try {
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
-        const sessionId = req.params.sessionId;
+        const sessionId = String(req.params.sessionId);
 
         const session = await prisma.aiChatSession.findFirst({
             where: {
@@ -138,7 +137,7 @@ router.patch('/:sessionId', async (req: Request, res: Response): Promise<void> =
     try {
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
-        const sessionId = req.params.sessionId;
+        const sessionId = String(req.params.sessionId);
         const { title, messages, status, pendingToolCall, encryptionScheme } = req.body;
 
         // Verify ownership
@@ -181,7 +180,7 @@ router.delete('/:sessionId', async (req: Request, res: Response): Promise<void> 
     try {
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
-        const sessionId = req.params.sessionId;
+        const sessionId = String(req.params.sessionId);
 
         // Verify ownership
         const existing = await prisma.aiChatSession.findFirst({

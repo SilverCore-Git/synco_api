@@ -50,7 +50,17 @@ import { fileManager } from './cdn/FileManager.js';
 
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+
+// Needed as soon as a reverse proxy (nginx, Traefik, load balancer) sits in
+// front of this API: without it, req.ip returns the proxy's IP for every
+// request and IP-based rate limiting is effectively shared across all
+// clients (see audit M2). A bounded number of trusted hops — never `true`,
+// which would trust the whole client-supplied X-Forwarded-For chain.
+if (process.env.TRUST_PROXY_HOPS) {
+  app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS));
+}
+
+const PORT = Number(process.env.PORT) || 3000;
 const USE_HTTPS = process.env.API_USE_HTTPS !== 'false';
 
 // Create HTTP or HTTPS server based on configuration
@@ -100,14 +110,6 @@ const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300, // Limite raisonnable pour une utilisation normale
   message: { error: 'Too many requests, please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20, // Strict pour les endpoints d'authentification
-  message: { error: 'Too many authentication attempts, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });

@@ -79,6 +79,9 @@ export interface WebhookPayload {
   avatar_url?: string;
   encrypted?: boolean;
   nonce?: string;
+  tag?: string;
+  senderPublicKey?: string;
+  salt?: string;
   ephemeral?: boolean;
   _synco?: {
     encrypted?: boolean;
@@ -141,6 +144,7 @@ export interface Webhook {
   // Métadonnées
   name: string;
   description?: string | null;
+  defaultThreadId?: string | null;
 
   // Sécurité
   token: string;

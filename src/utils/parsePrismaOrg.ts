@@ -1,4 +1,4 @@
-import type { Org, Category, Thread, WorkSpace } from "@/types/types.js";
+import type { Org, Category, Thread } from "@/types/types.js";
 import parsePrismaWorkSpace from "./parsePrismaWorkSpace.js";
 import parsePrismaThread from "./parsePrismaThread.js";
 

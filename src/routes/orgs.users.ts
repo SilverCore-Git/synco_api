@@ -5,7 +5,6 @@ import { validateRequest } from '@/middleware/validation.js';
 import { CreateInviteSchema } from '@/validators/index.js';
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
-import { User } from '@prisma/client';
 
 
 const router = Router();
@@ -19,6 +18,18 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
     const userId: string = req.user!.sub;
     const orgId = String(req.params.orgId);
 
+    // Verify membership BEFORE reading anything: the previous a-posteriori
+    // check loaded every member's full row, encrypted E2EE secrets included,
+    // regardless of whether the caller was even allowed to see it.
+    const requesterMember = await prisma.orgMember.findUnique({
+      where: { organizationId_userId: { organizationId: orgId, userId } },
+      select: { id: true },
+    });
+    if (!requesterMember) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
     const users = await prisma.user.findMany({
       where: {
         orgMembers: {
@@ -27,16 +38,22 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
           },
         },
       },
+      // Strict allowlist. Never encryptedPrivateKey, keyIv or pinSalt: those
+      // must never leave the server for anyone but their owner.
+      select: {
+        id: true,
+        name: true,
+        pseudo: true,
+        avatarUrl: true,
+        job: true,
+        description: true,
+        publicKey: true,
+        data: true,
+        createdAt: true,
+      },
     });
 
-    if (users.find((user: User) => user.id === userId))
-    {
-      res.json(users);
-    }
-    else
-    {
-      res.status(403).json({ error: 'Unauthorized' });
-    }
+    res.json(users);
 
   } 
   catch (error) {
@@ -63,7 +80,7 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
     }
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW'))
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: "Interdit. Vous n'avez pas la permission d'expulser un membre." });
       return;
@@ -75,9 +92,11 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       }
     });
 
-    if (!targetMember) 
+    // The target must belong to the organization the permission was checked
+    // against — otherwise the authorization is on one org and the effect on another.
+    if (!targetMember || targetMember.organizationId !== orgId)
     {
-      res.status(444).json({ error: "L'utilisateur ciblé n'est pas ou plus membre de cette organisation." });
+      res.status(404).json({ error: "L'utilisateur ciblé n'est pas ou plus membre de cette organisation." });
       return;
     }
 
@@ -92,6 +111,11 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
         id: kickedId,
       }
     });
+
+    // The kicked user's org encryption key must not survive the membership
+    // it was derived from, or it keeps auto-joining the org's WebSocket
+    // room on reconnect (see audit L4).
+    await prisma.orgKey.deleteMany({ where: { userId: targetMember.userId, orgId } });
 
     io.to(`org:${orgId}`).emit('member:kicked', { orgId, memberId: kickedId });
 
@@ -125,7 +149,7 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
 
     const perm = await getPermission(inviterUserId, { orgId });
 
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW'))
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized: you do not have permission to invite users' });
       return;
@@ -219,7 +243,7 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
 
     const perm = await getPermission(user.orgMembers[0].userId, { orgId: organizationId });
 
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW'))
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -331,7 +355,7 @@ router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<
       return;
     }
 
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW')) 
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS'])) 
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -481,7 +505,7 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
     }
     const perm = await getPermission(user.orgMembers[0].userId, { orgId });
 
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW'))
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -518,7 +542,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
     }
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Unauthorized: you do not have permission to manage roles' });
       return;
     }

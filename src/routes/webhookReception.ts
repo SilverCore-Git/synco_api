@@ -1,12 +1,17 @@
 import { Router } from 'express';
 import { receiveWebhook } from '@/controllers/webhooks.js';
-import { webhookIPLimiter } from '@/middleware/webhookRateLimiter.js';
+import { webhookIPLimiter, createCustomWebhookLimiter } from '@/middleware/webhookRateLimiter.js';
 import { webhookAuth } from '@/middleware/webhookAuth.js';
 import { webhookValidation } from '@/middleware/webhookValidation.js';
 import { extractRawBody } from '@/utils/webhookSecurity.js';
 import { webhookLimiter } from '@/middleware/webhookRateLimiter.js';
 
 const router = Router();
+
+// Dedicated, tighter limit for requests that never resolve to a real
+// webhook — without it, a sustained stream of random/invalid webhookIds
+// under the general IP limit can grow WebhookAuditLog unbounded (M7).
+const unknownWebhookLimiter = createCustomWebhookLimiter(50, 60 * 1000);
 
 // ============================================
 // Route de réception des messages webhook (PUBLIC - sans JWT auth)
@@ -30,6 +35,7 @@ const tagGithubWebhook = (req: any, _res: any, next: any) => {
 router.post(
   '/:webhookId/:token',
   webhookIPLimiter,
+  unknownWebhookLimiter,
   extractRawBody(),
   webhookLimiter,
   webhookAuth,
@@ -40,6 +46,7 @@ router.post(
 router.post(
   '/:webhookId/:token/github',
   webhookIPLimiter,
+  unknownWebhookLimiter,
   extractRawBody(),
   webhookLimiter,
   webhookAuth,
