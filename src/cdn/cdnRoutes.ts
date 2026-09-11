@@ -10,6 +10,8 @@ import path from 'path';
 import { prisma } from '@/lib/prisma.js';
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
+import jwt from 'jsonwebtoken';
+import { z } from 'zod';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const tempDir = path.join(__dirname, '../../temp');
@@ -467,28 +469,6 @@ router.post('/disable-e2ee/:id', upload.single('file'), async (req: Request, res
         }
     }
 });
-
-import jwt from 'jsonwebtoken';
-import { z } from 'zod';
-
-const ONLYOFFICE_JWT_SECRET = process.env.ONLYOFFICE_JWT_SECRET;
-if (!ONLYOFFICE_JWT_SECRET) {
-    throw new Error('ONLYOFFICE_JWT_SECRET must be set (no default) — see .env.example');
-}
-
-const ONLYOFFICE_ALLOWED_HOSTS = new Set(
-    (process.env.ONLYOFFICE_HOST || 'localhost:8080,onlyoffice:80')
-        .split(',').map(h => h.trim()).filter(Boolean)
-);
-
-function isAllowedOnlyOfficeDownloadUrl(urlString: unknown): boolean {
-    if (typeof urlString !== 'string') return false;
-    try {
-        return ONLYOFFICE_ALLOWED_HOSTS.has(new URL(urlString).host);
-    } catch {
-        return false;
-    }
-}
 
 // .strict() is the point: it rejects any extra field (like a forged
 // `status`/`url` save command) smuggled alongside a legitimate editor config.

@@ -76,7 +76,7 @@ export async function webhookAuth(req: Request, res: Response, next: NextFunctio
       });
     }
     
-    if (webhook.token !== tokenStr) {
+    if (!safeTokenEquals(webhook.token, tokenStr)) {
       await logWebhookRequest(req, webhook, 'failed', 'Invalid token');
       return res.status(401).json({
         success: false,

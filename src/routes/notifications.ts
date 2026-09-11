@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { Request, Response } from 'express';
 import type { NotificationType } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import authMiddleware from '../middleware/authMiddleware.js';
@@ -46,7 +46,7 @@ router.post('/tokens', authMiddleware, async (req: Request, res: Response): Prom
       }
     });
 
-    return res.status(201).json({
+    res.status(201).json({
       id: token.id,
       userId: token.userId,
       platform: token.platform,
@@ -55,10 +55,11 @@ router.post('/tokens', authMiddleware, async (req: Request, res: Response): Prom
     });
   } catch (error: any) {
     if (error.name === 'ZodError') {
-      return res.status(400).json({ error: (error as any).errors });
+      res.status(400).json({ error: (error as any).errors });
+      return;
     }
     console.error('Error registering token:', error);
-    return res.status(500).json({ error: 'Failed to register notification token' });
+    res.status(500).json({ error: 'Failed to register notification token' });
   }
 });
 
@@ -75,7 +76,7 @@ router.get('/tokens', authMiddleware, async (req: Request, res: Response): Promi
       skip: validated.offset
     });
 
-    return res.json({
+    res.json({
       tokens: tokens.map(t => ({
         id: t.id,
         userId: t.userId,
@@ -89,10 +90,11 @@ router.get('/tokens', authMiddleware, async (req: Request, res: Response): Promi
     });
   } catch (error: any) {
     if (error.name === 'ZodError') {
-      return res.status(400).json({ error: (error as any).errors });
+      res.status(400).json({ error: (error as any).errors });
+      return;
     }
     console.error('Error fetching tokens:', error);
-    return res.status(500).json({ error: 'Failed to fetch notification tokens' });
+    res.status(500).json({ error: 'Failed to fetch notification tokens' });
   }
 });
 
@@ -142,7 +144,7 @@ router.get('/', authMiddleware, async (req: Request, res: Response): Promise<voi
       })
     ]);
 
-    return res.json({
+    res.json({
       notifications: notifications.map(n => ({
         id: n.id,
         userId: n.userId,
@@ -164,10 +166,11 @@ router.get('/', authMiddleware, async (req: Request, res: Response): Promise<voi
     });
   } catch (error: any) {
     if (error.name === 'ZodError') {
-      return res.status(400).json({ error: (error as any).errors });
+      res.status(400).json({ error: (error as any).errors });
+      return;
     }
     console.error('Error fetching notifications:', error);
-    return res.status(500).json({ error: 'Failed to fetch notifications' });
+    res.status(500).json({ error: 'Failed to fetch notifications' });
   }
 });
 
@@ -196,7 +199,7 @@ router.post('/', authMiddleware, async (req: Request, res: Response): Promise<vo
       }
     });
 
-    return res.status(201).json({
+    res.status(201).json({
       id: notification.id,
       userId: notification.userId,
       senderId: notification.senderId,
@@ -210,10 +213,11 @@ router.post('/', authMiddleware, async (req: Request, res: Response): Promise<vo
     });
   } catch (error: any) {
     if (error.name === 'ZodError') {
-      return res.status(400).json({ error: (error as any).errors });
+      res.status(400).json({ error: (error as any).errors });
+      return;
     }
     console.error('Error creating notification:', error);
-    return res.status(500).json({ error: 'Failed to create notification' });
+    res.status(500).json({ error: 'Failed to create notification' });
   }
 });
 

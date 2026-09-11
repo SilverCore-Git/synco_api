@@ -72,7 +72,7 @@ export async function sendAPNSToToken(
     const validated = SendAPNSNotificationSchema.parse(notification);
 
     const apnsNotification = new apn.Notification({
-      id: notificationId,
+      id: crypto.randomUUID(),
       alert: {
         title: validated.title,
         body: validated.body,

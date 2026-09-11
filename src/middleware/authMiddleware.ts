@@ -46,6 +46,12 @@ const isValidJwtPayload = (decoded: unknown): decoded is KeycloakJwtPayload => {
 
 const ONLYOFFICE_CALLBACK_PATH = /^\/onlyoffice-callback\/[^/]+$/;
 
+// Le token en query string n'est accepté que pour les routes qui ne peuvent pas
+// poser de header (ex. `<img src>`/`<a href>` pointant vers un fichier CDN).
+// Partout ailleurs le token en clair dans l'URL finit dans les logs d'accès et
+// les historiques de proxy/navigateur (cf. audit MED-C).
+const QUERY_TOKEN_ALLOWED_PATH = /^\/download\//;
+
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
     // Les callbacks d'OnlyOffice utilisent leur propre signature JWT (via synco_secret_key), on skip Keycloak
     if (ONLYOFFICE_CALLBACK_PATH.test(req.path)) {
