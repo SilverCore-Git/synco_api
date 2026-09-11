@@ -67,6 +67,24 @@ const getKey = (header: any, callback: any) => {
     });
 };
 
+// Extracted so both the handshake middleware and the auth:refresh handler
+// (used to keep a session alive past the JWT's short expiry without
+// reconnecting) share the exact same verification logic — see H6.
+function verifyToken(rawToken: string): Promise<{ sub: string; exp: number }> {
+    const cleanToken = rawToken.startsWith('Bearer ') ? rawToken.split(' ')[1] : rawToken;
+    return new Promise((resolve, reject) => {
+        jwt.verify(cleanToken, getKey, {
+            issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
+            algorithms: ['RS256']
+        }, (err, decoded: any) => {
+            if (err || !decoded?.sub || !decoded?.exp) {
+                return reject(err ?? new Error('Invalid token'));
+            }
+            resolve({ sub: decoded.sub, exp: decoded.exp });
+        });
+    });
+}
+
 io.use((socket: any, next: any) => {
 
     const token = socket.handshake.auth.token;
@@ -75,46 +93,27 @@ io.use((socket: any, next: any) => {
         return next(new Error("Unauthorized: No token provided"));
     }
 
-    const cleanToken = token.startsWith('Bearer ') ? token.split(' ')[1] : token;
-
-    try {
-
-        jwt.verify(cleanToken, getKey, {
-            issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
-            algorithms: ['RS256']
-        }, async (err, decoded: any) => {
-
-            if (err) {
-                console.error("[WS] Auth error:", err.message);
-                return next(new Error("Unauthorized: Invalid token"));
+    verifyToken(token).then(async ({ sub, exp }) => {
+        try {
+            const dbUser = await prisma.user.findUnique({ where: { id: sub } });
+            if (!dbUser) {
+                console.error("[WS] User not found:", sub);
+                return next(new Error("Unauthorized: User not found in database"));
             }
-
-            try {
-                const keycloakId = decoded.sub;
-
-                const dbUser = await prisma.user.findUnique({
-                    where: { id: keycloakId }
-                });
-
-                if (!dbUser) {
-                    console.error("[WS] User not found:", keycloakId);
-                    return next(new Error("Unauthorized: User not found in database"));
-                }
-
-                socket.data.userId = dbUser.id;
-                next();
-            } catch (dbErr: any) {
-                console.error("[WS] DB error:", dbErr.message);
-                next(new Error("Unauthorized: Internal error"));
-            }
-
-        });
-
-    }
-    catch (error: any) {
-        console.error("Erreur d'auth Socket.io :", error.message);
-        next(new Error("Unauthorized: Authentication failed"));
-    }
+            socket.data.userId = dbUser.id;
+            // The handshake token expires; without revalidation the session
+            // would outlive it indefinitely regardless of expiry or
+            // revocation (see audit H6).
+            socket.data.tokenExp = exp;
+            next();
+        } catch (dbErr: any) {
+            console.error("[WS] DB error:", dbErr.message);
+            next(new Error("Unauthorized: Internal error"));
+        }
+    }).catch((error: any) => {
+        console.error("[WS] Auth error:", error?.message);
+        next(new Error("Unauthorized: Invalid token"));
+    });
 
 });
 
@@ -158,6 +157,41 @@ io.on("connection", (socket) => {
             }
         }).catch(err => console.error("[WS] Error auto-joining orgs:", err));
     }
+
+    // Periodically re-check the session: the handshake token expires and
+    // revocation (kicked from an org, account disabled, JWKS rotation) must
+    // eventually close the socket instead of leaving it open forever (H6).
+    const revalidate = setInterval(async () => {
+        if (Date.now() / 1000 >= socket.data.tokenExp) {
+            socket.emit('auth:expired');
+            socket.disconnect(true);
+            return;
+        }
+        const stillValid = await prisma.user.findUnique({
+            where: { id: socket.data.userId },
+            select: { id: true },
+        }).catch(() => null);
+        if (!stillValid) socket.disconnect(true);
+    }, 60_000);
+
+    socket.on('disconnect', () => clearInterval(revalidate));
+
+    // Lets a legitimate client renew its session before expiry without
+    // dropping the connection.
+    socket.on('auth:refresh', async (token: string, ack?: (r: unknown) => void) => {
+        try {
+            const fresh = await verifyToken(token);
+            if (fresh.sub !== socket.data.userId) {
+                // A refresh must not change identity — reject and close.
+                socket.disconnect(true);
+                return;
+            }
+            socket.data.tokenExp = fresh.exp;
+            ack?.({ ok: true });
+        } catch {
+            socket.disconnect(true);
+        }
+    });
 
     // Rate Limiting and Payload Size Validation (MED-02)
     socket.use(([event, ...args], next) => {
