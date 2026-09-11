@@ -1,23 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
-import crypto from 'crypto';
 import { prisma } from '@/lib/prisma.js';
 import { verifySignature, parseSignature, validateTimestamp } from '@/utils/webhookSecurity.js';
 import type { Webhook } from '@/types/webhooks.js';
-
-// Comparaison à temps constant pour éviter qu'un attaquant ne déduise le token
-// caractère par caractère via le temps de réponse (cf. audit MED-A) — ce token
-// est exposé directement dans l'URL publique du webhook.
-function safeTokenEquals(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) {
-    // timingSafeEqual exige des buffers de même longueur ; comparer contre
-    // lui-même pour garder un temps constant plutôt que de fuiter la longueur.
-    crypto.timingSafeEqual(bufA, bufA);
-    return false;
-  }
-  return crypto.timingSafeEqual(bufA, bufB);
-}
+import { safeEquals as safeTokenEquals } from '@/utils/safeCompare.js';
 
 // Utilitaire pour obtenir l'IP comme string
 function getClientIp(req: Request): string {

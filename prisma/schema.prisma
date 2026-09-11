@@ -54,12 +54,43 @@ model User {
   workspaceKeys     WorkspaceKey[]
   aiSessionKeys     AiSessionKey[]
 
+  pinSecret UserPinSecret?
+
   // Quotas & Pricing
   maxOrgs       Int    @default(0) // Nombre max d'organisations qu'il peut créer
   orgMaxUsers   Int    @default(100) // Nombre max d'utilisateurs par défaut pour les orgs créées
   orgMaxStorage BigInt @default(1073741824) // 1 Go par défaut pour les orgs créées
 
   @@map("users")
+}
+
+// Matériel v3 du PIN durci (4 chiffres). Volontairement PAS fusionné dans les
+// champs E2EE existants de User (cf. audit C5 pour la scission plus large
+// User->UserSecret, hors scope ici). N'existe que pour les comptes sur le
+// schéma v3 (User.pinSalt préfixé "v3:").
+//
+// verifier et wrapSecret sont /// @encrypted (même mécanisme
+// PRISMA_FIELD_ENCRYPTION_KEY que les champs E2EE de User) en défense en
+// profondeur ; la vraie propriété de sécurité vient du verrou côté serveur
+// dans POST /me/pin/unlock, pas de ce chiffrement — un accès applicatif
+// compromis qui déchiffre déjà User.encryptedPrivateKey déchiffre aussi
+// cette ligne.
+model UserPinSecret {
+  userId String @id
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  verifier   String /// @encrypted  // HMAC-SHA256(unlockKey, "synco-pin-verifier-v3"), base64
+  wrapSecret String /// @encrypted  // 32 octets aléatoires, base64 — libéré seulement si verifier correspond
+
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  lastFailedAt   DateTime?
+  alertedAt      DateTime? // dernière alerte "tentatives suspectes" envoyée, pour ne pas spammer à chaque échec
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("user_pin_secrets")
 }
 
 // Platform-level admin grant. Replaces the previous admins.json file store —
