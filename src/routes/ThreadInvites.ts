@@ -20,7 +20,7 @@ const wsProtocol = isLocal ? 'ws' : 'wss';
  */
 router.post('/:threadId/invites', async (req: Request, res: Response) => {
     try {
-        const { threadId } = req.params;
+        const threadId = String(req.params.threadId);
         const { expiresIn, maxUses } = req.body; // hours
         const userId = req.user?.sub;
 
@@ -70,7 +70,7 @@ router.post('/:threadId/invites', async (req: Request, res: Response) => {
  */
 router.get('/:threadId/invites', async (req: Request, res: Response) => {
     try {
-        const { threadId } = req.params;
+        const threadId = String(req.params.threadId);
         const userId = req.user?.sub;
 
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
@@ -123,7 +123,7 @@ router.get('/invites/me', async (req: Request, res: Response) => {
  */
 router.delete('/invites/:inviteId', async (req: Request, res: Response) => {
     try {
-        const { inviteId } = req.params;
+        const inviteId = String(req.params.inviteId);
         const userId = req.user?.sub;
 
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
@@ -150,7 +150,7 @@ router.delete('/invites/:inviteId', async (req: Request, res: Response) => {
  */
 router.get('/invites/:code', async (req: Request, res: Response) => {
     try {
-        const { code } = req.params;
+        const code = String(req.params.code);
 
         const invite = await prisma.threadInvite.findUnique({
             where: { code },
@@ -196,7 +196,7 @@ router.get('/invites/:code', async (req: Request, res: Response) => {
  */
 router.post('/invites/:code/join', async (req: Request, res: Response) => {
     try {
-        const { code } = req.params;
+        const code = String(req.params.code);
         const userId = req.user?.sub; // L'invité doit être connecté via Keycloak
 
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
@@ -224,7 +224,7 @@ router.post('/invites/:code/join', async (req: Request, res: Response) => {
         }
 
         await prisma.threadInvite.update({
-            where: { code: String(code) },
+            where: { code },
             data: { uses: { increment: 1 } }
         });
 
