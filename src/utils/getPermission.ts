@@ -33,26 +33,12 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
             const s = await prisma.workSpace.findUnique({ where: { id: target.spaceId }, select: { orgId: true } });
             orgId = s?.orgId;
         } else if (target.threadId) {
-            await prisma.thread.findUnique({ where: { id: target.threadId }, include: { category: { select: { ownerId: true } } }});
-            // Try to find orgId via thread -> category -> space? Or just fallback to member
+            const thread = await prisma.thread.findUnique({
+                where: { id: target.threadId },
+                select: { organizationId: true, workspace: { select: { orgId: true } } },
+            });
+            orgId = thread?.organizationId ?? thread?.workspace?.orgId ?? undefined;
         }
-    }
-
-    if (!orgId) {
-        // Fallback: try to find org where user is member and has this thread
-        if (target.threadId) {
-            const thread = await prisma.thread.findUnique({ where: { id: target.threadId } });
-            if (thread) {
-                // Not ideal but we can't easily traverse up from thread without category spaceId if it's not there
-            }
-        }
-    }
-
-    if (!orgId) {
-        const member = await prisma.orgMember.findFirst({
-            where: { userId }
-        });
-        orgId = member?.organizationId;
     }
 
     if (!orgId) {
