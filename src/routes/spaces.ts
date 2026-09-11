@@ -366,14 +366,25 @@ router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validato
 
     const perm = await getPermission(userId, { spaceId });
 
-    if (!perm) 
+    if (!perm)
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
 
+    if (folderId && folderId !== 'root') {
+      const targetFolder = await prisma.folder.findFirst({
+        where: { id: folderId, workspaceId: spaceId },
+        select: { id: true },
+      });
+      if (!targetFolder) {
+        res.status(400).json({ error: 'Dossier de destination invalide pour cet espace' });
+        return;
+      }
+    }
+
     const updatedFile = await prisma.storedFile.update({
-      where: { 
+      where: {
         id: fileId,
         workspaceId: spaceId
       },
@@ -411,16 +422,27 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
     }
 
     const perm = await getPermission(userId, { spaceId });
-    if (!perm) 
+    if (!perm)
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
 
+    if (parentId && parentId !== 'root') {
+      const targetParent = await prisma.folder.findFirst({
+        where: { id: parentId, workspaceId: spaceId },
+        select: { id: true },
+      });
+      if (!targetParent) {
+        res.status(400).json({ error: 'Dossier parent invalide pour cet espace' });
+        return;
+      }
+    }
+
     const updatedFolder = await prisma.folder.update({
-      where: { 
+      where: {
         id: folderId,
-        workspaceId: spaceId 
+        workspaceId: spaceId
       },
       data: {
         parentId: parentId === 'root' ? null : parentId
