@@ -60,25 +60,33 @@ export async function resolvePermissions(
 
   if (!member) return null;
 
+  // ── 0.5 Vérifier que la ressource ciblée appartient réellement à target.orgId ──
+  // Sans ce contrôle, un attaquant OWNER de sa propre organisation peut fournir
+  // son propre orgId à côté de l'ID d'une ressource (space/folder/file)
+  // appartenant à une AUTRE organisation et obtenir un accès total dessus
+  // (cf. audit CRIT-A). On résout donc systématiquement l'orgId réel de la
+  // ressource avant tout bypass, et on refuse en cas de désaccord.
+  let targetOwnerId: string | null = null;
+  if (target.fileId) {
+    const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { ownerId: true, orgId: true } });
+    if (!f || f.orgId !== target.orgId) return null;
+    targetOwnerId = f.ownerId;
+  } else if (target.folderId) {
+    const f = await prisma.folder.findUnique({ where: { id: target.folderId }, select: { ownerId: true, orgId: true } });
+    if (!f || f.orgId !== target.orgId) return null;
+    targetOwnerId = f.ownerId;
+  } else if (target.spaceId) {
+    const s = await prisma.workSpace.findUnique({ where: { id: target.spaceId }, select: { ownerId: true, orgId: true } });
+    if (!s || s.orgId !== target.orgId) return null;
+    targetOwnerId = s.ownerId;
+  }
+
   // Owner bypass : toujours toutes les permissions
   const isOrgOwner = member.userId === member.organization.ownerId;
   if (isOrgOwner) {
     return Object.fromEntries(
       PERMISSION_KEYS.map(k => [k, true])
     ) as ResolvedPermissions;
-  }
-
-  // Target Owner & Role Hierarchy Bypass
-  let targetOwnerId: string | null = null;
-  if (target.fileId) {
-    const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { ownerId: true } });
-    targetOwnerId = f?.ownerId || null;
-  } else if (target.folderId) {
-    const f = await prisma.folder.findUnique({ where: { id: target.folderId }, select: { ownerId: true } });
-    targetOwnerId = f?.ownerId || null;
-  } else if (target.spaceId) {
-    const s = await prisma.workSpace.findUnique({ where: { id: target.spaceId }, select: { ownerId: true } });
-    targetOwnerId = s?.ownerId || null;
   }
 
   if (targetOwnerId === userId) {

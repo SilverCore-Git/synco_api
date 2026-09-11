@@ -13,46 +13,65 @@ function buildCacheKey(userId: string, target: { spaceId?: string, threadId?: st
     return `${userId}:${target.orgId || ''}:${target.spaceId || ''}:${target.threadId || ''}:${target.folderId || ''}:${target.fileId || ''}`;
 }
 
-async function getPermission(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string }) 
+/**
+ * Résout l'orgId réel d'une ressource depuis la base de données.
+ * Retourne `undefined` si aucun identifiant de ressource n'est fourni (cible = org elle-même),
+ * ou `null` si un identifiant de ressource est fourni mais que la ressource n'existe pas.
+ */
+async function resolveResourceOrgId(target: { spaceId?: string, threadId?: string, folderId?: string, fileId?: string }): Promise<string | null | undefined> {
+    if (target.fileId) {
+        const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { orgId: true } });
+        return f?.orgId ?? null;
+    }
+    if (target.folderId) {
+        const f = await prisma.folder.findUnique({ where: { id: target.folderId }, select: { orgId: true } });
+        return f?.orgId ?? null;
+    }
+    if (target.spaceId) {
+        const s = await prisma.workSpace.findUnique({ where: { id: target.spaceId }, select: { orgId: true } });
+        return s?.orgId ?? null;
+    }
+    if (target.threadId) {
+        const t = await prisma.thread.findUnique({
+            where: { id: target.threadId },
+            select: { organizationId: true, workspace: { select: { orgId: true } } }
+        });
+        if (!t) return null;
+        return t.organizationId ?? t.workspace?.orgId ?? null;
+    }
+    return undefined;
+}
+
+async function getPermission(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string })
 {
     // Check cache first
     const cacheKey = buildCacheKey(userId, target);
     const cached = permissionCache.get(cacheKey);
     if (cached !== undefined) return cached;
 
-    // Auto-resolve orgId if missing
-    let orgId = target.orgId;
-    if (!orgId) {
-        if (target.fileId) {
-            const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { orgId: true } });
-            orgId = f?.orgId;
-        } else if (target.folderId) {
-            const f = await prisma.folder.findUnique({ where: { id: target.folderId }, select: { orgId: true } });
-            orgId = f?.orgId;
-        } else if (target.spaceId) {
-            const s = await prisma.workSpace.findUnique({ where: { id: target.spaceId }, select: { orgId: true } });
-            orgId = s?.orgId;
-        } else if (target.threadId) {
-            await prisma.thread.findUnique({ where: { id: target.threadId }, include: { category: { select: { ownerId: true } } }});
-            // Try to find orgId via thread -> category -> space? Or just fallback to member
-        }
-    }
+    // L'orgId réel d'une ressource est TOUJOURS dérivé côté serveur depuis son ID
+    // quand un tel ID est fourni — jamais fait confiance à un orgId transmis par le
+    // client sans le vérifier (cf. audit CRIT-A). Si le client fournit malgré tout un
+    // orgId et qu'il ne correspond pas à l'orgId réel de la ressource, on refuse.
+    const resolvedResourceOrgId = await resolveResourceOrgId(target);
 
-    if (!orgId) {
-        // Fallback: try to find org where user is member and has this thread
-        if (target.threadId) {
-            const thread = await prisma.thread.findUnique({ where: { id: target.threadId } });
-            if (thread) {
-                // Not ideal but we can't easily traverse up from thread without category spaceId if it's not there
-            }
+    let orgId: string | undefined;
+    if (resolvedResourceOrgId !== undefined) {
+        // Un identifiant de ressource était fourni.
+        if (resolvedResourceOrgId === null) {
+            // Ressource introuvable : refus, jamais de fallback.
+            permissionCache.set(cacheKey, null);
+            return null;
         }
-    }
-
-    if (!orgId) {
-        const member = await prisma.orgMember.findFirst({
-            where: { userId }
-        });
-        orgId = member?.organizationId;
+        if (target.orgId && target.orgId !== resolvedResourceOrgId) {
+            // orgId fourni par le client ne correspond pas à l'orgId réel de la ressource.
+            permissionCache.set(cacheKey, null);
+            return null;
+        }
+        orgId = resolvedResourceOrgId;
+    } else {
+        // Aucun identifiant de ressource : la cible est l'organisation elle-même.
+        orgId = target.orgId;
     }
 
     if (!orgId) {
