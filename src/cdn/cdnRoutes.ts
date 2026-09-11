@@ -74,6 +74,41 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
             }
         }
 
+        // Each destination container must be checked separately: the permission
+        // check above only bounds orgId/workspaceId, not the more specific
+        // container the file will actually appear in (see audit H8).
+        if (folderId) {
+            const folder = await prisma.folder.findFirst({
+                where: { id: folderId, orgId }, select: { id: true },
+            });
+            if (!folder) {
+                res.status(403).json({ error: 'Invalid folder' });
+                return;
+            }
+        }
+
+        if (messageId) {
+            // Restricted to the message's own author: an attachment is added
+            // to a message one writes oneself, never to someone else's.
+            const msg = await prisma.message.findFirst({
+                where: { id: messageId, senderId: ownerId }, select: { id: true },
+            });
+            if (!msg) {
+                res.status(403).json({ error: 'Invalid message' });
+                return;
+            }
+        }
+
+        if (dmMessageId) {
+            const dm = await prisma.dMMessage.findFirst({
+                where: { id: dmMessageId, senderId: ownerId }, select: { id: true },
+            });
+            if (!dm) {
+                res.status(403).json({ error: 'Invalid DM message' });
+                return;
+            }
+        }
+
         // Validate MIME type
         const { fileTypeFromFile } = await import('file-type');
         const typeInfo = await fileTypeFromFile(req.file.path);
