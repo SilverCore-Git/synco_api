@@ -114,10 +114,16 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
         return;
       }
 
+      const perm = await getPermission(userId, { orgId });
+      if (!perm || !perm.permissions['FOLDER_CREATE']) {
+        res.status(403).json({ error: 'Forbidden: you cannot create threads in this organization' });
+        return;
+      }
+
       const category = await prisma.category.findFirst({
         where: { id: categoryId, organizationId: orgId },
       });
-      if (!category) 
+      if (!category)
       {
         res.status(404).json({ error: 'Category not found in this organization' });
         return;
@@ -130,9 +136,32 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
         calculatedMembers = keys && keys.length > 0 ? keys.map((k: any) => k.userId) : [userId];
       }
 
-      if (!calculatedMembers.includes(userId)) 
+      if (!calculatedMembers.includes(userId))
       {
         calculatedMembers.push(userId);
+      }
+
+      // Added members must belong to the carrying organization.
+      if (calculatedMembers.length > 0) {
+        const validMembers = await prisma.orgMember.count({
+          where: { userId: { in: calculatedMembers }, organizationId: orgId },
+        });
+        if (validMembers !== calculatedMembers.length) {
+          res.status(400).json({ error: "Un ou plusieurs membres ne font pas partie de l'organisation" });
+          return;
+        }
+      }
+
+      // Same for ThreadKey recipients (same pattern as C7).
+      const keyRecipients: string[] = (keys ?? []).map((k: { userId: string }) => k.userId);
+      if (keyRecipients.length > 0) {
+        const validRecipients = await prisma.orgMember.count({
+          where: { userId: { in: keyRecipients }, organizationId: orgId },
+        });
+        if (validRecipients !== keyRecipients.length) {
+          res.status(400).json({ error: "Un ou plusieurs destinataires de clé ne sont pas membres" });
+          return;
+        }
       }
 
       const thread = await prisma.thread.create({
@@ -187,16 +216,22 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
       const userId = req.user!.sub;
 
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
-      if (!space) 
+      if (!space)
       {
         res.status(404).json({ error: 'WorkSpace not found' });
+        return;
+      }
+
+      const perm = await getPermission(userId, { spaceId });
+      if (!perm || !perm.permissions['FOLDER_CREATE']) {
+        res.status(403).json({ error: 'Forbidden: you cannot create threads in this space' });
         return;
       }
 
       const category = await prisma.category.findFirst({
         where: { id: categoryId, workspaceId: spaceId },
       });
-      if (!category) 
+      if (!category)
       {
         res.status(404).json({ error: 'Category not found in this space' });
         return;
@@ -209,9 +244,32 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
         calculatedMembers = keys && keys.length > 0 ? keys.map((k: any) => k.userId) : [userId];
       }
 
-      if (!calculatedMembers.includes(userId)) 
+      if (!calculatedMembers.includes(userId))
       {
         calculatedMembers.push(userId);
+      }
+
+      // Added members must belong to the space's organization.
+      if (calculatedMembers.length > 0) {
+        const validMembers = await prisma.orgMember.count({
+          where: { userId: { in: calculatedMembers }, organizationId: space.orgId },
+        });
+        if (validMembers !== calculatedMembers.length) {
+          res.status(400).json({ error: "Un ou plusieurs membres ne font pas partie de l'organisation" });
+          return;
+        }
+      }
+
+      // Same for ThreadKey recipients (same pattern as C7).
+      const keyRecipients: string[] = (keys ?? []).map((k: { userId: string }) => k.userId);
+      if (keyRecipients.length > 0) {
+        const validRecipients = await prisma.orgMember.count({
+          where: { userId: { in: keyRecipients }, organizationId: space.orgId },
+        });
+        if (validRecipients !== keyRecipients.length) {
+          res.status(400).json({ error: "Un ou plusieurs destinataires de clé ne sont pas membres" });
+          return;
+        }
       }
 
       const thread = await prisma.thread.create({
@@ -226,7 +284,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           isReadOnly: isReadOnly || false,
           isPrivate: isPrivate || false,
           writersId: writersId || [],
-          e2eeKeys: type === 'text' ? {
+          e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
               encryptedKey: k.encryptedKey
