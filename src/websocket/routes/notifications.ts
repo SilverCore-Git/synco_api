@@ -295,7 +295,7 @@ export default (io: Server, socket: Socket) => {
 
     // Événement: Abonnement aux notifications
     socket.on('notification:subscribe', (userId: string) => {
-      if (socket.user?.sub === userId) {
+      if (socket.data.userId === userId) {
         socket.join(userId);
         console.log(`[WS] Socket ${socket.id} joined notification room for user ${userId}`);
       }

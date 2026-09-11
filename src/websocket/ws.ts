@@ -210,7 +210,7 @@ io.on("connection", (socket) => {
     });
 
     // Rate Limiting and Payload Size Validation (MED-02)
-    socket.use(([event, ...args], next) => {
+    socket.use(([_event, ...args], next) => {
         const now = Date.now();
         // Keyed by userId, shared across every connection of that user
         // (falls back to socket.id if somehow unauthenticated, which

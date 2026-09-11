@@ -112,7 +112,8 @@ export default (io: Server, socket: Socket) => {
             });
 
             if (!refMessage) {
-                return socket.emit("error", "Message de référence introuvable.");
+                socket.emit("error", "Message de référence introuvable.");
+                return;
             }
 
             const moreMessages = await prisma.dMMessage.findMany({

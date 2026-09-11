@@ -822,10 +822,6 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
       }
     }
 
-    const threads = await prisma.thread.findMany({
-      where: { workspaceId: spaceId }
-    });
-
     const operations = [
 
       prisma.workSpace.update({
