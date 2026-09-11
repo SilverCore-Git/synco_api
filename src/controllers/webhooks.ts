@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
+import getPermission from '@/utils/getPermission.js';
 import {
   generateToken,
   generateSecret
@@ -48,53 +49,32 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
       e2eeEnabled = false
     } = req.body;
     const creatorId = req.user!.sub;
-    
-    // Vérifier que l'utilisateur a les droits sur le WorkSpace
-    const workspaceMember = await prisma.orgMember.findFirst({
-      where: {
-        userId: creatorId,
-        organization: {
-          workspaces: {
-            some: { id: workspaceId }
-          }
-        }
-      }
+
+    const workspace = await prisma.workSpace.findUnique({
+      where: { id: workspaceId },
+      include: { organization: true }
     });
-    
-    if (!workspaceMember) {
-      // Vérification alternative: chercher le workspace directement
-      const workspace = await prisma.workSpace.findUnique({
-        where: { id: workspaceId },
-        include: { organization: true }
+
+    if (!workspace) {
+      res.status(404).json({
+        success: false,
+        error: 'Not found',
+        message: 'Workspace not found'
       });
-      
-      if (!workspace) {
-        res.status(404).json({
-          success: false,
-          error: 'Not found',
-          message: 'Workspace not found'
-        });
-        return;
-      }
-      
-      // Vérifier que l'utilisateur fait partie de l'organisation
-      const orgMember = await prisma.orgMember.findFirst({
-        where: {
-          userId: creatorId,
-          organizationId: workspace.orgId
-        }
-      });
-      
-      if (!orgMember) {
-        res.status(403).json({
-          success: false,
-          error: 'Forbidden',
-          message: 'You do not have permission to create webhooks in this workspace'
-        });
-        return;
-      }
+      return;
     }
-    
+
+    const perm = await getPermission(creatorId, { spaceId: workspaceId });
+    if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: 'Permission ORG_WEBHOOKS requise'
+      });
+      return;
+    }
+
+
     // Le salon par défaut, s'il est fourni, doit appartenir à cet espace —
     // sinon le webhook pourrait poster dans un salon d'une organisation tierce.
     const targetChannelId: string | undefined = req.validatedWebhookData.targetChannelId;
@@ -221,42 +201,32 @@ export async function listWebhooks(req: any, res: Response): Promise<void> {
     }
     
     // Vérifier les permissions
-    const isMember = workspace.membersId.includes(userId);
-    if (!isMember) {
-      // Vérifier via l'organisation
-      const orgMember = await prisma.orgMember.findFirst({
-        where: {
-          userId,
-          organizationId: workspace.orgId
-        }
+    const perm = await getPermission(userId, { spaceId: workspaceId });
+    if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: 'Permission ORG_WEBHOOKS requise'
       });
-      if (!orgMember) {
-        res.status(403).json({
-          success: false,
-          error: 'Forbidden',
-          message: 'You do not have permission to view webhooks in this workspace'
-        });
-        return;
-      }
+      return;
     }
-    
+
     const webhooks = await prisma.webhook.findMany({
       where: { workspaceId },
       orderBy: { createdAt: 'desc' }
     });
-    
-    // Masquer les secrets
-    const sanitizedWebhooks = webhooks.map(wh => ({
+
+    // L'URL complète (jeton compris) n'est révélée qu'à la création et à la
+    // régénération explicite — jamais dans un listing (cf. audit H3).
+    const result = webhooks.map(wh => ({
       ...wh,
-      secret: '***' // Toujours masqué dans la liste
+      secret: undefined,
+      token: undefined,
+      privateKey: undefined,
+      keyIv: undefined,
+      urlPreview: `${API_URL}/api/webhooks/${wh.id}/${'•'.repeat(24)}`
     }));
-    
-    // Ajouter les URLs
-    const result = sanitizedWebhooks.map(wh => ({
-      ...wh,
-      url: `${API_URL}/api/webhooks/${wh.id}/${wh.token}`
-    }));
-    
+
     res.json({
       success: true,
       webhooks: result
@@ -295,17 +265,11 @@ export async function getWebhook(req: any, res: Response): Promise<void> {
       return;
     }
     
-    // Vérifier les permissions (seul le créateur ou les membres du workspace peuvent voir)
+    // Vérifier les permissions (seul le créateur ou un porteur d'ORG_WEBHOOKS peuvent voir)
     const isCreator = webhook.creatorId === userId;
     if (!isCreator) {
-      // Vérifier si l'utilisateur fait partie du workspace
-      const workspaceMember = await prisma.orgMember.findFirst({
-        where: {
-          userId,
-          organizationId: webhook.workspace.orgId
-        }
-      });
-      if (!workspaceMember) {
+      const perm = await getPermission(userId, { spaceId: webhook.workspaceId });
+      if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
         res.status(403).json({
           success: false,
           error: 'Forbidden',
@@ -314,15 +278,19 @@ export async function getWebhook(req: any, res: Response): Promise<void> {
         return;
       }
     }
-    
+
     res.json({
       success: true,
       webhook: {
         ...webhook,
-        secret: '***' // Toujours masqué
+        secret: '***', // Toujours masqué
+        token: isCreator ? webhook.token : undefined,
+        privateKey: undefined, // jamais renvoyée après création
+        keyIv: undefined
       }
     });
-    
+
+
   } catch (error: any) {
     console.error('[WebhookController] getWebhook error:', error);
     res.status(500).json({
