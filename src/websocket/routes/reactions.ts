@@ -1,5 +1,6 @@
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma.js";
+import getPermission from "@/utils/getPermission.js";
 
 export default (io: Server, socket: Socket) => {
 
@@ -10,6 +11,18 @@ export default (io: Server, socket: Socket) => {
             
             if (!userId) {
                 return callback({ error: "Non autorisé. Session manquante." });
+            }
+
+            const targetMessage = await prisma.message.findUnique({
+                where: { id: messageId },
+                select: { threadId: true }
+            });
+            if (!targetMessage) {
+                return callback({ error: "Message introuvable." });
+            }
+            const perms = await getPermission(userId, { threadId: targetMessage.threadId });
+            if (!perms) {
+                return callback({ error: "Accès refusé à ce salon." });
             }
 
             // Check if user already has this reaction
@@ -166,10 +179,14 @@ export default (io: Server, socket: Socket) => {
             const dmMessageExists = await prisma.dMMessage.findUnique({
                 where: { id: messageId }
             });
-            
+
             if (!dmMessageExists) {
                 console.error(`[REACTIONS-DM] DM message not found: ${messageId}`);
                 return callback({ error: "Message introuvable." });
+            }
+
+            if (dmMessageExists.senderId !== userId && dmMessageExists.recipientId !== userId) {
+                return callback({ error: "Accès refusé à cette conversation." });
             }
 
             // Check if user already has this reaction
