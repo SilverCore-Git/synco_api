@@ -95,6 +95,24 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
       }
     }
     
+    // Le salon par défaut, s'il est fourni, doit appartenir à cet espace —
+    // sinon le webhook pourrait poster dans un salon d'une organisation tierce.
+    const targetChannelId: string | undefined = req.validatedWebhookData.targetChannelId;
+    if (targetChannelId) {
+      const validThread = await prisma.thread.findFirst({
+        where: { id: targetChannelId, workspaceId },
+        select: { id: true },
+      });
+      if (!validThread) {
+        res.status(400).json({
+          success: false,
+          error: 'Bad Request',
+          message: 'targetChannelId does not belong to this workspace'
+        });
+        return;
+      }
+    }
+
     // Générer token et secret
     const token = generateToken();
     const secret = generateSecret();
@@ -120,7 +138,7 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
         creatorId,
         name,
         description,
-        defaultThreadId: req.validatedWebhookData.targetChannelId,
+        defaultThreadId: targetChannelId,
         token,
         secret,
         e2eeEnabled,
@@ -362,7 +380,23 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
     if (permissions !== undefined) updateData.permissions = permissions;
     if (isActive !== undefined) updateData.isActive = isActive;
     if (e2eeEnabled !== undefined) updateData.e2eeEnabled = e2eeEnabled;
-    if (targetChannelId !== undefined) updateData.defaultThreadId = targetChannelId;
+    if (targetChannelId !== undefined) {
+      if (targetChannelId !== null) {
+        const validThread = await prisma.thread.findFirst({
+          where: { id: targetChannelId, workspaceId: webhook.workspaceId },
+          select: { id: true },
+        });
+        if (!validThread) {
+          res.status(400).json({
+            success: false,
+            error: 'Bad Request',
+            message: 'targetChannelId does not belong to this workspace'
+          });
+          return;
+        }
+      }
+      updateData.defaultThreadId = targetChannelId;
+    }
     
     // Mettre à jour
     const updatedWebhook = await prisma.webhook.update({
@@ -692,6 +726,9 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     
     // Pour le test interne, on by-pass la validation HMAC et on appelle directement receiveWebhook
     // On doit juste valider le payload
+    // Le test ne sert qu'à valider la configuration : il n'a aucune raison
+    // d'accepter une destination différente de celle du webhook.
+    delete (req.body as Record<string, unknown>)._synco;
     const payload = webhookPayloadSchema.parse(req.body);
     
     // receiveWebhook va s'occuper d'envoyer la réponse HTTP via `res`
@@ -792,7 +829,34 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     // Par défaut, on envoie dans le premier thread du workspace
     // Ou utiliser _synco.targetThreadId si spécifié
     let targetThreadId = payload._synco?.targetThreadId || webhook.defaultThreadId;
-    
+
+    // The target thread must belong to the webhook's workspace. Without this
+    // check, an anonymous caller can pick any destination on the platform.
+    if (targetThreadId) {
+      const allowedThread = await prisma.thread.findFirst({
+        where: { id: targetThreadId, workspaceId: webhook.workspaceId },
+        select: { id: true },
+      });
+      if (!allowedThread) {
+        await prisma.webhookAuditLog.create({
+          data: {
+            webhookId: webhook.id,
+            action: 'call',
+            ipAddress: getClientIp(req),
+            userAgent: req.get('User-Agent'),
+            success: false,
+            errorMessage: 'Target thread outside webhook workspace'
+          }
+        });
+        res.status(403).json({
+          success: false,
+          error: 'Forbidden',
+          message: 'Target thread does not belong to this webhook workspace'
+        });
+        return;
+      }
+    }
+
     if (!targetThreadId) {
       // Trouver le premier thread du workspace
       const workspace = await prisma.workSpace.findUnique({
