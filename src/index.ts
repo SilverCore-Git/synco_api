@@ -53,6 +53,15 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const USE_HTTPS = process.env.API_USE_HTTPS !== 'false';
 
+// NODE_ENV=development expose les messages d'erreur internes bruts (voir
+// middleware/auth.ts::handleErrors) — un rappel explicite au démarrage plutôt
+// qu'une découverte silencieuse en déploiement (cf. audit LOW-A). Le code de
+// bascule lui-même est déjà fail-safe : toute valeur autre que 'development'
+// (y compris NODE_ENV absent) retombe sur le message générique de production.
+if (process.env.NODE_ENV === 'development') {
+  console.warn('[API] NODE_ENV=development — les erreurs internes détaillées sont exposées. Ne jamais utiliser en dehors du développement local.');
+}
+
 // Create HTTP or HTTPS server based on configuration
 let server;
 if (USE_HTTPS) {
