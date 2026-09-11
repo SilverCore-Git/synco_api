@@ -385,6 +385,8 @@ model ThreadInvite {
   thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
   creatorId String
   expiresAt DateTime
+  maxUses   Int? // null = unlimited within the validity window
+  uses      Int  @default(0)
 
   createdAt DateTime @default(now())
 
