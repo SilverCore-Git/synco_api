@@ -7,7 +7,18 @@ import routes from "./routes/index.js";
 import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
 import { prisma } from "@/lib/prisma.js";
+import { LRUCache } from 'lru-cache';
 import "dotenv/config";
+
+// Keyed by userId rather than per-socket: a client opening several
+// simultaneous connections with the same token must not multiply its
+// effective event quota (see audit M8). Local to this process — a
+// multi-instance deployment would need a shared store (e.g. Redis) to close
+// the gap across instances.
+const userRateLimits = new LRUCache<string, { count: number; resetTime: number }>({
+    max: 5000,
+    ttl: 1000 * 90,
+});
 
 
 // Use HTTPS only if explicitly enabled and SSL certificates are available
@@ -198,14 +209,18 @@ io.on("connection", (socket) => {
     // Rate Limiting and Payload Size Validation (MED-02)
     socket.use(([event, ...args], next) => {
         const now = Date.now();
-        // Initialize rate limit data for this socket if not present
-        if (!socket.data.rateLimit || socket.data.rateLimit.resetTime < now) {
-            socket.data.rateLimit = { count: 0, resetTime: now + 60000 }; // 1 minute window
+        // Keyed by userId, shared across every connection of that user
+        // (falls back to socket.id if somehow unauthenticated, which
+        // shouldn't happen past io.use()).
+        const rateLimitKey = userId || socket.id;
+        let bucket = userRateLimits.get(rateLimitKey);
+        if (!bucket || bucket.resetTime < now) {
+            bucket = { count: 0, resetTime: now + 60000 }; // 1 minute window
         }
+        bucket.count++;
+        userRateLimits.set(rateLimitKey, bucket);
 
-        socket.data.rateLimit.count++;
-
-        if (socket.data.rateLimit.count > 120) { // Max 120 events per minute
+        if (bucket.count > 120) { // Max 120 events per minute per user, all connections combined
             return next(new Error("Rate limit exceeded"));
         }
 
