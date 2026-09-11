@@ -75,7 +75,9 @@ function verifyToken(rawToken: string): Promise<{ sub: string; exp: number }> {
     return new Promise((resolve, reject) => {
         jwt.verify(cleanToken, getKey, {
             issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
-            algorithms: ['RS256']
+            algorithms: ['RS256'],
+            // See audit M4 — same opt-in audience check as authMiddleware.ts.
+            ...(process.env.KEYCLOAK_CLIENT_ID ? { audience: process.env.KEYCLOAK_CLIENT_ID } : {})
         }, (err, decoded: any) => {
             if (err || !decoded?.sub || !decoded?.exp) {
                 return reject(err ?? new Error('Invalid token'));

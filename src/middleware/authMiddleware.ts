@@ -74,7 +74,12 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
         {
             issuer: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}`,
             algorithms: ['RS256'],
-            clockTolerance: 30
+            clockTolerance: 30,
+            // Without this, any token signed by the realm is accepted regardless
+            // of which Keycloak client it was issued for (see audit M4). Opt-in
+            // via env var since the exact `aud` value depends on the realm's
+            // audience mapper config and must be verified before enforcing.
+            ...(process.env.KEYCLOAK_CLIENT_ID ? { audience: process.env.KEYCLOAK_CLIENT_ID } : {})
         },
         (err, decoded) => {
 
