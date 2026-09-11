@@ -242,13 +242,25 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
     }
 });
 
+// Strict allowlist: orgId, ownerId, isE2EE, hash, size, etc. must never be
+// mutable by the client through this route (mass assignment, see M9).
+const updateFileMetaSchema = z.object({
+    originalName: z.string().min(1).max(255).optional(),
+    folderId: z.string().nullable().optional(),
+}).strict();
+
 router.patch('/meta/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
 
     const userId = req.user!.sub;
     const id = String(req.params.id);
-    const update = req.body.update;
 
     try {
+
+        const parsed = updateFileMetaSchema.safeParse(req.body.update);
+        if (!parsed.success) {
+            res.status(400).json({ error: 'Invalid update payload' });
+            return;
+        }
 
         const metadata = await fileManager.getMetadata(id);
 
@@ -257,7 +269,7 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
             return;
         }
 
-        const updatedMetadata = await fileManager.updateMetadata(id, metadata, update);
+        const updatedMetadata = await fileManager.updateMetadata(id, metadata, parsed.data);
         const responseMeta = { ...updatedMetadata, size: Number(updatedMetadata.size) };
         res.status(200).json(responseMeta);
         
