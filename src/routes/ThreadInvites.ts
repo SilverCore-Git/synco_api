@@ -224,7 +224,7 @@ router.post('/invites/:code/join', async (req: Request, res: Response) => {
         }
 
         await prisma.threadInvite.update({
-            where: { code },
+            where: { code: String(code) },
             data: { uses: { increment: 1 } }
         });
 
