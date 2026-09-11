@@ -141,6 +141,7 @@ export interface Webhook {
   // Métadonnées
   name: string;
   description?: string | null;
+  defaultThreadId?: string | null;
 
   // Sécurité
   token: string;

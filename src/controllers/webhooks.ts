@@ -945,8 +945,6 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
 // Utilitaires
 // ============================================
 
-import crypto from 'node:crypto';
-
 // Utilitaire pour obtenir l'IP comme string
 function getClientIp(req: any): string {
   const ip = req.ip || req.connection?.remoteAddress || req.socket?.remoteAddress || '';
