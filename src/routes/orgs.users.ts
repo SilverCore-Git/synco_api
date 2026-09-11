@@ -112,6 +112,11 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       }
     });
 
+    // The kicked user's org encryption key must not survive the membership
+    // it was derived from, or it keeps auto-joining the org's WebSocket
+    // room on reconnect (see audit L4).
+    await prisma.orgKey.deleteMany({ where: { userId: targetMember.userId, orgId } });
+
     io.to(`org:${orgId}`).emit('member:kicked', { orgId, memberId: kickedId });
 
     res.status(200).json({ message: "L'utilisateur a été expulsé avec succès." });

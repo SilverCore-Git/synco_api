@@ -145,11 +145,14 @@ io.on("connection", (socket) => {
             keys.forEach(k => socket.join(`space:${k.workspaceId}`));
         }).catch(err => console.error("[WS] Error auto-joining spaces:", err));
 
-        prisma.orgKey.findMany({
+        // Active membership (OrgMember) governs room joins, not mere
+        // historical possession of an encryption key (OrgKey) — a kicked
+        // member's OrgKey isn't guaranteed to be cleaned up (see audit L4).
+        prisma.orgMember.findMany({
             where: { userId },
-            select: { orgId: true }
-        }).then(async (keys) => {
-            const orgIds = keys.map(k => k.orgId);
+            select: { organizationId: true }
+        }).then(async (memberships) => {
+            const orgIds = memberships.map(m => m.organizationId);
             orgIds.forEach(orgId => socket.join(`org:${orgId}`));
             
             // Restore status globally on connection
