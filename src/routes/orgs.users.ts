@@ -92,9 +92,11 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       }
     });
 
-    if (!targetMember) 
+    // The target must belong to the organization the permission was checked
+    // against — otherwise the authorization is on one org and the effect on another.
+    if (!targetMember || targetMember.organizationId !== orgId)
     {
-      res.status(444).json({ error: "L'utilisateur ciblé n'est pas ou plus membre de cette organisation." });
+      res.status(404).json({ error: "L'utilisateur ciblé n'est pas ou plus membre de cette organisation." });
       return;
     }
 
