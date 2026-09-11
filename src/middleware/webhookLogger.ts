@@ -64,7 +64,7 @@ export async function webhookLogger(req: Request, res: Response, next: NextFunct
       
       // Extraire les informations
       const action = getActionFromRequest(req);
-      const userId = req.user?.sub || req.user?.id;
+      const userId = req.user?.sub;
       const success = responseStatusCode >= 200 && responseStatusCode < 300;
       
       // Préparer les métadonnées
@@ -138,7 +138,7 @@ export async function webhookErrorLogger(err: Error, req: Request, _res: Respons
         action: 'call',
         ipAddress: getClientIp(req),
         userAgent: req.get('User-Agent'),
-        userId: req.user?.sub || req.user?.id || undefined,
+        userId: req.user?.sub,
         success: false,
         errorMessage: err.message,
         metadata: {
@@ -181,7 +181,7 @@ export async function logWebhookRequest(
         action,
         ipAddress: getClientIp(req),
         userAgent: req.get('User-Agent'),
-        userId: options.userId || req.user?.sub || req.user?.id || undefined,
+        userId: options.userId || req.user?.sub,
         success: options.success !== undefined ? options.success : true,
         errorMessage: options.errorMessage,
         metadata: options.metadata

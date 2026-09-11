@@ -50,7 +50,7 @@ import { fileManager } from './cdn/FileManager.js';
 
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const USE_HTTPS = process.env.API_USE_HTTPS !== 'false';
 
 // NODE_ENV=development expose les messages d'erreur internes bruts (voir
@@ -125,14 +125,6 @@ const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300, // Limite raisonnable pour une utilisation normale
   message: { error: 'Too many requests, please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20, // Strict pour les endpoints d'authentification
-  message: { error: 'Too many authentication attempts, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });

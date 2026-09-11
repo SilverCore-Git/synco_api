@@ -2,7 +2,6 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import fs from 'fs';
 import path from 'path';
-import fsPromises from 'fs/promises';
 import { getAdminClient } from '@/lib/keycloak.js';
 
 const router = Router();

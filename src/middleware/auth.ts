@@ -1,19 +1,22 @@
 import { Request, Response, NextFunction } from 'express';
 
-export const handleErrors = (err: any, req: Request, res: Response, next: NextFunction) => {
+export const handleErrors = (err: any, req: Request, res: Response, _next: NextFunction): void => {
   // Erreurs de validation Zod
   if (err.isZodError) {
-    return res.status(400).json({ error: 'Validation Error', details: err.errors });
+    res.status(400).json({ error: 'Validation Error', details: err.errors });
+    return;
   }
 
   // Erreurs Prisma
   if (err.code === 'P2002') {
-    return res.status(409).json({ error: 'Conflict', message: 'Resource already exists' });
+    res.status(409).json({ error: 'Conflict', message: 'Resource already exists' });
+    return;
   }
 
   // Erreurs JWT
   if (err.name === 'JsonWebTokenError') {
-    return res.status(401).json({ error: 'Invalid token' });
+    res.status(401).json({ error: 'Invalid token' });
+    return;
   }
 
   // Log l'erreur pour le débogage
@@ -21,7 +24,7 @@ export const handleErrors = (err: any, req: Request, res: Response, next: NextFu
 
   // Réponse générique en prod
   const status = err.statusCode || 500;
-  
+
   // Sécurisation : on ne renvoie l'erreur complète que si on est explicitement en développement.
   // Sinon on renvoie un message générique pour ne pas fuiter d'informations internes.
   const isDev = process.env.NODE_ENV === 'development';

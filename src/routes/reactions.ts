@@ -117,7 +117,7 @@ router.delete('/messages/:messageId/reactions/:emoji', async (req: Request, res:
   try {
     const messageId = String(req.params.messageId);
     const userId = req.user!.sub;
-    const emoji = req.params.emoji;
+    const emoji = String(req.params.emoji);
 
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });
@@ -314,7 +314,7 @@ router.delete('/dm/:dmMessageId/reactions/:emoji', async (req: Request, res: Res
   try {
     const dmMessageId = String(req.params.dmMessageId);
     const userId = req.user!.sub;
-    const emoji = req.params.emoji;
+    const emoji = String(req.params.emoji);
 
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });

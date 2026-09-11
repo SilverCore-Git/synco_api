@@ -1,7 +1,18 @@
+import type { Request, Response, NextFunction } from 'express';
+import type { Notification, NotificationToken } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 
-export const notificationPermission = (type) => {
-  return async (req, res, next) => {
+declare global {
+  namespace Express {
+    interface Request {
+      notification?: Notification;
+      token?: NotificationToken;
+    }
+  }
+}
+
+export const notificationPermission = (type: string) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     const userId = req.user!.sub;
     const resourceUserId = req.params.userId || req.body.userId;
 
@@ -19,8 +30,8 @@ export const notificationPermission = (type) => {
   };
 };
 
-export const validateNotificationOwnership = async (req, res, next) => {
-  const { id } = req.params;
+export const validateNotificationOwnership = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  const id = String(req.params.id);
 
   try {
     const notification = await prisma.notification.findUnique({
@@ -28,13 +39,15 @@ export const validateNotificationOwnership = async (req, res, next) => {
     });
 
     if (!notification) {
-      return res.status(404).json({ error: 'Notification not found' });
+      res.status(404).json({ error: 'Notification not found' });
+      return;
     }
 
     if (notification.userId !== req.user!.sub) {
-      return res.status(403).json({
+      res.status(403).json({
         error: 'Forbidden: This notification does not belong to you'
       });
+      return;
     }
 
     req.notification = notification;
@@ -44,8 +57,8 @@ export const validateNotificationOwnership = async (req, res, next) => {
   }
 };
 
-export const validateTokenOwnership = async (req, res, next) => {
-  const { id } = req.params;
+export const validateTokenOwnership = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  const id = String(req.params.id);
 
   try {
     const token = await prisma.notificationToken.findUnique({
@@ -53,13 +66,15 @@ export const validateTokenOwnership = async (req, res, next) => {
     });
 
     if (!token) {
-      return res.status(404).json({ error: 'Token not found' });
+      res.status(404).json({ error: 'Token not found' });
+      return;
     }
 
     if (token.userId !== req.user!.sub) {
-      return res.status(403).json({
+      res.status(403).json({
         error: 'Forbidden: This token does not belong to you'
       });
+      return;
     }
 
     req.token = token;
@@ -69,6 +84,6 @@ export const validateTokenOwnership = async (req, res, next) => {
   }
 };
 
-const getPermission = (userId, resourceUserId, type) => {
+const getPermission = (_userId: string, _resourceUserId: string, _type: string): boolean => {
   return false;
 };

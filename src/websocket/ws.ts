@@ -160,7 +160,7 @@ io.on("connection", (socket) => {
     }
 
     // Rate Limiting and Payload Size Validation (MED-02)
-    socket.use(([event, ...args], next) => {
+    socket.use(([_event, ...args], next) => {
         const now = Date.now();
         // Initialize rate limit data for this socket if not present
         if (!socket.data.rateLimit || socket.data.rateLimit.resetTime < now) {

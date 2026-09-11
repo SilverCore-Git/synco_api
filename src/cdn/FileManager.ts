@@ -5,7 +5,6 @@ import {
     encryptFile,
     createDecryptStream,
     verifyFileIntegrity,
-    hashFile,
     EncryptionMetadata,
     CryptoError,
     IntegrityError

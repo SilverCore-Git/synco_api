@@ -1,16 +1,18 @@
-import express from 'express';
+import express, { Request, Response } from 'express';
+import { z } from 'zod';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import authMiddleware from '../middleware/authMiddleware.js';
 import {
   validateNotificationOwnership,
   validateTokenOwnership
-} from '../middleware/notification.ts';
+} from '../middleware/notification.js';
 import {
   RegisterTokenSchema,
   ListTokensSchema,
   ListNotificationsSchema,
   CreateNotificationSchema
-} from '../schemas/notifications.ts';
+} from '../schemas/notifications.js';
 
 const router = express.Router();
 
@@ -19,7 +21,7 @@ const router = express.Router();
 // ============================================
 
 // POST /api/notifications/tokens
-router.post('/tokens', authMiddleware, async (req, res) => {
+router.post('/tokens', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const validated = RegisterTokenSchema.parse(req.body);
     const userId = req.user!.sub;
@@ -53,8 +55,9 @@ router.post('/tokens', authMiddleware, async (req, res) => {
       createdAt: token.createdAt
     });
   } catch (error) {
-    if (error.name === 'ZodError') {
-      return res.status(400).json({ error: (error as any).errors });
+    if (error instanceof z.ZodError) {
+      res.status(400).json({ error: error.issues });
+      return;
     }
     console.error('Error registering token:', error);
     res.status(500).json({ error: 'Failed to register notification token' });
@@ -62,7 +65,7 @@ router.post('/tokens', authMiddleware, async (req, res) => {
 });
 
 // GET /api/notifications/tokens
-router.get('/tokens', authMiddleware, async (req, res) => {
+router.get('/tokens', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
     const validated = ListTokensSchema.parse(req.query);
@@ -87,8 +90,9 @@ router.get('/tokens', authMiddleware, async (req, res) => {
       }))
     });
   } catch (error) {
-    if (error.name === 'ZodError') {
-      return res.status(400).json({ error: (error as any).errors });
+    if (error instanceof z.ZodError) {
+      res.status(400).json({ error: error.issues });
+      return;
     }
     console.error('Error fetching tokens:', error);
     res.status(500).json({ error: 'Failed to fetch notification tokens' });
@@ -96,9 +100,9 @@ router.get('/tokens', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/notifications/tokens/:id
-router.delete('/tokens/:id', authMiddleware, validateTokenOwnership, async (req, res) => {
+router.delete('/tokens/:id', authMiddleware, validateTokenOwnership, async (req: Request, res: Response): Promise<void> => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
 
     await prisma.notificationToken.delete({ where: { id } });
 
@@ -114,12 +118,12 @@ router.delete('/tokens/:id', authMiddleware, validateTokenOwnership, async (req,
 // ============================================
 
 // GET /api/notifications
-router.get('/', authMiddleware, async (req, res) => {
+router.get('/', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const validated = ListNotificationsSchema.parse(req.query);
     const userId = req.user!.sub;
 
-    const where = { userId };
+    const where: Prisma.NotificationWhereInput = { userId };
     if (validated.read !== undefined) where.isRead = validated.read;
     if (validated.type) where.type = validated.type;
 
@@ -162,8 +166,9 @@ router.get('/', authMiddleware, async (req, res) => {
       unreadCount
     });
   } catch (error) {
-    if (error.name === 'ZodError') {
-      return res.status(400).json({ error: (error as any).errors });
+    if (error instanceof z.ZodError) {
+      res.status(400).json({ error: error.issues });
+      return;
     }
     console.error('Error fetching notifications:', error);
     res.status(500).json({ error: 'Failed to fetch notifications' });
@@ -171,15 +176,16 @@ router.get('/', authMiddleware, async (req, res) => {
 });
 
 // POST /api/notifications
-router.post('/', authMiddleware, async (req, res) => {
+router.post('/', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const validated = CreateNotificationSchema.parse(req.body);
     const senderId = req.user!.sub;
 
     if (validated.userId !== senderId) {
-      return res.status(403).json({
+      res.status(403).json({
         error: 'Cannot send notification to other users'
       });
+      return;
     }
 
     const notification = await prisma.notification.create({
@@ -207,8 +213,9 @@ router.post('/', authMiddleware, async (req, res) => {
       createdAt: notification.createdAt
     });
   } catch (error) {
-    if (error.name === 'ZodError') {
-      return res.status(400).json({ error: (error as any).errors });
+    if (error instanceof z.ZodError) {
+      res.status(400).json({ error: error.issues });
+      return;
     }
     console.error('Error creating notification:', error);
     res.status(500).json({ error: 'Failed to create notification' });
@@ -216,9 +223,9 @@ router.post('/', authMiddleware, async (req, res) => {
 });
 
 // PATCH /api/notifications/:id/read
-router.patch('/:id/read', authMiddleware, validateNotificationOwnership, async (req, res) => {
+router.patch('/:id/read', authMiddleware, validateNotificationOwnership, async (req: Request, res: Response): Promise<void> => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
 
     const notification = await prisma.notification.update({
       where: { id },
@@ -236,7 +243,7 @@ router.patch('/:id/read', authMiddleware, validateNotificationOwnership, async (
 });
 
 // PATCH /api/notifications/read-all
-router.patch('/read-all', authMiddleware, async (req, res) => {
+router.patch('/read-all', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
 
@@ -256,9 +263,9 @@ router.patch('/read-all', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/notifications/:id
-router.delete('/:id', authMiddleware, validateNotificationOwnership, async (req, res) => {
+router.delete('/:id', authMiddleware, validateNotificationOwnership, async (req: Request, res: Response): Promise<void> => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id);
 
     await prisma.notification.delete({ where: { id } });
 
