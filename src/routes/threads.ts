@@ -330,7 +330,7 @@ router.patch(
       }
 
       const perm = await getPermission(userId, { threadId });
-      if (!perm || (perm.role !== 'OWNER' && perm.permissions['FOLDER_MANAGE'] !== 'ALLOW')) {
+      if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_MANAGE'])) {
         res.status(403).json({ error: 'Forbidden: You do not have permission to update this thread' });
         return;
       }
@@ -385,7 +385,7 @@ router.delete('/:threadId', async (req: Request, res: Response): Promise<void> =
     }
 
     const perm = await getPermission(userId, { threadId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['FOLDER_DELETE'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_DELETE'])) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this thread' });
       return;
     }

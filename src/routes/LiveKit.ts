@@ -81,7 +81,7 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
         }
 
         const perm = await getPermission(userId, { threadId });
-        if (!perm || (perm.role !== 'OWNER' && perm.permissions['FOLDER_MANAGE'] !== 'ALLOW')) {
+        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_MANAGE'])) {
             return res.status(403).json({ error: "Forbidden: You do not have permission to kick this participant" });
         }
 

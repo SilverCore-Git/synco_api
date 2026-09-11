@@ -298,7 +298,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
 
         const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
 
-        if (!perm || (perm.permissions['CONTENT_DELETE'] !== 'ALLOW' && metadata.ownerId !== userId)) {
+        if (!perm || (!perm.permissions['CONTENT_DELETE'] && metadata.ownerId !== userId)) {
             res.status(403).json({ error: "Forbidden: You do not have permission to delete this file" });
             return;
         }

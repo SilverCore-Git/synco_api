@@ -80,7 +80,7 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
     }
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW'))
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: "Interdit. Vous n'avez pas la permission d'expulser un membre." });
       return;
@@ -144,7 +144,7 @@ router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promi
 
     const perm = await getPermission(inviterUserId, { orgId });
 
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW'))
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized: you do not have permission to invite users' });
       return;
@@ -238,7 +238,7 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
 
     const perm = await getPermission(user.orgMembers[0].userId, { orgId: organizationId });
 
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW'))
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -350,7 +350,7 @@ router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<
       return;
     }
 
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW')) 
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS'])) 
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -500,7 +500,7 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
     }
     const perm = await getPermission(user.orgMembers[0].userId, { orgId });
 
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_MEMBERS'] !== 'ALLOW'))
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -537,7 +537,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
     }
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['ORG_ROLES'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Unauthorized: you do not have permission to manage roles' });
       return;
     }

@@ -277,7 +277,7 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
 
     // Vérifier que l'utilisateur est le propriétaire du message OU a la permission CONTENT_DELETE sur le thread
     const perm = await getPermission(userId, { threadId: message.threadId });
-    if (!perm || (message.senderId !== userId && perm.permissions['CONTENT_DELETE'] !== 'ALLOW')) {
+    if (!perm || (message.senderId !== userId && !perm.permissions['CONTENT_DELETE'])) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this message' });
       return;
     }

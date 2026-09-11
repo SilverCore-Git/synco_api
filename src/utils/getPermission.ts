@@ -1,10 +1,21 @@
-import { resolvePermissions, type PermissionTarget } from './resolvePermission.js';
+import { resolvePermissions, type PermissionTarget, type ResolvedPermissions } from './resolvePermission.js';
 import { prisma } from "@/lib/prisma.js";
 import { LRUCache } from 'lru-cache';
 
+// A `permissions[X]` value is a boolean, never the string 'ALLOW' — see audit H1.
+// The cache used to be typed `any`, which is what let 28 call sites compare a
+// boolean to the string 'ALLOW' (always true) without the compiler noticing.
+export interface PermissionResult {
+    role: string | null;
+    isOwner: boolean;
+    canWrite: boolean;
+    isTargetOwner: boolean;
+    permissions: ResolvedPermissions;
+}
+
 // Permission cache with short TTL to avoid redundant DB queries during rapid WS events
 // TTL 30s is safe: permission changes are rare and propagate on next cache miss
-const permissionCache = new LRUCache<string, any>({
+const permissionCache = new LRUCache<string, PermissionResult | null>({
     max: 500,
     ttl: 1000 * 30, // 30 seconds
 });
@@ -13,7 +24,10 @@ function buildCacheKey(userId: string, target: { spaceId?: string, threadId?: st
     return `${userId}:${target.orgId || ''}:${target.spaceId || ''}:${target.threadId || ''}:${target.folderId || ''}:${target.fileId || ''}`;
 }
 
-async function getPermission(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string }) 
+async function getPermission(
+    userId: string,
+    target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string }
+): Promise<PermissionResult | null>
 {
     // Check cache first
     const cacheKey = buildCacheKey(userId, target);
