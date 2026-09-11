@@ -44,10 +44,19 @@ function isAllowedOnlyOfficeDownloadUrl(urlString: unknown): boolean {
     }
 }
 
+// Limite réduite de 2 Go à 500 Mo par défaut (cf. audit MED-B) : 2 Go par requête,
+// accessible à tout utilisateur authentifié d'une organisation, permettait de
+// saturer temp/ avec des uploads concurrents avant même que le quota d'org ne
+// soit vérifié plus bas (celui-ci n'intervient qu'après écriture complète du
+// fichier temporaire, une limite streaming resterait un suivi utile).
+const MAX_UPLOAD_BYTES = process.env.CDN_MAX_UPLOAD_BYTES
+    ? Number(process.env.CDN_MAX_UPLOAD_BYTES)
+    : 500 * 1024 * 1024;
+
 const upload = multer({
     dest: path.join(__dirname, '../../temp'),
     limits: {
-        fileSize: 2 * 1024 * 1024 * 1024, // 2GB max
+        fileSize: MAX_UPLOAD_BYTES,
         files: 1
     }
 });
