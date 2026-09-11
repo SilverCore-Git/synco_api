@@ -22,19 +22,15 @@ if (!SYNCO_MASTER_KEY || SYNCO_MASTER_KEY.length < 44) {
 // ============================================
 
 /**
- * Génère une paire de clés symétrique (AES-256)
- * Pour simplification, on utilise une clé symétrique partagée
- * En production, envisager ECDH pour un échange de clés plus sécurisé
+ * @deprecated Générait une clé symétrique présentée comme une paire
+ * asymétrique — publicKey === privateKey (cf. audit H4). Conservée
+ * uniquement pour déchiffrer les webhooks créés avant la migration ECDH ;
+ * ne plus utiliser pour de nouveaux webhooks — voir generateECDHKeyPair().
  */
-export async function generateKeyPair(): Promise<{ publicKey: string; privateKey: string }> {
-  // Générer une clé secrète aléatoire de 256 bits
+export async function generateLegacySymmetricKey(): Promise<{ publicKey: string; privateKey: string }> {
   const secretKey = crypto.randomBytes(KEY_LENGTH);
-  
-  // Pour compatibilité avec le format attendu, on encode en base64
-  const publicKey = secretKey.toString('base64');
-  const privateKey = secretKey.toString('base64');
-  
-  return { publicKey, privateKey };
+  const value = secretKey.toString('base64');
+  return { publicKey: value, privateKey: value };
 }
 
 /**
@@ -73,12 +69,35 @@ export function deriveAESKey(sharedSecret: Buffer, salt: Buffer = crypto.randomB
   const hkdf = crypto.createHmac('sha256', salt);
   hkdf.update(sharedSecret);
   const keyMaterial = hkdf.digest();
-  
+
   // On utilise les premiers 32 octets pour la clé AES
   const key = keyMaterial.slice(0, KEY_LENGTH);
   const iv = crypto.randomBytes(IV_LENGTH);
-  
+
   return { key, iv, salt };
+}
+
+/**
+ * Calcule le secret partagé ECDH entre notre clé privée (PEM PKCS8) et la
+ * clé publique éphémère de l'expéditeur (PEM SPKI), puis dérive la clé AES
+ * correspondante via HKDF-SHA256 avec le sel fourni par l'expéditeur.
+ *
+ * Contrairement à `deriveAESKey`, le sel doit être transmis par l'appelant
+ * (chiffrement) et rejoué tel quel (déchiffrement) — sans quoi les deux
+ * parties dérivent des clés différentes.
+ */
+export function deriveWebhookAESKeyFromECDH(
+  ourPrivateKeyPem: string,
+  theirPublicKeyPem: string,
+  saltBase64: string
+): Buffer {
+  const ourPrivateKey = crypto.createPrivateKey(ourPrivateKeyPem);
+  const theirPublicKey = crypto.createPublicKey(theirPublicKeyPem);
+  const sharedSecret = crypto.diffieHellman({ privateKey: ourPrivateKey, publicKey: theirPublicKey });
+  const salt = Buffer.from(saltBase64, 'base64');
+  const hkdf = crypto.createHmac('sha256', salt);
+  hkdf.update(sharedSecret);
+  return hkdf.digest().subarray(0, KEY_LENGTH);
 }
 
 // ============================================
@@ -184,8 +203,12 @@ export async function decryptMessage(
 }
 
 /**
- * Chiffre un message avec la clé privée d'un webhook
- * Utilisé pour le chiffrement E2EE des messages entrants
+ * @deprecated Non utilisé (aucun appelant dans le code) et bâti sur
+ * l'hypothèse symétrique historique (cf. H4) — `decryptPrivateKey` renvoie
+ * désormais une clé privée ECDH en PEM pour les webhooks créés après la
+ * migration, pas une clé AES brute. Le flux de déchiffrement réel est dans
+ * `receiveWebhook` (src/controllers/webhooks.ts), via
+ * `deriveWebhookAESKeyFromECDH`.
  */
 export async function encryptWithWebhookKey(
   message: string,

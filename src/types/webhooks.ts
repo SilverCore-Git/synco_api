@@ -79,6 +79,9 @@ export interface WebhookPayload {
   avatar_url?: string;
   encrypted?: boolean;
   nonce?: string;
+  tag?: string;
+  senderPublicKey?: string;
+  salt?: string;
   ephemeral?: boolean;
   _synco?: {
     encrypted?: boolean;

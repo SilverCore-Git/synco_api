@@ -7,9 +7,10 @@ import {
 } from '@/utils/webhookSecurity.js';
 import {
   encryptPrivateKey,
-  generateKeyPair,
+  generateECDHKeyPair,
   decryptPrivateKey,
-  decryptMessage
+  decryptMessage,
+  deriveWebhookAESKeyFromECDH
 } from '@/utils/webhookCrypto.js';
 import {
   mapDiscordToSynco,
@@ -103,9 +104,11 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
     let keyIv: string | null = null;
     
     if (e2eeEnabled) {
-      const keyPair = await generateKeyPair();
+      // ECDH P-256 : la clé publique peut être diffusée sans risque à
+      // l'intégration externe, la clé privée ne quitte jamais le serveur (cf. H4).
+      const keyPair = await generateECDHKeyPair();
       publicKey = keyPair.publicKey;
-      
+
       const encrypted = await encryptPrivateKey(keyPair.privateKey);
       privateKey = encrypted.encrypted;
       keyIv = encrypted.iv;
@@ -745,14 +748,26 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     // 1. Déchiffrement E2EE si nécessaire
     if (payload.encrypted && webhook.e2eeEnabled && webhook.privateKey && webhook.keyIv) {
       try {
-        const privateKey = await decryptPrivateKey(webhook.privateKey, webhook.keyIv);
+        if (!payload.senderPublicKey || !payload.salt || !payload.tag) {
+          throw new Error('Missing senderPublicKey/salt/tag for encrypted payload');
+        }
+
+        // Notre clé privée ECDH (PEM), déchiffrée depuis son stockage protégé
+        // par la clé maître — jamais la clé AES elle-même (cf. H4).
+        const ourPrivateKeyPem = await decryptPrivateKey(webhook.privateKey, webhook.keyIv);
+        const aesKey = deriveWebhookAESKeyFromECDH(
+          ourPrivateKeyPem,
+          payload.senderPublicKey,
+          payload.salt
+        );
+
         const decryptedContent = await decryptMessage(
           payload.content || '',
           payload.nonce || '',
-          '', // tag non utilisé dans cette implémentation simple
-          privateKey
+          payload.tag,
+          aesKey.toString('base64')
         );
-        
+
         processedPayload = {
           ...payload,
           content: decryptedContent,
