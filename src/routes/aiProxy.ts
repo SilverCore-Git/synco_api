@@ -83,8 +83,12 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
         headers['Authorization'] = `Bearer ${apiKey}`;
     }
 
-    const options = {
-        hostname: targetUrl.hostname,
+    const options: Record<string, unknown> = {
+        // Pin the connection to the IP already validated by validateProxyUrl:
+        // prevents a DNS rebind between the check and this request (M1). Only
+        // set for custom endpoints — allowlisted providers skip resolution.
+        hostname: ssrfCheck.resolvedIp || targetUrl.hostname,
+        servername: targetUrl.hostname,
         port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
         path: targetUrl.pathname + targetUrl.search,
         method: req.method,
