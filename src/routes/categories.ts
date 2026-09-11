@@ -27,6 +27,13 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
   try {
 
     const orgId = String(req.params.orgId);
+    const userId = req.user!.sub;
+
+    const perm = await getPermission(userId, { orgId });
+    if (!perm) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
 
     const categories = await prisma.category.findMany({
       where: { organizationId: orgId },
@@ -52,6 +59,12 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
 
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
+
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
 
     const categories = await prisma.category.findMany({
       where: { workspaceId: spaceId, membersId: { has: userId } },
@@ -80,12 +93,18 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
       const userId = req.user!.sub;
 
       // Check if org exists
-      const org = await prisma.organization.findUnique({ 
+      const org = await prisma.organization.findUnique({
         where: { id: orgId },
         include: { members: { select: { userId: true } } }
       });
       if (!org) {
         res.status(404).json({ error: 'Organization not found' });
+        return;
+      }
+
+      const perm = await getPermission(userId, { orgId });
+      if (!perm || !perm.permissions['FOLDER_CREATE']) {
+        res.status(403).json({ error: 'Forbidden' });
         return;
       }
 
@@ -129,6 +148,12 @@ router.post('/space/:spaceId', validateRequest(validators.createCategorySchema),
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
       if (!space) {
         res.status(404).json({ error: 'WorkSpace not found' });
+        return;
+      }
+
+      const perm = await getPermission(userId, { spaceId });
+      if (!perm || !perm.permissions['FOLDER_CREATE']) {
+        res.status(403).json({ error: 'Forbidden' });
         return;
       }
 
