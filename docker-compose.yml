@@ -20,7 +20,9 @@ services:
     ports:
       - "8080:80"
     environment:
-      - JWT_SECRET=synco_secret_key_123
+      # Doit être identique à ONLYOFFICE_JWT_SECRET dans synco_api/.env — plus de
+      # valeur par défaut partagée codée en dur (cf. audit CRIT-D).
+      - JWT_SECRET=${ONLYOFFICE_JWT_SECRET:?Set ONLYOFFICE_JWT_SECRET in your environment or .env, matching synco_api/.env}
       - JWT_HEADER=Authorization
       - NODE_TLS_REJECT_UNAUTHORIZED=0
     extra_hosts:

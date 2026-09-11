@@ -14,6 +14,36 @@ import { io } from '@/websocket/ws.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const tempDir = path.join(__dirname, '../../temp');
 
+// Pas de valeur par défaut : un secret codé en dur ('synco_secret_key_123')
+// permettrait à quiconque de forger un JWT OnlyOffice valide (cf. audit CRIT-D).
+// Le serveur refuse de démarrer si cette variable n'est pas définie.
+const ONLYOFFICE_JWT_SECRET = process.env.ONLYOFFICE_JWT_SECRET;
+if (!ONLYOFFICE_JWT_SECRET) {
+    throw new Error('ONLYOFFICE_JWT_SECRET must be set (no default) — see .env.example');
+}
+
+// Hôtes autorisés pour le fetch() du callback OnlyOffice (cf. audit CRIT-D — SSRF).
+// `body.url` vient d'un JWT signé avec notre propre secret, mais reste piloté par
+// le Document Server : on le restreint explicitement à son hôte connu plutôt que
+// d'appliquer le garde SSRF générique conçu pour les providers IA (ssrfGuard.ts),
+// qui bloquerait à tort l'hôte interne légitime du Document Server auto-hébergé.
+const ONLYOFFICE_ALLOWED_HOSTS = new Set(
+    (process.env.ONLYOFFICE_HOST || 'localhost:8080,onlyoffice:80')
+        .split(',')
+        .map(h => h.trim())
+        .filter(Boolean)
+);
+
+function isAllowedOnlyOfficeDownloadUrl(urlString: unknown): boolean {
+    if (typeof urlString !== 'string') return false;
+    try {
+        const parsed = new URL(urlString);
+        return ONLYOFFICE_ALLOWED_HOSTS.has(parsed.host);
+    } catch {
+        return false;
+    }
+}
+
 const upload = multer({
     dest: path.join(__dirname, '../../temp'),
     limits: {
@@ -371,10 +401,9 @@ import jwt from 'jsonwebtoken';
 router.post('/onlyoffice-config', express.json(), async (req: Request, res: Response) => {
     try {
         const config = req.body;
-        const secret = process.env.ONLYOFFICE_JWT_SECRET || 'synco_secret_key_123';
-        
+
         // OnlyOffice expects the payload to be the config object itself
-        const token = jwt.sign(config, secret, { expiresIn: '5m' });
+        const token = jwt.sign(config, ONLYOFFICE_JWT_SECRET, { expiresIn: '5m' });
         
         res.json({ token });
     } catch (err) {
@@ -396,10 +425,9 @@ router.post('/onlyoffice-callback/:id', express.json(), async (req: Request, res
 
         let body = req.body;
 
-        const secret = process.env.ONLYOFFICE_JWT_SECRET || 'synco_secret_key_123';
         if (token) {
             try {
-                const decoded = jwt.verify(token, secret) as any;
+                const decoded = jwt.verify(token, ONLYOFFICE_JWT_SECRET) as any;
                 if (decoded.payload) {
                     body = decoded.payload;
                 } else {
@@ -423,7 +451,12 @@ router.post('/onlyoffice-callback/:id', express.json(), async (req: Request, res
 
         if (body.status === 2 || body.status === 3) {
             const downloadUrl = body.url;
-            
+
+            if (!isAllowedOnlyOfficeDownloadUrl(downloadUrl)) {
+                res.status(400).json({ error: 1, message: "URL de téléchargement refusée (hôte non autorisé)" });
+                return;
+            }
+
             const response = await fetch(downloadUrl);
             if (!response.ok) {
                 throw new Error(`Erreur lors du téléchargement depuis OnlyOffice: ${response.statusText}`);

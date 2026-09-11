@@ -44,9 +44,14 @@ const isValidJwtPayload = (decoded: unknown): decoded is KeycloakJwtPayload => {
 };
 
 
+// Les callbacks d'OnlyOffice utilisent leur propre signature JWT (vérifiée dans
+// cdnRoutes.ts), on skip Keycloak — mais uniquement pour cette route exacte,
+// jamais par simple sous-chaîne (cf. audit CRIT-D : un `.includes()` bypasserait
+// silencieusement Keycloak sur toute route dont le chemin contiendrait ce texte).
+const ONLYOFFICE_CALLBACK_PATH = /^\/onlyoffice-callback\/[^/]+$/;
+
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
-    // Les callbacks d'OnlyOffice utilisent leur propre signature JWT (via synco_secret_key), on skip Keycloak
-    if (req.path.includes('/onlyoffice-callback')) {
+    if (ONLYOFFICE_CALLBACK_PATH.test(req.path)) {
         return next();
     }
 
