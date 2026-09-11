@@ -4,8 +4,22 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import type { Category } from '@/types/types.js';
 import parsePrismaCategory from '@/utils/parsePrismaCategory.js';
+import getPermission from '@/utils/getPermission.js';
 
 const router = Router();
+
+/**
+ * Resolves a category's real orgId regardless of its attachment
+ * (organization home or workspace).
+ */
+async function resolveCategoryOrgId(catId: string): Promise<string | null> {
+  const cat = await prisma.category.findUnique({
+    where: { id: catId },
+    select: { organizationId: true, workspace: { select: { orgId: true } } },
+  });
+  if (!cat) return null;
+  return cat.organizationId ?? cat.workspace?.orgId ?? null;
+}
 
 // GET /api/categories/org/:orgId - Get categories in organization home
 router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
@@ -149,6 +163,19 @@ router.patch('/:catId', validateRequest(validators.updateCategorySchema), async 
 
       const catId = String(req.params.catId);
       const { name, index } = req.body;
+      const userId = req.user!.sub;
+
+      const orgId = await resolveCategoryOrgId(catId);
+      if (!orgId) {
+        res.status(404).json({ error: 'Category not found' });
+        return;
+      }
+
+      const perm = await getPermission(userId, { orgId });
+      if (!perm || !perm.permissions['FOLDER_MANAGE']) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
 
       const category = await prisma.category.update({
         where: { id: catId },
@@ -178,6 +205,19 @@ router.delete('/:catId', async (req: Request, res: Response): Promise<void> => {
   try {
 
     const catId = String(req.params.catId);
+    const userId = req.user!.sub;
+
+    const orgId = await resolveCategoryOrgId(catId);
+    if (!orgId) {
+      res.status(404).json({ error: 'Category not found' });
+      return;
+    }
+
+    const perm = await getPermission(userId, { orgId });
+    if (!perm || !perm.permissions['FOLDER_DELETE']) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
 
     await prisma.category.delete({
       where: { id: catId },
