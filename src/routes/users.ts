@@ -272,10 +272,11 @@ router.get('/me/dms/recent', async (req: Request, res: Response): Promise<void> 
 
 // GET /api/users/:userId - Get user profile with steams user id
 router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
- 
+
   try {
 
     const userId = String(req.params.userId);
+    const requesterId = req.user!.sub;
 
     const response = await getUserProfile(userId);
 
@@ -284,10 +285,35 @@ router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
+    // Un utilisateur peut toujours voir son propre profil. Sinon, email/poste/
+    // description/préférences ne sont renvoyés que s'il partage réellement une
+    // organisation avec la cible — sans ce contrôle, n'importe quel utilisateur
+    // authentifié pouvait énumérer les infos personnelles de toute la plateforme
+    // (cf. audit HIGH-B).
+    if (userId !== requesterId) {
+      const sharedOrg = await prisma.orgMember.findFirst({
+        where: {
+          userId: requesterId,
+          organization: { members: { some: { userId } } },
+        },
+        select: { id: true },
+      });
+
+      if (!sharedOrg) {
+        res.json({
+          id: response.id,
+          name: response.name,
+          pseudo: response.pseudo,
+          avatarUrl: response.avatarUrl,
+        });
+        return;
+      }
+    }
+
     res.json(response);
 
-  } 
-  catch (error) 
+  }
+  catch (error)
   {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });

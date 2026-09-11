@@ -40,19 +40,41 @@ export default (io: Server, socket: Socket) => {
 
         const userId = socket.data.userId;
         const perm = await getPermission(userId, { orgId, spaceId });
-        
+
         if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
         if (!category.threads || !Array.isArray(category.threads)) return;
 
         try {
 
-            const updatePromises = category.threads.map((thread: any) => 
+            // Le contrôle de permission ci-dessus ne porte que sur spaceId/orgId : il
+            // faut vérifier séparément que la catégorie cible et chacun des threads
+            // déplacés appartiennent réellement à ce même espace/organisation, sinon
+            // un membre légitime de son propre space pourrait recatégoriser le thread
+            // d'une autre organisation par ID (cf. audit CRIT-A).
+            const scopeFilter = spaceId ? { workspaceId: spaceId } : { organizationId: orgId };
+
+            const targetCategory = await prisma.category.findFirst({
+                where: { id: category.id, ...scopeFilter }
+            });
+            if (!targetCategory) {
+                return socket.emit('error', 'Catégorie introuvable dans cet espace.');
+            }
+
+            const threadIds = category.threads.map((thread: any) => thread.id);
+            const validThreadsCount = await prisma.thread.count({
+                where: { id: { in: threadIds }, ...scopeFilter }
+            });
+            if (validThreadsCount !== threadIds.length) {
+                return socket.emit('error', 'Un ou plusieurs threads n\'appartiennent pas à cet espace.');
+            }
+
+            const updatePromises = category.threads.map((thread: any) =>
                 prisma.thread.update({
-                    where: { 
+                    where: {
                         id: thread.id
                     },
-                    data: { 
+                    data: {
                         index: thread.index,
                         categoryId: category.id
                     }
@@ -84,13 +106,24 @@ export default (io: Server, socket: Socket) => {
     ) => {
         const userId = socket.data.userId;
         const perm = await getPermission(userId, { orgId, spaceId });
-        
+
         if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
         if (!categories || !Array.isArray(categories)) return;
 
         try {
-            const updatePromises = categories.map((cat: Category) => 
+            // Idem update-category : vérifier que toutes les catégories réordonnées
+            // appartiennent bien à ce space/org avant de les modifier par ID.
+            const scopeFilter = spaceId ? { workspaceId: spaceId } : { organizationId: orgId };
+            const categoryIds = categories.map((cat: Category) => cat.id);
+            const validCategoriesCount = await prisma.category.count({
+                where: { id: { in: categoryIds }, ...scopeFilter }
+            });
+            if (validCategoriesCount !== categoryIds.length) {
+                return socket.emit('error', 'Une ou plusieurs catégories n\'appartiennent pas à cet espace.');
+            }
+
+            const updatePromises = categories.map((cat: Category) =>
                 prisma.category.update({
                     where: { id: cat.id },
                     data: { index: cat.index }

@@ -20,7 +20,7 @@ const router = express.Router();
 // ============================================
 
 // POST /api/notifications/tokens
-router.post('/tokens', authMiddleware, async (req, res) => {
+router.post('/tokens', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const validated = RegisterTokenSchema.parse(req.body);
     const userId = req.user!.sub;
@@ -63,7 +63,7 @@ router.post('/tokens', authMiddleware, async (req, res) => {
 });
 
 // GET /api/notifications/tokens
-router.get('/tokens', authMiddleware, async (req, res) => {
+router.get('/tokens', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
     const validated = ListTokensSchema.parse(req.query);
@@ -97,7 +97,7 @@ router.get('/tokens', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/notifications/tokens/:id
-router.delete('/tokens/:id', authMiddleware, validateTokenOwnership, async (req, res) => {
+router.delete('/tokens/:id', authMiddleware, validateTokenOwnership, async (req: Request, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
 
@@ -115,7 +115,7 @@ router.delete('/tokens/:id', authMiddleware, validateTokenOwnership, async (req,
 // ============================================
 
 // GET /api/notifications
-router.get('/', authMiddleware, async (req, res) => {
+router.get('/', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const validated = ListNotificationsSchema.parse(req.query);
     const userId = req.user!.sub;
@@ -172,15 +172,16 @@ router.get('/', authMiddleware, async (req, res) => {
 });
 
 // POST /api/notifications
-router.post('/', authMiddleware, async (req, res) => {
+router.post('/', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const validated = CreateNotificationSchema.parse(req.body);
     const senderId = req.user!.sub;
 
     if (validated.userId !== senderId) {
-      return res.status(403).json({
+      res.status(403).json({
         error: 'Cannot send notification to other users'
       });
+      return;
     }
 
     const notification = await prisma.notification.create({
@@ -217,7 +218,7 @@ router.post('/', authMiddleware, async (req, res) => {
 });
 
 // PATCH /api/notifications/:id/read
-router.patch('/:id/read', authMiddleware, validateNotificationOwnership, async (req, res) => {
+router.patch('/:id/read', authMiddleware, validateNotificationOwnership, async (req: Request, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
 
@@ -237,7 +238,7 @@ router.patch('/:id/read', authMiddleware, validateNotificationOwnership, async (
 });
 
 // PATCH /api/notifications/read-all
-router.patch('/read-all', authMiddleware, async (req, res) => {
+router.patch('/read-all', authMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
 
@@ -257,7 +258,7 @@ router.patch('/read-all', authMiddleware, async (req, res) => {
 });
 
 // DELETE /api/notifications/:id
-router.delete('/:id', authMiddleware, validateNotificationOwnership, async (req, res) => {
+router.delete('/:id', authMiddleware, validateNotificationOwnership, async (req: Request, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
 

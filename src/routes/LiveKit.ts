@@ -135,12 +135,23 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
  * LISTER LES SALONS ACTIFS
  * GET /api/livekit/rooms
  */
-router.get('/rooms', async (_req: Request, res: Response) => {
+router.get('/rooms', async (req: Request, res: Response) => {
 
     try {
 
+        const userId = req.user!.sub;
         const rooms = await roomService.listRooms();
-        return res.json(rooms);
+
+        // Les noms de salons LiveKit sont les threadId (cf. /token ci-dessus) : ne
+        // renvoyer que ceux correspondant à des threads réellement accessibles à
+        // l'utilisateur, jamais la liste complète de la plateforme (cf. audit CRIT-E).
+        const visibleRooms = [];
+        for (const room of rooms) {
+            const perm = await getPermission(userId, { threadId: room.name });
+            if (perm) visibleRooms.push(room);
+        }
+
+        return res.json(visibleRooms);
 
     } catch (error) {
         return res.status(500).json({ error: "Erreur lors de la récupération des salons." });

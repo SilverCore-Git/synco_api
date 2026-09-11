@@ -521,9 +521,20 @@ router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Reque
 
     const perm = await getPermission(userId, { spaceId, orgId });
 
-    if (!perm) 
+    if (!perm)
     {
       res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // Vérifie que folderId appartient bien à spaceId (le permission check ci-dessus
+    // ne porte que sur spaceId/orgId, pas sur folderId) — sinon un membre légitime
+    // de son propre space pourrait modifier le dossier d'un autre space par ID.
+    const existingFolder = await prisma.folder.findFirst({
+      where: { id: folderId, workspaceId: spaceId }
+    });
+    if (!existingFolder) {
+      res.status(404).json({ error: 'Folder not found in this space' });
       return;
     }
 

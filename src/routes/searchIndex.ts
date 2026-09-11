@@ -10,7 +10,8 @@ router.get('/workspace/:workspaceId', async (req: Request, res: Response) => {
     const userId = req.user?.sub;
 
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
 
     // Vérifier que l'utilisateur a accès au workspace
@@ -24,7 +25,8 @@ router.get('/workspace/:workspaceId', async (req: Request, res: Response) => {
     });
 
     if (!workspace) {
-      return res.status(403).json({ error: 'Forbidden or Workspace not found' });
+      res.status(403).json({ error: 'Forbidden or Workspace not found' });
+      return;
     }
 
     const indexes = await prisma.encryptedSearchIndex.findMany({
@@ -54,7 +56,8 @@ router.get('/thread/:threadId', async (req: Request, res: Response) => {
     const userId = req.user?.sub;
 
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
 
     const indexes = await prisma.encryptedSearchIndex.findMany({
@@ -74,7 +77,8 @@ router.get('/user', async (req: Request, res: Response) => {
     const userId = req.user?.sub;
 
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
 
     const indexes = await prisma.encryptedSearchIndex.findMany({
@@ -93,13 +97,15 @@ router.post('/', async (req: Request, res: Response) => {
   try {
     const userId = req.user?.sub;
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
 
     const { workspaceId, threadId, type, resourceId, encryptedBlob, iv } = req.body;
 
     if (!type || !resourceId || !encryptedBlob || !iv) {
-      return res.status(400).json({ error: 'Missing required fields' });
+      res.status(400).json({ error: 'Missing required fields' });
+      return;
     }
 
     if (workspaceId) {
@@ -114,7 +120,8 @@ router.post('/', async (req: Request, res: Response) => {
       });
 
       if (!workspace) {
-        return res.status(403).json({ error: 'Forbidden or Workspace not found' });
+        res.status(403).json({ error: 'Forbidden or Workspace not found' });
+        return;
       }
     }
 

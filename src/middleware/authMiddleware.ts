@@ -53,12 +53,14 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
     }
 
     let authHeader = req.headers?.authorization;
-    if (req.query.kc_token) {
-        authHeader = Array.isArray(req.query.kc_token) ? req.query.kc_token[0] as string : req.query.kc_token as string;
-    } else if (req.query.token) {
-        const t = Array.isArray(req.query.token) ? req.query.token[0] as string : req.query.token as string;
-        if (t.startsWith('Bearer ')) {
-            authHeader = t;
+    if (QUERY_TOKEN_ALLOWED_PATH.test(req.path)) {
+        if (req.query.kc_token) {
+            authHeader = Array.isArray(req.query.kc_token) ? req.query.kc_token[0] as string : req.query.kc_token as string;
+        } else if (req.query.token) {
+            const t = Array.isArray(req.query.token) ? req.query.token[0] as string : req.query.token as string;
+            if (t.startsWith('Bearer ')) {
+                authHeader = t;
+            }
         }
     }
 

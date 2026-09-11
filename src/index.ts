@@ -63,6 +63,15 @@ if (process.env.TRUST_PROXY_HOPS) {
 const PORT = Number(process.env.PORT) || 3000;
 const USE_HTTPS = process.env.API_USE_HTTPS !== 'false';
 
+// NODE_ENV=development expose les messages d'erreur internes bruts (voir
+// middleware/auth.ts::handleErrors) — un rappel explicite au démarrage plutôt
+// qu'une découverte silencieuse en déploiement (cf. audit LOW-A). Le code de
+// bascule lui-même est déjà fail-safe : toute valeur autre que 'development'
+// (y compris NODE_ENV absent) retombe sur le message générique de production.
+if (process.env.NODE_ENV === 'development') {
+  console.warn('[API] NODE_ENV=development — les erreurs internes détaillées sont exposées. Ne jamais utiliser en dehors du développement local.');
+}
+
 // Create HTTP or HTTPS server based on configuration
 let server;
 if (USE_HTTPS) {
@@ -78,13 +87,29 @@ if (USE_HTTPS) {
 }
 
 // Middleware
+// Le format 'dev' loggue l'URL complète, query string incluse — or certaines
+// routes (ex. /cdn/download/:id) acceptent un token JWT en query string (cf.
+// authMiddleware.ts). On redéfinit le token `:url` pour ne jamais logger la
+// query string, quelle que soit la route (cf. audit MED-C).
+morgan.token('url', (req: express.Request) => (req.originalUrl ?? req.url ?? '').split('?')[0]);
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
+  // COOP/COEP restent désactivés délibérément : cette API sert des ressources
+  // (fichiers CDN, éditeur OnlyOffice, appels LiveKit) intégrées cross-origin
+  // par synco_app et par le Document Server OnlyOffice, qui n'envoient pas les
+  // en-têtes CORP nécessaires pour survivre à un COEP strict (cf. audit HIGH-C).
   crossOriginOpenerPolicy: false,
   crossOriginEmbedderPolicy: false,
-  contentSecurityPolicy: false,
-  frameguard: false
+  // API JSON pure : aucune page HTML n'est censée être servie ni chargée dans
+  // une frame, donc une CSP minimale et frameguard n'ont aucun coût fonctionnel.
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+    },
+  },
+  frameguard: { action: 'deny' }
 }));
 
 // Configuration CORS sécurisée

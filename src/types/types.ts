@@ -63,6 +63,7 @@ export interface Org {
   };
   activeModules?: Record<string, unknown>;
   features: string[];
+  activeModules?: Record<string, unknown>;
   home: {
     categories: Category[];
     threads: Thread[];

@@ -29,13 +29,15 @@ export const validateNotificationOwnership = async (req: Request, res: Response,
     });
 
     if (!notification) {
-      return res.status(404).json({ error: 'Notification not found' });
+      res.status(404).json({ error: 'Notification not found' });
+      return;
     }
 
     if (notification.userId !== req.user!.sub) {
-      return res.status(403).json({
+      res.status(403).json({
         error: 'Forbidden: This notification does not belong to you'
       });
+      return;
     }
 
     (req as any).notification = notification;
@@ -54,13 +56,15 @@ export const validateTokenOwnership = async (req: Request, res: Response, next: 
     });
 
     if (!token) {
-      return res.status(404).json({ error: 'Token not found' });
+      res.status(404).json({ error: 'Token not found' });
+      return;
     }
 
     if (token.userId !== req.user!.sub) {
-      return res.status(403).json({
+      res.status(403).json({
         error: 'Forbidden: This token does not belong to you'
       });
+      return;
     }
 
     (req as any).token = token;

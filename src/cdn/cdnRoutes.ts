@@ -14,10 +14,49 @@ import { io } from '@/websocket/ws.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const tempDir = path.join(__dirname, '../../temp');
 
+// Pas de valeur par défaut : un secret codé en dur ('synco_secret_key_123')
+// permettrait à quiconque de forger un JWT OnlyOffice valide (cf. audit CRIT-D).
+// Le serveur refuse de démarrer si cette variable n'est pas définie.
+const ONLYOFFICE_JWT_SECRET = process.env.ONLYOFFICE_JWT_SECRET;
+if (!ONLYOFFICE_JWT_SECRET) {
+    throw new Error('ONLYOFFICE_JWT_SECRET must be set (no default) — see .env.example');
+}
+
+// Hôtes autorisés pour le fetch() du callback OnlyOffice (cf. audit CRIT-D — SSRF).
+// `body.url` vient d'un JWT signé avec notre propre secret, mais reste piloté par
+// le Document Server : on le restreint explicitement à son hôte connu plutôt que
+// d'appliquer le garde SSRF générique conçu pour les providers IA (ssrfGuard.ts),
+// qui bloquerait à tort l'hôte interne légitime du Document Server auto-hébergé.
+const ONLYOFFICE_ALLOWED_HOSTS = new Set(
+    (process.env.ONLYOFFICE_HOST || 'localhost:8080,onlyoffice:80')
+        .split(',')
+        .map(h => h.trim())
+        .filter(Boolean)
+);
+
+function isAllowedOnlyOfficeDownloadUrl(urlString: unknown): boolean {
+    if (typeof urlString !== 'string') return false;
+    try {
+        const parsed = new URL(urlString);
+        return ONLYOFFICE_ALLOWED_HOSTS.has(parsed.host);
+    } catch {
+        return false;
+    }
+}
+
+// Limite réduite de 2 Go à 500 Mo par défaut (cf. audit MED-B) : 2 Go par requête,
+// accessible à tout utilisateur authentifié d'une organisation, permettait de
+// saturer temp/ avec des uploads concurrents avant même que le quota d'org ne
+// soit vérifié plus bas (celui-ci n'intervient qu'après écriture complète du
+// fichier temporaire, une limite streaming resterait un suivi utile).
+const MAX_UPLOAD_BYTES = process.env.CDN_MAX_UPLOAD_BYTES
+    ? Number(process.env.CDN_MAX_UPLOAD_BYTES)
+    : 500 * 1024 * 1024;
+
 const upload = multer({
     dest: path.join(__dirname, '../../temp'),
     limits: {
-        fileSize: 2 * 1024 * 1024 * 1024, // 2GB max
+        fileSize: MAX_UPLOAD_BYTES,
         files: 1
     }
 });

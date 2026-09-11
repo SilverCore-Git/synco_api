@@ -1,4 +1,5 @@
-import apn from 'apn';
+import * as apn from 'apn';
+import crypto from 'crypto';
 import { getAPNProvider, getAPNSTopic, isAPNSConfigured } from '../config/apns.js';
 import { prisma } from '../lib/prisma.js';
 import { SendAPNSNotificationSchema, APNSResultSchema } from '../schemas/apns.js';
@@ -71,6 +72,7 @@ export async function sendAPNSToToken(
     const validated = SendAPNSNotificationSchema.parse(notification);
 
     const apnsNotification = new apn.Notification({
+      id: notificationId,
       alert: {
         title: validated.title,
         body: validated.body,
