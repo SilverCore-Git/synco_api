@@ -54,6 +54,11 @@ model User {
   workspaceKeys     WorkspaceKey[]
   aiSessionKeys     AiSessionKey[]
 
+  // Agenda
+  createdCalendarEvents CalendarEvent[] @relation("CreatedCalendarEvents")
+  eventAttendances      EventAttendee[] @relation("EventAttendances")
+  eventReminders        EventReminder[] @relation("EventReminders")
+
   pinSecret UserPinSecret?
 
   // Quotas & Pricing
@@ -138,6 +143,7 @@ model Organization {
   orgKeys        OrgKey[]
   aiSessionKeys  AiSessionKey[]
   roles          Role[]
+  calendarEvents CalendarEvent[]
 
   @@map("organizations")
 }
@@ -794,6 +800,9 @@ enum NotificationType {
   MENTION
   INVITATION
   CUSTOM
+  EVENT_INVITE
+  EVENT_RSVP
+  EVENT_REMINDER
 }
 
 model NotificationToken {
@@ -1007,4 +1016,116 @@ model AiSessionKey {
 
   @@unique([orgId, userId, version])
   @@map("ai_session_keys")
+}
+
+// ============================================
+// Agenda Models
+// ============================================
+
+// Racine d'un événement OU exception d'occurrence d'une série récurrente
+// (via recurrenceParentId). Pas de modèle séparé pour les exceptions : une
+// occurrence modifiée a besoin de quasiment les mêmes champs qu'un événement
+// normal, donc on réutilise CalendarEvent via auto-relation (pattern
+// RECURRENCE-ID d'iCalendar) plutôt que dupliquer le schéma.
+model CalendarEvent {
+  id          String  @id @default(cuid())
+  title       String  @db.Text /// @encrypted
+  description String? @db.Text /// @encrypted
+  location    String? @db.Text /// @encrypted
+
+  startAt  DateTime
+  endAt    DateTime
+  allDay   Boolean  @default(false)
+  timezone String   @default("Europe/Paris")
+  color    String? // Hex #RRGGBB choisi par l'utilisateur, jamais un statut
+
+  creatorId String
+  creator   User   @relation("CreatedCalendarEvents", fields: [creatorId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // { freq: 'DAILY'|'WEEKLY'|'MONTHLY'|'YEARLY', interval: number, until?: ISODateString, count?: number }
+  // Null = événement ponctuel. Jamais renseigné sur une ligne "exception".
+  recurrenceRule Json?
+
+  // Non-null uniquement sur une ligne "exception" : événement racine de la
+  // série qu'elle modifie/annule pour UNE occurrence précise.
+  recurrenceParentId String?
+  recurrenceParent   CalendarEvent?  @relation("RecurrenceExceptions", fields: [recurrenceParentId], references: [id], onDelete: Cascade)
+  exceptions         CalendarEvent[] @relation("RecurrenceExceptions")
+
+  // Renseigné uniquement sur une "exception" : startAt que l'occurrence
+  // aurait eu selon la règle du parent, avant override. Clé de
+  // correspondance lors de la ré-expansion de la série.
+  originalStartAt DateTime?
+  isCancelled     Boolean   @default(false)
+
+  attendees EventAttendee[]
+  reminders EventReminder[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([organizationId])
+  @@index([organizationId, startAt])
+  @@index([creatorId])
+  @@index([recurrenceParentId])
+  @@map("calendar_events")
+}
+
+model EventAttendee {
+  id String @id @default(cuid())
+
+  eventId String
+  event   CalendarEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation("EventAttendances", fields: [userId], references: [id], onDelete: Cascade)
+
+  status      String    @default("PENDING") // 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'TENTATIVE'
+  respondedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([eventId, userId])
+  @@index([eventId])
+  @@index([userId])
+  @@map("event_attendees")
+}
+
+// Rappel personnel, toujours self-service (même un lead configure un rappel
+// pour lui-même, jamais "pour" le propriétaire de l'agenda consulté).
+model EventReminder {
+  id String @id @default(cuid())
+
+  eventId String
+  event   CalendarEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation("EventReminders", fields: [userId], references: [id], onDelete: Cascade)
+
+  minutesBefore Int
+
+  // Événement ponctuel : instant exact (startAt - minutesBefore), calculé
+  // une fois à la création. Null pour un rappel sur la racine d'une série
+  // récurrente — le poller le recalcule à la volée à chaque passage.
+  remindAt DateTime?
+
+  // Séries récurrentes : startAt de la dernière occurrence pour laquelle ce
+  // rappel a déjà été déclenché (évite de matérialiser une ligne par
+  // occurrence future).
+  lastFiredOccurrenceStart DateTime?
+
+  sent   Boolean   @default(false)
+  sentAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([eventId])
+  @@index([userId])
+  @@index([sent, remindAt])
+  @@map("event_reminders")
 }
