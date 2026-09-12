@@ -148,22 +148,26 @@ export default (io: Server, socket: Socket) => {
     });
 
     // Schéma de validation pour les messages DM
+    // content peut être vide : un message "fichiers seuls" (sans légende)
+    // envoie le texte vide, les fichiers étant liés ensuite via
+    // edit-dm-message-files une fois le message créé (cf. thread.ts).
     const dmMessageSchema = z.object({
       recipientId: z.string(),
       isE2EE: z.boolean(),
-      content: z.string().min(1).max(10000),
+      content: z.string().max(10000),
       nonce: z.string().min(1),
       encryptedAesKey: z.string().optional(),
       selfEncryptedAesKey: z.string().optional(),
       replyToId: z.string().optional()
     });
 
-    socket.on("dm:send-message", async (payload) => {
+    socket.on("dm:send-message", async (payload, callback?: (res: any) => void) => {
         try {
             const validated = dmMessageSchema.parse(payload);
             const userId = socket.data.userId;
 
             if (!(await sharesOrgWith(userId, validated.recipientId))) {
+                if (callback) callback({ error: "Impossible d'envoyer un message à cet utilisateur." });
                 return socket.emit("error", "Impossible d'envoyer un message à cet utilisateur.");
             }
 
@@ -182,6 +186,8 @@ export default (io: Server, socket: Socket) => {
                 },
                 include: dmMessageInclude
             });
+
+            if (callback) callback(newMessage);
 
             io.to(dmRoomId).emit("dm:new-message", newMessage);
             io.to(`user:${validated.recipientId}`).emit("notif:dm:new-message", newMessage);
@@ -210,10 +216,48 @@ export default (io: Server, socket: Socket) => {
         }
         catch (error) {
             console.error("Erreur Create DM:", error);
+            if (callback) callback({ error: "Erreur d'envoi du message chiffré." });
             socket.emit("error", "Erreur d'envoi du message chiffré.");
         }
 
         return 0;
+    });
+
+    // Lie des fichiers déjà uploadés (cf. /api/cdn/upload, context.dmMessageId)
+    // à un DMMessage existant — équivalent de edit-message-files pour les
+    // threads (thread.ts), sans la logique de rangement par dossier qui ne
+    // s'applique pas à une conversation privée.
+    socket.on("edit-dm-message-files", async ({ id, files }: { id: string, files: { id: string }[] }) => {
+
+        const userId = socket.data.userId;
+
+        try {
+
+            const message = await prisma.dMMessage.findUnique({ where: { id } });
+            if (!message) return socket.emit("error", "Message non trouvé.");
+            if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+
+            const updatedMessage = await prisma.dMMessage.update({
+                where: { id },
+                data: {
+                    files: {
+                        set: files.map((f) => ({ id: f.id }))
+                    }
+                },
+                include: dmMessageInclude
+            });
+
+            const dmRoomId = `dm:${[userId, message.recipientId].sort().join('_')}`;
+            io.to(dmRoomId).emit("dm:edit-message", updatedMessage);
+
+        }
+        catch (e) {
+            socket.emit("error", "Erreur lors de la modification.");
+            console.error("Erreur edit-dm-message-files : ", e);
+        }
+
+        return 0;
+
     });
 
     // Schéma de validation pour les invitations à un salon vocal
