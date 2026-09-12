@@ -41,9 +41,11 @@ import aiSessionsRouter from './routes/aiSessions.js';
 import aiSessionKeyRouter from './routes/aiSessionKey.js';
 import aiChatRouter from './routes/aiChat.js';
 import rolesRouter from './routes/roles.js';
+import agendaRouter from './routes/agenda.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
+import './scripts/agendaReminders.js';
 import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
 import { fileManager } from './cdn/FileManager.js';
@@ -200,6 +202,7 @@ app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
 app.use('/api/search-index', searchIndexRouter);
 app.use('/api/orgs', rolesRouter);
+app.use('/api/orgs', agendaRouter);
 
 // Routes Admin
 app.use('/api/admin', authMiddleware, adminMiddleware, adminRouter);

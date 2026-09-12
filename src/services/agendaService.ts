@@ -1,0 +1,495 @@
+import { prisma } from '@/lib/prisma.js';
+import { Prisma } from '@prisma/client';
+import getPermission from '@/utils/getPermission.js';
+import { io } from '@/websocket/ws.js';
+import { createAndSendNotification } from './notificationService.js';
+import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
+import {
+    expandOccurrences,
+    type RootEventLike,
+    type ExceptionEventLike,
+    type OccurrenceInstance,
+    type RecurrenceRule
+} from './agenda/recurrence.js';
+
+/**
+ * Accès "propriétaire de l'agenda" — pas de délégation en v1 (le module
+ * Équipes, qui portait la cascade lead → membre, a été retiré). Seul le
+ * créateur de l'événement ou l'org owner peut gérer son propre agenda ;
+ * les autres utilisateurs n'y accèdent que via une invitation (attendee).
+ */
+async function assertOwnerOrCascade(userId: string, orgId: string, ownerUserId: string): Promise<ServiceResult<never> | null> {
+    if (userId === ownerUserId) return null;
+
+    const perm = await getPermission(userId, { orgId });
+    if (perm?.isOwner) return null;
+
+    return fail(403, "Vous n'avez pas la permission d'effectuer cette action sur cet agenda.");
+}
+
+async function assertCanViewEvent(userId: string, orgId: string, event: { creatorId: string; attendees: { userId: string }[] }): Promise<ServiceResult<never> | null> {
+    if (event.creatorId === userId) return null;
+    if (event.attendees.some(a => a.userId === userId)) return null;
+    return assertOwnerOrCascade(userId, orgId, event.creatorId);
+}
+
+// ─── Lecture des occurrences ────────────────────────────────────────────────
+
+export async function listEvents(userId: string, orgId: string, targetUserId: string, from: Date, to: Date): Promise<ServiceResult<OccurrenceInstance[]>> {
+    if (targetUserId !== userId) {
+        const denied = await assertOwnerOrCascade(userId, orgId, targetUserId);
+        if (denied) return denied;
+    }
+
+    const roots = await prisma.calendarEvent.findMany({
+        where: {
+            organizationId: orgId,
+            recurrenceParentId: null,
+            OR: [
+                { creatorId: targetUserId },
+                { attendees: { some: { userId: targetUserId } } }
+            ]
+        },
+        include: { attendees: { select: { userId: true, status: true } } }
+    });
+
+    if (roots.length === 0) return ok([]);
+
+    const rootIds = roots.map(r => r.id);
+    const allExceptions = await prisma.calendarEvent.findMany({
+        where: { recurrenceParentId: { in: rootIds } }
+    });
+
+    const exceptionsByParent = new Map<string, typeof allExceptions>();
+    for (const exc of allExceptions) {
+        const list = exceptionsByParent.get(exc.recurrenceParentId as string) || [];
+        list.push(exc);
+        exceptionsByParent.set(exc.recurrenceParentId as string, list);
+    }
+
+    const results: OccurrenceInstance[] = [];
+    for (const root of roots) {
+        const rootAttendees = root.attendees.map(a => ({ userId: a.userId, status: a.status }));
+        const rootLike: RootEventLike = {
+            id: root.id,
+            title: root.title,
+            description: root.description,
+            location: root.location,
+            startAt: root.startAt,
+            endAt: root.endAt,
+            allDay: root.allDay,
+            creatorId: root.creatorId,
+            recurrenceRule: root.recurrenceRule as RecurrenceRule | null,
+            attendees: rootAttendees
+        };
+
+        // Les occurrences-exceptions n'ont pas leurs propres invités (v1) :
+        // les invités sont toujours gérés au niveau de l'événement racine.
+        const exceptions: ExceptionEventLike[] = (exceptionsByParent.get(root.id) || []).map(exc => ({
+            title: exc.title,
+            description: exc.description,
+            location: exc.location,
+            startAt: exc.startAt,
+            endAt: exc.endAt,
+            allDay: exc.allDay,
+            creatorId: exc.creatorId,
+            originalStartAt: exc.originalStartAt as Date,
+            isCancelled: exc.isCancelled,
+            attendees: rootAttendees
+        }));
+
+        results.push(...expandOccurrences(rootLike, exceptions, from, to));
+    }
+
+    results.sort((a, b) => new Date(a.startAt).getTime() - new Date(b.startAt).getTime());
+    return ok(results);
+}
+
+// ─── CRUD événement (racine / série) ────────────────────────────────────────
+
+export interface CreateEventInput {
+    title: string;
+    description?: string | null;
+    location?: string | null;
+    startAt: string;
+    endAt: string;
+    allDay?: boolean;
+    timezone?: string;
+    recurrenceRule?: RecurrenceRule | null;
+    attendeeIds?: string[];
+}
+
+export async function createEvent(userId: string, orgId: string, input: CreateEventInput): Promise<ServiceResult<any>> {
+    const uniqueAttendeeIds = Array.from(new Set((input.attendeeIds || []).filter(id => id !== userId)));
+
+    const event = await prisma.calendarEvent.create({
+        data: {
+            title: input.title,
+            description: input.description ?? null,
+            location: input.location ?? null,
+            startAt: new Date(input.startAt),
+            endAt: new Date(input.endAt),
+            allDay: input.allDay ?? false,
+            timezone: input.timezone ?? 'Europe/Paris',
+            recurrenceRule: input.recurrenceRule ?? undefined,
+            creatorId: userId,
+            organizationId: orgId,
+            attendees: uniqueAttendeeIds.length > 0
+                ? { create: uniqueAttendeeIds.map(id => ({ userId: id, status: 'PENDING' })) }
+                : undefined
+        }
+    });
+
+    for (const attendeeId of uniqueAttendeeIds) {
+        await createAndSendNotification({
+            userId: attendeeId,
+            senderId: userId,
+            type: 'EVENT_INVITE',
+            title: 'Invitation à un événement',
+            body: `Vous avez été invité(e) à "${event.title}"`,
+            data: { type: 'EVENT_INVITE', eventId: event.id }
+        });
+    }
+
+    for (const uid of new Set([userId, ...uniqueAttendeeIds])) {
+        io.to(`user:${uid}`).emit('agenda:event-created', { event });
+    }
+
+    return ok(event);
+}
+
+export async function getEvent(userId: string, orgId: string, eventId: string): Promise<ServiceResult<any>> {
+    const event = await prisma.calendarEvent.findFirst({
+        where: { id: eventId, organizationId: orgId, recurrenceParentId: null },
+        include: { attendees: true }
+    });
+    if (!event) return fail(404, 'Événement introuvable.');
+
+    const denied = await assertCanViewEvent(userId, orgId, event);
+    if (denied) return denied;
+
+    const reminders = await prisma.eventReminder.findMany({ where: { eventId, userId } });
+
+    return ok({ ...event, reminders });
+}
+
+export interface UpdateEventInput {
+    title?: string;
+    description?: string | null;
+    location?: string | null;
+    startAt?: string;
+    endAt?: string;
+    allDay?: boolean;
+    timezone?: string;
+    recurrenceRule?: RecurrenceRule | null;
+    attendeeIds?: string[];
+}
+
+export async function updateEvent(userId: string, orgId: string, eventId: string, input: UpdateEventInput): Promise<ServiceResult<any>> {
+    const event = await prisma.calendarEvent.findFirst({
+        where: { id: eventId, organizationId: orgId, recurrenceParentId: null },
+        include: { attendees: true }
+    });
+    if (!event) return fail(404, 'Événement introuvable.');
+
+    const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+    if (denied) return denied;
+
+    const { attendeeIds, ...data } = input;
+
+    const updated = await prisma.calendarEvent.update({
+        where: { id: eventId },
+        data: {
+            ...(data.title !== undefined && { title: data.title }),
+            ...(data.description !== undefined && { description: data.description }),
+            ...(data.location !== undefined && { location: data.location }),
+            ...(data.startAt !== undefined && { startAt: new Date(data.startAt) }),
+            ...(data.endAt !== undefined && { endAt: new Date(data.endAt) }),
+            ...(data.allDay !== undefined && { allDay: data.allDay }),
+            ...(data.timezone !== undefined && { timezone: data.timezone }),
+            // Un champ Json de Prisma exige `Prisma.JsonNull` (et non le littéral
+            // JS `null`) pour représenter explicitement une valeur JSON nulle en base.
+            ...(data.recurrenceRule !== undefined && { recurrenceRule: data.recurrenceRule === null ? Prisma.JsonNull : data.recurrenceRule })
+        }
+    });
+
+    // Diff des invités plutôt qu'un remplacement complet, pour ne pas perdre
+    // le statut RSVP des invités déjà présents et non touchés par la mise à jour.
+    if (attendeeIds !== undefined) {
+        const desired = new Set(attendeeIds.filter(id => id !== event.creatorId));
+        const current = new Set(event.attendees.map(a => a.userId));
+        const toAdd = [...desired].filter(id => !current.has(id));
+        const toRemove = [...current].filter(id => !desired.has(id));
+
+        if (toRemove.length > 0) {
+            await prisma.eventAttendee.deleteMany({ where: { eventId, userId: { in: toRemove } } });
+        }
+        if (toAdd.length > 0) {
+            await prisma.eventAttendee.createMany({ data: toAdd.map(id => ({ eventId, userId: id, status: 'PENDING' })) });
+            for (const id of toAdd) {
+                await createAndSendNotification({
+                    userId: id,
+                    senderId: userId,
+                    type: 'EVENT_INVITE',
+                    title: 'Invitation à un événement',
+                    body: `Vous avez été invité(e) à "${updated.title}"`,
+                    data: { type: 'EVENT_INVITE', eventId }
+                });
+            }
+        }
+    }
+
+    const involvedUserIds = new Set([event.creatorId, ...event.attendees.map(a => a.userId), ...(attendeeIds || [])]);
+    for (const uid of involvedUserIds) {
+        io.to(`user:${uid}`).emit('agenda:event-updated', { event: updated });
+    }
+
+    return ok(updated);
+}
+
+export async function deleteEvent(userId: string, orgId: string, eventId: string): Promise<ServiceResult<{ eventId: string }>> {
+    const event = await prisma.calendarEvent.findFirst({
+        where: { id: eventId, organizationId: orgId, recurrenceParentId: null },
+        include: { attendees: true }
+    });
+    if (!event) return fail(404, 'Événement introuvable.');
+
+    const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+    if (denied) return denied;
+
+    const involvedUserIds = new Set([event.creatorId, ...event.attendees.map(a => a.userId)]);
+
+    // Suppression en cascade (DB) des exceptions, invités et rappels associés.
+    await prisma.calendarEvent.delete({ where: { id: eventId } });
+
+    for (const uid of involvedUserIds) {
+        io.to(`user:${uid}`).emit('agenda:event-deleted', { eventId });
+    }
+
+    return ok({ eventId });
+}
+
+// ─── Occurrence isolée (exception) ──────────────────────────────────────────
+
+export interface UpdateOccurrenceInput {
+    title?: string;
+    description?: string | null;
+    location?: string | null;
+    startAt?: string;
+    endAt?: string;
+    allDay?: boolean;
+}
+
+export async function updateOccurrence(userId: string, orgId: string, eventId: string, occurrenceStartAt: Date, input: UpdateOccurrenceInput): Promise<ServiceResult<any>> {
+    const root = await prisma.calendarEvent.findFirst({ where: { id: eventId, organizationId: orgId, recurrenceParentId: null } });
+    if (!root) return fail(404, 'Événement introuvable.');
+    if (!root.recurrenceRule) return fail(400, "Cet événement n'est pas récurrent.");
+
+    const denied = await assertOwnerOrCascade(userId, orgId, root.creatorId);
+    if (denied) return denied;
+
+    const existingException = await prisma.calendarEvent.findFirst({
+        where: { recurrenceParentId: eventId, originalStartAt: occurrenceStartAt }
+    });
+
+    const baseData = {
+        title: input.title ?? existingException?.title ?? root.title,
+        description: input.description !== undefined ? input.description : (existingException?.description ?? root.description),
+        location: input.location !== undefined ? input.location : (existingException?.location ?? root.location),
+        startAt: input.startAt ? new Date(input.startAt) : (existingException?.startAt ?? occurrenceStartAt),
+        endAt: input.endAt ? new Date(input.endAt) : (existingException?.endAt ?? new Date(occurrenceStartAt.getTime() + (root.endAt.getTime() - root.startAt.getTime()))),
+        allDay: input.allDay !== undefined ? input.allDay : (existingException?.allDay ?? root.allDay)
+    };
+
+    const exception = existingException
+        ? await prisma.calendarEvent.update({ where: { id: existingException.id }, data: baseData })
+        : await prisma.calendarEvent.create({
+            data: {
+                ...baseData,
+                timezone: root.timezone,
+                creatorId: root.creatorId,
+                organizationId: orgId,
+                recurrenceParentId: eventId,
+                originalStartAt: occurrenceStartAt,
+                isCancelled: false
+            }
+        });
+
+    const attendees = await prisma.eventAttendee.findMany({ where: { eventId }, select: { userId: true } });
+    for (const uid of new Set([root.creatorId, ...attendees.map(a => a.userId)])) {
+        io.to(`user:${uid}`).emit('agenda:occurrence-updated', { eventId, occurrence: exception });
+    }
+
+    return ok(exception);
+}
+
+export async function cancelOccurrence(userId: string, orgId: string, eventId: string, occurrenceStartAt: Date): Promise<ServiceResult<{ eventId: string; occurrenceStartAt: string }>> {
+    const root = await prisma.calendarEvent.findFirst({ where: { id: eventId, organizationId: orgId, recurrenceParentId: null } });
+    if (!root) return fail(404, 'Événement introuvable.');
+    if (!root.recurrenceRule) return fail(400, "Cet événement n'est pas récurrent.");
+
+    const denied = await assertOwnerOrCascade(userId, orgId, root.creatorId);
+    if (denied) return denied;
+
+    const existingException = await prisma.calendarEvent.findFirst({
+        where: { recurrenceParentId: eventId, originalStartAt: occurrenceStartAt }
+    });
+
+    if (existingException) {
+        await prisma.calendarEvent.update({ where: { id: existingException.id }, data: { isCancelled: true } });
+    } else {
+        await prisma.calendarEvent.create({
+            data: {
+                title: root.title,
+                description: root.description,
+                location: root.location,
+                startAt: occurrenceStartAt,
+                endAt: new Date(occurrenceStartAt.getTime() + (root.endAt.getTime() - root.startAt.getTime())),
+                allDay: root.allDay,
+                timezone: root.timezone,
+                creatorId: root.creatorId,
+                organizationId: orgId,
+                recurrenceParentId: eventId,
+                originalStartAt: occurrenceStartAt,
+                isCancelled: true
+            }
+        });
+    }
+
+    const attendees = await prisma.eventAttendee.findMany({ where: { eventId }, select: { userId: true } });
+    const occurrenceStartAtIso = occurrenceStartAt.toISOString();
+    for (const uid of new Set([root.creatorId, ...attendees.map(a => a.userId)])) {
+        io.to(`user:${uid}`).emit('agenda:occurrence-cancelled', { eventId, occurrenceStartAt: occurrenceStartAtIso });
+    }
+
+    return ok({ eventId, occurrenceStartAt: occurrenceStartAtIso });
+}
+
+// ─── Invités / RSVP ──────────────────────────────────────────────────────────
+
+export async function addAttendees(userId: string, orgId: string, eventId: string, userIds: string[]): Promise<ServiceResult<any>> {
+    const event = await prisma.calendarEvent.findFirst({ where: { id: eventId, organizationId: orgId, recurrenceParentId: null } });
+    if (!event) return fail(404, 'Événement introuvable.');
+
+    const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+    if (denied) return denied;
+
+    const existing = await prisma.eventAttendee.findMany({ where: { eventId }, select: { userId: true } });
+    const existingIds = new Set(existing.map(e => e.userId));
+    const toAdd = Array.from(new Set(userIds.filter(id => id !== event.creatorId && !existingIds.has(id))));
+
+    if (toAdd.length === 0) return ok([]);
+
+    await prisma.eventAttendee.createMany({ data: toAdd.map(id => ({ eventId, userId: id, status: 'PENDING' })) });
+    const attendees = await prisma.eventAttendee.findMany({ where: { eventId, userId: { in: toAdd } } });
+
+    for (const id of toAdd) {
+        await createAndSendNotification({
+            userId: id,
+            senderId: userId,
+            type: 'EVENT_INVITE',
+            title: 'Invitation à un événement',
+            body: `Vous avez été invité(e) à "${event.title}"`,
+            data: { type: 'EVENT_INVITE', eventId }
+        });
+        io.to(`user:${id}`).emit('agenda:event-updated', { event });
+    }
+    io.to(`user:${event.creatorId}`).emit('agenda:event-updated', { event });
+
+    return ok(attendees);
+}
+
+export async function removeAttendee(userId: string, orgId: string, eventId: string, targetUserId: string): Promise<ServiceResult<{ eventId: string; userId: string }>> {
+    const event = await prisma.calendarEvent.findFirst({ where: { id: eventId, organizationId: orgId, recurrenceParentId: null } });
+    if (!event) return fail(404, 'Événement introuvable.');
+
+    // Créateur, lead (cascade), ou l'invité lui-même peuvent se retirer/être retiré.
+    if (userId !== targetUserId) {
+        const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+        if (denied) return denied;
+    }
+
+    const existing = await prisma.eventAttendee.findUnique({ where: { eventId_userId: { eventId, userId: targetUserId } } });
+    if (!existing) return fail(404, "Cet utilisateur n'est pas invité à cet événement.");
+
+    await prisma.eventAttendee.delete({ where: { eventId_userId: { eventId, userId: targetUserId } } });
+
+    io.to(`user:${targetUserId}`).emit('agenda:event-updated', { event });
+    io.to(`user:${event.creatorId}`).emit('agenda:event-updated', { event });
+
+    return ok({ eventId, userId: targetUserId });
+}
+
+export async function respondToInvite(userId: string, orgId: string, eventId: string, status: 'ACCEPTED' | 'DECLINED' | 'TENTATIVE'): Promise<ServiceResult<any>> {
+    const event = await prisma.calendarEvent.findFirst({ where: { id: eventId, organizationId: orgId, recurrenceParentId: null } });
+    if (!event) return fail(404, 'Événement introuvable.');
+
+    // RSVP toujours self-service : jamais de cascade ici, même pour un lead.
+    const existing = await prisma.eventAttendee.findUnique({ where: { eventId_userId: { eventId, userId } } });
+    if (!existing) return fail(403, "Vous n'êtes pas invité(e) à cet événement.");
+
+    const attendee = await prisma.eventAttendee.update({
+        where: { eventId_userId: { eventId, userId } },
+        data: { status, respondedAt: new Date() }
+    });
+
+    io.to(`user:${event.creatorId}`).emit('agenda:rsvp-updated', { eventId, attendee });
+    io.to(`user:${userId}`).emit('agenda:rsvp-updated', { eventId, attendee });
+
+    if (event.creatorId !== userId) {
+        await createAndSendNotification({
+            userId: event.creatorId,
+            senderId: userId,
+            type: 'EVENT_RSVP',
+            title: 'Réponse à une invitation',
+            body: `A répondu "${status}" à "${event.title}"`,
+            data: { type: 'EVENT_RSVP', eventId }
+        });
+    }
+
+    return ok(attendee);
+}
+
+// ─── Rappels (self-service) ─────────────────────────────────────────────────
+
+export async function addReminder(userId: string, orgId: string, eventId: string, minutesBefore: number): Promise<ServiceResult<any>> {
+    const event = await prisma.calendarEvent.findFirst({ where: { id: eventId, organizationId: orgId, recurrenceParentId: null } });
+    if (!event) return fail(404, 'Événement introuvable.');
+
+    // Un rappel n'a de sens que si l'appelant a déjà accès à cet événement
+    // (créateur, invité, ou accès via cascade lead) — jamais "pour" quelqu'un
+    // d'autre, même un lead configure un rappel pour lui-même.
+    const isCreator = event.creatorId === userId;
+    const isAttendee = !!(await prisma.eventAttendee.findUnique({ where: { eventId_userId: { eventId, userId } } }));
+    if (!isCreator && !isAttendee) {
+        const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+        if (denied) return denied;
+    }
+
+    // Événement ponctuel : instant exact calculé une fois. Série récurrente :
+    // null, recalculé à la volée par le poller (`agendaReminders.ts`).
+    const remindAt = event.recurrenceRule ? null : new Date(event.startAt.getTime() - minutesBefore * 60 * 1000);
+
+    const reminder = await prisma.eventReminder.create({
+        data: { eventId, userId, minutesBefore, remindAt }
+    });
+
+    return ok(reminder);
+}
+
+export async function removeReminder(userId: string, eventId: string, reminderId: string): Promise<ServiceResult<{ reminderId: string }>> {
+    const reminder = await prisma.eventReminder.findFirst({ where: { id: reminderId, eventId, userId } });
+    if (!reminder) return fail(404, 'Rappel introuvable.');
+
+    await prisma.eventReminder.delete({ where: { id: reminderId } });
+    return ok({ reminderId });
+}
+
+export async function listMyReminders(userId: string, orgId: string): Promise<ServiceResult<any>> {
+    const reminders = await prisma.eventReminder.findMany({
+        where: { userId, sent: false, event: { organizationId: orgId } },
+        include: { event: { select: { id: true, title: true, startAt: true } } },
+        orderBy: { createdAt: 'desc' }
+    });
+    return ok(reminders);
+}
