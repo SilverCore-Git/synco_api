@@ -46,6 +46,7 @@ export interface RootEventLike {
     startAt: Date;
     endAt: Date;
     allDay: boolean;
+    color: string | null;
     creatorId: string;
     recurrenceRule: RecurrenceRule | null;
     attendees: AttendeeLike[];
@@ -58,6 +59,7 @@ export interface ExceptionEventLike {
     startAt: Date;
     endAt: Date;
     allDay: boolean;
+    color: string | null;
     creatorId: string;
     originalStartAt: Date;
     isCancelled: boolean;
@@ -73,6 +75,7 @@ export interface OccurrenceInstance {
     startAt: string;
     endAt: string;
     allDay: boolean;
+    color: string | null;
     isRecurring: boolean;
     isException: boolean;
     creatorId: string;
@@ -150,7 +153,7 @@ function estimateStartK(rootStart: Date, rangeStart: Date, freq: RecurrenceFreq,
 }
 
 function toInstance(
-    src: { title: string; description: string | null; location: string | null; startAt: Date; endAt: Date; allDay: boolean; creatorId: string; attendees: AttendeeLike[] },
+    src: { title: string; description: string | null; location: string | null; startAt: Date; endAt: Date; allDay: boolean; color: string | null; creatorId: string; attendees: AttendeeLike[] },
     eventId: string,
     isRecurring: boolean,
     isException: boolean,
@@ -165,6 +168,7 @@ function toInstance(
         startAt: src.startAt.toISOString(),
         endAt: src.endAt.toISOString(),
         allDay: src.allDay,
+        color: src.color,
         isRecurring,
         isException,
         creatorId: src.creatorId,

@@ -1037,6 +1037,7 @@ model CalendarEvent {
   endAt    DateTime
   allDay   Boolean  @default(false)
   timezone String   @default("Europe/Paris")
+  color    String? // Hex #RRGGBB choisi par l'utilisateur, jamais un statut
 
   creatorId String
   creator   User   @relation("CreatedCalendarEvents", fields: [creatorId], references: [id], onDelete: Cascade)

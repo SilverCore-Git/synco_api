@@ -89,6 +89,7 @@ async function fireRecurringReminders(): Promise<void> {
                 startAt: root.startAt,
                 endAt: root.endAt,
                 allDay: root.allDay,
+                color: root.color,
                 creatorId: root.creatorId,
                 recurrenceRule: root.recurrenceRule as unknown as RecurrenceRule,
                 attendees: []
@@ -100,6 +101,7 @@ async function fireRecurringReminders(): Promise<void> {
                 startAt: exc.startAt,
                 endAt: exc.endAt,
                 allDay: exc.allDay,
+                color: exc.color,
                 creatorId: exc.creatorId,
                 originalStartAt: exc.originalStartAt as Date,
                 isCancelled: exc.isCancelled,

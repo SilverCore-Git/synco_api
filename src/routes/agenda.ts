@@ -28,6 +28,10 @@ const recurrenceRuleSchema = z.object({
     count: z.number().int().positive().optional()
 }).nullable();
 
+// Couleur libre choisie par l'utilisateur pour distinguer ses événements —
+// stockée telle quelle (hex #RRGGBB), jamais interprétée comme un statut.
+const colorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().nullable();
+
 const createEventSchema = z.object({
     title: z.string().min(1),
     description: z.string().optional().nullable(),
@@ -36,6 +40,7 @@ const createEventSchema = z.object({
     endAt: z.string().datetime(),
     allDay: z.boolean().optional(),
     timezone: z.string().optional(),
+    color: colorSchema,
     recurrenceRule: recurrenceRuleSchema.optional(),
     attendeeIds: z.array(z.string()).optional()
 });
@@ -48,6 +53,7 @@ const updateEventSchema = z.object({
     endAt: z.string().datetime().optional(),
     allDay: z.boolean().optional(),
     timezone: z.string().optional(),
+    color: colorSchema,
     recurrenceRule: recurrenceRuleSchema.optional(),
     attendeeIds: z.array(z.string()).optional()
 });
@@ -58,7 +64,8 @@ const updateOccurrenceSchema = z.object({
     location: z.string().optional().nullable(),
     startAt: z.string().datetime().optional(),
     endAt: z.string().datetime().optional(),
-    allDay: z.boolean().optional()
+    allDay: z.boolean().optional(),
+    color: colorSchema
 });
 
 const attendeesSchema = z.object({

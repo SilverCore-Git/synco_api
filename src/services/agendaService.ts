@@ -78,6 +78,7 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             startAt: root.startAt,
             endAt: root.endAt,
             allDay: root.allDay,
+            color: root.color,
             creatorId: root.creatorId,
             recurrenceRule: root.recurrenceRule as RecurrenceRule | null,
             attendees: rootAttendees
@@ -92,6 +93,7 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             startAt: exc.startAt,
             endAt: exc.endAt,
             allDay: exc.allDay,
+            color: exc.color,
             creatorId: exc.creatorId,
             originalStartAt: exc.originalStartAt as Date,
             isCancelled: exc.isCancelled,
@@ -115,6 +117,7 @@ export interface CreateEventInput {
     endAt: string;
     allDay?: boolean;
     timezone?: string;
+    color?: string | null;
     recurrenceRule?: RecurrenceRule | null;
     attendeeIds?: string[];
 }
@@ -131,6 +134,7 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
             endAt: new Date(input.endAt),
             allDay: input.allDay ?? false,
             timezone: input.timezone ?? 'Europe/Paris',
+            color: input.color ?? null,
             recurrenceRule: input.recurrenceRule ?? undefined,
             creatorId: userId,
             organizationId: orgId,
@@ -181,6 +185,7 @@ export interface UpdateEventInput {
     endAt?: string;
     allDay?: boolean;
     timezone?: string;
+    color?: string | null;
     recurrenceRule?: RecurrenceRule | null;
     attendeeIds?: string[];
 }
@@ -207,6 +212,7 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
             ...(data.endAt !== undefined && { endAt: new Date(data.endAt) }),
             ...(data.allDay !== undefined && { allDay: data.allDay }),
             ...(data.timezone !== undefined && { timezone: data.timezone }),
+            ...(data.color !== undefined && { color: data.color }),
             // Un champ Json de Prisma exige `Prisma.JsonNull` (et non le littéral
             // JS `null`) pour représenter explicitement une valeur JSON nulle en base.
             ...(data.recurrenceRule !== undefined && { recurrenceRule: data.recurrenceRule === null ? Prisma.JsonNull : data.recurrenceRule })
@@ -278,6 +284,7 @@ export interface UpdateOccurrenceInput {
     startAt?: string;
     endAt?: string;
     allDay?: boolean;
+    color?: string | null;
 }
 
 export async function updateOccurrence(userId: string, orgId: string, eventId: string, occurrenceStartAt: Date, input: UpdateOccurrenceInput): Promise<ServiceResult<any>> {
@@ -298,7 +305,8 @@ export async function updateOccurrence(userId: string, orgId: string, eventId: s
         location: input.location !== undefined ? input.location : (existingException?.location ?? root.location),
         startAt: input.startAt ? new Date(input.startAt) : (existingException?.startAt ?? occurrenceStartAt),
         endAt: input.endAt ? new Date(input.endAt) : (existingException?.endAt ?? new Date(occurrenceStartAt.getTime() + (root.endAt.getTime() - root.startAt.getTime()))),
-        allDay: input.allDay !== undefined ? input.allDay : (existingException?.allDay ?? root.allDay)
+        allDay: input.allDay !== undefined ? input.allDay : (existingException?.allDay ?? root.allDay),
+        color: input.color !== undefined ? input.color : (existingException?.color ?? root.color)
     };
 
     const exception = existingException
