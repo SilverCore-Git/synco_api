@@ -1,4 +1,4 @@
-import { resolvePermissions, type PermissionTarget, type ResolvedPermissions } from './resolvePermission.js';
+import { resolvePermissionsFull, type PermissionTarget, type ResolvedPermissions } from './resolvePermission.js';
 import { prisma } from "@/lib/prisma.js";
 import { LRUCache } from 'lru-cache';
 
@@ -73,29 +73,21 @@ async function getPermission(
         fileId: target.fileId
     };
 
-    const resolved = await resolvePermissions(userId, permissionTarget);
+    // resolvePermissionsFull already does the orgMember lookup (with role +
+    // organization.ownerId) internally — reusing its result here avoids a
+    // second, identical orgMember.findFirst on every single permission check.
+    const resolved = await resolvePermissionsFull(userId, permissionTarget);
     if (!resolved) {
         permissionCache.set(cacheKey, DENIED);
         return null;
     }
 
-    const member = await prisma.orgMember.findFirst({
-        where: { userId, organizationId: orgId },
-        include: { organization: true }
-    });
-
-    if (!member) {
-        permissionCache.set(cacheKey, DENIED);
-        return null;
-    }
-    const isOrgOwner = member.userId === member.organization.ownerId;
-
     const result = {
-        role: member.role,
-        isOwner: isOrgOwner,
-        canWrite: resolved['WRITE'],
+        role: resolved.role,
+        isOwner: resolved.isOrgOwner,
+        canWrite: resolved.permissions['WRITE'],
         isTargetOwner: false,
-        permissions: resolved // Pass all resolved permissions
+        permissions: resolved.permissions // Pass all resolved permissions
     };
 
     permissionCache.set(cacheKey, result);

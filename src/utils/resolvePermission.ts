@@ -21,6 +21,14 @@ export interface PermissionTarget {
 
 // ─── Fonction principale ────────────────────────────────────────────────────
 
+/** Résultat complet : permissions résolues + infos de membership déjà chargées,
+ *  pour éviter à l'appelant (getPermission) de re-requêter OrgMember. */
+export interface FullResolvedPermissions {
+  permissions: ResolvedPermissions;
+  role: string | null;
+  isOrgOwner: boolean;
+}
+
 /**
  * Résout toutes les permissions d'un utilisateur sur une cible donnée.
  *
@@ -39,6 +47,19 @@ export async function resolvePermissions(
   userId: string,
   target: PermissionTarget
 ): Promise<ResolvedPermissions | null> {
+  const full = await resolvePermissionsFull(userId, target);
+  return full ? full.permissions : null;
+}
+
+/**
+ * Comme `resolvePermissions`, mais renvoie aussi le rôle et le statut owner
+ * déjà chargés — évite à getPermission() de refaire un orgMember.findFirst
+ * identique juste après (c'était une requête dupliquée sur chaque appel).
+ */
+export async function resolvePermissionsFull(
+  userId: string,
+  target: PermissionTarget
+): Promise<FullResolvedPermissions | null> {
 
   // ── 0. Vérifier l'appartenance à l'organisation ──────────────────────────
   const member = await prisma.orgMember.findFirst({
@@ -84,16 +105,24 @@ export async function resolvePermissions(
   // Owner bypass : toujours toutes les permissions
   const isOrgOwner = member.userId === member.organization.ownerId;
   if (isOrgOwner) {
-    return Object.fromEntries(
-      PERMISSION_KEYS.map(k => [k, true])
-    ) as ResolvedPermissions;
+    return {
+      role: member.role,
+      isOrgOwner: true,
+      permissions: Object.fromEntries(
+        PERMISSION_KEYS.map(k => [k, true])
+      ) as ResolvedPermissions,
+    };
   }
 
   if (targetOwnerId === userId) {
     // L'utilisateur est le propriétaire du fichier/dossier/espace : FULL ACCESS
-    return Object.fromEntries(
-      PERMISSION_KEYS.map(k => [k, true])
-    ) as ResolvedPermissions;
+    return {
+      role: member.role,
+      isOrgOwner: false,
+      permissions: Object.fromEntries(
+        PERMISSION_KEYS.map(k => [k, true])
+      ) as ResolvedPermissions,
+    };
   }
 
   // ── 1. Collecter les rôles de l'utilisateur ──────────────────────────────
@@ -215,7 +244,11 @@ export async function resolvePermissions(
     result[perm] = finalValue === 'ALLOW';
   }
 
-  return result as ResolvedPermissions;
+  return {
+    role: member.role,
+    isOrgOwner: false,
+    permissions: result as ResolvedPermissions,
+  };
 }
 
 // ─── Résolution d'une permission unique (raccourci) ─────────────────────────

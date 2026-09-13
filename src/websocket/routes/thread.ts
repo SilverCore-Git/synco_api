@@ -195,7 +195,10 @@ export default (io: Server, socket: Socket) => {
                 return;
             }
 
-            const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+            const thread = await prisma.thread.findUnique({
+                where: { id: threadId },
+                select: { isPrivate: true, membersId: true }
+            });
             if (!thread || (thread.isPrivate && !thread.membersId.includes(userId))) {
                 socket.emit("error", "Accès refusé au salon privé.");
                 return;
