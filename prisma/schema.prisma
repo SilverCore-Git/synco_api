@@ -62,9 +62,9 @@ model User {
   pinSecret UserPinSecret?
 
   // Quotas & Pricing
-  maxOrgs       Int    @default(0) // Nombre max d'organisations qu'il peut créer
-  orgMaxUsers   Int    @default(100) // Nombre max d'utilisateurs par défaut pour les orgs créées
-  orgMaxStorage BigInt @default(1073741824) // 1 Go par défaut pour les orgs créées
+  maxOrgs       Int    @default(1) // Nombre max d'organisations qu'il peut créer (tout le monde peut en créer une par défaut)
+  orgMaxUsers   Int    @default(1) // Nombre max d'utilisateurs par défaut pour les orgs créées
+  orgMaxStorage BigInt @default(0) // 0 Go par défaut pour les orgs créées
 
   @@map("users")
 }

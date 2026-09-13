@@ -6,6 +6,8 @@ const router = Router();
 
 const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
 
+const userSelect = { id: true, name: true, email: true, avatarUrl: true } as const;
+
 const getAdminsList = async (): Promise<string[]> => {
     const grants = await prisma.adminGrant.findMany({ select: { userId: true } });
     return grants.map(g => g.userId);
@@ -86,11 +88,26 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
       orgCountsMap.set(org.ownerId, org._count.id);
     }
 
+    const memberships = await prisma.orgMember.findMany({
+      select: {
+        userId: true,
+        organization: { select: { id: true, name: true, logo: true } }
+      }
+    });
+
+    const membershipsMap = new Map<string, { id: string; name: string; logo: string | null }[]>();
+    for (const m of memberships) {
+      const list = membershipsMap.get(m.userId) || [];
+      list.push(m.organization);
+      membershipsMap.set(m.userId, list);
+    }
+
     const adminsList = await getAdminsList();
 
     const formattedUsers = users.map(user => ({
       ...user,
       ownedOrgsCount: orgCountsMap.get(user.id) || 0,
+      organizations: membershipsMap.get(user.id) || [],
       orgMaxStorage: user.orgMaxStorage.toString(), // Convertir BigInt en String pour JSON
       isAdmin: adminsList.includes(user.id)
     }));
@@ -178,6 +195,7 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
         id: true,
         name: true,
         logo: true,
+        ownerId: true,
         maxUsers: true,
         maxStorage: true,
         features: true,
@@ -198,10 +216,18 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
       storageMap.set(st.orgId, st._sum.size || 0);
     }
 
+    const ownerIds = [...new Set(orgs.map(org => org.ownerId))];
+    const owners = await prisma.user.findMany({
+      where: { id: { in: ownerIds } },
+      select: userSelect
+    });
+    const ownersMap = new Map(owners.map(o => [o.id, o]));
+
     const formattedOrgs = orgs.map(org => ({
       id: org.id,
       name: org.name,
       logo: org.logo,
+      owner: ownersMap.get(org.ownerId) || { id: org.ownerId, name: 'Utilisateur inconnu', email: '', avatarUrl: null },
       maxUsers: org.maxUsers,
       currentUsers: org.memberCount,
       maxStorage: org.maxStorage.toString(),
