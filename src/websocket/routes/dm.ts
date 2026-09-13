@@ -2,6 +2,7 @@ import { Server, Socket } from "socket.io";
 import crypto from 'crypto';
 import { prisma } from "@/lib/prisma.js";
 import { z } from "zod";
+import { LRUCache } from 'lru-cache';
 import { createAndSendNotification } from "../../services/notificationService.js";
 
 // Reusable select fragments — only fetch fields needed for display
@@ -35,18 +36,50 @@ const dmMessageInclude = {
     }
 } as const;
 
+// Short-TTL cache to avoid re-running the membership check on every
+// join-dm / dm:send-message — org membership changes are rare, and the
+// underlying query was showing up as the main cause of slow DM loads.
+const sharesOrgCache = new LRUCache<string, boolean>({
+    max: 2000,
+    ttl: 1000 * 30, // 30 seconds
+});
+
+function sharesOrgCacheKey(userId: string, otherUserId: string): string {
+    // Order-independent: sharing an org is a symmetric relationship.
+    return userId < otherUserId ? `${userId}:${otherUserId}` : `${otherUserId}:${userId}`;
+}
+
 // A DM (or an incoming call) may only be initiated between users who share
 // at least one organization — without this, any account can message or
 // ring any other user on the platform with no prior relationship (see M11).
 async function sharesOrgWith(userId: string, otherUserId: string): Promise<boolean> {
-    const shared = await prisma.orgMember.findFirst({
-        where: {
-            userId,
-            organization: { members: { some: { userId: otherUserId } } },
-        },
-        select: { id: true },
+    const cacheKey = sharesOrgCacheKey(userId, otherUserId);
+    const cached = sharesOrgCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    // Two indexed lookups (both hit org_members' userId index) instead of
+    // a relational `some` traversal, which only benefited from the
+    // (organizationId, userId) unique index when filtering by organizationId
+    // first — here we only have userId, so it degraded to a full scan.
+    const myOrgs = await prisma.orgMember.findMany({
+        where: { userId },
+        select: { organizationId: true },
     });
-    return !!shared;
+
+    let shared = false;
+    if (myOrgs.length > 0) {
+        const match = await prisma.orgMember.findFirst({
+            where: {
+                userId: otherUserId,
+                organizationId: { in: myOrgs.map(m => m.organizationId) },
+            },
+            select: { id: true },
+        });
+        shared = !!match;
+    }
+
+    sharesOrgCache.set(cacheKey, shared);
+    return shared;
 }
 
 export default (io: Server, socket: Socket) => {

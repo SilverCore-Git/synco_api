@@ -165,6 +165,7 @@ model OrgMember {
   updatedAt DateTime @updatedAt
 
   @@unique([organizationId, userId])
+  @@index([userId])
   @@map("org_members")
 }
 
