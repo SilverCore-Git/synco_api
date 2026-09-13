@@ -3,7 +3,6 @@ import { prisma } from '../lib/prisma.js';
 import { FCMNotificationSchema, SendFCMNotificationSchema, FCMResultSchema, FCMTopicSchema } from '../schemas/fcm.js';
 import type { z } from 'zod';
 
-type FCMNotification = z.infer<typeof FCMNotificationSchema>;
 type SendFCMNotification = z.infer<typeof SendFCMNotificationSchema>;
 type FCMResult = z.infer<typeof FCMResultSchema>;
 
@@ -12,7 +11,7 @@ type FCMResult = z.infer<typeof FCMResultSchema>;
  */
 export async function sendFCMToToken(
   token: string,
-  notification: FCMNotification
+  notification: SendFCMNotification
 ): Promise<FCMResult> {
   const messaging = getFirebaseMessaging();
 

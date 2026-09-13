@@ -25,14 +25,35 @@ export const updateOrgConfigSchema = z.object({
 });
 
 // E2EE validators
-export const initE2EESchema = z.object({
+const baseE2EEFields = {
   iv: z.string().min(10).max(100),
   pinSalt: z.string().min(10).max(100),
   publicKey: z.string().min(100),
   encryptedPrivateKey: z.string().min(100),
+};
+
+// verifier/wrapSecret are only meaningful for the v3 PIN scheme (pinSalt
+// prefixed "v3:") — required there, forbidden otherwise, so a client can
+// never create an orphaned UserPinSecret row for a legacy/v2 account.
+export const initE2EESchema = z.object({
+  ...baseE2EEFields,
+  verifier: z.string().min(20).max(200).optional(),
+  wrapSecret: z.string().min(20).max(200).optional(),
+}).superRefine((data, ctx) => {
+  const isV3 = data.pinSalt.startsWith('v3:');
+  if (isV3 && (!data.verifier || !data.wrapSecret)) {
+    ctx.addIssue({ code: 'custom', path: ['verifier'], message: 'verifier and wrapSecret are required for v3 pinSalt' });
+  }
+  if (!isV3 && (data.verifier || data.wrapSecret)) {
+    ctx.addIssue({ code: 'custom', path: ['verifier'], message: 'verifier/wrapSecret must not be sent for non-v3 pinSalt' });
+  }
 });
 
 export const resetE2EESchema = initE2EESchema; // Same fields needed for reset
+
+export const pinUnlockSchema = z.object({
+  verifier: z.string().min(20).max(200),
+});
 
 // WorkSpace validators
 export const createWorkSpaceSchema = z.object({

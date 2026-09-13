@@ -366,14 +366,25 @@ router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validato
 
     const perm = await getPermission(userId, { spaceId });
 
-    if (!perm) 
+    if (!perm)
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
 
+    if (folderId && folderId !== 'root') {
+      const targetFolder = await prisma.folder.findFirst({
+        where: { id: folderId, workspaceId: spaceId },
+        select: { id: true },
+      });
+      if (!targetFolder) {
+        res.status(400).json({ error: 'Dossier de destination invalide pour cet espace' });
+        return;
+      }
+    }
+
     const updatedFile = await prisma.storedFile.update({
-      where: { 
+      where: {
         id: fileId,
         workspaceId: spaceId
       },
@@ -411,16 +422,27 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
     }
 
     const perm = await getPermission(userId, { spaceId });
-    if (!perm) 
+    if (!perm)
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
 
+    if (parentId && parentId !== 'root') {
+      const targetParent = await prisma.folder.findFirst({
+        where: { id: parentId, workspaceId: spaceId },
+        select: { id: true },
+      });
+      if (!targetParent) {
+        res.status(400).json({ error: 'Dossier parent invalide pour cet espace' });
+        return;
+      }
+    }
+
     const updatedFolder = await prisma.folder.update({
-      where: { 
+      where: {
         id: folderId,
-        workspaceId: spaceId 
+        workspaceId: spaceId
       },
       data: {
         parentId: parentId === 'root' ? null : parentId
@@ -499,9 +521,20 @@ router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Reque
 
     const perm = await getPermission(userId, { spaceId, orgId });
 
-    if (!perm) 
+    if (!perm)
     {
       res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // Vérifie que folderId appartient bien à spaceId (le permission check ci-dessus
+    // ne porte que sur spaceId/orgId, pas sur folderId) — sinon un membre légitime
+    // de son propre space pourrait modifier le dossier d'un autre space par ID.
+    const existingFolder = await prisma.folder.findFirst({
+      where: { id: folderId, workspaceId: spaceId }
+    });
+    if (!existingFolder) {
+      res.status(404).json({ error: 'Folder not found in this space' });
       return;
     }
 
@@ -756,18 +789,52 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
       res.status(404).json({ error: 'WorkSpace not found' });
       return;
     }
-    if (workspace.ownerId !== userId) 
+    if (workspace.ownerId !== userId)
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
 
-    const threads = await prisma.thread.findMany({
-      where: { workspaceId: spaceId }
-    });
+    const submittedKeys = parsed.data.keys ?? [];
+
+    // 1. Every targeted thread must belong to THIS space. The Zod schema
+    //    only validates that threadId is a string, never its scope.
+    const submittedThreadIds = [...new Set(submittedKeys.map(t => t.threadId))];
+    if (submittedThreadIds.length > 0) {
+      const validThreads = await prisma.thread.count({
+        where: { id: { in: submittedThreadIds }, workspaceId: spaceId }
+      });
+      if (validThreads !== submittedThreadIds.length) {
+        res.status(403).json({ error: "Un ou plusieurs salons n'appartiennent pas à cet espace" });
+        return;
+      }
+    }
+
+    // 2. Every key recipient must be a member of the organization.
+    const recipientIds = [...new Set(submittedKeys.flatMap(t => t.keys.map(k => k.userId)))];
+    if (recipientIds.length > 0) {
+      const validMembers = await prisma.orgMember.count({
+        where: { userId: { in: recipientIds }, organizationId: workspace.orgId }
+      });
+      if (validMembers !== recipientIds.length) {
+        res.status(403).json({ error: "Un ou plusieurs destinataires ne sont pas membres de l'organisation" });
+        return;
+      }
+    }
+
+    // 3. Same for members assigned to the space itself.
+    if (parsed.data.membersId.length > 0) {
+      const validSpaceMembers = await prisma.orgMember.count({
+        where: { userId: { in: parsed.data.membersId }, organizationId: workspace.orgId }
+      });
+      if (validSpaceMembers !== parsed.data.membersId.length) {
+        res.status(400).json({ error: "Un ou plusieurs membres ne font pas partie de l'organisation" });
+        return;
+      }
+    }
 
     const operations = [
-      
+
       prisma.workSpace.update({
         where: { id: spaceId },
         data: { membersId }
@@ -783,8 +850,8 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
         data: { membersId }
       }),
 
-      ...(keys || []).flatMap((threadKeys: any) =>
-        threadKeys.keys.map((k: { userId: string; encryptedKey: string }) =>
+      ...submittedKeys.flatMap((threadKeys) =>
+        threadKeys.keys.map((k) =>
           prisma.threadKey.upsert({
             where: {
               threadId_userId: {
@@ -828,7 +895,7 @@ router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> =>
 
     // Vérifier les permissions de l'utilisateur
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || (perm.role !== 'OWNER' && perm.permissions['SPACE_DELETE'] !== 'ALLOW')) {
+    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['SPACE_DELETE'])) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this workspace' });
       return;
     }

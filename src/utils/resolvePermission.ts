@@ -21,6 +21,14 @@ export interface PermissionTarget {
 
 // ─── Fonction principale ────────────────────────────────────────────────────
 
+/** Résultat complet : permissions résolues + infos de membership déjà chargées,
+ *  pour éviter à l'appelant (getPermission) de re-requêter OrgMember. */
+export interface FullResolvedPermissions {
+  permissions: ResolvedPermissions;
+  role: string | null;
+  isOrgOwner: boolean;
+}
+
 /**
  * Résout toutes les permissions d'un utilisateur sur une cible donnée.
  *
@@ -39,6 +47,19 @@ export async function resolvePermissions(
   userId: string,
   target: PermissionTarget
 ): Promise<ResolvedPermissions | null> {
+  const full = await resolvePermissionsFull(userId, target);
+  return full ? full.permissions : null;
+}
+
+/**
+ * Comme `resolvePermissions`, mais renvoie aussi le rôle et le statut owner
+ * déjà chargés — évite à getPermission() de refaire un orgMember.findFirst
+ * identique juste après (c'était une requête dupliquée sur chaque appel).
+ */
+export async function resolvePermissionsFull(
+  userId: string,
+  target: PermissionTarget
+): Promise<FullResolvedPermissions | null> {
 
   // ── 0. Vérifier l'appartenance à l'organisation ──────────────────────────
   const member = await prisma.orgMember.findFirst({
@@ -60,56 +81,60 @@ export async function resolvePermissions(
 
   if (!member) return null;
 
+  // ── 0.5 Vérifier que la ressource ciblée appartient réellement à target.orgId ──
+  // Sans ce contrôle, un attaquant OWNER de sa propre organisation peut fournir
+  // son propre orgId à côté de l'ID d'une ressource (space/folder/file)
+  // appartenant à une AUTRE organisation et obtenir un accès total dessus
+  // (cf. audit CRIT-A). On résout donc systématiquement l'orgId réel de la
+  // ressource avant tout bypass, et on refuse en cas de désaccord.
+  let targetOwnerId: string | null = null;
+  if (target.fileId) {
+    const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { ownerId: true, orgId: true } });
+    if (!f || f.orgId !== target.orgId) return null;
+    targetOwnerId = f.ownerId;
+  } else if (target.folderId) {
+    const f = await prisma.folder.findUnique({ where: { id: target.folderId }, select: { ownerId: true, orgId: true } });
+    if (!f || f.orgId !== target.orgId) return null;
+    targetOwnerId = f.ownerId;
+  } else if (target.spaceId) {
+    const s = await prisma.workSpace.findUnique({ where: { id: target.spaceId }, select: { ownerId: true, orgId: true } });
+    if (!s || s.orgId !== target.orgId) return null;
+    targetOwnerId = s.ownerId;
+  }
+
   // Owner bypass : toujours toutes les permissions
   const isOrgOwner = member.userId === member.organization.ownerId;
   if (isOrgOwner) {
-    return Object.fromEntries(
-      PERMISSION_KEYS.map(k => [k, true])
-    ) as ResolvedPermissions;
-  }
-
-  // Target Owner & Role Hierarchy Bypass
-  let targetOwnerId: string | null = null;
-  if (target.fileId) {
-    const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { ownerId: true } });
-    targetOwnerId = f?.ownerId || null;
-  } else if (target.folderId) {
-    const f = await prisma.folder.findUnique({ where: { id: target.folderId }, select: { ownerId: true } });
-    targetOwnerId = f?.ownerId || null;
-  } else if (target.spaceId) {
-    const s = await prisma.workSpace.findUnique({ where: { id: target.spaceId }, select: { ownerId: true } });
-    targetOwnerId = s?.ownerId || null;
+    return {
+      role: member.role,
+      isOrgOwner: true,
+      permissions: Object.fromEntries(
+        PERMISSION_KEYS.map(k => [k, true])
+      ) as ResolvedPermissions,
+    };
   }
 
   if (targetOwnerId === userId) {
     // L'utilisateur est le propriétaire du fichier/dossier/espace : FULL ACCESS
-    return Object.fromEntries(
-      PERMISSION_KEYS.map(k => [k, true])
-    ) as ResolvedPermissions;
+    return {
+      role: member.role,
+      isOrgOwner: false,
+      permissions: Object.fromEntries(
+        PERMISSION_KEYS.map(k => [k, true])
+      ) as ResolvedPermissions,
+    };
   }
 
   // ── 1. Collecter les rôles de l'utilisateur ──────────────────────────────
   const userRoles = member.memberRoles.map(mr => mr.role);
 
-  if (targetOwnerId) {
-    // Vérifier si l'utilisateur a un rôle strictement supérieur au propriétaire
-    const ownerMember = await prisma.orgMember.findFirst({
-      where: { userId: targetOwnerId, organizationId: target.orgId },
-      include: { memberRoles: { include: { role: true } } }
-    });
-    if (ownerMember) {
-      const userMaxPosition = userRoles.length > 0 ? Math.max(...userRoles.map(r => r.position)) : 0;
-      const ownerRoles = ownerMember.memberRoles.map(mr => mr.role);
-      const ownerMaxPosition = ownerRoles.length > 0 ? Math.max(...ownerRoles.map(r => r.position)) : 0;
-      
-      if (userMaxPosition > ownerMaxPosition) {
-        // L'utilisateur est hiérarchiquement au-dessus du propriétaire : FULL ACCESS
-        return Object.fromEntries(
-          PERMISSION_KEYS.map(k => [k, true])
-        ) as ResolvedPermissions;
-      }
-    }
-  }
+  // NB (audit H2) : un rôle hiérarchiquement supérieur au propriétaire de la
+  // ressource ne confère PAS d'accès total par court-circuit. Un rôle
+  // personnalisé de position 50 (> MEMBER=10) obtenait ainsi un accès complet
+  // à toute ressource d'un simple membre, DENY explicites compris. La
+  // résolution normale ci-dessous (rôle → overrides espace/dossier/fichier)
+  // suffit : un ADMIN accède déjà via ses permissions de rôle habituelles,
+  // et un DENY explicite reste respecté.
 
   // Fallback : si aucun rôle assigné via MemberRole, utiliser le champ legacy
   if (userRoles.length === 0 && member.role) {
@@ -219,7 +244,11 @@ export async function resolvePermissions(
     result[perm] = finalValue === 'ALLOW';
   }
 
-  return result as ResolvedPermissions;
+  return {
+    role: member.role,
+    isOrgOwner: false,
+    permissions: result as ResolvedPermissions,
+  };
 }
 
 // ─── Résolution d'une permission unique (raccourci) ─────────────────────────

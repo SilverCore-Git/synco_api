@@ -1,6 +1,8 @@
 import { Server, Socket } from "socket.io";
+import crypto from 'crypto';
 import { prisma } from "@/lib/prisma.js";
 import { z } from "zod";
+import { LRUCache } from 'lru-cache';
 import { createAndSendNotification } from "../../services/notificationService.js";
 
 // Reusable select fragments — only fetch fields needed for display
@@ -34,12 +36,62 @@ const dmMessageInclude = {
     }
 } as const;
 
+// Short-TTL cache to avoid re-running the membership check on every
+// join-dm / dm:send-message — org membership changes are rare, and the
+// underlying query was showing up as the main cause of slow DM loads.
+const sharesOrgCache = new LRUCache<string, boolean>({
+    max: 2000,
+    ttl: 1000 * 30, // 30 seconds
+});
+
+function sharesOrgCacheKey(userId: string, otherUserId: string): string {
+    // Order-independent: sharing an org is a symmetric relationship.
+    return userId < otherUserId ? `${userId}:${otherUserId}` : `${otherUserId}:${userId}`;
+}
+
+// A DM (or an incoming call) may only be initiated between users who share
+// at least one organization — without this, any account can message or
+// ring any other user on the platform with no prior relationship (see M11).
+async function sharesOrgWith(userId: string, otherUserId: string): Promise<boolean> {
+    const cacheKey = sharesOrgCacheKey(userId, otherUserId);
+    const cached = sharesOrgCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    // Two indexed lookups (both hit org_members' userId index) instead of
+    // a relational `some` traversal, which only benefited from the
+    // (organizationId, userId) unique index when filtering by organizationId
+    // first — here we only have userId, so it degraded to a full scan.
+    const myOrgs = await prisma.orgMember.findMany({
+        where: { userId },
+        select: { organizationId: true },
+    });
+
+    let shared = false;
+    if (myOrgs.length > 0) {
+        const match = await prisma.orgMember.findFirst({
+            where: {
+                userId: otherUserId,
+                organizationId: { in: myOrgs.map(m => m.organizationId) },
+            },
+            select: { id: true },
+        });
+        shared = !!match;
+    }
+
+    sharesOrgCache.set(cacheKey, shared);
+    return shared;
+}
+
 export default (io: Server, socket: Socket) => {
 
     socket.on("join-dm", async ({ recipientId, limit = 40 }: { recipientId: string; limit?: number }) => {
 
         const userId = socket.data.userId;
         const safeLimit = Math.min(limit, 100);
+
+        if (!(await sharesOrgWith(userId, recipientId))) {
+            return socket.emit("error", "Impossible d'accéder à cette conversation.");
+        }
 
         const dmRoomId = `dm:${[userId, recipientId].sort().join('_')}`;
 
@@ -94,7 +146,8 @@ export default (io: Server, socket: Socket) => {
             });
 
             if (!refMessage) {
-                return socket.emit("error", "Message de référence introuvable.");
+                socket.emit("error", "Message de référence introuvable.");
+                return;
             }
 
             const moreMessages = await prisma.dMMessage.findMany({
@@ -128,20 +181,29 @@ export default (io: Server, socket: Socket) => {
     });
 
     // Schéma de validation pour les messages DM
+    // content peut être vide : un message "fichiers seuls" (sans légende)
+    // envoie le texte vide, les fichiers étant liés ensuite via
+    // edit-dm-message-files une fois le message créé (cf. thread.ts).
     const dmMessageSchema = z.object({
       recipientId: z.string(),
       isE2EE: z.boolean(),
-      content: z.string().min(1).max(10000),
+      content: z.string().max(10000),
       nonce: z.string().min(1),
       encryptedAesKey: z.string().optional(),
       selfEncryptedAesKey: z.string().optional(),
       replyToId: z.string().optional()
     });
 
-    socket.on("dm:send-message", async (payload) => {
+    socket.on("dm:send-message", async (payload, callback?: (res: any) => void) => {
         try {
             const validated = dmMessageSchema.parse(payload);
             const userId = socket.data.userId;
+
+            if (!(await sharesOrgWith(userId, validated.recipientId))) {
+                if (callback) callback({ error: "Impossible d'envoyer un message à cet utilisateur." });
+                return socket.emit("error", "Impossible d'envoyer un message à cet utilisateur.");
+            }
+
             const dmRoomId = `dm:${[userId, validated.recipientId].sort().join('_')}`;
 
             const newMessage = await prisma.dMMessage.create({
@@ -157,6 +219,8 @@ export default (io: Server, socket: Socket) => {
                 },
                 include: dmMessageInclude
             });
+
+            if (callback) callback(newMessage);
 
             io.to(dmRoomId).emit("dm:new-message", newMessage);
             io.to(`user:${validated.recipientId}`).emit("notif:dm:new-message", newMessage);
@@ -185,7 +249,133 @@ export default (io: Server, socket: Socket) => {
         }
         catch (error) {
             console.error("Erreur Create DM:", error);
+            if (callback) callback({ error: "Erreur d'envoi du message chiffré." });
             socket.emit("error", "Erreur d'envoi du message chiffré.");
+        }
+
+        return 0;
+    });
+
+    // Lie des fichiers déjà uploadés (cf. /api/cdn/upload, context.dmMessageId)
+    // à un DMMessage existant — équivalent de edit-message-files pour les
+    // threads (thread.ts), sans la logique de rangement par dossier qui ne
+    // s'applique pas à une conversation privée.
+    socket.on("edit-dm-message-files", async ({ id, files }: { id: string, files: { id: string }[] }) => {
+
+        const userId = socket.data.userId;
+
+        try {
+
+            const message = await prisma.dMMessage.findUnique({ where: { id } });
+            if (!message) return socket.emit("error", "Message non trouvé.");
+            if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+
+            const updatedMessage = await prisma.dMMessage.update({
+                where: { id },
+                data: {
+                    files: {
+                        set: files.map((f) => ({ id: f.id }))
+                    }
+                },
+                include: dmMessageInclude
+            });
+
+            const dmRoomId = `dm:${[userId, message.recipientId].sort().join('_')}`;
+            io.to(dmRoomId).emit("dm:edit-message", updatedMessage);
+
+        }
+        catch (e) {
+            socket.emit("error", "Erreur lors de la modification.");
+            console.error("Erreur edit-dm-message-files : ", e);
+        }
+
+        return 0;
+
+    });
+
+    // Schéma de validation pour les invitations à un salon vocal
+    const voiceInviteSchema = z.object({
+      recipientId: z.string(),
+      threadId: z.string()
+    });
+
+    socket.on("dm:send-voice-invite", async (payload) => {
+        try {
+            const validated = voiceInviteSchema.parse(payload);
+            const userId = socket.data.userId;
+
+            const thread = await prisma.thread.findUnique({
+                where: { id: validated.threadId },
+                select: { type: true, name: true, organizationId: true, workspaceId: true }
+            });
+
+            if (!thread || thread.type !== 'vocal') {
+                return socket.emit("error", "Ce salon vocal est introuvable.");
+            }
+
+            const realOrgId = thread.organizationId
+                ?? (thread.workspaceId
+                    ? (await prisma.workSpace.findUnique({ where: { id: thread.workspaceId }, select: { orgId: true } }))?.orgId
+                    : undefined);
+
+            if (!realOrgId) {
+                return socket.emit("error", "Ce salon vocal est introuvable.");
+            }
+
+            const [senderMember, recipientMember] = await Promise.all([
+                prisma.orgMember.findFirst({ where: { userId, organizationId: realOrgId } }),
+                prisma.orgMember.findFirst({ where: { userId: validated.recipientId, organizationId: realOrgId } })
+            ]);
+
+            if (!senderMember || !recipientMember) {
+                return socket.emit("error", "Ce membre n'a pas accès à cette organisation.");
+            }
+
+            const dmRoomId = `dm:${[userId, validated.recipientId].sort().join('_')}`;
+
+            const newMessage = await prisma.dMMessage.create({
+                data: {
+                    recipientId: validated.recipientId,
+                    senderId: userId,
+                    isE2EE: false,
+                    content: `🔊 Invitation à rejoindre le salon vocal « ${thread.name} »`,
+                    nonce: crypto.randomUUID(),
+                    type: 'voice_invite',
+                    voiceInviteThreadId: validated.threadId,
+                    voiceInviteOrgId: realOrgId,
+                    voiceInviteSpaceId: thread.workspaceId,
+                    voiceInviteThreadName: thread.name
+                },
+                include: dmMessageInclude
+            });
+
+            io.to(dmRoomId).emit("dm:new-message", newMessage);
+            io.to(`user:${validated.recipientId}`).emit("notif:dm:new-message", newMessage);
+
+            createAndSendNotification({
+                userId: validated.recipientId,
+                senderId: userId,
+                type: 'MESSAGE',
+                title: `Invitation à un salon vocal`,
+                body: `T'invite à rejoindre le salon vocal « ${thread.name} »`,
+                data: {
+                    dmUserId: userId,
+                    route: `/chat/dm/${userId}`
+                },
+                metadata: {
+                    senderName: newMessage.sender.name,
+                    senderAvatar: newMessage.sender.avatarUrl
+                }
+            }).then((notification) => {
+                if (notification) {
+                    io.to(`user:${validated.recipientId}`).emit('notification:push', notification);
+                }
+            }).catch(err => console.error("[WS] Error sending voice invite notification", err));
+
+        }
+        catch (error) {
+            console.error("Erreur Create Voice Invite:", error);
+            socket.emit("error", "Erreur d'envoi de l'invitation.");
         }
 
         return 0;

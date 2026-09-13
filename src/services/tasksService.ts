@@ -237,7 +237,7 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
             organizationId: orgId,
             OR: [
                 { assigneeId: userId },
-                { creatorId: userId, spaceId: null },
+                { creatorId: userId },
                 { tasks: { some: { assignees: { some: { id: userId } } } } }
             ]
         },
@@ -266,7 +266,7 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
             archived: false,
             OR: [
                 { assignees: { some: { id: userId } } },
-                { creatorId: userId, spaceId: null }
+                { creatorId: userId }
             ]
         },
         include: {

@@ -4,9 +4,11 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
-import { getAdminClient, updateUserSettings } from '@/lib/keycloak.js';
+import { updateUserSettings } from '@/lib/keycloak.js';
 import { z } from 'zod';
 import { io } from '../websocket/ws.js';
+import { safeEquals } from '@/utils/safeCompare.js';
+import { syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 
 const router = Router();
 
@@ -123,9 +125,9 @@ router.post('/me/initE2EE', validateRequest(validators.initE2EESchema), async (r
   try {
 
     const userId = req.user!.sub;
-    const { iv, pinSalt, publicKey, encryptedPrivateKey } = req.body;
+    const { iv, pinSalt, publicKey, encryptedPrivateKey, verifier, wrapSecret } = req.body;
 
-    if (!userId) 
+    if (!userId)
     {
       res.status(401).json({ error: 'Unauthorized' });
       return;
@@ -147,6 +149,8 @@ router.post('/me/initE2EE', validateRequest(validators.initE2EESchema), async (r
       }
     });
 
+    await syncPinSecret(userId, pinSalt, verifier, wrapSecret);
+
     res.status(200).json({ message: 'Security setup completed' });
     
   } 
@@ -163,9 +167,9 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
   try {
 
     const userId = req.user!.sub;
-    const { iv, pinSalt, publicKey, encryptedPrivateKey } = req.body;
+    const { iv, pinSalt, publicKey, encryptedPrivateKey, verifier, wrapSecret } = req.body;
 
-    if (!userId) 
+    if (!userId)
     {
       res.status(401).json({ error: 'Unauthorized' });
       return;
@@ -193,7 +197,9 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
       }
     });
 
-    res.status(200).json({ 
+    await syncPinSecret(userId, pinSalt, verifier, wrapSecret);
+
+    res.status(200).json({
       message: 'Security reset completed. Your old messages are now undecipherable. Thread access will be regenerated on next access.',
       keysReset: true 
     });
@@ -201,6 +207,81 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
   } 
   catch (error) {
     console.error("Erreur dans /me/resetE2EE:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
+// POST /api/users/me/pin/unlock - verify a v3 PIN verifier and release wrapSecret
+//
+// Ne concerne que le schéma v3 (4 chiffres durcis). Un compte legacy/v2 ne
+// possède pas de UserPinSecret et n'appelle jamais cette route (le PIN reste
+// dérivé entièrement côté client comme avant).
+//
+// Statuts volontairement 422 (mauvais PIN, encore en zone libre) et 429
+// (verrouillé) plutôt que 401 : sfetch côté frontend retente automatiquement
+// une fois toute requête 401/403 en renvoyant le même body — un 401 ici
+// ferait donc compter une seule mauvaise saisie comme deux tentatives
+// serveur sans que le frontend ne voie la première réponse.
+router.post('/me/pin/unlock', validateRequest(validators.pinUnlockSchema), async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user!.sub;
+    const { verifier: submittedVerifier } = req.body;
+
+    const record = await prisma.userPinSecret.findUnique({ where: { userId } });
+    if (!record) {
+      res.status(404).json({ error: 'No v3 PIN configured for this account' });
+      return;
+    }
+
+    // 1. Vérifier le verrou AVANT de toucher au verifier — ne compare rien,
+    // n'incrémente rien pendant un lockout (évite un oracle de timing et
+    // évite qu'une bonne réponse soit "gaspillée" silencieusement pendant la
+    // fenêtre de verrouillage).
+    if (record.lockedUntil && record.lockedUntil > new Date()) {
+      const retryAfterSeconds = Math.ceil((record.lockedUntil.getTime() - Date.now()) / 1000);
+      res.status(429).json({ error: 'Locked', retryAfterSeconds });
+      return;
+    }
+
+    // 2. Comparaison à temps constant (même helper que l'auth webhook).
+    const isMatch = safeEquals(record.verifier, submittedVerifier);
+
+    if (!isMatch) {
+      const failedAttempts = record.failedAttempts + 1;
+      const lockedUntil = computeLockout(failedAttempts);
+
+      await prisma.userPinSecret.update({
+        where: { userId },
+        data: { failedAttempts, lockedUntil, lastFailedAt: new Date() },
+      });
+
+      if (failedAttempts >= ALERT_THRESHOLD && !record.alertedAt) {
+        await prisma.userPinSecret.update({ where: { userId }, data: { alertedAt: new Date() } }).catch(() => {});
+        sendPinLockoutAlert(userId).catch(() => {});
+      }
+
+      if (lockedUntil) {
+        const retryAfterSeconds = Math.ceil((lockedUntil.getTime() - Date.now()) / 1000);
+        res.status(429).json({ error: 'Locked', retryAfterSeconds });
+      } else {
+        res.status(422).json({ error: 'Invalid PIN', attemptsRemaining: Math.max(0, FREE_ATTEMPTS - failedAttempts) });
+      }
+      return;
+    }
+
+    // 3. Succès : remettre les compteurs à zéro, renvoyer wrapSecret.
+    await prisma.userPinSecret.update({
+      where: { userId },
+      data: { failedAttempts: 0, lockedUntil: null, lastFailedAt: null, alertedAt: null },
+    });
+    res.status(200).json({ wrapSecret: record.wrapSecret });
+
+  }
+  catch (error) {
+    console.error("Erreur dans /me/pin/unlock:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 
@@ -272,10 +353,11 @@ router.get('/me/dms/recent', async (req: Request, res: Response): Promise<void> 
 
 // GET /api/users/:userId - Get user profile with steams user id
 router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
- 
+
   try {
 
     const userId = String(req.params.userId);
+    const requesterId = req.user!.sub;
 
     const response = await getUserProfile(userId);
 
@@ -284,10 +366,35 @@ router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
+    // Un utilisateur peut toujours voir son propre profil. Sinon, email/poste/
+    // description/préférences ne sont renvoyés que s'il partage réellement une
+    // organisation avec la cible — sans ce contrôle, n'importe quel utilisateur
+    // authentifié pouvait énumérer les infos personnelles de toute la plateforme
+    // (cf. audit HIGH-B).
+    if (userId !== requesterId) {
+      const sharedOrg = await prisma.orgMember.findFirst({
+        where: {
+          userId: requesterId,
+          organization: { members: { some: { userId } } },
+        },
+        select: { id: true },
+      });
+
+      if (!sharedOrg) {
+        res.json({
+          id: response.id,
+          name: response.name,
+          pseudo: response.pseudo,
+          avatarUrl: response.avatarUrl,
+        });
+        return;
+      }
+    }
+
     res.json(response);
 
-  } 
-  catch (error) 
+  }
+  catch (error)
   {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });

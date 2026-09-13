@@ -1,4 +1,4 @@
-import apn from 'apn';
+import * as apn from 'apn';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

@@ -247,6 +247,47 @@ export default (io: Server, socket: Socket) => {
       }
     });
 
+    // Événement: Marquer les notifications d'un DM comme lues
+    socket.on('notification:mark-read-by-dm', async (payload: { dmUserId: string }, callback: any) => {
+      try {
+        if (!socket.data.userId) {
+          throw new Error('Unauthorized');
+        }
+
+        const userId = socket.data.userId;
+        const { dmUserId } = payload;
+
+        if (!dmUserId) throw new Error('dmUserId required');
+
+        const unread = await prisma.notification.findMany({
+          where: { userId, isRead: false }
+        });
+
+        const toMark = unread.filter(n => {
+          const d = n.data as any;
+          return d && d.dmUserId === dmUserId;
+        }).map(n => n.id);
+
+        if (toMark.length > 0) {
+          await prisma.notification.updateMany({
+            where: { id: { in: toMark } },
+            data: { isRead: true }
+          });
+        }
+
+        if (callback) {
+          callback({ success: true, count: toMark.length });
+        }
+
+        // Notifier le client pour synchro multi-onglets
+        socket.emit('notification:dm-read', { dmUserId, count: toMark.length });
+
+      } catch (error) {
+        console.error('Mark read by dm error:', error);
+        if (callback) callback({ success: false, error: 'Unknown error' });
+      }
+    });
+
     // Événement: Obtenir le nombre de notifications non lues
     socket.on('notification:get-unread-count', async (payload: any, callback: any) => {
       try {
@@ -295,7 +336,7 @@ export default (io: Server, socket: Socket) => {
 
     // Événement: Abonnement aux notifications
     socket.on('notification:subscribe', (userId: string) => {
-      if (socket.user?.sub === userId) {
+      if (socket.data.userId === userId) {
         socket.join(userId);
         console.log(`[WS] Socket ${socket.id} joined notification room for user ${userId}`);
       }

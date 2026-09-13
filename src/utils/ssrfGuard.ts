@@ -30,6 +30,8 @@ function isPrivateIp(ip: string): boolean {
         if (a === 192 && b === 168) return true;              // 192.168.0.0/16
         if (a === 169 && b === 254) return true;              // Link-local / AWS metadata
         if (a === 0) return true;                             // 0.0.0.0/8
+        if (a === 100 && b >= 64 && b <= 127) return true;    // CGNAT 100.64.0.0/10
+        if (a >= 224) return true;                            // Multicast + reserved 224.0.0.0/4+
         if (ip === '255.255.255.255') return true;            // Broadcast
     }
 
@@ -40,6 +42,10 @@ function isPrivateIp(ip: string): boolean {
         if (normalized.startsWith('fe80:')) return true;      // Link-local
         if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // Unique local
         if (normalized === '::') return true;                 // Unspecified
+        // IPv4-mapped IPv6 — extract and re-check against the IPv4 rules above.
+        const mapped = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+        if (mapped && isPrivateIp(mapped[1])) return true;
+        if (normalized.startsWith('2001:db8:')) return true;  // Documentation range
     }
 
     return false;
@@ -51,7 +57,7 @@ function isPrivateIp(ip: string): boolean {
  * - Must not resolve to private/reserved IPs
  * - Must be a known AI provider or pass DNS resolution check
  */
-export async function validateProxyUrl(urlString: string): Promise<{ safe: boolean; error?: string }> {
+export async function validateProxyUrl(urlString: string): Promise<{ safe: boolean; error?: string; resolvedIp?: string }> {
     let parsed: URL;
 
     try {
@@ -81,14 +87,20 @@ export async function validateProxyUrl(urlString: string): Promise<{ safe: boole
             return { safe: false, error: `Impossible de résoudre le DNS pour ${parsed.hostname}` };
         }
 
+        let safeAddr: string | undefined;
         for (const addr of allAddresses) {
             if (isPrivateIp(addr)) {
                 return { safe: false, error: 'L\'endpoint AI ne peut pas pointer vers une adresse IP privée ou réservée' };
             }
+            safeAddr ??= addr;
         }
+
+        // Pin the connection to the IP validated here: without this, the
+        // caller performs its own DNS resolution at request time and a
+        // low-TTL record can rebind to a private address in between
+        // (TOCTOU, see audit M1).
+        return { safe: true, resolvedIp: safeAddr };
     } catch (err) {
         return { safe: false, error: 'Erreur de résolution DNS pour l\'endpoint AI' };
     }
-
-    return { safe: true };
 }

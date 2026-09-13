@@ -1,17 +1,17 @@
-import { Router, Response } from 'express';
+import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
-import { AuthenticatedRequest } from '../middleware/auth.js';
 
 const router = Router();
 
 // Récupérer les index d'un Workspace
-router.get('/workspace/:workspaceId', async (req: AuthenticatedRequest, res: Response) => {
+router.get('/workspace/:workspaceId', async (req: Request, res: Response) => {
   try {
-    const { workspaceId } = req.params;
+    const workspaceId = String(req.params.workspaceId);
     const userId = req.user?.sub;
 
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
 
     // Vérifier que l'utilisateur a accès au workspace
@@ -25,7 +25,8 @@ router.get('/workspace/:workspaceId', async (req: AuthenticatedRequest, res: Res
     });
 
     if (!workspace) {
-      return res.status(403).json({ error: 'Forbidden or Workspace not found' });
+      res.status(403).json({ error: 'Forbidden or Workspace not found' });
+      return;
     }
 
     const indexes = await prisma.encryptedSearchIndex.findMany({
@@ -41,66 +42,70 @@ router.get('/workspace/:workspaceId', async (req: AuthenticatedRequest, res: Res
       }
     });
 
-    res.json({ indexes, threadKeys });
+    return res.json({ indexes, threadKeys });
   } catch (error) {
     console.error('[SearchIndex] Error fetching workspace indexes:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Récupérer les index d'un Thread
-router.get('/thread/:threadId', async (req: AuthenticatedRequest, res: Response) => {
+router.get('/thread/:threadId', async (req: Request, res: Response) => {
   try {
-    const { threadId } = req.params;
+    const threadId = String(req.params.threadId);
     const userId = req.user?.sub;
 
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
 
     const indexes = await prisma.encryptedSearchIndex.findMany({
       where: { threadId }
     });
 
-    res.json(indexes);
+    return res.json(indexes);
   } catch (error) {
     console.error('[SearchIndex] Error fetching thread indexes:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Récupérer les index personnels (DMs)
-router.get('/user', async (req: AuthenticatedRequest, res: Response) => {
+router.get('/user', async (req: Request, res: Response) => {
   try {
     const userId = req.user?.sub;
 
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
 
     const indexes = await prisma.encryptedSearchIndex.findMany({
       where: { userId }
     });
 
-    res.json(indexes);
+    return res.json(indexes);
   } catch (error) {
     console.error('[SearchIndex] Error fetching user indexes:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 // Créer ou Mettre à jour un index vectoriel
-router.post('/', async (req: AuthenticatedRequest, res: Response) => {
+router.post('/', async (req: Request, res: Response) => {
   try {
     const userId = req.user?.sub;
     if (!userId) {
-      return res.status(401).json({ error: 'Unauthorized' });
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
     }
 
     const { workspaceId, threadId, type, resourceId, encryptedBlob, iv } = req.body;
 
     if (!type || !resourceId || !encryptedBlob || !iv) {
-      return res.status(400).json({ error: 'Missing required fields' });
+      res.status(400).json({ error: 'Missing required fields' });
+      return;
     }
 
     if (workspaceId) {
@@ -115,7 +120,8 @@ router.post('/', async (req: AuthenticatedRequest, res: Response) => {
       });
 
       if (!workspace) {
-        return res.status(403).json({ error: 'Forbidden or Workspace not found' });
+        res.status(403).json({ error: 'Forbidden or Workspace not found' });
+        return;
       }
     }
 
@@ -132,10 +138,10 @@ router.post('/', async (req: AuthenticatedRequest, res: Response) => {
       }
     });
 
-    res.status(201).json(index);
+    return res.status(201).json(index);
   } catch (error) {
     console.error('[SearchIndex] Error saving index:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

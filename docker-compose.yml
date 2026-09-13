@@ -20,7 +20,7 @@ services:
     ports:
       - "8080:80"
     environment:
-      - JWT_SECRET=synco_secret_key_123
+      - JWT_SECRET=${ONLYOFFICE_JWT_SECRET:?Set ONLYOFFICE_JWT_SECRET in your environment}
       - JWT_HEADER=Authorization
       - NODE_TLS_REJECT_UNAUTHORIZED=0
     extra_hosts:

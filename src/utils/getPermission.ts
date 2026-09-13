@@ -1,10 +1,27 @@
-import { resolvePermissions, type PermissionTarget } from './resolvePermission.js';
+import { resolvePermissionsFull, type PermissionTarget, type ResolvedPermissions } from './resolvePermission.js';
 import { prisma } from "@/lib/prisma.js";
 import { LRUCache } from 'lru-cache';
 
+// A `permissions[X]` value is a boolean, never the string 'ALLOW' — see audit H1.
+// The cache used to be typed `any`, which is what let 28 call sites compare a
+// boolean to the string 'ALLOW' (always true) without the compiler noticing.
+export interface PermissionResult {
+    role: string | null;
+    isOwner: boolean;
+    canWrite: boolean;
+    isTargetOwner: boolean;
+    permissions: ResolvedPermissions;
+}
+
+// LRUCache's value type must extend {} (it can't store null/undefined itself —
+// those mean "absent" to the cache), so a denied/unresolvable lookup is
+// cached as this sentinel rather than null.
+const DENIED = Symbol('denied');
+type CachedPermission = PermissionResult | typeof DENIED;
+
 // Permission cache with short TTL to avoid redundant DB queries during rapid WS events
 // TTL 30s is safe: permission changes are rare and propagate on next cache miss
-const permissionCache = new LRUCache<string, any>({
+const permissionCache = new LRUCache<string, CachedPermission>({
     max: 500,
     ttl: 1000 * 30, // 30 seconds
 });
@@ -13,12 +30,15 @@ function buildCacheKey(userId: string, target: { spaceId?: string, threadId?: st
     return `${userId}:${target.orgId || ''}:${target.spaceId || ''}:${target.threadId || ''}:${target.folderId || ''}:${target.fileId || ''}`;
 }
 
-async function getPermission(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string }) 
+async function getPermission(
+    userId: string,
+    target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string }
+): Promise<PermissionResult | null>
 {
     // Check cache first
     const cacheKey = buildCacheKey(userId, target);
     const cached = permissionCache.get(cacheKey);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return cached === DENIED ? null : cached;
 
     // Auto-resolve orgId if missing
     let orgId = target.orgId;
@@ -33,30 +53,16 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
             const s = await prisma.workSpace.findUnique({ where: { id: target.spaceId }, select: { orgId: true } });
             orgId = s?.orgId;
         } else if (target.threadId) {
-            await prisma.thread.findUnique({ where: { id: target.threadId }, include: { category: { select: { ownerId: true } } }});
-            // Try to find orgId via thread -> category -> space? Or just fallback to member
+            const thread = await prisma.thread.findUnique({
+                where: { id: target.threadId },
+                select: { organizationId: true, workspace: { select: { orgId: true } } },
+            });
+            orgId = thread?.organizationId ?? thread?.workspace?.orgId ?? undefined;
         }
     }
 
     if (!orgId) {
-        // Fallback: try to find org where user is member and has this thread
-        if (target.threadId) {
-            const thread = await prisma.thread.findUnique({ where: { id: target.threadId } });
-            if (thread) {
-                // Not ideal but we can't easily traverse up from thread without category spaceId if it's not there
-            }
-        }
-    }
-
-    if (!orgId) {
-        const member = await prisma.orgMember.findFirst({
-            where: { userId }
-        });
-        orgId = member?.organizationId;
-    }
-
-    if (!orgId) {
-        permissionCache.set(cacheKey, null);
+        permissionCache.set(cacheKey, DENIED);
         return null;
     }
 
@@ -67,29 +73,21 @@ async function getPermission(userId: string, target: { spaceId?: string, threadI
         fileId: target.fileId
     };
 
-    const resolved = await resolvePermissions(userId, permissionTarget);
+    // resolvePermissionsFull already does the orgMember lookup (with role +
+    // organization.ownerId) internally — reusing its result here avoids a
+    // second, identical orgMember.findFirst on every single permission check.
+    const resolved = await resolvePermissionsFull(userId, permissionTarget);
     if (!resolved) {
-        permissionCache.set(cacheKey, null);
+        permissionCache.set(cacheKey, DENIED);
         return null;
     }
-
-    const member = await prisma.orgMember.findFirst({
-        where: { userId, organizationId: orgId },
-        include: { organization: true }
-    });
-
-    if (!member) {
-        permissionCache.set(cacheKey, null);
-        return null;
-    }
-    const isOrgOwner = member.userId === member.organization.ownerId;
 
     const result = {
-        role: member.role,
-        isOwner: isOrgOwner,
-        canWrite: resolved['WRITE'],
+        role: resolved.role,
+        isOwner: resolved.isOrgOwner,
+        canWrite: resolved.permissions['WRITE'],
         isTargetOwner: false,
-        permissions: resolved // Pass all resolved permissions
+        permissions: resolved.permissions // Pass all resolved permissions
     };
 
     permissionCache.set(cacheKey, result);

@@ -54,12 +54,58 @@ model User {
   workspaceKeys     WorkspaceKey[]
   aiSessionKeys     AiSessionKey[]
 
+  // Agenda
+  createdCalendarEvents CalendarEvent[] @relation("CreatedCalendarEvents")
+  eventAttendances      EventAttendee[] @relation("EventAttendances")
+  eventReminders        EventReminder[] @relation("EventReminders")
+
+  pinSecret UserPinSecret?
+
   // Quotas & Pricing
-  maxOrgs       Int    @default(0) // Nombre max d'organisations qu'il peut créer
-  orgMaxUsers   Int    @default(100) // Nombre max d'utilisateurs par défaut pour les orgs créées
-  orgMaxStorage BigInt @default(1073741824) // 1 Go par défaut pour les orgs créées
+  maxOrgs       Int    @default(1) // Nombre max d'organisations qu'il peut créer (tout le monde peut en créer une par défaut)
+  orgMaxUsers   Int    @default(1) // Nombre max d'utilisateurs par défaut pour les orgs créées
+  orgMaxStorage BigInt @default(0) // 0 Go par défaut pour les orgs créées
 
   @@map("users")
+}
+
+// Matériel v3 du PIN durci (4 chiffres). Volontairement PAS fusionné dans les
+// champs E2EE existants de User (cf. audit C5 pour la scission plus large
+// User->UserSecret, hors scope ici). N'existe que pour les comptes sur le
+// schéma v3 (User.pinSalt préfixé "v3:").
+//
+// verifier et wrapSecret sont /// @encrypted (même mécanisme
+// PRISMA_FIELD_ENCRYPTION_KEY que les champs E2EE de User) en défense en
+// profondeur ; la vraie propriété de sécurité vient du verrou côté serveur
+// dans POST /me/pin/unlock, pas de ce chiffrement — un accès applicatif
+// compromis qui déchiffre déjà User.encryptedPrivateKey déchiffre aussi
+// cette ligne.
+model UserPinSecret {
+  userId String @id
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  verifier   String /// @encrypted  // HMAC-SHA256(unlockKey, "synco-pin-verifier-v3"), base64
+  wrapSecret String /// @encrypted  // 32 octets aléatoires, base64 — libéré seulement si verifier correspond
+
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime?
+  lastFailedAt   DateTime?
+  alertedAt      DateTime? // dernière alerte "tentatives suspectes" envoyée, pour ne pas spammer à chaque échec
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("user_pin_secrets")
+}
+
+// Platform-level admin grant. Replaces the previous admins.json file store —
+// synchronous, non-atomic, and untracked (see audit L1).
+model AdminGrant {
+  userId    String   @id
+  grantedBy String
+  grantedAt DateTime @default(now())
+
+  @@map("admin_grants")
 }
 
 // Organization model
@@ -97,6 +143,7 @@ model Organization {
   orgKeys        OrgKey[]
   aiSessionKeys  AiSessionKey[]
   roles          Role[]
+  calendarEvents CalendarEvent[]
 
   @@map("organizations")
 }
@@ -118,6 +165,7 @@ model OrgMember {
   updatedAt DateTime @updatedAt
 
   @@unique([organizationId, userId])
+  @@index([userId])
   @@map("org_members")
 }
 
@@ -375,6 +423,8 @@ model ThreadInvite {
   thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
   creatorId String
   expiresAt DateTime
+  maxUses   Int? // null = unlimited within the validity window
+  uses      Int  @default(0)
 
   createdAt DateTime @default(now())
 
@@ -498,6 +548,14 @@ model DMMessage {
   encryptedAesKey     String? /// @encrypted
   selfEncryptedAesKey String? /// @encrypted
 
+  // Message riche façon "invitation à un salon vocal" (Discord-like).
+  // Champs dénormalisés au moment de l'envoi (snapshot), pas de fetch à l'affichage.
+  type                  String  @default("text") // 'text' | 'voice_invite'
+  voiceInviteThreadId   String?
+  voiceInviteOrgId      String?
+  voiceInviteSpaceId    String?
+  voiceInviteThreadName String? /// @encrypted
+
   edited Boolean? @default(false)
 
   createdAt DateTime @default(now())
@@ -534,6 +592,11 @@ model StoredFile {
   encoding     String? // ex: 7bit, utf8
   mimeType     String // ex: application/pdf
   size         BigInt // Taille en octets (BigInt pour les fichiers > 2GB)
+  // Set when the MIME type couldn't be verified by binary signature and
+  // isn't on the plain-text allowlist (e.g. SVG, HTML) — forces
+  // Content-Disposition: attachment on download regardless of ?inline=true,
+  // since such a file could smuggle a stored XSS if rendered inline (L5).
+  forceDownload Boolean @default(false)
 
   // Sécurité & Intégrité
   hash             String /// @encrypted
@@ -542,6 +605,11 @@ model StoredFile {
   encryptedFileKey String? @db.Text /// @encrypted
   keyVersion       Int?    @default(1)
   iv               String? /// @encrypted // IV for file decryption
+
+  // OnlyOffice — document key issued when an editing session is opened via
+  // /cdn/onlyoffice-config, compared against the callback's `body.key` to
+  // stop a signed config token from being replayed against another file.
+  onlyOfficeKey String?
 
   ownerId String
   owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
@@ -733,6 +801,9 @@ enum NotificationType {
   MENTION
   INVITATION
   CUSTOM
+  EVENT_INVITE
+  EVENT_RSVP
+  EVENT_REMINDER
 }
 
 model NotificationToken {
@@ -946,4 +1017,116 @@ model AiSessionKey {
 
   @@unique([orgId, userId, version])
   @@map("ai_session_keys")
+}
+
+// ============================================
+// Agenda Models
+// ============================================
+
+// Racine d'un événement OU exception d'occurrence d'une série récurrente
+// (via recurrenceParentId). Pas de modèle séparé pour les exceptions : une
+// occurrence modifiée a besoin de quasiment les mêmes champs qu'un événement
+// normal, donc on réutilise CalendarEvent via auto-relation (pattern
+// RECURRENCE-ID d'iCalendar) plutôt que dupliquer le schéma.
+model CalendarEvent {
+  id          String  @id @default(cuid())
+  title       String  @db.Text /// @encrypted
+  description String? @db.Text /// @encrypted
+  location    String? @db.Text /// @encrypted
+
+  startAt  DateTime
+  endAt    DateTime
+  allDay   Boolean  @default(false)
+  timezone String   @default("Europe/Paris")
+  color    String? // Hex #RRGGBB choisi par l'utilisateur, jamais un statut
+
+  creatorId String
+  creator   User   @relation("CreatedCalendarEvents", fields: [creatorId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // { freq: 'DAILY'|'WEEKLY'|'MONTHLY'|'YEARLY', interval: number, until?: ISODateString, count?: number }
+  // Null = événement ponctuel. Jamais renseigné sur une ligne "exception".
+  recurrenceRule Json?
+
+  // Non-null uniquement sur une ligne "exception" : événement racine de la
+  // série qu'elle modifie/annule pour UNE occurrence précise.
+  recurrenceParentId String?
+  recurrenceParent   CalendarEvent?  @relation("RecurrenceExceptions", fields: [recurrenceParentId], references: [id], onDelete: Cascade)
+  exceptions         CalendarEvent[] @relation("RecurrenceExceptions")
+
+  // Renseigné uniquement sur une "exception" : startAt que l'occurrence
+  // aurait eu selon la règle du parent, avant override. Clé de
+  // correspondance lors de la ré-expansion de la série.
+  originalStartAt DateTime?
+  isCancelled     Boolean   @default(false)
+
+  attendees EventAttendee[]
+  reminders EventReminder[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([organizationId])
+  @@index([organizationId, startAt])
+  @@index([creatorId])
+  @@index([recurrenceParentId])
+  @@map("calendar_events")
+}
+
+model EventAttendee {
+  id String @id @default(cuid())
+
+  eventId String
+  event   CalendarEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation("EventAttendances", fields: [userId], references: [id], onDelete: Cascade)
+
+  status      String    @default("PENDING") // 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'TENTATIVE'
+  respondedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([eventId, userId])
+  @@index([eventId])
+  @@index([userId])
+  @@map("event_attendees")
+}
+
+// Rappel personnel, toujours self-service (même un lead configure un rappel
+// pour lui-même, jamais "pour" le propriétaire de l'agenda consulté).
+model EventReminder {
+  id String @id @default(cuid())
+
+  eventId String
+  event   CalendarEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation("EventReminders", fields: [userId], references: [id], onDelete: Cascade)
+
+  minutesBefore Int
+
+  // Événement ponctuel : instant exact (startAt - minutesBefore), calculé
+  // une fois à la création. Null pour un rappel sur la racine d'une série
+  // récurrente — le poller le recalcule à la volée à chaque passage.
+  remindAt DateTime?
+
+  // Séries récurrentes : startAt de la dernière occurrence pour laquelle ce
+  // rappel a déjà été déclenché (évite de matérialiser une ligne par
+  // occurrence future).
+  lastFiredOccurrenceStart DateTime?
+
+  sent   Boolean   @default(false)
+  sentAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([eventId])
+  @@index([userId])
+  @@index([sent, remindAt])
+  @@map("event_reminders")
 }
