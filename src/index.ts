@@ -42,6 +42,7 @@ import aiSessionKeyRouter from './routes/aiSessionKey.js';
 import aiChatRouter from './routes/aiChat.js';
 import rolesRouter from './routes/roles.js';
 import agendaRouter from './routes/agenda.js';
+import calendarAccessRouter from './routes/calendarAccess.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -203,6 +204,7 @@ app.use('/api/tasks', tasksRouter);
 app.use('/api/search-index', searchIndexRouter);
 app.use('/api/orgs', rolesRouter);
 app.use('/api/orgs', agendaRouter);
+app.use('/api/orgs', calendarAccessRouter);
 
 // Routes Admin
 app.use('/api/admin', authMiddleware, adminMiddleware, adminRouter);

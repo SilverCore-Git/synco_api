@@ -13,32 +13,51 @@ import {
     type RecurrenceRule
 } from './agenda/recurrence.js';
 
-/**
- * Accès "propriétaire de l'agenda" — pas de délégation en v1 (le module
- * Équipes, qui portait la cascade lead → membre, a été retiré). Seul le
- * créateur de l'événement ou l'org owner peut gérer son propre agenda ;
- * les autres utilisateurs n'y accèdent que via une invitation (attendee).
- */
-async function assertOwnerOrCascade(userId: string, orgId: string, ownerUserId: string): Promise<ServiceResult<never> | null> {
+// Accès "propriétaire de l'agenda" — self, org owner, ou un accès explicite
+// accordé via CalendarAccessGrant (voir calendarAccessService.ts). Une ligne
+// de grant ne compte que si elle est ACCEPTED : PENDING/DECLINED/REVOKED
+// n'accordent rien.
+async function findAcceptedGrant(orgId: string, ownerUserId: string, granteeUserId: string) {
+    return prisma.calendarAccessGrant.findUnique({
+        where: { organizationId_ownerId_granteeId: { organizationId: orgId, ownerId: ownerUserId, granteeId: granteeUserId } }
+    }).then(g => g?.status === 'ACCEPTED' ? g : null);
+}
+
+async function assertCanView(userId: string, orgId: string, ownerUserId: string): Promise<ServiceResult<never> | null> {
     if (userId === ownerUserId) return null;
 
     const perm = await getPermission(userId, { orgId });
     if (perm?.isOwner) return null;
 
-    return fail(403, "Vous n'avez pas la permission d'effectuer cette action sur cet agenda.");
+    const grant = await findAcceptedGrant(orgId, ownerUserId, userId);
+    if (grant) return null; // READ ou WRITE suffisent pour consulter
+
+    return fail(403, "Vous n'avez pas la permission de consulter cet agenda.");
+}
+
+async function assertCanWrite(userId: string, orgId: string, ownerUserId: string): Promise<ServiceResult<never> | null> {
+    if (userId === ownerUserId) return null;
+
+    const perm = await getPermission(userId, { orgId });
+    if (perm?.isOwner) return null;
+
+    const grant = await findAcceptedGrant(orgId, ownerUserId, userId);
+    if (grant?.level === 'WRITE') return null;
+
+    return fail(403, "Vous n'avez pas la permission de modifier cet agenda.");
 }
 
 async function assertCanViewEvent(userId: string, orgId: string, event: { creatorId: string; attendees: { userId: string }[] }): Promise<ServiceResult<never> | null> {
     if (event.creatorId === userId) return null;
     if (event.attendees.some(a => a.userId === userId)) return null;
-    return assertOwnerOrCascade(userId, orgId, event.creatorId);
+    return assertCanView(userId, orgId, event.creatorId);
 }
 
 // ─── Lecture des occurrences ────────────────────────────────────────────────
 
 export async function listEvents(userId: string, orgId: string, targetUserId: string, from: Date, to: Date): Promise<ServiceResult<OccurrenceInstance[]>> {
     if (targetUserId !== userId) {
-        const denied = await assertOwnerOrCascade(userId, orgId, targetUserId);
+        const denied = await assertCanView(userId, orgId, targetUserId);
         if (denied) return denied;
     } else {
         const membership = await getPermission(userId, { orgId });
@@ -126,11 +145,17 @@ export interface CreateEventInput {
     attendeeIds?: string[];
 }
 
-export async function createEvent(userId: string, orgId: string, input: CreateEventInput): Promise<ServiceResult<any>> {
+export async function createEvent(userId: string, orgId: string, input: CreateEventInput, onBehalfOfUserId?: string): Promise<ServiceResult<any>> {
     const membership = await getPermission(userId, { orgId });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
 
-    const requestedAttendeeIds = Array.from(new Set((input.attendeeIds || []).filter(id => id !== userId)));
+    const ownerId = onBehalfOfUserId && onBehalfOfUserId !== userId ? onBehalfOfUserId : userId;
+    if (ownerId !== userId) {
+        const denied = await assertCanWrite(userId, orgId, ownerId);
+        if (denied) return denied;
+    }
+
+    const requestedAttendeeIds = Array.from(new Set((input.attendeeIds || []).filter(id => id !== ownerId)));
     const uniqueAttendeeIds = await filterOrgMemberIds(orgId, requestedAttendeeIds);
 
     const event = await prisma.calendarEvent.create({
@@ -144,7 +169,8 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
             timezone: input.timezone ?? 'Europe/Paris',
             color: input.color ?? null,
             recurrenceRule: input.recurrenceRule ?? undefined,
-            creatorId: userId,
+            creatorId: ownerId,
+            createdByDelegateId: ownerId !== userId ? userId : null,
             organizationId: orgId,
             attendees: uniqueAttendeeIds.length > 0
                 ? { create: uniqueAttendeeIds.map(id => ({ userId: id, status: 'PENDING' })) }
@@ -159,11 +185,11 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
             type: 'EVENT_INVITE',
             title: 'Invitation à un événement',
             body: `Vous avez été invité(e) à "${event.title}"`,
-            data: { type: 'EVENT_INVITE', eventId: event.id }
+            data: { type: 'EVENT_INVITE', eventId: event.id, route: `/${orgId}/agenda?eventId=${event.id}` }
         });
     }
 
-    for (const uid of new Set([userId, ...uniqueAttendeeIds])) {
+    for (const uid of new Set([ownerId, userId, ...uniqueAttendeeIds])) {
         io.to(`user:${uid}`).emit('agenda:event-created', { event });
     }
 
@@ -205,7 +231,7 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
     });
     if (!event) return fail(404, 'Événement introuvable.');
 
-    const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+    const denied = await assertCanWrite(userId, orgId, event.creatorId);
     if (denied) return denied;
 
     const { attendeeIds, ...data } = input;
@@ -249,7 +275,7 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
                     type: 'EVENT_INVITE',
                     title: 'Invitation à un événement',
                     body: `Vous avez été invité(e) à "${updated.title}"`,
-                    data: { type: 'EVENT_INVITE', eventId }
+                    data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` }
                 });
             }
         }
@@ -270,7 +296,7 @@ export async function deleteEvent(userId: string, orgId: string, eventId: string
     });
     if (!event) return fail(404, 'Événement introuvable.');
 
-    const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+    const denied = await assertCanWrite(userId, orgId, event.creatorId);
     if (denied) return denied;
 
     const involvedUserIds = new Set([event.creatorId, ...event.attendees.map(a => a.userId)]);
@@ -302,7 +328,7 @@ export async function updateOccurrence(userId: string, orgId: string, eventId: s
     if (!root) return fail(404, 'Événement introuvable.');
     if (!root.recurrenceRule) return fail(400, "Cet événement n'est pas récurrent.");
 
-    const denied = await assertOwnerOrCascade(userId, orgId, root.creatorId);
+    const denied = await assertCanWrite(userId, orgId, root.creatorId);
     if (denied) return denied;
 
     const existingException = await prisma.calendarEvent.findFirst({
@@ -346,7 +372,7 @@ export async function cancelOccurrence(userId: string, orgId: string, eventId: s
     if (!root) return fail(404, 'Événement introuvable.');
     if (!root.recurrenceRule) return fail(400, "Cet événement n'est pas récurrent.");
 
-    const denied = await assertOwnerOrCascade(userId, orgId, root.creatorId);
+    const denied = await assertCanWrite(userId, orgId, root.creatorId);
     if (denied) return denied;
 
     const existingException = await prisma.calendarEvent.findFirst({
@@ -389,7 +415,7 @@ export async function addAttendees(userId: string, orgId: string, eventId: strin
     const event = await prisma.calendarEvent.findFirst({ where: { id: eventId, organizationId: orgId, recurrenceParentId: null } });
     if (!event) return fail(404, 'Événement introuvable.');
 
-    const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+    const denied = await assertCanWrite(userId, orgId, event.creatorId);
     if (denied) return denied;
 
     const existing = await prisma.eventAttendee.findMany({ where: { eventId }, select: { userId: true } });
@@ -409,7 +435,7 @@ export async function addAttendees(userId: string, orgId: string, eventId: strin
             type: 'EVENT_INVITE',
             title: 'Invitation à un événement',
             body: `Vous avez été invité(e) à "${event.title}"`,
-            data: { type: 'EVENT_INVITE', eventId }
+            data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` }
         });
         io.to(`user:${id}`).emit('agenda:event-updated', { event });
     }
@@ -424,7 +450,7 @@ export async function removeAttendee(userId: string, orgId: string, eventId: str
 
     // Créateur, lead (cascade), ou l'invité lui-même peuvent se retirer/être retiré.
     if (userId !== targetUserId) {
-        const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+        const denied = await assertCanWrite(userId, orgId, event.creatorId);
         if (denied) return denied;
     }
 
@@ -462,7 +488,7 @@ export async function respondToInvite(userId: string, orgId: string, eventId: st
             type: 'EVENT_RSVP',
             title: 'Réponse à une invitation',
             body: `A répondu "${status}" à "${event.title}"`,
-            data: { type: 'EVENT_RSVP', eventId }
+            data: { type: 'EVENT_RSVP', eventId, route: `/${orgId}/agenda?eventId=${eventId}` }
         });
     }
 
@@ -481,7 +507,7 @@ export async function addReminder(userId: string, orgId: string, eventId: string
     const isCreator = event.creatorId === userId;
     const isAttendee = !!(await prisma.eventAttendee.findUnique({ where: { eventId_userId: { eventId, userId } } }));
     if (!isCreator && !isAttendee) {
-        const denied = await assertOwnerOrCascade(userId, orgId, event.creatorId);
+        const denied = await assertCanWrite(userId, orgId, event.creatorId);
         if (denied) return denied;
     }
 
