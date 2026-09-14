@@ -58,6 +58,11 @@ model User {
   createdCalendarEvents CalendarEvent[] @relation("CreatedCalendarEvents")
   eventAttendances      EventAttendee[] @relation("EventAttendances")
   eventReminders        EventReminder[] @relation("EventReminders")
+  delegatedCalendarEvents CalendarEvent[] @relation("DelegatedCalendarEvents")
+
+  // Partage d'agenda
+  calendarGrantsAsOwner   CalendarAccessGrant[] @relation("CalendarGrantsAsOwner")
+  calendarGrantsAsGrantee CalendarAccessGrant[] @relation("CalendarGrantsAsGrantee")
 
   pinSecret UserPinSecret?
 
@@ -144,6 +149,7 @@ model Organization {
   aiSessionKeys  AiSessionKey[]
   roles          Role[]
   calendarEvents CalendarEvent[]
+  calendarAccessGrants CalendarAccessGrant[]
 
   @@map("organizations")
 }
@@ -804,6 +810,11 @@ enum NotificationType {
   EVENT_INVITE
   EVENT_RSVP
   EVENT_REMINDER
+  CALENDAR_ACCESS_REQUEST
+  CALENDAR_ACCESS_INVITE
+  CALENDAR_ACCESS_GRANTED
+  CALENDAR_ACCESS_DECLINED
+  CALENDAR_ACCESS_REVOKED
 }
 
 model NotificationToken {
@@ -1043,6 +1054,13 @@ model CalendarEvent {
   creatorId String
   creator   User   @relation("CreatedCalendarEvents", fields: [creatorId], references: [id], onDelete: Cascade)
 
+  // Renseigné uniquement quand l'événement a été créé par un tiers ayant un
+  // accès en modification sur l'agenda de creatorId (voir CalendarAccessGrant)
+  // — creatorId reste le propriétaire de l'agenda, ce champ garde la trace de
+  // qui a réellement cliqué "créer".
+  createdByDelegateId String?
+  createdByDelegate   User?   @relation("DelegatedCalendarEvents", fields: [createdByDelegateId], references: [id], onDelete: SetNull)
+
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -1129,4 +1147,62 @@ model EventReminder {
   @@index([userId])
   @@index([sent, remindAt])
   @@map("event_reminders")
+}
+
+enum CalendarAccessLevel {
+  READ
+  WRITE
+}
+
+enum CalendarAccessStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  REVOKED
+}
+
+// REQUESTER = le grantee a demandé l'accès ; OWNER = le propriétaire de
+// l'agenda l'a proposé spontanément. Détermine qui doit répondre à une
+// entrée PENDING (l'autre partie que celle qui a initié).
+enum CalendarGrantInitiator {
+  REQUESTER
+  OWNER
+}
+
+// Accès accordé par le propriétaire d'un agenda (User, scopé à un org — voir
+// commentaire sur CalendarEvent) à un collègue, en lecture seule ou en
+// modification. Une seule ligne par (org, owner, grantee) : une nouvelle
+// demande/invitation réutilise et remet à jour la ligne existante plutôt que
+// d'en créer une autre (voir calendarAccessService.ts).
+model CalendarAccessGrant {
+  id String @id @default(cuid())
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  ownerId String
+  owner   User   @relation("CalendarGrantsAsOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
+  granteeId String
+  grantee   User   @relation("CalendarGrantsAsGrantee", fields: [granteeId], references: [id], onDelete: Cascade)
+
+  level       CalendarAccessLevel
+  status      CalendarAccessStatus   @default(PENDING)
+  initiatedBy CalendarGrantInitiator
+
+  // Couleur choisie par le grantee pour l'affichage superposé de ce
+  // calendrier dans son propre agenda — purement cosmétique, self-service.
+  color String?
+
+  requestedAt DateTime  @default(now())
+  respondedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, ownerId, granteeId])
+  @@index([ownerId])
+  @@index([granteeId])
+  @@index([organizationId])
+  @@map("calendar_access_grants")
 }

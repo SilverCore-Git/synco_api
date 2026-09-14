@@ -42,7 +42,10 @@ const createEventSchema = z.object({
     timezone: z.string().optional(),
     color: colorSchema,
     recurrenceRule: recurrenceRuleSchema.optional(),
-    attendeeIds: z.array(z.string()).max(200).optional()
+    attendeeIds: z.array(z.string()).max(200).optional(),
+    // Présent seulement quand l'appelant crée l'événement pour le compte
+    // d'un tiers dont il a l'accès en modification (voir CalendarAccessGrant).
+    onBehalfOfUserId: z.string().optional()
 });
 
 const updateEventSchema = z.object({
@@ -127,7 +130,8 @@ router.post('/:orgId/agenda/events', checkAgendaEnabled, async (req: Request, re
             return;
         }
 
-        const result = await createEvent(userId, orgId, parsed.data);
+        const { onBehalfOfUserId, ...input } = parsed.data;
+        const result = await createEvent(userId, orgId, input, onBehalfOfUserId);
         handleResult(res, result, 201, (event) => ({ event }));
     } catch (error) {
         console.error('[POST /agenda/events]', error);
