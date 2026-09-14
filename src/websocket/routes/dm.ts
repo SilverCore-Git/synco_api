@@ -270,11 +270,22 @@ export default (io: Server, socket: Socket) => {
             if (!message) return socket.emit("error", "Message non trouvé.");
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
 
+            // N4 : n'attacher que les fichiers dont l'appelant est réellement
+            // propriétaire — sinon un fileId arbitraire permettait de faire
+            // fuiter les métadonnées d'un fichier appartenant à un tiers.
+            const requestedFileIds = files.map((f) => f.id);
+            const ownedFiles = requestedFileIds.length > 0
+                ? await prisma.storedFile.findMany({ where: { id: { in: requestedFileIds }, ownerId: userId } })
+                : [];
+            if (ownedFiles.length !== new Set(requestedFileIds).size) {
+                return socket.emit("error", "Vous ne pouvez attacher que vos propres fichiers.");
+            }
+
             const updatedMessage = await prisma.dMMessage.update({
                 where: { id },
                 data: {
                     files: {
-                        set: files.map((f) => ({ id: f.id }))
+                        set: ownedFiles.map((f) => ({ id: f.id }))
                     }
                 },
                 include: dmMessageInclude

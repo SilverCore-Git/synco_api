@@ -4,11 +4,15 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
-import { updateUserSettings } from '@/lib/keycloak.js';
+import { updateUserSettings, getAdminClient, verifyUserPassword } from '@/lib/keycloak.js';
 import { z } from 'zod';
 import { io } from '../websocket/ws.js';
 import { safeEquals } from '@/utils/safeCompare.js';
 import { syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
+
+// Le super-admin ne doit jamais pouvoir se retrouver sans compte exploitable
+// sur la plateforme — même mécanisme de protection que sur /api/admin (cf. src/routes/admin.ts).
+const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
 
 const router = Router();
 
@@ -331,18 +335,35 @@ router.get('/me/dms/recent', async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const recentInteractions: any[] = await prisma.$queryRaw`
-      SELECT "userId", MAX("createdAt") as "lastInteraction"
-      FROM (
-          SELECT 
-              CASE WHEN "senderId" = ${userId} THEN "recipientId" ELSE "senderId" END as "userId",
-              "createdAt"
-          FROM "dmmessages"
-          WHERE "senderId" = ${userId} OR "recipientId" = ${userId}
-      ) as dm
-      GROUP BY "userId"
-      ORDER BY "lastInteraction" DESC
-    `;
+    // No single groupBy can group by "the other participant" (it's
+    // senderId or recipientId depending on direction), so aggregate each
+    // direction separately and merge the two max(createdAt) per
+    // counterpart in JS.
+    const [sent, received] = await Promise.all([
+      prisma.dMMessage.groupBy({
+        by: ['recipientId'],
+        where: { senderId: userId },
+        _max: { createdAt: true },
+      }),
+      prisma.dMMessage.groupBy({
+        by: ['senderId'],
+        where: { recipientId: userId },
+        _max: { createdAt: true },
+      }),
+    ]);
+
+    const lastInteractionByUserId = new Map<string, Date>();
+    for (const { recipientId, _max } of sent) {
+      if (_max.createdAt) lastInteractionByUserId.set(recipientId, _max.createdAt);
+    }
+    for (const { senderId, _max } of received) {
+      if (!_max.createdAt) continue;
+      const existing = lastInteractionByUserId.get(senderId);
+      if (!existing || _max.createdAt > existing) lastInteractionByUserId.set(senderId, _max.createdAt);
+    }
+
+    const recentInteractions = Array.from(lastInteractionByUserId, ([userId, lastInteraction]) => ({ userId, lastInteraction }))
+      .sort((a, b) => b.lastInteraction.getTime() - a.lastInteraction.getTime());
 
     res.json(recentInteractions);
   } catch (error) {
@@ -548,5 +569,193 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
 );
 
 
+
+// PATCH /api/users/me/name - Update current user's first/last name in Keycloak
+//
+// Le nom affiché (`User.name` en base) est recalculé et écrasé à partir de
+// Keycloak à chaque appel à getUserProfile() (cf. utils/getUserProfile.ts) :
+// modifier uniquement la colonne locale ne "tiendrait" donc pas. Keycloak est
+// la source de vérité pour firstName/lastName, il faut donc passer par
+// l'Admin API.
+router.patch('/me/name', validateRequest(validators.updateUserNameSchema), async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user!.sub;
+    const { firstName, lastName } = req.body;
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const kcAdminClient = await getAdminClient();
+    const kcUser = await kcAdminClient.users.findOne({ id: userId });
+
+    if (!kcUser) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    await kcAdminClient.users.update({ id: userId }, { firstName, lastName });
+
+    const fullName = `${firstName} ${lastName}`.trim();
+
+    const user = await prisma.user.update({
+      where: { id: userId },
+      data: { name: fullName },
+    });
+
+    const response: User = {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      job: user.job || undefined,
+      description: user.description || undefined,
+      publicKey: user.publicKey || undefined,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    };
+
+    const userOrgs = await prisma.orgMember.findMany({
+      where: { userId: user.id },
+      select: { organizationId: true }
+    });
+
+    userOrgs.forEach(org => {
+      io.to(`org:${org.organizationId}`).emit('user-data-updated', {
+        userId: user.id,
+        data: { name: user.name }
+      });
+    });
+
+    res.json(response);
+
+  }
+  catch (error) {
+    console.error("Erreur dans /me/name:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
+// POST /api/users/me/password - Change current user's password (self-service, via Keycloak)
+router.post('/me/password', validateRequest(validators.changePasswordSchema), async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user!.sub;
+    const { currentPassword, newPassword } = req.body;
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const kcAdminClient = await getAdminClient();
+    const kcUser = await kcAdminClient.users.findOne({ id: userId });
+
+    if (!kcUser || !kcUser.username) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    // On vérifie le mot de passe actuel via un grant "password" auprès de
+    // Keycloak plutôt que de faire confiance au seul token déjà en main :
+    // un token d'accès volé/rejoué ne doit pas suffire à changer le mot de passe.
+    const isCurrentPasswordValid = await verifyUserPassword(kcUser.username, currentPassword);
+
+    if (!isCurrentPasswordValid) {
+      res.status(400).json({ error: 'Mot de passe actuel incorrect' });
+      return;
+    }
+
+    try {
+      await kcAdminClient.users.resetPassword({
+        id: userId,
+        credential: {
+          type: 'password',
+          value: newPassword,
+          temporary: false,
+        },
+      });
+    } catch (resetError: any) {
+      // Keycloak refuse ici surtout à cause de la politique de mot de passe du
+      // realm (longueur, historique, complexité...) — un 500 générique
+      // masquerait cette raison à l'utilisateur.
+      const kcMessage = resetError?.response?.data?.errorMessage;
+      res.status(400).json({ error: kcMessage || 'Le nouveau mot de passe ne respecte pas la politique de sécurité du realm.' });
+      return;
+    }
+
+    // Invalide les autres sessions actives (SSO) maintenant que le mot de
+    // passe a changé ; le frontend force ensuite une reconnexion locale.
+    try {
+      await kcAdminClient.users.logout({ id: userId });
+    } catch (logoutError) {
+      console.error('[users/me/password] Erreur lors de la révocation des sessions Keycloak:', logoutError);
+    }
+
+    res.status(200).json({ success: true });
+
+  }
+  catch (error) {
+    console.error("Erreur dans /me/password:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
+// DELETE /api/users/me - Delete the current user's own account (DB + Keycloak)
+router.delete('/me', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user!.sub;
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    if (userId === SUPER_ADMIN_ID) {
+      res.status(403).json({ error: 'Le super-administrateur ne peut pas supprimer son propre compte.' });
+      return;
+    }
+
+    // Une organisation dont `ownerId` pointe vers ce compte n'a pas de contrainte
+    // de clé étrangère (cf. prisma/schema.prisma) : la supprimer sans prévenir
+    // laisserait l'organisation orpheline pour ses autres membres.
+    const ownedOrgsCount = await prisma.organization.count({ where: { ownerId: userId } });
+    if (ownedOrgsCount > 0) {
+      res.status(409).json({
+        error: 'Vous êtes propriétaire d\'au moins une organisation. Transférez-en la propriété ou supprimez-la avant de supprimer votre compte.'
+      });
+      return;
+    }
+
+    // On supprime d'abord l'identité Keycloak : c'est elle qui garantit que le
+    // compte est réellement inutilisable après coup. Si elle échoue, on
+    // n'entame pas la suppression des données locales.
+    const kcAdminClient = await getAdminClient();
+    await kcAdminClient.users.del({ id: userId });
+
+    try {
+      await prisma.user.delete({ where: { id: userId } });
+    } catch (dbError) {
+      console.error(`[users/me] Compte Keycloak ${userId} supprimé mais échec du nettoyage local:`, dbError);
+    }
+
+    await prisma.adminGrant.deleteMany({ where: { userId } }).catch(() => {});
+
+    res.status(200).json({ success: true });
+
+  }
+  catch (error) {
+    console.error("Erreur dans DELETE /me:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
 
 export default router;

@@ -8,6 +8,7 @@ import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
 import { prisma } from "@/lib/prisma.js";
 import { LRUCache } from 'lru-cache';
+import * as presence from "@/services/presence.js";
 import "dotenv/config";
 
 // Keyed by userId rather than per-socket: a client opening several
@@ -154,23 +155,10 @@ io.on("connection", (socket) => {
         }).then(async (memberships) => {
             const orgIds = memberships.map(m => m.organizationId);
             orgIds.forEach(orgId => socket.join(`org:${orgId}`));
-            
-            // Restore status globally on connection
-            const user = await prisma.user.findUnique({ where: { id: userId }, select: { data: true } });
-            if (user && user.data) {
-                let lastStatus = (user.data as { lastStatus?: string }).lastStatus || 'online';
-                if (lastStatus === 'offline') lastStatus = 'online';
 
-                await prisma.user.update({
-                    where: { id: userId },
-                    data: { data: { ...user.data as Object, status: lastStatus } }
-                });
-                
-                // Broadcast restored status to all joined orgs
-                orgIds.forEach(orgId => {
-                    io.to(`org:${orgId}`).emit('user-status-changed', { userId, status: lastStatus });
-                });
-            }
+            // Registers this connection and restores the user's last manual
+            // status (online/idle/dnd/offline) across all their orgs.
+            await presence.registerConnection(io, socket);
         }).catch(err => console.error("[WS] Error auto-joining orgs:", err));
     }
 
@@ -248,6 +236,11 @@ io.on("connection", (socket) => {
 
 
 console.log("Socket.IO server running...");
+
+// Users left "online"/"dnd"/"idle" from a previous process (crash, forced
+// restart) are no longer actually connected — reset their live status
+// without touching their saved preference (lastStatus).
+presence.reconcileStaleStatuses().catch(err => console.error("[Presence] Reconciliation failed:", err));
 
 const port = parseInt(process.env.SOCKETIO_PORT || '3467', 10);
 const host = process.env.SOCKETIO_HOST || '0.0.0.0';

@@ -155,3 +155,13 @@ export const updateUserSchema = z.object({
   }).optional(),
   data: z.record(z.string(), z.any()).optional(),
 });
+
+export const updateUserNameSchema = z.object({
+  firstName: z.string().min(1).max(100),
+  lastName: z.string().min(1).max(100),
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(8).max(128),
+});
