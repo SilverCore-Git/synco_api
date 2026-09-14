@@ -152,10 +152,19 @@ export function setForeground(io: Server, socket: Socket) {
 // actually connected. lastStatus (their real preference) is left untouched
 // so it's restored correctly the next time they reconnect.
 export async function reconcileStaleStatuses() {
-    const result = await prisma.$executeRaw`
-        UPDATE "users"
-        SET data = jsonb_set(COALESCE(data, '{}'::jsonb), '{status}', '"offline"')
-        WHERE data IS NULL OR data->>'status' IS DISTINCT FROM 'offline'
-    `;
-    console.log(`[Presence] Reconciled ${result} stale status row(s) to offline on startup.`);
+    const users = await prisma.user.findMany({ select: { id: true, data: true } });
+    const stale = users.filter(u => (u.data as { status?: UserStatus } | null)?.status !== 'offline');
+
+    if (stale.length === 0) {
+        console.log('[Presence] No stale status rows to reconcile.');
+        return;
+    }
+
+    await prisma.$transaction(
+        stale.map(u => prisma.user.update({
+            where: { id: u.id },
+            data: { data: { ...(u.data as object ?? {}), status: 'offline' } },
+        }))
+    );
+    console.log(`[Presence] Reconciled ${stale.length} stale status row(s) to offline on startup.`);
 }

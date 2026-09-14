@@ -335,18 +335,35 @@ router.get('/me/dms/recent', async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const recentInteractions: any[] = await prisma.$queryRaw`
-      SELECT "userId", MAX("createdAt") as "lastInteraction"
-      FROM (
-          SELECT 
-              CASE WHEN "senderId" = ${userId} THEN "recipientId" ELSE "senderId" END as "userId",
-              "createdAt"
-          FROM "dmmessages"
-          WHERE "senderId" = ${userId} OR "recipientId" = ${userId}
-      ) as dm
-      GROUP BY "userId"
-      ORDER BY "lastInteraction" DESC
-    `;
+    // No single groupBy can group by "the other participant" (it's
+    // senderId or recipientId depending on direction), so aggregate each
+    // direction separately and merge the two max(createdAt) per
+    // counterpart in JS.
+    const [sent, received] = await Promise.all([
+      prisma.dMMessage.groupBy({
+        by: ['recipientId'],
+        where: { senderId: userId },
+        _max: { createdAt: true },
+      }),
+      prisma.dMMessage.groupBy({
+        by: ['senderId'],
+        where: { recipientId: userId },
+        _max: { createdAt: true },
+      }),
+    ]);
+
+    const lastInteractionByUserId = new Map<string, Date>();
+    for (const { recipientId, _max } of sent) {
+      if (_max.createdAt) lastInteractionByUserId.set(recipientId, _max.createdAt);
+    }
+    for (const { senderId, _max } of received) {
+      if (!_max.createdAt) continue;
+      const existing = lastInteractionByUserId.get(senderId);
+      if (!existing || _max.createdAt > existing) lastInteractionByUserId.set(senderId, _max.createdAt);
+    }
+
+    const recentInteractions = Array.from(lastInteractionByUserId, ([userId, lastInteraction]) => ({ userId, lastInteraction }))
+      .sort((a, b) => b.lastInteraction.getTime() - a.lastInteraction.getTime());
 
     res.json(recentInteractions);
   } catch (error) {
