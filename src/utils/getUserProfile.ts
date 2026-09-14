@@ -10,7 +10,9 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
 
     const kcUser: any = await kcAdminClient.users.findOne({ id: userId });
 
-    const fullName = `${kcUser.firstName || ''} ${kcUser.lastName || ''}`.trim();
+    const firstName = kcUser.firstName || '';
+    const lastName = kcUser.lastName || '';
+    const fullName = `${firstName} ${lastName}`.trim();
     const username = kcUser.username;
     const name = fullName || username || kcUser.email;
     const email = kcUser.email || '';
@@ -46,6 +48,8 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
       id: user.id,
       email: user.email,
       name: user.name || name || undefined,
+      firstName: firstName || undefined,
+      lastName: lastName || undefined,
       pseudo: user.pseudo || undefined,
       avatarUrl: user.avatarUrl || undefined,
       data: { ...user.data as Object, username },

@@ -44,7 +44,49 @@ async function getAdminClient()
     return kcAdminClient;
 }
 
+// Vérifie un mot de passe en tentant un grant "password" (Resource Owner
+// Password Credentials) directement auprès de Keycloak, sans jamais faire
+// transiter le mot de passe par un stockage ou un log côté synco_api.
+//
+// Utilise volontairement `KEYCLOAK_PUBLIC_CLIENT_ID`, une variable dédiée et
+// distincte de `KEYCLOAK_CLIENT_ID` (celle-ci active en plus la vérification
+// du claim `aud` sur CHAQUE requête authentifiée — cf. authMiddleware.ts —
+// et une valeur incorrecte y "locke" tous les utilisateurs). Ce découplage
+// évite qu'activer le changement de mot de passe n'active par effet de bord
+// une vérification d'audience non testée en production.
+//
+// Nécessite que ce client ait "Direct Access Grants" activé côté Keycloak —
+// sinon Keycloak répond `unauthorized_client`/`invalid_client` pour TOUT le
+// monde, ce qu'on distingue explicitement d'un simple mauvais mot de passe
+// (`invalid_grant`) pour ne pas afficher "mot de passe incorrect" à tous les
+// utilisateurs à cause d'une mauvaise configuration.
+async function verifyUserPassword(username: string, password: string): Promise<boolean>
+{
+    const url = `${process.env.KEYCLOAK_URL || 'http://localhost:8080/auth'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}/protocol/openid-connect/token`;
+
+    const body = new URLSearchParams({
+        grant_type: 'password',
+        client_id: process.env.KEYCLOAK_PUBLIC_CLIENT_ID || '',
+        username,
+        password,
+    });
+
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+    });
+
+    if (response.ok) return true;
+
+    const errorBody: any = await response.json().catch(() => ({}));
+    if (errorBody.error === 'invalid_grant') return false;
+
+    throw new Error(`Grant "password" Keycloak indisponible (client mal configuré ?) : ${errorBody.error || response.status}`);
+}
+
 export {
     updateUserSettings,
-    getAdminClient
+    getAdminClient,
+    verifyUserPassword
 }
