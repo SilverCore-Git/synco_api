@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma.js';
 import { Prisma } from '@prisma/client';
 import getPermission from '@/utils/getPermission.js';
+import { filterOrgMemberIds } from '@/utils/orgMembership.js';
 import { io } from '@/websocket/ws.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
@@ -39,6 +40,9 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
     if (targetUserId !== userId) {
         const denied = await assertOwnerOrCascade(userId, orgId, targetUserId);
         if (denied) return denied;
+    } else {
+        const membership = await getPermission(userId, { orgId });
+        if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
     }
 
     const roots = await prisma.calendarEvent.findMany({
@@ -123,7 +127,11 @@ export interface CreateEventInput {
 }
 
 export async function createEvent(userId: string, orgId: string, input: CreateEventInput): Promise<ServiceResult<any>> {
-    const uniqueAttendeeIds = Array.from(new Set((input.attendeeIds || []).filter(id => id !== userId)));
+    const membership = await getPermission(userId, { orgId });
+    if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+
+    const requestedAttendeeIds = Array.from(new Set((input.attendeeIds || []).filter(id => id !== userId)));
+    const uniqueAttendeeIds = await filterOrgMemberIds(orgId, requestedAttendeeIds);
 
     const event = await prisma.calendarEvent.create({
         data: {
@@ -221,8 +229,10 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
 
     // Diff des invités plutôt qu'un remplacement complet, pour ne pas perdre
     // le statut RSVP des invités déjà présents et non touchés par la mise à jour.
+    let validAttendeeIds: string[] | undefined;
     if (attendeeIds !== undefined) {
-        const desired = new Set(attendeeIds.filter(id => id !== event.creatorId));
+        validAttendeeIds = await filterOrgMemberIds(orgId, attendeeIds.filter(id => id !== event.creatorId));
+        const desired = new Set(validAttendeeIds);
         const current = new Set(event.attendees.map(a => a.userId));
         const toAdd = [...desired].filter(id => !current.has(id));
         const toRemove = [...current].filter(id => !desired.has(id));
@@ -245,7 +255,7 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
         }
     }
 
-    const involvedUserIds = new Set([event.creatorId, ...event.attendees.map(a => a.userId), ...(attendeeIds || [])]);
+    const involvedUserIds = new Set([event.creatorId, ...event.attendees.map(a => a.userId), ...(validAttendeeIds || [])]);
     for (const uid of involvedUserIds) {
         io.to(`user:${uid}`).emit('agenda:event-updated', { event: updated });
     }
@@ -384,7 +394,8 @@ export async function addAttendees(userId: string, orgId: string, eventId: strin
 
     const existing = await prisma.eventAttendee.findMany({ where: { eventId }, select: { userId: true } });
     const existingIds = new Set(existing.map(e => e.userId));
-    const toAdd = Array.from(new Set(userIds.filter(id => id !== event.creatorId && !existingIds.has(id))));
+    const requestedIds = Array.from(new Set(userIds.filter(id => id !== event.creatorId && !existingIds.has(id))));
+    const toAdd = await filterOrgMemberIds(orgId, requestedIds);
 
     if (toAdd.length === 0) return ok([]);
 
