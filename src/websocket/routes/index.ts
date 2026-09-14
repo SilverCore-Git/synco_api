@@ -1,5 +1,6 @@
 import thread from './thread.js';
 import status from './status.js';
+import presence from './presence.js';
 import org from './org.js';
 import update from './update.js';
 import dm from './dm.js';
@@ -11,6 +12,7 @@ import notifications from './notifications.js';
 export default [
     thread,
     status,
+    presence,
     org,
     update,
     dm,

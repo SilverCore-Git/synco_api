@@ -1,6 +1,6 @@
 import getPermission from "@/utils/getPermission.js";
 import { Server, Socket } from "socket.io";
-import { prisma } from "@/lib/prisma.js";
+import * as presence from "@/services/presence.js";
 
 
 export default (io: Server, socket: Socket) => {
@@ -26,43 +26,13 @@ export default (io: Server, socket: Socket) => {
         const userId = socket.data.userId;
         if (!userId) return;
 
-        const orgRoom = Array.from(socket.rooms).find((r: any) => r.startsWith('org:'));
-
-        const userData = await prisma.user.findUnique({
-            where: { id: userId },
-            select: { data: true }
-        });
-
-        if (!userData) return;
-
-        await prisma.user.update({
-            where: { id: userId },
-            data: {
-                data: {
-                    ...userData.data as Object,
-                    status: 'offline',
-                    lastStatus: (userData.data as { status?: string }).status || 'online'
-                }
-            }
-        });
-
-        const rooms = Array.from(socket.rooms).filter((r: any) => r.startsWith('org:'));
-        rooms.forEach(orgRoom => {
-            socket.to(orgRoom).emit('user-status-changed', {
-                userId: userId,
-                status: 'offline'
-            });
-        });
+        // Marks the user offline only once this was their last connection,
+        // after a short grace period (see services/presence.ts). lastStatus
+        // (their manual preference) is left untouched so it's restored on
+        // the next connection.
+        await presence.unregisterConnection(io, socket);
 
         console.log(`[WS] User ${userId} disconnected.`);
-
-        if (!orgRoom) return 404;
-        io.to(orgRoom).emit('user-status-changed', {
-            userId: userId,
-            status: 'offline'
-        });
-
-        return 0;
 
     });
     
