@@ -11,43 +11,44 @@ const router = Router();
 router.use(authMiddleware);
 
 import getPermission from '../utils/getPermission.js';
+import { filterOrgMemberIds } from '../utils/orgMembership.js';
 
 // Schemas
 const createListSchema = z.object({
-    title: z.string().min(1),
-    description: z.string().optional().nullable(),
+    title: z.string().min(1).max(200),
+    description: z.string().max(5000).optional().nullable(),
     spaceId: z.string().optional().nullable(),
     assigneeId: z.string().optional().nullable(),
 });
 
 const updateListSchema = z.object({
-    title: z.string().min(1).optional(),
-    description: z.string().optional().nullable(),
+    title: z.string().min(1).max(200).optional(),
+    description: z.string().max(5000).optional().nullable(),
     assigneeId: z.string().optional().nullable(),
 });
 
 const createTaskSchema = z.object({
-    title: z.string().min(1),
-    description: z.string().optional().nullable(),
+    title: z.string().min(1).max(200),
+    description: z.string().max(5000).optional().nullable(),
     status: z.enum(['TODO', 'IN_PROGRESS', 'DONE']).default('TODO'),
     dueDate: z.string().datetime().optional().nullable(),
-    assigneeIds: z.array(z.string()).optional(),
+    assigneeIds: z.array(z.string()).max(200).optional(),
     spaceId: z.string().optional().nullable(),
     parentTaskId: z.string().optional().nullable()
 });
 
 const updateTaskSchema = z.object({
-    title: z.string().min(1).optional(),
-    description: z.string().optional().nullable(),
+    title: z.string().min(1).max(200).optional(),
+    description: z.string().max(5000).optional().nullable(),
     status: z.enum(['TODO', 'IN_PROGRESS', 'DONE']).optional(),
     dueDate: z.string().datetime().optional().nullable(),
-    assigneeIds: z.array(z.string()).optional(),
+    assigneeIds: z.array(z.string()).max(200).optional(),
     todoListId: z.string().optional().nullable(), // For moving tasks between lists
     archived: z.boolean().optional()
 });
 
 const taskOrderSchema = z.object({
-    orderedTaskIds: z.array(z.string()).min(1)
+    orderedTaskIds: z.array(z.string()).min(1).max(1000)
 });
 
 // GET /:orgId/lists/me
@@ -69,6 +70,10 @@ router.get('/:orgId/lists/me', checkTodoEnabled, async (req: Request | any, res:
 router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, spaceId } = req.params;
+        const userId = req.user!.sub;
+
+        const perm = await getPermission(userId, { orgId, spaceId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
 
         const lists = await prisma.todoList.findMany({
             where: {
@@ -151,6 +156,10 @@ router.get('/:orgId/archived/me', checkTodoEnabled, async (req: Request | any, r
 router.get('/:orgId/spaces/:spaceId/archived', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, spaceId } = req.params;
+        const userId = req.user!.sub;
+
+        const perm = await getPermission(userId, { orgId, spaceId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
 
         const archivedTasks = await prisma.task.findMany({
             where: {
@@ -232,7 +241,8 @@ router.put('/:orgId/task-order', checkTodoEnabled, async (req: Request | any, re
 router.get('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, taskId } = req.params;
-        const result = await getTask(orgId, taskId);
+        const userId = req.user!.sub;
+        const result = await getTask(userId, orgId, taskId);
         if (!result.ok) return res.status(result.status).json({ error: result.error });
         res.json(result.data);
     } catch (error) {
@@ -248,9 +258,16 @@ router.post('/:orgId/lists', checkTodoEnabled, async (req: Request | any, res: R
         const userId = req.user!.sub;
         const validated = createListSchema.parse(req.body);
 
+        const perm = await getPermission(userId, { orgId, spaceId: validated.spaceId || undefined });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
+        const validAssigneeIds = validated.assigneeId ? await filterOrgMemberIds(orgId, [validated.assigneeId]) : [];
+        const assigneeId = validAssigneeIds[0] ?? null;
+
         const list = await prisma.todoList.create({
             data: {
                 ...validated,
+                assigneeId,
                 creatorId: userId,
                 organizationId: orgId
             },
@@ -261,10 +278,10 @@ router.post('/:orgId/lists', checkTodoEnabled, async (req: Request | any, res: R
             }
         });
 
-        if (validated.assigneeId && validated.assigneeId !== userId) {
+        if (assigneeId && assigneeId !== userId) {
             await prisma.notification.create({
                 data: {
-                    userId: validated.assigneeId,
+                    userId: assigneeId,
                     senderId: userId,
                     type: 'CUSTOM',
                     title: 'Nouvelle liste de tâches',
@@ -288,8 +305,12 @@ router.post('/:orgId/lists', checkTodoEnabled, async (req: Request | any, res: R
 router.put('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, listId } = req.params;
+        const userId = req.user!.sub;
         const validated = updateListSchema.parse(req.body);
-        
+
+        const perm = await getPermission(userId, { orgId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
         const existingList = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
         if (!existingList) return res.status(404).json({ error: 'List not found' });
 
@@ -311,6 +332,11 @@ router.put('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | any,
 router.delete('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
     try {
         const { orgId, listId } = req.params;
+        const userId = req.user!.sub;
+
+        const perm = await getPermission(userId, { orgId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
         const result = await prisma.todoList.deleteMany({ where: { id: listId, organizationId: orgId } });
         if (result.count === 0) return res.status(404).json({ error: 'List not found' });
         res.status(204).send();
@@ -325,6 +351,12 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         const { orgId, listId } = req.params;
         const userId = req.user!.sub;
         const validated = createTaskSchema.parse(req.body);
+
+        const membership = await getPermission(userId, { orgId, spaceId: validated.spaceId || undefined });
+        if (!membership) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
+        const list = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
+        if (!list) return res.status(404).json({ error: 'List not found' });
 
         const { assigneeIds, parentTaskId, ...taskData } = validated;
 
@@ -350,6 +382,8 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
             }
         }
 
+        const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
+
         const task = await prisma.task.create({
             data: {
                 ...taskData,
@@ -357,7 +391,7 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
                 todoListId: listId,
                 creatorId: userId,
                 organizationId: orgId,
-                assignees: assigneeIds ? { connect: assigneeIds.map(id => ({ id })) } : undefined
+                assignees: validAssigneeIds ? { connect: validAssigneeIds.map(id => ({ id })) } : undefined
             },
             include: {
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
@@ -367,8 +401,8 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
             }
         });
 
-        if (assigneeIds && assigneeIds.length > 0) {
-            for (const assigneeId of assigneeIds) {
+        if (validAssigneeIds && validAssigneeIds.length > 0) {
+            for (const assigneeId of validAssigneeIds) {
                 if (assigneeId !== userId) {
                     await createAndSendNotification({
                         userId: assigneeId,

@@ -33,35 +33,35 @@ const recurrenceRuleSchema = z.object({
 const colorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().nullable();
 
 const createEventSchema = z.object({
-    title: z.string().min(1),
-    description: z.string().optional().nullable(),
-    location: z.string().optional().nullable(),
+    title: z.string().min(1).max(200),
+    description: z.string().max(5000).optional().nullable(),
+    location: z.string().max(500).optional().nullable(),
     startAt: z.string().datetime(),
     endAt: z.string().datetime(),
     allDay: z.boolean().optional(),
     timezone: z.string().optional(),
     color: colorSchema,
     recurrenceRule: recurrenceRuleSchema.optional(),
-    attendeeIds: z.array(z.string()).optional()
+    attendeeIds: z.array(z.string()).max(200).optional()
 });
 
 const updateEventSchema = z.object({
-    title: z.string().min(1).optional(),
-    description: z.string().optional().nullable(),
-    location: z.string().optional().nullable(),
+    title: z.string().min(1).max(200).optional(),
+    description: z.string().max(5000).optional().nullable(),
+    location: z.string().max(500).optional().nullable(),
     startAt: z.string().datetime().optional(),
     endAt: z.string().datetime().optional(),
     allDay: z.boolean().optional(),
     timezone: z.string().optional(),
     color: colorSchema,
     recurrenceRule: recurrenceRuleSchema.optional(),
-    attendeeIds: z.array(z.string()).optional()
+    attendeeIds: z.array(z.string()).max(200).optional()
 });
 
 const updateOccurrenceSchema = z.object({
-    title: z.string().min(1).optional(),
-    description: z.string().optional().nullable(),
-    location: z.string().optional().nullable(),
+    title: z.string().min(1).max(200).optional(),
+    description: z.string().max(5000).optional().nullable(),
+    location: z.string().max(500).optional().nullable(),
     startAt: z.string().datetime().optional(),
     endAt: z.string().datetime().optional(),
     allDay: z.boolean().optional(),
@@ -69,7 +69,7 @@ const updateOccurrenceSchema = z.object({
 });
 
 const attendeesSchema = z.object({
-    userIds: z.array(z.string()).min(1)
+    userIds: z.array(z.string()).min(1).max(200)
 });
 
 const rsvpSchema = z.object({

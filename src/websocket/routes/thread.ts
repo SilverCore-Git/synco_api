@@ -538,11 +538,24 @@ export default (io: Server, socket: Socket) => {
             if (!message) return socket.emit("error", "Message non trouvé.");
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
 
+            // N4 : seuls les fichiers dont l'appelant est réellement propriétaire
+            // peuvent être attachés / déplacés — sinon un fileId arbitraire fourni
+            // par le client permettait de détourner l'appartenance de n'importe
+            // quel fichier de la plateforme.
+            const requestedFileIds = files.map((f) => f.id);
+            const ownedFiles = requestedFileIds.length > 0
+                ? await prisma.storedFile.findMany({ where: { id: { in: requestedFileIds }, ownerId: userId } })
+                : [];
+            if (ownedFiles.length !== new Set(requestedFileIds).size) {
+                return socket.emit("error", "Vous ne pouvez attacher que vos propres fichiers.");
+            }
+            const ownedFileIds = ownedFiles.map((f) => f.id);
+
             const updatedMessage = await prisma.message.update({
                 where: { id: id },
                 data: {
                     files: {
-                        set: files.map((f) => ({ id: f.id }))
+                        set: ownedFileIds.map((fid) => ({ id: fid }))
                     }
                 },
                 include: {
@@ -554,48 +567,60 @@ export default (io: Server, socket: Socket) => {
 
             if (!thread) return socket.emit("error", "Thread non trouvé.");
 
+            // orgId dérivé côté serveur depuis le thread — jamais depuis une
+            // valeur fournie par le client (cf. audit N4).
+            const threadOrgId = thread.organizationId
+                ?? (thread.workspaceId
+                    ? (await prisma.workSpace.findUnique({ where: { id: thread.workspaceId }, select: { orgId: true } }))?.orgId
+                    : null);
+            if (!threadOrgId) return socket.emit("error", "Organisation introuvable pour ce thread.");
+
             const folders = await prisma.folder.findMany({
                 where: {
                     workspaceId: thread.workspaceId || undefined,
                 }
             });
 
-            if (folders.find((f: Folder) => f.name == thread?.name)) 
-            {
+            if (ownedFileIds.length > 0) {
+                if (folders.find((f: Folder) => f.name == thread?.name))
+                {
 
-                const folderId = folders.find((f: Folder) => f.name == thread?.name)?.id;
+                    const folderId = folders.find((f: Folder) => f.name == thread?.name)?.id;
 
-                await prisma.storedFile.updateMany({
-                    where: {
-                        id: { in: files.map((f) => f.id) }
-                    },
-                    data: {
-                        folderId: folderId
-                    }
-                });
+                    await prisma.storedFile.updateMany({
+                        where: {
+                            id: { in: ownedFileIds },
+                            ownerId: userId
+                        },
+                        data: {
+                            folderId: folderId
+                        }
+                    });
 
-            }
-            else
-            {
+                }
+                else
+                {
 
-                const newFolder = await prisma.folder.create({
-                    data: {
-                        name: '#' + thread.name,
-                        orgId: files[0].orgId,
-                        workspaceId: thread.workspaceId || null,
-                        ownerId: userId
-                    }
-                });
+                    const newFolder = await prisma.folder.create({
+                        data: {
+                            name: '#' + thread.name,
+                            orgId: threadOrgId,
+                            workspaceId: thread.workspaceId || null,
+                            ownerId: userId
+                        }
+                    });
 
-                await prisma.storedFile.updateMany({
-                    where: {
-                        id: { in: files.map((f) => f.id) }
-                    },
-                    data: {
-                        folderId: newFolder.id
-                    }
-                });
+                    await prisma.storedFile.updateMany({
+                        where: {
+                            id: { in: ownedFileIds },
+                            ownerId: userId
+                        },
+                        data: {
+                            folderId: newFolder.id
+                        }
+                    });
 
+                }
             }
 
             const sender = await getUser(userId);

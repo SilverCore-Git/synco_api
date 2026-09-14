@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
+import { filterOrgMemberIds } from '@/utils/orgMembership.js';
 import { io } from '@/websocket/ws.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
@@ -47,6 +48,9 @@ export interface CreateTaskInput {
 export async function createTask(userId: string, orgId: string, input: CreateTaskInput): Promise<ServiceResult<any>> {
     const { assigneeIds, parentTaskId, ...taskData } = input;
 
+    const membership = await getPermission(userId, { orgId, spaceId: input.spaceId || undefined });
+    if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+
     if (parentTaskId) {
         const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
         if (!parentTask) return fail(404, 'Parent task not found');
@@ -69,19 +73,21 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
         }
     }
 
+    const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
+
     const task = await prisma.task.create({
         data: {
             ...taskData,
             parentTaskId,
             creatorId: userId,
             organizationId: orgId,
-            assignees: assigneeIds ? { connect: assigneeIds.map(id => ({ id })) } : undefined
+            assignees: validAssigneeIds ? { connect: validAssigneeIds.map(id => ({ id })) } : undefined
         },
         include: taskInclude
     });
 
-    if (assigneeIds && assigneeIds.length > 0) {
-        for (const assigneeId of assigneeIds) {
+    if (validAssigneeIds && validAssigneeIds.length > 0) {
+        for (const assigneeId of validAssigneeIds) {
             if (assigneeId !== userId) {
                 await createAndSendNotification({
                     userId: assigneeId,
@@ -148,6 +154,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
     const { assigneeIds, ...taskData } = input;
     const statusChanged = 'status' in taskData && taskData.status !== existingTask.status;
     const archivedChanged = 'archived' in taskData && taskData.archived !== existingTask.archived;
+    const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
 
     const task = await prisma.task.update({
         where: { id: taskId },
@@ -155,7 +162,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
             ...taskData,
             ...(statusChanged ? { statusChangedAt: new Date() } : {}),
             ...(archivedChanged ? { archivedAt: taskData.archived ? new Date() : null } : {}),
-            assignees: assigneeIds ? { set: assigneeIds.map(id => ({ id })) } : undefined
+            assignees: validAssigneeIds ? { set: validAssigneeIds.map(id => ({ id })) } : undefined
         },
         include: {
             assignees: { select: userSelect },
@@ -215,7 +222,7 @@ export async function deleteTask(userId: string, orgId: string, taskId: string):
     return ok({ taskId });
 }
 
-export async function getTask(orgId: string, taskId: string): Promise<ServiceResult<any>> {
+export async function getTask(userId: string, orgId: string, taskId: string): Promise<ServiceResult<any>> {
     const task = await prisma.task.findUnique({
         where: { id: taskId, organizationId: orgId },
         include: {
@@ -228,6 +235,10 @@ export async function getTask(orgId: string, taskId: string): Promise<ServiceRes
     });
 
     if (!task) return fail(404, 'Task not found');
+
+    const membership = await getPermission(userId, { orgId, spaceId: task.spaceId || undefined });
+    if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+
     return ok(task);
 }
 
