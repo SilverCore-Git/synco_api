@@ -167,7 +167,8 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         include: {
             assignees: { select: userSelect },
             creator: { select: userSelect },
-            subtasks: true
+            subtasks: true,
+            todoList: { select: { id: true, title: true } }
         }
     });
 

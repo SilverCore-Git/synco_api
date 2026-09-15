@@ -129,7 +129,6 @@ router.get('/:orgId/archived/me', checkTodoEnabled, async (req: Request | any, r
         const archivedTasks = await prisma.task.findMany({
             where: {
                 organizationId: orgId,
-                todoListId: null,
                 archived: true,
                 OR: [
                     { assignees: { some: { id: userId } } },
@@ -140,6 +139,7 @@ router.get('/:orgId/archived/me', checkTodoEnabled, async (req: Request | any, r
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 space: { select: { id: true, name: true } },
+                todoList: { select: { id: true, title: true } },
                 parentTask: { select: { id: true, title: true } }
             },
             orderBy: { archivedAt: 'desc' }
@@ -165,12 +165,12 @@ router.get('/:orgId/spaces/:spaceId/archived', checkTodoEnabled, async (req: Req
             where: {
                 organizationId: orgId,
                 spaceId: spaceId,
-                todoListId: null,
                 archived: true
             },
             include: {
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
+                todoList: { select: { id: true, title: true } },
                 parentTask: { select: { id: true, title: true } }
             },
             orderBy: { archivedAt: 'desc' }
