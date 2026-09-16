@@ -5,7 +5,7 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import { checkTodoEnabled } from '../middleware/todoModule.js';
 import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
-import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks } from '../services/tasksService.js';
+import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, notifyTaskAssignment } from '../services/tasksService.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -279,15 +279,20 @@ router.post('/:orgId/lists', checkTodoEnabled, async (req: Request | any, res: R
         });
 
         if (assigneeId && assigneeId !== userId) {
-            await prisma.notification.create({
+            const notification = await createAndSendNotification({
+                userId: assigneeId,
+                senderId: userId,
+                type: 'TASK_ASSIGNED',
+                title: 'Nouvelle liste de tâches',
+                body: `Une liste de tâches vous a été assignée : ${list.title}`,
                 data: {
-                    userId: assigneeId,
-                    senderId: userId,
-                    type: 'CUSTOM',
-                    title: 'Nouvelle liste de tâches',
-                    body: `Une liste de tâches vous a été assignée : ${list.title}`
+                    listId: list.id,
+                    spaceId: list.spaceId || undefined,
+                    orgId: orgId,
+                    route: list.spaceId ? `/${orgId}/${list.spaceId}/tasks` : `/${orgId}/tasks`
                 }
             });
+            io.to(`user:${assigneeId}`).emit('notification:push', notification);
         }
 
         res.status(201).json(list);
@@ -402,21 +407,9 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         });
 
         if (validAssigneeIds && validAssigneeIds.length > 0) {
-            for (const assigneeId of validAssigneeIds) {
-                if (assigneeId !== userId) {
-                    await createAndSendNotification({
-                        userId: assigneeId,
-                        senderId: userId,
-                        type: 'CUSTOM',
-                        title: 'Nouvelle tâche',
-                        body: `Une tâche vous a été assignée : ${task.title}`,
-                        data: { type: 'TASK_UPDATE' }
-                    });
-                    // Only emit specific user event if needed, but emitting to org is better
-                }
-            }
+            await notifyTaskAssignment(task, validAssigneeIds, userId);
         }
-        
+
         // Broadcast to org
         io.to(`org:${orgId}`).emit('todo-added', { task });
 
