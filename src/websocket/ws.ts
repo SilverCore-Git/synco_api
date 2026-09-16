@@ -134,6 +134,11 @@ io.use((socket: any, next: any) => {
 io.on("connection", (socket) => {
 
     const userId = socket.data.userId;
+    const connectedAt = Date.now();
+    // Logged with reason/duration on disconnect (see below) to correlate
+    // client-reported drops ("transport close", reconnect timeouts) with
+    // server/proxy-side events (deploys, restarts, upstream timeouts).
+    console.log(`[WS] connect user=${userId} socket=${socket.id}`);
 
     if (userId) {
         socket.join(`user:${userId}`);
@@ -182,7 +187,10 @@ io.on("connection", (socket) => {
         if (!stillValid) socket.disconnect(true);
     }, 60_000);
 
-    socket.on('disconnect', () => clearInterval(revalidate));
+    socket.on('disconnect', (reason) => {
+        clearInterval(revalidate);
+        console.log(`[WS] disconnect user=${userId} socket=${socket.id} reason=${reason} durationMs=${Date.now() - connectedAt}`);
+    });
 
     // Lets a legitimate client renew its session before expiry without
     // dropping the connection.
