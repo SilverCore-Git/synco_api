@@ -138,12 +138,16 @@ io.on("connection", (socket) => {
     if (userId) {
         socket.join(`user:${userId}`);
         
-        // Auto-join all authorized workspaces and organizations to ensure global notifications
-        prisma.workspaceKey.findMany({
-            where: { userId },
-            select: { workspaceId: true }
-        }).then(keys => {
-            keys.forEach(k => socket.join(`space:${k.workspaceId}`));
+        // Active membership (WorkSpace.membersId) governs room joins, not mere
+        // possession of a WorkspaceKey — key distribution can lag or fail
+        // (new member not yet keyed) and a removed member's key isn't
+        // guaranteed to be cleaned up, either way leaving the socket out of
+        // sync with real membership (same class of issue as audit L4 below).
+        prisma.workSpace.findMany({
+            where: { membersId: { has: userId } },
+            select: { id: true }
+        }).then(spaces => {
+            spaces.forEach(s => socket.join(`space:${s.id}`));
         }).catch(err => console.error("[WS] Error auto-joining spaces:", err));
 
         // Active membership (OrgMember) governs room joins, not mere
