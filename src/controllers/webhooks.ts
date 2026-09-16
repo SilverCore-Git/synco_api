@@ -288,6 +288,11 @@ export async function getWebhook(req: any, res: Response): Promise<void> {
         ...webhook,
         secret: '***', // Toujours masqué
         token: isCreator ? webhook.token : undefined,
+        // createWebhook/regenerateToken renvoient `url` (jeton compris) ;
+        // ici il manquait, donc le frontend affichait "undefined" pour
+        // quiconque rouvrait les détails d'un webhook existant.
+        url: isCreator ? `${API_URL}/api/webhooks/${webhook.id}/${webhook.token}` : undefined,
+        urlPreview: `${API_URL}/api/webhooks/${webhook.id}/${'•'.repeat(24)}`,
         privateKey: undefined, // jamais renvoyée après création
         keyIv: undefined
       }
