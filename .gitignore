@@ -15,3 +15,4 @@ certs/*.crt
 .claude
 CLAUDE.md
 data/
+graphify-out
