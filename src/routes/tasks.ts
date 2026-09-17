@@ -13,7 +13,7 @@ router.use(authMiddleware);
 import getPermission from '../utils/getPermission.js';
 import { filterOrgMemberIds } from '../utils/orgMembership.js';
 
-const tagSelect = { id: true, name: true, color: true } as const;
+const tagSelect = { id: true, name: true, color: true, creatorId: true } as const;
 const linkedFileSelect = { id: true, originalName: true, mimeType: true, size: true, folderId: true } as const;
 
 // Schemas
