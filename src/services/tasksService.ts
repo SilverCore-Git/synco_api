@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import { filterOrgMemberIds } from '@/utils/orgMembership.js';
 import { io } from '@/websocket/ws.js';
+import { fileManager } from '@/cdn/FileManager.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
@@ -255,16 +256,32 @@ export async function deleteTask(userId: string, orgId: string, taskId: string):
     }
 
     const subtasks = await prisma.task.findMany({ where: { parentTaskId: taskId, organizationId: orgId } });
+    const affectedTaskIds = [taskId, ...subtasks.map(t => t.id)];
+
+    // Deleting the task cascades the StoredFile *rows* away (Task -> StoredFile
+    // is onDelete: Cascade), but never touches the encrypted blobs on disk —
+    // fileManager.deleteFile() is what removes those, so it has to run first
+    // while the rows (and thus the file ids) still exist.
+    const attachments = await prisma.storedFile.findMany({
+        where: { taskId: { in: affectedTaskIds } },
+        select: { id: true }
+    });
+    for (const file of attachments) {
+        await fileManager.deleteFile(file.id).catch(err => console.error('[deleteTask] Failed to delete attachment file', file.id, err));
+    }
 
     await prisma.task.delete({ where: { id: taskId } });
 
-    // The task's attachments folder is emptied by the cascade above (its
-    // files were tied to the task); clean up the now-orphaned folder itself
-    // so a deleted task doesn't leave a stale named folder in the file manager.
-    if (existingTask.attachmentsFolderId) {
-        await prisma.folder.delete({ where: { id: existingTask.attachmentsFolderId } }).catch(() => {});
+    // Each affected task's attachments folder is now empty (its files were
+    // deleted above); remove the folders themselves so a deleted task doesn't
+    // leave a stale named folder behind in the file manager.
+    const affectedFolderIds = [existingTask, ...subtasks]
+        .map(t => t.attachmentsFolderId)
+        .filter((id): id is string => !!id);
+    for (const folderId of affectedFolderIds) {
+        await prisma.folder.delete({ where: { id: folderId } }).catch(() => {});
         if (existingTask.spaceId) {
-            io.to(`org:${orgId}`).emit('folder-deleted', { folderId: existingTask.attachmentsFolderId, workspaceId: existingTask.spaceId });
+            io.to(`org:${orgId}`).emit('folder-deleted', { folderId, workspaceId: existingTask.spaceId });
         }
     }
 
