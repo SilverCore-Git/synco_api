@@ -325,5 +325,45 @@ git commit -m "test(ai): cover E2EE plan §7 — downgrade guard, key permission
 
 ---
 
+## 📅 **17 Septembre 2026 - Tags, pièces jointes (images) et fichiers liés pour les tâches**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐ (Haute)  
+**Complexité** : Élevée (3 fonctionnalités, migrations Prisma, cross-repo)  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Backend des 3 extensions du module Todo demandées par le propriétaire (spec côté frontend : `synco_app/vibe/features/TODO_TAGS_ATTACHMENTS_FEATURE.md`) : tags à l'échelle de l'organisation, pièces jointes (images) possédées par une tâche, liens vers des fichiers existants du gestionnaire de fichiers.
+
+### **Fichiers Modifiés**
+| Fichier | Modification |
+|---------|--------------|
+| `prisma/schema.prisma` | Nouveaux modèles `Tag` (m2m avec `Task`, unique par `[organizationId, name]`) et `TaskFileLink` (référence pure, unique par `[taskId, fileId]`) ; `StoredFile.taskId` (comme `messageId`, cascade avec la tâche) ; back-relations sur `User`/`Organization`. Appliqué via `prisma db push` (pas d'historique de migrations dans ce repo — `prisma migrate dev` a proposé un reset complet de la DB de dev, refusé). |
+| `src/services/tasksService.ts` | `filterOrgTagIds()` (même logique que `filterOrgMemberIds`), `canEditTask()` (règle d'édition factorisée depuis `updateTask`, réutilisée par le unlink de fichier) ; `tagIds` accepté sur create/update ; `attachments` (métadonnées légères, `_count` pour les listes/cartes, liste complète + conversion `BigInt→Number` dans `getTask`) ; `linkedFiles` inclus dans `getTask`. |
+| `src/routes/tasks.ts` | CRUD tags (`GET/POST/PUT/DELETE /:orgId/tags`) ; `POST/DELETE /:orgId/tasks/:taskId/files/:fileId` pour lier/délier un fichier ; `tags`/`_count.attachments` ajoutés aux includes de listing existants. |
+| `src/cdn/FileManager.ts` | `FileContext.taskId` propagé jusqu'à `prisma.storedFile.create`. |
+| `src/cdn/cdnRoutes.ts` | `POST /upload` valide `taskId` (existence + appartenance org/space via `getPermission`) avant d'accepter l'upload, même pattern que les blocs `folderId`/`messageId` existants. |
+
+### **Fonctionnalités Implémentées**
+✅ **Tags** : CRUD + `tagIds` sur les tâches, création libre pour tout membre, modification/suppression réservée au créateur ou à un admin (`isOwner` / `TASK_UPDATE_ALL`).  
+✅ **Pièces jointes** : réutilise entièrement le pipeline CDN existant (chiffrement E2EE si la tâche est dans un espace, quota, validation MIME par signature binaire) — pas de logique dupliquée.  
+✅ **Fichiers liés** : table de jonction qui ne possède jamais le fichier ; lier ne demande qu'un accès en lecture, délier suit la même règle que modifier la tâche.  
+✅ **Sécurité** : chaque nouvelle route vérifie l'appartenance à l'org via `getPermission` avant tout accès Prisma — le module Tasks a déjà eu des routes sans ce contrôle par le passé (voir l'historique du projet), donc explicitement revérifié ici pour ne pas répéter l'erreur.  
+✅ **Pas d'émission WebSocket** pour les nouvelles routes de liaison de fichiers : un `todo-updated` avec un objet tâche allégé aurait écrasé le cache riche des autres clients (tags/attachments/assignees manquants) — simplification assumée plutôt qu'un bug de régression.
+
+### **Commits**
+```bash
+git commit -m "feat(tasks): add org-wide tags for tasks"
+git commit -m "feat(tasks): allow images to be attached to tasks for context"
+git commit -m "feat(tasks): link tasks to existing file-manager files"
+```
+**Date** : 17 Septembre 2026
+
+### **Prochaines Étapes**
+1. `bun run type-check` passe (seule erreur restante, préexistante et sans rapport : `src/services/ai/toolRegistry.ts:98`) ; pas de test d'intégration écrit pour ces routes dans cette session.
+2. Vérification live (serveur démarré + comptes réels) non effectuée dans cette session — recommandé avant merge, notamment le contrôle croisé d'autorisation (membre d'une autre org → 403 attendu sur les nouvelles routes tags/attachments/liens).
+
+---
+
 **Document maintenu par Mistral Vibe**  
 **Prochaine mise à jour** : Après la prochaine session de développement
