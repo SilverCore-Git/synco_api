@@ -14,6 +14,40 @@ const tagSelect = { id: true, name: true, color: true } as const;
 const attachmentSelect = { id: true, originalName: true, mimeType: true, size: true, createdAt: true } as const;
 const linkedFileSelect = { id: true, originalName: true, mimeType: true, size: true, folderId: true } as const;
 
+/**
+ * Notifie chaque assigné (in-app persistée + push FCM/APNS via
+ * createAndSendNotification, + événement socket temps réel pour les
+ * utilisateurs déjà connectés) — point d'entrée unique partagé par la
+ * création, la mise à jour et la route de création de tâche dans une liste.
+ */
+export async function notifyTaskAssignment(
+    task: { id: string; title: string; spaceId?: string | null; organizationId: string },
+    assigneeIds: string[],
+    actorId: string
+): Promise<void> {
+    const route = task.spaceId ? `/${task.organizationId}/${task.spaceId}/tasks` : `/${task.organizationId}/tasks`;
+
+    for (const assigneeId of assigneeIds) {
+        if (assigneeId === actorId) continue;
+
+        const notification = await createAndSendNotification({
+            userId: assigneeId,
+            senderId: actorId,
+            type: 'TASK_ASSIGNED',
+            title: 'Nouvelle tâche',
+            body: `Une tâche vous a été assignée : ${task.title}`,
+            data: {
+                taskId: task.id,
+                spaceId: task.spaceId || undefined,
+                orgId: task.organizationId,
+                route
+            }
+        });
+
+        io.to(`user:${assigneeId}`).emit('notification:push', notification);
+    }
+}
+
 const taskInclude = {
     assignees: { select: userSelect },
     creator: { select: userSelect },
@@ -126,18 +160,7 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
     });
 
     if (validAssigneeIds && validAssigneeIds.length > 0) {
-        for (const assigneeId of validAssigneeIds) {
-            if (assigneeId !== userId) {
-                await createAndSendNotification({
-                    userId: assigneeId,
-                    senderId: userId,
-                    type: 'CUSTOM',
-                    title: 'Nouvelle tâche',
-                    body: `Une tâche vous a été assignée : ${task.title}`,
-                    data: { type: 'TASK_UPDATE' }
-                });
-            }
-        }
+        await notifyTaskAssignment(task, validAssigneeIds, userId);
     }
 
     io.to(`org:${orgId}`).emit('todo-added', { task });
@@ -157,7 +180,10 @@ export interface UpdateTaskInput {
 }
 
 export async function updateTask(userId: string, orgId: string, taskId: string, input: UpdateTaskInput): Promise<ServiceResult<any>> {
-    const existingTask = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
+    const existingTask = await prisma.task.findFirst({
+        where: { id: taskId, organizationId: orgId },
+        include: { assignees: { select: { id: true } } }
+    });
     if (!existingTask) return fail(404, 'Task not found');
 
     const isCreator = existingTask.creatorId === userId;
@@ -218,18 +244,11 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
 
     io.to(`org:${orgId}`).emit('todo-updated', { task });
 
-    if (task.assignees && task.assignees.length > 0) {
-        for (const assignee of task.assignees) {
-            if (assignee.id !== userId) {
-                await createAndSendNotification({
-                    userId: assignee.id,
-                    senderId: userId,
-                    type: 'CUSTOM',
-                    title: 'Tâche modifiée',
-                    body: `La tâche "${task.title}" a été modifiée.`,
-                    data: { type: 'TASK_UPDATE' }
-                });
-            }
+    if (validAssigneeIds) {
+        const previousAssigneeIds = new Set(existingTask.assignees.map(a => a.id));
+        const newlyAssigned = validAssigneeIds.filter(id => !previousAssigneeIds.has(id));
+        if (newlyAssigned.length > 0) {
+            await notifyTaskAssignment(task, newlyAssigned, userId);
         }
     }
 

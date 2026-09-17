@@ -134,16 +134,25 @@ io.use((socket: any, next: any) => {
 io.on("connection", (socket) => {
 
     const userId = socket.data.userId;
+    const connectedAt = Date.now();
+    // Logged with reason/duration on disconnect (see below) to correlate
+    // client-reported drops ("transport close", reconnect timeouts) with
+    // server/proxy-side events (deploys, restarts, upstream timeouts).
+    console.log(`[WS] connect user=${userId} socket=${socket.id}`);
 
     if (userId) {
         socket.join(`user:${userId}`);
         
-        // Auto-join all authorized workspaces and organizations to ensure global notifications
-        prisma.workspaceKey.findMany({
-            where: { userId },
-            select: { workspaceId: true }
-        }).then(keys => {
-            keys.forEach(k => socket.join(`space:${k.workspaceId}`));
+        // Active membership (WorkSpace.membersId) governs room joins, not mere
+        // possession of a WorkspaceKey — key distribution can lag or fail
+        // (new member not yet keyed) and a removed member's key isn't
+        // guaranteed to be cleaned up, either way leaving the socket out of
+        // sync with real membership (same class of issue as audit L4 below).
+        prisma.workSpace.findMany({
+            where: { membersId: { has: userId } },
+            select: { id: true }
+        }).then(spaces => {
+            spaces.forEach(s => socket.join(`space:${s.id}`));
         }).catch(err => console.error("[WS] Error auto-joining spaces:", err));
 
         // Active membership (OrgMember) governs room joins, not mere
@@ -178,7 +187,10 @@ io.on("connection", (socket) => {
         if (!stillValid) socket.disconnect(true);
     }, 60_000);
 
-    socket.on('disconnect', () => clearInterval(revalidate));
+    socket.on('disconnect', (reason) => {
+        clearInterval(revalidate);
+        console.log(`[WS] disconnect user=${userId} socket=${socket.id} reason=${reason} durationMs=${Date.now() - connectedAt}`);
+    });
 
     // Lets a legitimate client renew its session before expiry without
     // dropping the connection.

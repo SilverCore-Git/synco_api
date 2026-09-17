@@ -300,15 +300,20 @@ router.post('/:orgId/lists', checkTodoEnabled, async (req: Request | any, res: R
         });
 
         if (assigneeId && assigneeId !== userId) {
-            await prisma.notification.create({
+            const notification = await createAndSendNotification({
+                userId: assigneeId,
+                senderId: userId,
+                type: 'TASK_ASSIGNED',
+                title: 'Nouvelle liste de tâches',
+                body: `Une liste de tâches vous a été assignée : ${list.title}`,
                 data: {
-                    userId: assigneeId,
-                    senderId: userId,
-                    type: 'CUSTOM',
-                    title: 'Nouvelle liste de tâches',
-                    body: `Une liste de tâches vous a été assignée : ${list.title}`
+                    listId: list.id,
+                    spaceId: list.spaceId || undefined,
+                    orgId: orgId,
+                    route: list.spaceId ? `/${orgId}/${list.spaceId}/tasks` : `/${orgId}/tasks`
                 }
             });
+            io.to(`user:${assigneeId}`).emit('notification:push', notification);
         }
 
         res.status(201).json(list);
@@ -426,21 +431,9 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         });
 
         if (validAssigneeIds && validAssigneeIds.length > 0) {
-            for (const assigneeId of validAssigneeIds) {
-                if (assigneeId !== userId) {
-                    await createAndSendNotification({
-                        userId: assigneeId,
-                        senderId: userId,
-                        type: 'CUSTOM',
-                        title: 'Nouvelle tâche',
-                        body: `Une tâche vous a été assignée : ${task.title}`,
-                        data: { type: 'TASK_UPDATE' }
-                    });
-                    // Only emit specific user event if needed, but emitting to org is better
-                }
-            }
+            await notifyTaskAssignment(task, validAssigneeIds, userId);
         }
-        
+
         // Broadcast to org
         io.to(`org:${orgId}`).emit('todo-added', { task });
 
@@ -662,7 +655,11 @@ router.delete('/:orgId/tasks/:taskId/files/:fileId', checkTodoEnabled, async (re
         const task = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
         if (!task) return res.status(404).json({ error: 'Task not found' });
 
-        if (!(await canEditTask(userId, orgId, task))) {
+        if (!(await 
+              
+              
+              
+              (userId, orgId, task))) {
             return res.status(403).json({ error: "Vous n'avez pas la permission de modifier cette tâche." });
         }
 
