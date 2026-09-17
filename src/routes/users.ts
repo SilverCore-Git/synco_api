@@ -239,6 +239,54 @@ router.post('/me/update-attr', async (req: Request, res: Response): Promise<void
 
 })
 
+// POST /api/users/me/settings - update an app preference (theme, devMode, ...).
+// Stored in our own DB (User.data.settings) rather than as a Keycloak user
+// attribute: the realm's User Profile schema silently drops any attribute it
+// doesn't declare, even when written through the admin API, so update-attr
+// above isn't reliable for arbitrary app settings.
+router.post('/me/settings', async (req: Request, res: Response): Promise<void> => {
+
+  const userId = req.user!.sub;
+  const { settings } = req.body;
+
+  try {
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const settingsSchema = z.record(z.string(), z.union([z.string(), z.boolean(), z.number()]));
+    const parsedSettings = settingsSchema.safeParse(settings);
+
+    if (!parsedSettings.success) {
+      res.status(400).json({ error: 'Invalid settings format' });
+      return;
+    }
+
+    const existing = await prisma.user.findUnique({ where: { id: userId }, select: { data: true } });
+    const existingData = (existing?.data as Record<string, any>) || {};
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        data: {
+          ...existingData,
+          settings: { ...(existingData.settings || {}), ...parsedSettings.data }
+        }
+      }
+    });
+
+    res.status(200).json({ success: true });
+  }
+  catch (err)
+  {
+    console.log('An error occured on update settings : ', err);
+    res.status(500).json({ error: 'Internal error while updating settings' });
+  }
+
+})
+
 
 // GET /api/users/me/dms/recent - Get recent DMs for sorting
 router.get('/me/dms/recent', async (req: Request, res: Response): Promise<void> => {
