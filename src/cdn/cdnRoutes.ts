@@ -70,7 +70,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
     const ownerId = req.user!.sub;
 
-    const { orgId, workspaceId, messageId, dmMessageId, folderId, isE2EE, encryptedFileKey, keyVersion, iv } = req.body;
+    const { orgId, workspaceId, messageId, dmMessageId, folderId, taskId, isE2EE, encryptedFileKey, keyVersion, iv } = req.body;
 
     const perm = await getPermission(ownerId, { orgId, spaceId: workspaceId });
     if (!perm) {
@@ -150,6 +150,24 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
             }
         }
 
+        if (taskId) {
+            // Attaching an image to a task only requires membership of the
+            // task's org/space (not authorship) — several collaborators can
+            // add context images to a shared task, unlike a chat message.
+            const task = await prisma.task.findFirst({
+                where: { id: taskId, organizationId: orgId }, select: { id: true, spaceId: true },
+            });
+            if (!task) {
+                res.status(403).json({ error: 'Invalid task' });
+                return;
+            }
+            const taskPerm = await getPermission(ownerId, { orgId, spaceId: task.spaceId || undefined });
+            if (!taskPerm) {
+                res.status(403).json({ error: 'Invalid task' });
+                return;
+            }
+        }
+
         // Validate MIME type
         const { fileTypeFromFile } = await import('file-type');
         const typeInfo = await fileTypeFromFile(req.file.path);
@@ -181,6 +199,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 messageId,
                 folderId,
                 dmMessageId,
+                taskId,
                 isE2EE: isE2EE === 'true' || isE2EE === true,
                 encryptedFileKey,
                 keyVersion: keyVersion ? parseInt(keyVersion, 10) : undefined,

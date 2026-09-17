@@ -104,7 +104,8 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
                         creator: { select: { id: true, name: true, avatarUrl: true } },
                         subtasks: { include: { assignees: { select: { id: true, name: true, avatarUrl: true } } } },
                         parentTask: { select: { id: true, title: true } },
-                        tags: { select: tagSelect }
+                        tags: { select: tagSelect },
+                        _count: { select: { attachments: true } }
                     },
                     orderBy: { createdAt: 'desc' }
                 }
@@ -124,7 +125,8 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 subtasks: { include: { assignees: { select: { id: true, name: true, avatarUrl: true } } } },
                 parentTask: { select: { id: true, title: true } },
-                tags: { select: tagSelect }
+                tags: { select: tagSelect },
+                _count: { select: { attachments: true } }
             },
             orderBy: { createdAt: 'desc' }
         });

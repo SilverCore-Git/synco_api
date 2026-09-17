@@ -28,6 +28,7 @@ export interface FileContext {
     messageId?: string;
     folderId?: string;
     dmMessageId?: string;
+    taskId?: string;
     isE2EE?: boolean;
     encryptedFileKey?: string;
     keyVersion?: number;
@@ -206,6 +207,7 @@ class FileManager
                 messageId: context?.messageId || undefined,
                 dmMessageId: context?.dmMessageId || undefined,
                 folderId: context?.folderId || undefined,
+                taskId: context?.taskId || undefined,
                 isEncrypted: !context.isE2EE, // False si E2EE pour indiquer que ce n'est pas le serveur qui l'a chiffré
                 isE2EE: context.isE2EE || false,
                 encryptedFileKey: context.encryptedFileKey || null,

@@ -7,6 +7,10 @@ import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 const userSelect = { id: true, name: true, avatarUrl: true } as const;
 const tagSelect = { id: true, name: true, color: true } as const;
+// Métadonnées légères seulement : les champs E2EE (encryptedFileKey, iv...)
+// sont récupérés à la demande via GET /api/cdn/meta/:id, comme le fait déjà
+// FileCard.vue — pas de duplication dans la charge utile de la tâche.
+const attachmentSelect = { id: true, originalName: true, mimeType: true, size: true, createdAt: true } as const;
 
 const taskInclude = {
     assignees: { select: userSelect },
@@ -14,6 +18,7 @@ const taskInclude = {
     subtasks: true,
     parentTask: { select: { id: true, title: true } },
     tags: { select: tagSelect },
+    _count: { select: { attachments: true } },
 } as const;
 
 /** Réduit une liste d'ids de tags aux seuls tags appartenant réellement à l'organisation (même logique que filterOrgMemberIds pour assigneeIds). */
@@ -190,7 +195,8 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
             creator: { select: userSelect },
             subtasks: true,
             todoList: { select: { id: true, title: true } },
-            tags: { select: tagSelect }
+            tags: { select: tagSelect },
+            _count: { select: { attachments: true } }
         }
     });
 
@@ -254,7 +260,8 @@ export async function getTask(userId: string, orgId: string, taskId: string): Pr
             space: { select: { id: true, name: true } },
             subtasks: { include: { assignees: { select: userSelect } } },
             parentTask: { select: { id: true, title: true } },
-            tags: { select: tagSelect }
+            tags: { select: tagSelect },
+            attachments: { select: attachmentSelect, orderBy: { createdAt: 'desc' } }
         }
     });
 
@@ -263,7 +270,7 @@ export async function getTask(userId: string, orgId: string, taskId: string): Pr
     const membership = await getPermission(userId, { orgId, spaceId: task.spaceId || undefined });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
 
-    return ok(task);
+    return ok({ ...task, attachments: task.attachments.map(a => ({ ...a, size: Number(a.size) })) });
 }
 
 export async function listMyTasks(userId: string, orgId: string): Promise<ServiceResult<any>> {
@@ -287,7 +294,8 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
                     creator: { select: userSelect },
                     subtasks: { include: { assignees: { select: userSelect } } },
                     parentTask: { select: { id: true, title: true } },
-                    tags: { select: tagSelect }
+                    tags: { select: tagSelect },
+                    _count: { select: { attachments: true } }
                 },
                 orderBy: { createdAt: 'desc' }
             }
@@ -311,7 +319,8 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
             space: { select: { id: true, name: true } },
             subtasks: { include: { assignees: { select: userSelect } } },
             parentTask: { select: { id: true, title: true } },
-            tags: { select: tagSelect }
+            tags: { select: tagSelect },
+            _count: { select: { attachments: true } }
         },
         orderBy: { createdAt: 'desc' }
     });
