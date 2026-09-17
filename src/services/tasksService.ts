@@ -258,6 +258,16 @@ export async function deleteTask(userId: string, orgId: string, taskId: string):
 
     await prisma.task.delete({ where: { id: taskId } });
 
+    // The task's attachments folder is emptied by the cascade above (its
+    // files were tied to the task); clean up the now-orphaned folder itself
+    // so a deleted task doesn't leave a stale named folder in the file manager.
+    if (existingTask.attachmentsFolderId) {
+        await prisma.folder.delete({ where: { id: existingTask.attachmentsFolderId } }).catch(() => {});
+        if (existingTask.spaceId) {
+            io.to(`org:${orgId}`).emit('folder-deleted', { folderId: existingTask.attachmentsFolderId, workspaceId: existingTask.spaceId });
+        }
+    }
+
     io.to(`org:${orgId}`).emit('todo-deleted', { taskId });
     for (const subtask of subtasks) {
         io.to(`org:${orgId}`).emit('todo-deleted', { taskId: subtask.id });

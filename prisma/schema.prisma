@@ -360,6 +360,11 @@ model WorkSpace {
   workspaceKeys    WorkspaceKey[]
   spacePermissions SpacePermission[]
 
+  // Dossier racine "Tâches" (id cache, pas de relation Prisma formelle)
+  // sous lequel chaque tâche obtient son propre sous-dossier de pièces
+  // jointes — voir Task.attachmentsFolderId.
+  tasksRootFolderId String?
+
   @@map("workspaces")
 }
 
@@ -907,6 +912,12 @@ model Task {
   tags        Tag[]          @relation("TaskTags")
   attachments StoredFile[]   @relation("TaskAttachments")
   linkedFiles TaskFileLink[]
+
+  // Sous-dossier (dans <espace>/Tâches/<titre>) où les pièces jointes de
+  // cette tâche sont rangées dans le gestionnaire de fichiers — créé à la
+  // volée au premier upload, pas de relation Prisma formelle (simple id
+  // cache, voir ensureTaskAttachmentsFolder dans synco_api/src/cdn).
+  attachmentsFolderId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

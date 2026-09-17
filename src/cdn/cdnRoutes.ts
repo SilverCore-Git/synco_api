@@ -3,6 +3,7 @@ import express from 'express';
 import multer from 'multer';
 import * as fs from 'fs/promises';
 import { fileManager } from './FileManager.js';
+import { ensureTaskAttachmentsFolder } from './taskAttachmentFolder.js';
 import getPermission from '@/utils/getPermission.js';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
@@ -150,12 +151,14 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
             }
         }
 
+        let taskAttachmentFolderId: string | undefined;
         if (taskId) {
             // Attaching an image to a task only requires membership of the
             // task's org/space (not authorship) — several collaborators can
             // add context images to a shared task, unlike a chat message.
             const task = await prisma.task.findFirst({
-                where: { id: taskId, organizationId: orgId }, select: { id: true, spaceId: true },
+                where: { id: taskId, organizationId: orgId },
+                select: { id: true, title: true, spaceId: true, organizationId: true, attachmentsFolderId: true },
             });
             if (!task) {
                 res.status(403).json({ error: 'Invalid task' });
@@ -166,6 +169,9 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 res.status(403).json({ error: 'Invalid task' });
                 return;
             }
+            // Route the attachment into <espace>/Tâches/<titre de la tâche>
+            // so it shows up in the file manager instead of being orphaned.
+            taskAttachmentFolderId = await ensureTaskAttachmentsFolder(task, ownerId);
         }
 
         // Validate MIME type
@@ -197,7 +203,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 orgId,
                 workspaceId,
                 messageId,
-                folderId,
+                folderId: taskId ? taskAttachmentFolderId : folderId,
                 dmMessageId,
                 taskId,
                 isE2EE: isE2EE === 'true' || isE2EE === true,
