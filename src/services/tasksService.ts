@@ -6,13 +6,28 @@ import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 const userSelect = { id: true, name: true, avatarUrl: true } as const;
+const tagSelect = { id: true, name: true, color: true } as const;
 
 const taskInclude = {
     assignees: { select: userSelect },
     creator: { select: userSelect },
     subtasks: true,
     parentTask: { select: { id: true, title: true } },
+    tags: { select: tagSelect },
 } as const;
+
+/** Réduit une liste d'ids de tags aux seuls tags appartenant réellement à l'organisation (même logique que filterOrgMemberIds pour assigneeIds). */
+export async function filterOrgTagIds(orgId: string, tagIds: string[]): Promise<string[]> {
+    const uniqueIds = Array.from(new Set(tagIds));
+    if (uniqueIds.length === 0) return [];
+
+    const tags = await prisma.tag.findMany({
+        where: { organizationId: orgId, id: { in: uniqueIds } },
+        select: { id: true }
+    });
+
+    return tags.map(t => t.id);
+}
 
 /** Position hiérarchique maximale d'un utilisateur dans l'org (owner = 9999, sinon max des rôles). */
 export async function getUserMaxRolePosition(orgId: string, userId: string): Promise<number> {
@@ -41,12 +56,13 @@ export interface CreateTaskInput {
     status?: 'TODO' | 'IN_PROGRESS' | 'DONE';
     dueDate?: string | null;
     assigneeIds?: string[];
+    tagIds?: string[];
     spaceId?: string | null;
     parentTaskId?: string | null;
 }
 
 export async function createTask(userId: string, orgId: string, input: CreateTaskInput): Promise<ServiceResult<any>> {
-    const { assigneeIds, parentTaskId, ...taskData } = input;
+    const { assigneeIds, tagIds, parentTaskId, ...taskData } = input;
 
     const membership = await getPermission(userId, { orgId, spaceId: input.spaceId || undefined });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
@@ -74,6 +90,7 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
     }
 
     const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
+    const validTagIds = tagIds ? await filterOrgTagIds(orgId, tagIds) : undefined;
 
     const task = await prisma.task.create({
         data: {
@@ -81,7 +98,8 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
             parentTaskId,
             creatorId: userId,
             organizationId: orgId,
-            assignees: validAssigneeIds ? { connect: validAssigneeIds.map(id => ({ id })) } : undefined
+            assignees: validAssigneeIds ? { connect: validAssigneeIds.map(id => ({ id })) } : undefined,
+            tags: validTagIds ? { connect: validTagIds.map(id => ({ id })) } : undefined
         },
         include: taskInclude
     });
@@ -112,6 +130,7 @@ export interface UpdateTaskInput {
     status?: 'TODO' | 'IN_PROGRESS' | 'DONE';
     dueDate?: string | null;
     assigneeIds?: string[];
+    tagIds?: string[];
     todoListId?: string | null;
     archived?: boolean;
 }
@@ -151,10 +170,11 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         }
     }
 
-    const { assigneeIds, ...taskData } = input;
+    const { assigneeIds, tagIds, ...taskData } = input;
     const statusChanged = 'status' in taskData && taskData.status !== existingTask.status;
     const archivedChanged = 'archived' in taskData && taskData.archived !== existingTask.archived;
     const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
+    const validTagIds = tagIds ? await filterOrgTagIds(orgId, tagIds) : undefined;
 
     const task = await prisma.task.update({
         where: { id: taskId },
@@ -162,13 +182,15 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
             ...taskData,
             ...(statusChanged ? { statusChangedAt: new Date() } : {}),
             ...(archivedChanged ? { archivedAt: taskData.archived ? new Date() : null } : {}),
-            assignees: validAssigneeIds ? { set: validAssigneeIds.map(id => ({ id })) } : undefined
+            assignees: validAssigneeIds ? { set: validAssigneeIds.map(id => ({ id })) } : undefined,
+            tags: validTagIds ? { set: validTagIds.map(id => ({ id })) } : undefined
         },
         include: {
             assignees: { select: userSelect },
             creator: { select: userSelect },
             subtasks: true,
-            todoList: { select: { id: true, title: true } }
+            todoList: { select: { id: true, title: true } },
+            tags: { select: tagSelect }
         }
     });
 
@@ -231,7 +253,8 @@ export async function getTask(userId: string, orgId: string, taskId: string): Pr
             creator: { select: userSelect },
             space: { select: { id: true, name: true } },
             subtasks: { include: { assignees: { select: userSelect } } },
-            parentTask: { select: { id: true, title: true } }
+            parentTask: { select: { id: true, title: true } },
+            tags: { select: tagSelect }
         }
     });
 
@@ -263,7 +286,8 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
                     assignees: { select: userSelect },
                     creator: { select: userSelect },
                     subtasks: { include: { assignees: { select: userSelect } } },
-                    parentTask: { select: { id: true, title: true } }
+                    parentTask: { select: { id: true, title: true } },
+                    tags: { select: tagSelect }
                 },
                 orderBy: { createdAt: 'desc' }
             }
@@ -286,7 +310,8 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
             creator: { select: userSelect },
             space: { select: { id: true, name: true } },
             subtasks: { include: { assignees: { select: userSelect } } },
-            parentTask: { select: { id: true, title: true } }
+            parentTask: { select: { id: true, title: true } },
+            tags: { select: tagSelect }
         },
         orderBy: { createdAt: 'desc' }
     });

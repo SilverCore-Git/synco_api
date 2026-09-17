@@ -5,13 +5,15 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import { checkTodoEnabled } from '../middleware/todoModule.js';
 import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
-import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks } from '../services/tasksService.js';
+import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds } from '../services/tasksService.js';
 
 const router = Router();
 router.use(authMiddleware);
 
 import getPermission from '../utils/getPermission.js';
 import { filterOrgMemberIds } from '../utils/orgMembership.js';
+
+const tagSelect = { id: true, name: true, color: true } as const;
 
 // Schemas
 const createListSchema = z.object({
@@ -33,6 +35,7 @@ const createTaskSchema = z.object({
     status: z.enum(['TODO', 'IN_PROGRESS', 'DONE']).default('TODO'),
     dueDate: z.string().datetime().optional().nullable(),
     assigneeIds: z.array(z.string()).max(200).optional(),
+    tagIds: z.array(z.string()).max(20).optional(),
     spaceId: z.string().optional().nullable(),
     parentTaskId: z.string().optional().nullable()
 });
@@ -43,12 +46,23 @@ const updateTaskSchema = z.object({
     status: z.enum(['TODO', 'IN_PROGRESS', 'DONE']).optional(),
     dueDate: z.string().datetime().optional().nullable(),
     assigneeIds: z.array(z.string()).max(200).optional(),
+    tagIds: z.array(z.string()).max(20).optional(),
     todoListId: z.string().optional().nullable(), // For moving tasks between lists
     archived: z.boolean().optional()
 });
 
 const taskOrderSchema = z.object({
     orderedTaskIds: z.array(z.string()).min(1).max(1000)
+});
+
+const createTagSchema = z.object({
+    name: z.string().min(1).max(40),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional()
+});
+
+const updateTagSchema = z.object({
+    name: z.string().min(1).max(40).optional(),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional()
 });
 
 // GET /:orgId/lists/me
@@ -89,7 +103,8 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
                         assignees: { select: { id: true, name: true, avatarUrl: true } },
                         creator: { select: { id: true, name: true, avatarUrl: true } },
                         subtasks: { include: { assignees: { select: { id: true, name: true, avatarUrl: true } } } },
-                        parentTask: { select: { id: true, title: true } }
+                        parentTask: { select: { id: true, title: true } },
+                        tags: { select: tagSelect }
                     },
                     orderBy: { createdAt: 'desc' }
                 }
@@ -108,7 +123,8 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 subtasks: { include: { assignees: { select: { id: true, name: true, avatarUrl: true } } } },
-                parentTask: { select: { id: true, title: true } }
+                parentTask: { select: { id: true, title: true } },
+                tags: { select: tagSelect }
             },
             orderBy: { createdAt: 'desc' }
         });
@@ -140,7 +156,8 @@ router.get('/:orgId/archived/me', checkTodoEnabled, async (req: Request | any, r
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 space: { select: { id: true, name: true } },
                 todoList: { select: { id: true, title: true } },
-                parentTask: { select: { id: true, title: true } }
+                parentTask: { select: { id: true, title: true } },
+                tags: { select: tagSelect }
             },
             orderBy: { archivedAt: 'desc' }
         });
@@ -171,7 +188,8 @@ router.get('/:orgId/spaces/:spaceId/archived', checkTodoEnabled, async (req: Req
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 todoList: { select: { id: true, title: true } },
-                parentTask: { select: { id: true, title: true } }
+                parentTask: { select: { id: true, title: true } },
+                tags: { select: tagSelect }
             },
             orderBy: { archivedAt: 'desc' }
         });
@@ -358,7 +376,7 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         const list = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
         if (!list) return res.status(404).json({ error: 'List not found' });
 
-        const { assigneeIds, parentTaskId, ...taskData } = validated;
+        const { assigneeIds, tagIds, parentTaskId, ...taskData } = validated;
 
         if (parentTaskId) {
             const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
@@ -383,6 +401,7 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         }
 
         const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
+        const validTagIds = tagIds ? await filterOrgTagIds(orgId, tagIds) : undefined;
 
         const task = await prisma.task.create({
             data: {
@@ -391,13 +410,15 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
                 todoListId: listId,
                 creatorId: userId,
                 organizationId: orgId,
-                assignees: validAssigneeIds ? { connect: validAssigneeIds.map(id => ({ id })) } : undefined
+                assignees: validAssigneeIds ? { connect: validAssigneeIds.map(id => ({ id })) } : undefined,
+                tags: validTagIds ? { connect: validTagIds.map(id => ({ id })) } : undefined
             },
             include: {
                 assignees: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 subtasks: true,
-                parentTask: { select: { id: true, title: true } }
+                parentTask: { select: { id: true, title: true } },
+                tags: { select: tagSelect }
             }
         });
 
@@ -467,6 +488,129 @@ router.delete('/:orgId/tasks/:taskId', checkTodoEnabled, async (req: Request | a
         if (!result.ok) return res.status(result.status).json({ error: result.error });
         res.status(204).send();
     } catch (error) {
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// ── Tags ─────────────────────────────────────────────────────────────
+// Tags à l'échelle de l'organisation (partagés entre tâches personnelles et
+// tâches d'espace) : n'importe quel membre peut en créer, mais seul le
+// créateur ou un admin peut renommer/supprimer un tag partagé.
+
+// GET /:orgId/tags
+router.get('/:orgId/tags', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId } = req.params;
+        const userId = req.user!.sub;
+
+        const perm = await getPermission(userId, { orgId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
+        const tags = await prisma.tag.findMany({
+            where: { organizationId: orgId },
+            select: tagSelect,
+            orderBy: { name: 'asc' }
+        });
+
+        res.json(tags);
+    } catch (error) {
+        console.error('[GET /tags]', error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// POST /:orgId/tags
+router.post('/:orgId/tags', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId } = req.params;
+        const userId = req.user!.sub;
+        const validated = createTagSchema.parse(req.body);
+
+        const perm = await getPermission(userId, { orgId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
+        const tag = await prisma.tag.create({
+            data: {
+                name: validated.name.trim(),
+                color: validated.color || '#6366f1',
+                organizationId: orgId,
+                creatorId: userId
+            },
+            select: tagSelect
+        });
+
+        res.status(201).json(tag);
+    } catch (error: any) {
+        if (error instanceof z.ZodError) {
+            res.status(400).json({ error: 'Invalid data', details: (error as any).errors });
+        } else if (error?.code === 'P2002') {
+            res.status(409).json({ error: 'Un tag avec ce nom existe déjà.' });
+        } else {
+            console.error('[POST /tags]', error);
+            res.status(500).json({ error: 'Server error' });
+        }
+    }
+});
+
+// PUT /:orgId/tags/:tagId
+router.put('/:orgId/tags/:tagId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId, tagId } = req.params;
+        const userId = req.user!.sub;
+        const validated = updateTagSchema.parse(req.body);
+
+        const perm = await getPermission(userId, { orgId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
+        const existingTag = await prisma.tag.findFirst({ where: { id: tagId, organizationId: orgId } });
+        if (!existingTag) return res.status(404).json({ error: 'Tag not found' });
+
+        if (existingTag.creatorId !== userId && !perm.isOwner && !perm.permissions['TASK_UPDATE_ALL']) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de modifier ce tag." });
+        }
+
+        const tag = await prisma.tag.update({
+            where: { id: tagId },
+            data: {
+                ...(validated.name ? { name: validated.name.trim() } : {}),
+                ...(validated.color ? { color: validated.color } : {})
+            },
+            select: tagSelect
+        });
+
+        res.json(tag);
+    } catch (error: any) {
+        if (error instanceof z.ZodError) {
+            res.status(400).json({ error: 'Invalid data', details: (error as any).errors });
+        } else if (error?.code === 'P2002') {
+            res.status(409).json({ error: 'Un tag avec ce nom existe déjà.' });
+        } else {
+            console.error('[PUT /tags]', error);
+            res.status(500).json({ error: 'Server error' });
+        }
+    }
+});
+
+// DELETE /:orgId/tags/:tagId
+router.delete('/:orgId/tags/:tagId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId, tagId } = req.params;
+        const userId = req.user!.sub;
+
+        const perm = await getPermission(userId, { orgId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
+        const existingTag = await prisma.tag.findFirst({ where: { id: tagId, organizationId: orgId } });
+        if (!existingTag) return res.status(404).json({ error: 'Tag not found' });
+
+        if (existingTag.creatorId !== userId && !perm.isOwner && !perm.permissions['TASK_UPDATE_ALL']) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de supprimer ce tag." });
+        }
+
+        await prisma.tag.delete({ where: { id: tagId } });
+        res.status(204).send();
+    } catch (error) {
+        console.error('[DELETE /tags]', error);
         res.status(500).json({ error: 'Server error' });
     }
 });
