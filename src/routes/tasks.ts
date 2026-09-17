@@ -5,7 +5,7 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import { checkTodoEnabled } from '../middleware/todoModule.js';
 import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
-import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds } from '../services/tasksService.js';
+import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask } from '../services/tasksService.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -14,6 +14,7 @@ import getPermission from '../utils/getPermission.js';
 import { filterOrgMemberIds } from '../utils/orgMembership.js';
 
 const tagSelect = { id: true, name: true, color: true } as const;
+const linkedFileSelect = { id: true, originalName: true, mimeType: true, size: true, folderId: true } as const;
 
 // Schemas
 const createListSchema = z.object({
@@ -613,6 +614,62 @@ router.delete('/:orgId/tags/:tagId', checkTodoEnabled, async (req: Request | any
         res.status(204).send();
     } catch (error) {
         console.error('[DELETE /tags]', error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// ── Fichiers liés (référence vers le gestionnaire de fichiers) ─────────
+// Le lien ne possède pas le fichier : le supprimer ne supprime jamais le
+// fichier réel, à la différence des pièces jointes (attachments) ci-dessus.
+
+// POST /:orgId/tasks/:taskId/files/:fileId
+router.post('/:orgId/tasks/:taskId/files/:fileId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId, taskId, fileId } = req.params;
+        const userId = req.user!.sub;
+
+        const task = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
+        if (!task) return res.status(404).json({ error: 'Task not found' });
+
+        const file = await prisma.storedFile.findFirst({ where: { id: fileId, orgId }, select: linkedFileSelect });
+        if (!file) return res.status(404).json({ error: 'File not found' });
+
+        // Lier un fichier ne demande qu'un accès en lecture à la tâche et au
+        // fichier — contrairement à unlink (voir DELETE ci-dessous), qui
+        // suit la même règle que la modification de la tâche.
+        const perm = await getPermission(userId, { orgId, spaceId: task.spaceId || undefined, fileId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
+        const link = await prisma.taskFileLink.upsert({
+            where: { taskId_fileId: { taskId, fileId } },
+            create: { taskId, fileId, addedById: userId },
+            update: {}
+        });
+
+        res.status(201).json({ id: link.id, taskId, fileId, file: { ...file, size: Number(file.size) } });
+    } catch (error) {
+        console.error('[POST /tasks/:taskId/files/:fileId]', error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// DELETE /:orgId/tasks/:taskId/files/:fileId
+router.delete('/:orgId/tasks/:taskId/files/:fileId', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
+    try {
+        const { orgId, taskId, fileId } = req.params;
+        const userId = req.user!.sub;
+
+        const task = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
+        if (!task) return res.status(404).json({ error: 'Task not found' });
+
+        if (!(await canEditTask(userId, orgId, task))) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de modifier cette tâche." });
+        }
+
+        await prisma.taskFileLink.deleteMany({ where: { taskId, fileId } });
+        res.status(204).send();
+    } catch (error) {
+        console.error('[DELETE /tasks/:taskId/files/:fileId]', error);
         res.status(500).json({ error: 'Server error' });
     }
 });

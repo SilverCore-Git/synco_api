@@ -11,6 +11,7 @@ const tagSelect = { id: true, name: true, color: true } as const;
 // sont récupérés à la demande via GET /api/cdn/meta/:id, comme le fait déjà
 // FileCard.vue — pas de duplication dans la charge utile de la tâche.
 const attachmentSelect = { id: true, originalName: true, mimeType: true, size: true, createdAt: true } as const;
+const linkedFileSelect = { id: true, originalName: true, mimeType: true, size: true, folderId: true } as const;
 
 const taskInclude = {
     assignees: { select: userSelect },
@@ -53,6 +54,20 @@ export async function getUserMaxRolePosition(orgId: string, userId: string): Pro
         return sysRole ? sysRole.position : 10;
     }
     return Math.max(...member.memberRoles.map(mr => mr.role.position));
+}
+
+/** Même règle que la branche "edit" de updateTask — réutilisée par les routes de liaison de fichiers (unlink). */
+export async function canEditTask(userId: string, orgId: string, task: { creatorId: string }): Promise<boolean> {
+    if (task.creatorId === userId) return true;
+    const perm = await getPermission(userId, { orgId });
+    if (perm?.isOwner) return true;
+    if (perm?.permissions['TASK_UPDATE_ALL']) return true;
+    if (perm?.permissions['TASK_UPDATE_LOWER']) {
+        const myPosition = await getUserMaxRolePosition(orgId, userId);
+        const creatorPosition = await getUserMaxRolePosition(orgId, task.creatorId);
+        return myPosition > creatorPosition;
+    }
+    return false;
 }
 
 export interface CreateTaskInput {
@@ -261,7 +276,11 @@ export async function getTask(userId: string, orgId: string, taskId: string): Pr
             subtasks: { include: { assignees: { select: userSelect } } },
             parentTask: { select: { id: true, title: true } },
             tags: { select: tagSelect },
-            attachments: { select: attachmentSelect, orderBy: { createdAt: 'desc' } }
+            attachments: { select: attachmentSelect, orderBy: { createdAt: 'desc' } },
+            linkedFiles: {
+                include: { file: { select: linkedFileSelect } },
+                orderBy: { createdAt: 'desc' }
+            }
         }
     });
 
@@ -270,7 +289,11 @@ export async function getTask(userId: string, orgId: string, taskId: string): Pr
     const membership = await getPermission(userId, { orgId, spaceId: task.spaceId || undefined });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
 
-    return ok({ ...task, attachments: task.attachments.map(a => ({ ...a, size: Number(a.size) })) });
+    return ok({
+        ...task,
+        attachments: task.attachments.map(a => ({ ...a, size: Number(a.size) })),
+        linkedFiles: task.linkedFiles.map(l => ({ ...l, file: { ...l.file, size: Number(l.file.size) } }))
+    });
 }
 
 export async function listMyTasks(userId: string, orgId: string): Promise<ServiceResult<any>> {
