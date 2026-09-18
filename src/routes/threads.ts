@@ -6,6 +6,7 @@ import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
 import { io } from '@/websocket/ws.js';
+import { fileManager } from '@/cdn/FileManager.js';
 
 const router = Router();
 
@@ -390,11 +391,39 @@ router.delete('/:threadId', async (req: Request, res: Response): Promise<void> =
       return;
     }
 
+    const thread = await prisma.thread.findUnique({
+      where: { id: threadId },
+      select: { organizationId: true, workspaceId: true },
+    });
+    if (!thread) {
+      res.status(404).json({ error: 'Thread not found' });
+      return;
+    }
+
+    // Deleting the thread cascades Message and StoredFile *rows* away
+    // (Thread -> Message -> StoredFile are onDelete: Cascade), but never
+    // touches the encrypted blobs on disk — fileManager.deleteFile() is
+    // what removes those, so it must run first while the file ids still
+    // exist (see the identical fix in tasksService.deleteTask).
+    const attachments = await prisma.storedFile.findMany({
+      where: { message: { threadId } },
+      select: { id: true },
+    });
+    for (const file of attachments) {
+      await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /threads] Failed to delete attachment file', file.id, err));
+    }
+
     await prisma.thread.delete({
       where: { id: threadId },
     });
 
     res.status(204).send();
+
+    const orgIdToEmit = thread.organizationId ||
+      (thread.workspaceId ? (await prisma.workSpace.findUnique({ where: { id: thread.workspaceId } }))?.orgId : null);
+    if (orgIdToEmit) {
+      io.to(`org:${orgIdToEmit}`).emit("thread:deleted", { threadId, orgId: orgIdToEmit });
+    }
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });

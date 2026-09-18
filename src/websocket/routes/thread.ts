@@ -5,6 +5,7 @@ import getUserProfile from "@/utils/getUserProfile.js";
 import { Folder, StoredFile } from "@/types/types.js";
 import { createAndSendNotification } from "../../services/notificationService.js";
 import parsePrismaThread from "@/utils/parsePrismaThread.js";
+import { fileManager } from "@/cdn/FileManager.js";
 
 import { LRUCache } from 'lru-cache';
 
@@ -647,6 +648,19 @@ export default (io: Server, socket: Socket) => {
             const perms = await getPermission(userId, { threadId: threadId, orgId });
             if (!perms || (perms.role !== 'OWNER' && !perms.permissions['FOLDER_DELETE'])) {
                 return socket.emit("error", "Interdit.");
+            }
+
+            // Deleting the thread cascades Message and StoredFile *rows* away
+            // (Thread -> Message -> StoredFile are onDelete: Cascade), but never
+            // touches the encrypted blobs on disk — fileManager.deleteFile() is
+            // what removes those, so it must run first while the file ids
+            // still exist (see the identical fix in tasksService.deleteTask).
+            const attachments = await prisma.storedFile.findMany({
+                where: { message: { threadId } },
+                select: { id: true }
+            });
+            for (const file of attachments) {
+                await fileManager.deleteFile(file.id).catch(err => console.error('[thread:delete] Failed to delete attachment file', file.id, err));
             }
 
             await prisma.thread.delete({ where: { id: threadId } });
