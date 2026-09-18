@@ -52,7 +52,9 @@ function sharesOrgCacheKey(userId: string, otherUserId: string): string {
 // A DM (or an incoming call) may only be initiated between users who share
 // at least one organization — without this, any account can message or
 // ring any other user on the platform with no prior relationship (see M11).
-async function sharesOrgWith(userId: string, otherUserId: string): Promise<boolean> {
+// Exported so REST routes (e.g. dmKeys.ts) can reuse the same check instead
+// of duplicating it.
+export async function sharesOrgWith(userId: string, otherUserId: string): Promise<boolean> {
     const cacheKey = sharesOrgCacheKey(userId, otherUserId);
     const cached = sharesOrgCache.get(cacheKey);
     if (cached !== undefined) return cached;

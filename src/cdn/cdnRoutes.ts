@@ -316,7 +316,22 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
             return;
         }
 
-        res.status(200).json(metadata);
+        // Une pièce jointe DM E2EE n'a pas de workspaceId pour retrouver sa
+        // clé — on résout ici le pair (l'autre participant de la conversation)
+        // pour que le client puisse récupérer la DMConversationKey sans avoir
+        // à faire porter cette info par chaque appelant de downloadFile().
+        let dmPeerId: string | undefined;
+        if (metadata.dmMessageId) {
+            const dmMessage = await prisma.dMMessage.findUnique({
+                where: { id: metadata.dmMessageId },
+                select: { senderId: true, recipientId: true }
+            });
+            if (dmMessage) {
+                dmPeerId = dmMessage.senderId === userId ? dmMessage.recipientId : dmMessage.senderId;
+            }
+        }
+
+        res.status(200).json({ ...metadata, dmPeerId });
     } catch (error: any) {
         res.status(404).json({ error: error.message || 'Métadonnées introuvables.' });
         console.error('[CDNRoutes] ' + error);
@@ -405,6 +420,72 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
     } catch (error: any) {
         res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
         console.error('[CDNRoutes] ' + error);
+    }
+});
+
+// PUT /cdn/content-e2ee/:id - Sauvegarde le contenu d'un fichier déjà E2EE
+// sans jamais faire transiter le clair par le serveur. Corps binaire
+// (multer), contrairement à /content/:id qui parse du texte brut — un blob
+// AES-GCM n'est pas de l'UTF-8 valide et serait corrompu par express.text().
+router.put('/content-e2ee/:id', upload.single('file'), async (req: Request, res: Response): Promise<void> => {
+    try {
+        const fileId = String(req.params.id);
+        const userId = req.user!.sub;
+
+        if (!req.file) {
+            res.status(400).json({ error: "Aucun contenu chiffré n'a été fourni." });
+            return;
+        }
+
+        const { iv, encryptedFileKey, keyVersion } = req.body;
+        if (typeof iv !== 'string' || typeof encryptedFileKey !== 'string') {
+            res.status(400).json({ error: "iv et encryptedFileKey sont requis." });
+            return;
+        }
+
+        const metadata = await fileManager.getMetadata(fileId);
+
+        if (!metadata) {
+            res.status(404).json({ error: "Fichier introuvable" });
+            return;
+        }
+
+        // Cette route ne sert qu'à réenregistrer un fichier déjà E2EE — pour
+        // en rendre un E2EE, il faut re-uploader (ou disable-e2ee pour l'inverse).
+        if (!metadata.isE2EE) {
+            res.status(400).json({ error: "Ce fichier n'est pas chiffré de bout en bout." });
+            return;
+        }
+
+        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'])) {
+            res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
+            return;
+        }
+
+        const updatedMetadata = await fileManager.updateFileContent(fileId, req.file.path, undefined, {
+            isE2EE: true,
+            encryptedFileKey,
+            iv,
+            keyVersion: keyVersion ? parseInt(keyVersion, 10) : undefined
+        });
+
+        const responseMeta = { ...updatedMetadata, size: Number(updatedMetadata.size) };
+        res.status(200).json(responseMeta);
+
+        if (metadata.orgId) {
+            io.to(`org:${metadata.orgId}`).emit('file-updated', { file: responseMeta });
+        }
+
+    } catch (error: any) {
+        res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
+        console.error('[CDNRoutes] ' + error);
+    } finally {
+        if (req.file && req.file.path) {
+            try {
+                await fs.unlink(req.file.path);
+            } catch { }
+        }
     }
 });
 

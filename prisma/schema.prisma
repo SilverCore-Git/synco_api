@@ -485,6 +485,27 @@ model WorkspaceKey {
   @@map("workspace_keys")
 }
 
+// Clé symétrique persistante pour une conversation DM (exactement 2
+// participants), même principe que WorkspaceKey mais sans entité "espace" :
+// la paire (userOneId, userTwoId) est triée pour que la recherche soit
+// symétrique quel que soit le sens de la conversation. userOneId/userTwoId
+// sont volontairement de simples ids (pas de relation Prisma), comme
+// Message.webhookCreatorId — seule ownerId a une vraie FK.
+model DMConversationKey {
+  id           String   @id @default(cuid())
+  userOneId    String
+  userTwoId    String
+  ownerId      String
+  owner        User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  version      Int      @default(1)
+  encryptedKey String   @db.Text /// @encrypted
+  createdAt    DateTime @default(now())
+
+  @@unique([userOneId, userTwoId, ownerId, version])
+  @@index([userOneId, userTwoId])
+  @@map("dm_conversation_keys")
+}
+
 model Message {
   id String @id @default(cuid())
 

@@ -21,6 +21,17 @@ import { calculateFileHash } from '@/utils/hash.js';
 /**
  * Contexte du fichier pour le stockage
  */
+// Sous-ensemble de FileContext utile à updateFileContent : quand isE2EE est
+// vrai, le contenu reçu est déjà chiffré côté client (nouvelle DEK + IV à
+// chaque sauvegarde, cf. saveContent() dans FileViewer.vue) et ne doit
+// jamais être réchiffré côté serveur.
+export interface UpdateContentContext {
+    isE2EE?: boolean;
+    encryptedFileKey?: string;
+    keyVersion?: number;
+    iv?: string;
+}
+
 export interface FileContext {
     ownerId: string;
     orgId: string;
@@ -243,9 +254,10 @@ class FileManager
     public async updateFileContent(
         id: string,
         sourceFilePath: string,
-        mimeType?: string
+        mimeType?: string,
+        context?: UpdateContentContext
     ): Promise<StoredFileMetadata> {
-        
+
         if (!id || typeof id !== 'string') {
             throw new CryptoError("L'ID du fichier doit être une chaîne de caractères non vide");
         }
@@ -253,23 +265,29 @@ class FileManager
         const metadata = await this.getMetadata(id);
         const encryptedFilePath = this.getEncryptedPath(id);
         const tempEncryptedFilePath = encryptedFilePath + '.tmp';
-        
+
         const stats = await fs.stat(sourceFilePath);
-        
+
         try {
-            // Chiffrer le nouveau fichier dans un fichier temporaire
-            await encryptFile(
-                sourceFilePath, 
-                tempEncryptedFilePath, 
-                this.encryptionKey
-            );
+            if (context?.isE2EE) {
+                // Contenu déjà chiffré côté client : on le copie tel quel,
+                // jamais de réchiffrement serveur (cf. storeFile()).
+                await fs.copyFile(sourceFilePath, tempEncryptedFilePath);
+            } else {
+                // Chiffrer le nouveau fichier dans un fichier temporaire
+                await encryptFile(
+                    sourceFilePath,
+                    tempEncryptedFilePath,
+                    this.encryptionKey
+                );
+            }
 
             // Vérifier que le fichier chiffré temporaire a bien été créé
             await fs.access(tempEncryptedFilePath);
 
-            // Calculer le hash du nouveau fichier original
+            // Calculer le hash du nouveau fichier (chiffré pour E2EE, en clair sinon — cohérent avec storeFile())
             const fileHash = await calculateFileHash(sourceFilePath);
-            
+
             // Remplacer l'ancien fichier de manière atomique (sur le même système de fichiers)
             await fs.rename(tempEncryptedFilePath, encryptedFilePath);
 
@@ -280,6 +298,13 @@ class FileManager
                     size: BigInt(stats.size),
                     hash: fileHash,
                     mimeType: mimeType || metadata.mimeType,
+                    ...(context?.isE2EE ? {
+                        isE2EE: true,
+                        isEncrypted: false,
+                        encryptedFileKey: context.encryptedFileKey || null,
+                        keyVersion: context.keyVersion || 1,
+                        iv: context.iv || null,
+                    } : {})
                 }
             });
 
