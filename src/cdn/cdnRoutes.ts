@@ -174,24 +174,39 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
             taskAttachmentFolderId = await ensureTaskAttachmentsFolder(task, ownerId);
         }
 
-        // Validate MIME type
-        const { fileTypeFromFile } = await import('file-type');
-        const typeInfo = await fileTypeFromFile(req.file.path);
+        const isE2EEUpload = isE2EE === 'true' || isE2EE === true;
 
-        // Structured text formats undetectable by binary signature: explicit
-        // allowlist rather than trusting the client-supplied Content-Type.
-        const TEXT_MIME_ALLOWLIST = new Set(['text/plain', 'text/csv', 'application/json', 'text/markdown', 'text/x-markdown']);
         let safeMimeType: string;
         let forceDownload = false;
-        if (typeInfo) {
-            safeMimeType = typeInfo.mime;
-        } else if (TEXT_MIME_ALLOWLIST.has(req.file.mimetype)) {
-            safeMimeType = req.file.mimetype;
+
+        if (isE2EEUpload) {
+            // The bytes on disk are the client's ciphertext, not the original
+            // file — binary-signature sniffing (and the text-only allowlist
+            // below, which exists to catch spoofed SVG/HTML) is meaningless
+            // here and would misdetect virtually every E2EE upload as
+            // unrecognized. The forceDownload/inline-render risk the sniffing
+            // guards against doesn't apply either: served ciphertext is opaque
+            // random bytes, not attacker-controlled markup a browser could
+            // parse as SVG/HTML. Trust the client-declared type as-is.
+            safeMimeType = req.file.mimetype || 'application/octet-stream';
         } else {
-            // Unrecognized by signature AND outside the allowlist (SVG, HTML
-            // included): store as generic octet-stream, never inline-renderable.
-            safeMimeType = 'application/octet-stream';
-            forceDownload = true;
+            // Validate MIME type
+            const { fileTypeFromFile } = await import('file-type');
+            const typeInfo = await fileTypeFromFile(req.file.path);
+
+            // Structured text formats undetectable by binary signature: explicit
+            // allowlist rather than trusting the client-supplied Content-Type.
+            const TEXT_MIME_ALLOWLIST = new Set(['text/plain', 'text/csv', 'application/json', 'text/markdown', 'text/x-markdown']);
+            if (typeInfo) {
+                safeMimeType = typeInfo.mime;
+            } else if (TEXT_MIME_ALLOWLIST.has(req.file.mimetype)) {
+                safeMimeType = req.file.mimetype;
+            } else {
+                // Unrecognized by signature AND outside the allowlist (SVG, HTML
+                // included): store as generic octet-stream, never inline-renderable.
+                safeMimeType = 'application/octet-stream';
+                forceDownload = true;
+            }
         }
 
         const metadata = await fileManager.storeFile(
@@ -206,7 +221,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 folderId: taskId ? taskAttachmentFolderId : folderId,
                 dmMessageId,
                 taskId,
-                isE2EE: isE2EE === 'true' || isE2EE === true,
+                isE2EE: isE2EEUpload,
                 encryptedFileKey,
                 keyVersion: keyVersion ? parseInt(keyVersion, 10) : undefined,
                 iv,
