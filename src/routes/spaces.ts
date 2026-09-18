@@ -892,12 +892,43 @@ router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> =>
 
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
+    const deleteFiles = req.query.deleteFiles === 'true';
 
     // Vérifier les permissions de l'utilisateur
     const perm = await getPermission(userId, { spaceId });
     if (!perm || (perm.role !== 'OWNER' && !perm.permissions['SPACE_DELETE'])) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this workspace' });
       return;
+    }
+
+    // Les pièces jointes des messages des salons de cet espace sont de toute
+    // façon condamnées : Thread -> Message -> StoredFile sont tous en
+    // onDelete: Cascade, leurs lignes disparaissent quoi qu'il arrive. Seul
+    // fileManager.deleteFile() supprime le blob chiffré sur disque — sans ça
+    // il resterait orphelin (même bug déjà corrigé pour les tâches et les
+    // salons pris individuellement).
+    const threadAttachments = await prisma.storedFile.findMany({
+      where: { message: { thread: { workspaceId: spaceId } } },
+      select: { id: true }
+    });
+    for (const file of threadAttachments) {
+      await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /spaces] Failed to delete thread attachment file', file.id, err));
+    }
+
+    // Fichiers et dossiers du gestionnaire de fichiers de l'espace (hors
+    // pièces jointes de messages) : WorkSpace -> StoredFile/Folder sont en
+    // onDelete: SetNull, ils survivraient orphelins par défaut — on ne les
+    // supprime que si l'utilisateur l'a explicitement demandé.
+    if (deleteFiles) {
+      const spaceFiles = await prisma.storedFile.findMany({
+        where: { workspaceId: spaceId },
+        select: { id: true }
+      });
+      for (const file of spaceFiles) {
+        await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /spaces] Failed to delete workspace file', file.id, err));
+      }
+
+      await prisma.folder.deleteMany({ where: { workspaceId: spaceId } });
     }
 
     await prisma.workSpace.delete({

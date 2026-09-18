@@ -2,17 +2,73 @@ import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import { filterOrgMemberIds } from '@/utils/orgMembership.js';
 import { io } from '@/websocket/ws.js';
+import { fileManager } from '@/cdn/FileManager.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 const userSelect = { id: true, name: true, avatarUrl: true } as const;
+const tagSelect = { id: true, name: true, color: true } as const;
+// Métadonnées légères seulement : les champs E2EE (encryptedFileKey, iv...)
+// sont récupérés à la demande via GET /api/cdn/meta/:id, comme le fait déjà
+// FileCard.vue — pas de duplication dans la charge utile de la tâche.
+const attachmentSelect = { id: true, originalName: true, mimeType: true, size: true, createdAt: true } as const;
+const linkedFileSelect = { id: true, originalName: true, mimeType: true, size: true, folderId: true } as const;
+
+/**
+ * Notifie chaque assigné (in-app persistée + push FCM/APNS via
+ * createAndSendNotification, + événement socket temps réel pour les
+ * utilisateurs déjà connectés) — point d'entrée unique partagé par la
+ * création, la mise à jour et la route de création de tâche dans une liste.
+ */
+export async function notifyTaskAssignment(
+    task: { id: string; title: string; spaceId?: string | null; organizationId: string },
+    assigneeIds: string[],
+    actorId: string
+): Promise<void> {
+    const route = task.spaceId ? `/${task.organizationId}/${task.spaceId}/tasks` : `/${task.organizationId}/tasks`;
+
+    for (const assigneeId of assigneeIds) {
+        if (assigneeId === actorId) continue;
+
+        const notification = await createAndSendNotification({
+            userId: assigneeId,
+            senderId: actorId,
+            type: 'TASK_ASSIGNED',
+            title: 'Nouvelle tâche',
+            body: `Une tâche vous a été assignée : ${task.title}`,
+            data: {
+                taskId: task.id,
+                spaceId: task.spaceId || undefined,
+                orgId: task.organizationId,
+                route
+            }
+        });
+
+        io.to(`user:${assigneeId}`).emit('notification:push', notification);
+    }
+}
 
 const taskInclude = {
     assignees: { select: userSelect },
     creator: { select: userSelect },
     subtasks: true,
     parentTask: { select: { id: true, title: true } },
+    tags: { select: tagSelect },
+    _count: { select: { attachments: true } },
 } as const;
+
+/** Réduit une liste d'ids de tags aux seuls tags appartenant réellement à l'organisation (même logique que filterOrgMemberIds pour assigneeIds). */
+export async function filterOrgTagIds(orgId: string, tagIds: string[]): Promise<string[]> {
+    const uniqueIds = Array.from(new Set(tagIds));
+    if (uniqueIds.length === 0) return [];
+
+    const tags = await prisma.tag.findMany({
+        where: { organizationId: orgId, id: { in: uniqueIds } },
+        select: { id: true }
+    });
+
+    return tags.map(t => t.id);
+}
 
 /** Position hiérarchique maximale d'un utilisateur dans l'org (owner = 9999, sinon max des rôles). */
 export async function getUserMaxRolePosition(orgId: string, userId: string): Promise<number> {
@@ -35,18 +91,33 @@ export async function getUserMaxRolePosition(orgId: string, userId: string): Pro
     return Math.max(...member.memberRoles.map(mr => mr.role.position));
 }
 
+/** Même règle que la branche "edit" de updateTask — réutilisée par les routes de liaison de fichiers (unlink). */
+export async function canEditTask(userId: string, orgId: string, task: { creatorId: string }): Promise<boolean> {
+    if (task.creatorId === userId) return true;
+    const perm = await getPermission(userId, { orgId });
+    if (perm?.isOwner) return true;
+    if (perm?.permissions['TASK_UPDATE_ALL']) return true;
+    if (perm?.permissions['TASK_UPDATE_LOWER']) {
+        const myPosition = await getUserMaxRolePosition(orgId, userId);
+        const creatorPosition = await getUserMaxRolePosition(orgId, task.creatorId);
+        return myPosition > creatorPosition;
+    }
+    return false;
+}
+
 export interface CreateTaskInput {
     title: string;
     description?: string | null;
     status?: 'TODO' | 'IN_PROGRESS' | 'DONE';
     dueDate?: string | null;
     assigneeIds?: string[];
+    tagIds?: string[];
     spaceId?: string | null;
     parentTaskId?: string | null;
 }
 
 export async function createTask(userId: string, orgId: string, input: CreateTaskInput): Promise<ServiceResult<any>> {
-    const { assigneeIds, parentTaskId, ...taskData } = input;
+    const { assigneeIds, tagIds, parentTaskId, ...taskData } = input;
 
     const membership = await getPermission(userId, { orgId, spaceId: input.spaceId || undefined });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
@@ -74,6 +145,7 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
     }
 
     const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
+    const validTagIds = tagIds ? await filterOrgTagIds(orgId, tagIds) : undefined;
 
     const task = await prisma.task.create({
         data: {
@@ -81,24 +153,14 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
             parentTaskId,
             creatorId: userId,
             organizationId: orgId,
-            assignees: validAssigneeIds ? { connect: validAssigneeIds.map(id => ({ id })) } : undefined
+            assignees: validAssigneeIds ? { connect: validAssigneeIds.map(id => ({ id })) } : undefined,
+            tags: validTagIds ? { connect: validTagIds.map(id => ({ id })) } : undefined
         },
         include: taskInclude
     });
 
     if (validAssigneeIds && validAssigneeIds.length > 0) {
-        for (const assigneeId of validAssigneeIds) {
-            if (assigneeId !== userId) {
-                await createAndSendNotification({
-                    userId: assigneeId,
-                    senderId: userId,
-                    type: 'CUSTOM',
-                    title: 'Nouvelle tâche',
-                    body: `Une tâche vous a été assignée : ${task.title}`,
-                    data: { type: 'TASK_UPDATE' }
-                });
-            }
-        }
+        await notifyTaskAssignment(task, validAssigneeIds, userId);
     }
 
     io.to(`org:${orgId}`).emit('todo-added', { task });
@@ -112,12 +174,16 @@ export interface UpdateTaskInput {
     status?: 'TODO' | 'IN_PROGRESS' | 'DONE';
     dueDate?: string | null;
     assigneeIds?: string[];
+    tagIds?: string[];
     todoListId?: string | null;
     archived?: boolean;
 }
 
 export async function updateTask(userId: string, orgId: string, taskId: string, input: UpdateTaskInput): Promise<ServiceResult<any>> {
-    const existingTask = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
+    const existingTask = await prisma.task.findFirst({
+        where: { id: taskId, organizationId: orgId },
+        include: { assignees: { select: { id: true } } }
+    });
     if (!existingTask) return fail(404, 'Task not found');
 
     const isCreator = existingTask.creatorId === userId;
@@ -151,10 +217,11 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         }
     }
 
-    const { assigneeIds, ...taskData } = input;
+    const { assigneeIds, tagIds, ...taskData } = input;
     const statusChanged = 'status' in taskData && taskData.status !== existingTask.status;
     const archivedChanged = 'archived' in taskData && taskData.archived !== existingTask.archived;
     const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
+    const validTagIds = tagIds ? await filterOrgTagIds(orgId, tagIds) : undefined;
 
     const task = await prisma.task.update({
         where: { id: taskId },
@@ -162,30 +229,26 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
             ...taskData,
             ...(statusChanged ? { statusChangedAt: new Date() } : {}),
             ...(archivedChanged ? { archivedAt: taskData.archived ? new Date() : null } : {}),
-            assignees: validAssigneeIds ? { set: validAssigneeIds.map(id => ({ id })) } : undefined
+            assignees: validAssigneeIds ? { set: validAssigneeIds.map(id => ({ id })) } : undefined,
+            tags: validTagIds ? { set: validTagIds.map(id => ({ id })) } : undefined
         },
         include: {
             assignees: { select: userSelect },
             creator: { select: userSelect },
             subtasks: true,
-            todoList: { select: { id: true, title: true } }
+            todoList: { select: { id: true, title: true } },
+            tags: { select: tagSelect },
+            _count: { select: { attachments: true } }
         }
     });
 
     io.to(`org:${orgId}`).emit('todo-updated', { task });
 
-    if (task.assignees && task.assignees.length > 0) {
-        for (const assignee of task.assignees) {
-            if (assignee.id !== userId) {
-                await createAndSendNotification({
-                    userId: assignee.id,
-                    senderId: userId,
-                    type: 'CUSTOM',
-                    title: 'Tâche modifiée',
-                    body: `La tâche "${task.title}" a été modifiée.`,
-                    data: { type: 'TASK_UPDATE' }
-                });
-            }
+    if (validAssigneeIds) {
+        const previousAssigneeIds = new Set(existingTask.assignees.map(a => a.id));
+        const newlyAssigned = validAssigneeIds.filter(id => !previousAssigneeIds.has(id));
+        if (newlyAssigned.length > 0) {
+            await notifyTaskAssignment(task, newlyAssigned, userId);
         }
     }
 
@@ -212,8 +275,34 @@ export async function deleteTask(userId: string, orgId: string, taskId: string):
     }
 
     const subtasks = await prisma.task.findMany({ where: { parentTaskId: taskId, organizationId: orgId } });
+    const affectedTaskIds = [taskId, ...subtasks.map(t => t.id)];
+
+    // Deleting the task cascades the StoredFile *rows* away (Task -> StoredFile
+    // is onDelete: Cascade), but never touches the encrypted blobs on disk —
+    // fileManager.deleteFile() is what removes those, so it has to run first
+    // while the rows (and thus the file ids) still exist.
+    const attachments = await prisma.storedFile.findMany({
+        where: { taskId: { in: affectedTaskIds } },
+        select: { id: true }
+    });
+    for (const file of attachments) {
+        await fileManager.deleteFile(file.id).catch(err => console.error('[deleteTask] Failed to delete attachment file', file.id, err));
+    }
 
     await prisma.task.delete({ where: { id: taskId } });
+
+    // Each affected task's attachments folder is now empty (its files were
+    // deleted above); remove the folders themselves so a deleted task doesn't
+    // leave a stale named folder behind in the file manager.
+    const affectedFolderIds = [existingTask, ...subtasks]
+        .map(t => t.attachmentsFolderId)
+        .filter((id): id is string => !!id);
+    for (const folderId of affectedFolderIds) {
+        await prisma.folder.delete({ where: { id: folderId } }).catch(() => {});
+        if (existingTask.spaceId) {
+            io.to(`org:${orgId}`).emit('folder-deleted', { folderId, workspaceId: existingTask.spaceId });
+        }
+    }
 
     io.to(`org:${orgId}`).emit('todo-deleted', { taskId });
     for (const subtask of subtasks) {
@@ -231,7 +320,13 @@ export async function getTask(userId: string, orgId: string, taskId: string): Pr
             creator: { select: userSelect },
             space: { select: { id: true, name: true } },
             subtasks: { include: { assignees: { select: userSelect } } },
-            parentTask: { select: { id: true, title: true } }
+            parentTask: { select: { id: true, title: true } },
+            tags: { select: tagSelect },
+            attachments: { select: attachmentSelect, orderBy: { createdAt: 'desc' } },
+            linkedFiles: {
+                include: { file: { select: linkedFileSelect } },
+                orderBy: { createdAt: 'desc' }
+            }
         }
     });
 
@@ -240,7 +335,11 @@ export async function getTask(userId: string, orgId: string, taskId: string): Pr
     const membership = await getPermission(userId, { orgId, spaceId: task.spaceId || undefined });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
 
-    return ok(task);
+    return ok({
+        ...task,
+        attachments: task.attachments.map(a => ({ ...a, size: Number(a.size) })),
+        linkedFiles: task.linkedFiles.map(l => ({ ...l, file: { ...l.file, size: Number(l.file.size) } }))
+    });
 }
 
 export async function listMyTasks(userId: string, orgId: string): Promise<ServiceResult<any>> {
@@ -263,7 +362,9 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
                     assignees: { select: userSelect },
                     creator: { select: userSelect },
                     subtasks: { include: { assignees: { select: userSelect } } },
-                    parentTask: { select: { id: true, title: true } }
+                    parentTask: { select: { id: true, title: true } },
+                    tags: { select: tagSelect },
+                    _count: { select: { attachments: true } }
                 },
                 orderBy: { createdAt: 'desc' }
             }
@@ -286,7 +387,9 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
             creator: { select: userSelect },
             space: { select: { id: true, name: true } },
             subtasks: { include: { assignees: { select: userSelect } } },
-            parentTask: { select: { id: true, title: true } }
+            parentTask: { select: { id: true, title: true } },
+            tags: { select: tagSelect },
+            _count: { select: { attachments: true } }
         },
         orderBy: { createdAt: 'desc' }
     });

@@ -166,16 +166,29 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
             return;
         }
 
-        // Delete from DB
-        await prisma.user.delete({ where: { id: userId } });
+        // Une organisation dont `ownerId` pointe vers ce compte n'a pas de
+        // contrainte de clé étrangère (cf. prisma/schema.prisma) : la
+        // supprimer sans prévenir laisserait l'organisation orpheline pour
+        // ses autres membres (même garde-fou que DELETE /api/users/me).
+        const ownedOrgsCount = await prisma.organization.count({ where: { ownerId: userId } });
+        if (ownedOrgsCount > 0) {
+            res.status(409).json({
+                error: 'Cet utilisateur est propriétaire d\'au moins une organisation. Transférez-en la propriété avant de le supprimer.'
+            });
+            return;
+        }
 
-        // Delete from Keycloak
+        // Delete from Keycloak first: it's what actually guarantees the
+        // account becomes unusable, even if the local cleanup below fails.
         try {
             const kcAdminClient = await getAdminClient();
             await kcAdminClient.users.del({ id: userId });
         } catch (kcError: any) {
             console.error('[ADMIN] Erreur suppression Keycloak (peut-être déjà supprimé):', kcError.message);
         }
+
+        // Delete from DB
+        await prisma.user.delete({ where: { id: userId } });
 
         // Remove any admin grant they held
         await prisma.adminGrant.deleteMany({ where: { userId } });

@@ -14,7 +14,7 @@ model User {
   id          String   @id
   email       String /// @encrypted
   name        String /// @encrypted
-  pseudo      String? @unique /// @encrypted
+  pseudo      String?  @unique /// @encrypted
   avatarUrl   String? /// @encrypted
   job         String? /// @encrypted
   description String?  @db.Text /// @encrypted
@@ -42,22 +42,24 @@ model User {
   sentNotifications       Notification[]      @relation("NotificationSender")
   notificationPreferences Json?               @default("{\"email\": true, \"push\": true, \"sound\": true}")
 
-  assignedTasks     Task[]                 @relation("AssignedTasks")
-  createdTasks      Task[]                 @relation("CreatedTasks")
-  createdTodoLists  TodoList[]             @relation("CreatedTodoLists")
-  assignedTodoLists TodoList[]             @relation("AssignedTodoLists")
-  taskOrders        TaskOrder[]
-  searchIndexes     EncryptedSearchIndex[]
-  aiChatSessions    AiChatSession[]
+  assignedTasks      Task[]                 @relation("AssignedTasks")
+  createdTasks       Task[]                 @relation("CreatedTasks")
+  createdTodoLists   TodoList[]             @relation("CreatedTodoLists")
+  assignedTodoLists  TodoList[]             @relation("AssignedTodoLists")
+  taskOrders         TaskOrder[]
+  createdTags        Tag[]                  @relation("CreatedTags")
+  addedTaskFileLinks TaskFileLink[]         @relation("AddedTaskFileLinks")
+  searchIndexes      EncryptedSearchIndex[]
+  aiChatSessions     AiChatSession[]
 
-  orgKeys           OrgKey[]
-  workspaceKeys     WorkspaceKey[]
-  aiSessionKeys     AiSessionKey[]
+  orgKeys       OrgKey[]
+  workspaceKeys WorkspaceKey[]
+  aiSessionKeys AiSessionKey[]
 
   // Agenda
-  createdCalendarEvents CalendarEvent[] @relation("CreatedCalendarEvents")
-  eventAttendances      EventAttendee[] @relation("EventAttendances")
-  eventReminders        EventReminder[] @relation("EventReminders")
+  createdCalendarEvents   CalendarEvent[] @relation("CreatedCalendarEvents")
+  eventAttendances        EventAttendee[] @relation("EventAttendances")
+  eventReminders          EventReminder[] @relation("EventReminders")
   delegatedCalendarEvents CalendarEvent[] @relation("DelegatedCalendarEvents")
 
   // Partage d'agenda
@@ -135,20 +137,21 @@ model Organization {
   updatedAt DateTime @updatedAt
 
   // Relations
-  homeCategories Category[]      @relation("OrganizationHomeCategories")
-  homeThreads    Thread[]        @relation("OrganizationHomeThreads")
-  workspaces     WorkSpace[]
-  members        OrgMember[]
-  invites        OrgInvite[]
-  files          StoredFile[]
-  folders        Folder[]
-  tasks          Task[]
-  todoLists      TodoList[]
-  aiChatSessions AiChatSession[]
-  orgKeys        OrgKey[]
-  aiSessionKeys  AiSessionKey[]
-  roles          Role[]
-  calendarEvents CalendarEvent[]
+  homeCategories       Category[]            @relation("OrganizationHomeCategories")
+  homeThreads          Thread[]              @relation("OrganizationHomeThreads")
+  workspaces           WorkSpace[]
+  members              OrgMember[]
+  invites              OrgInvite[]
+  files                StoredFile[]
+  folders              Folder[]
+  tasks                Task[]
+  todoLists            TodoList[]
+  tags                 Tag[]
+  aiChatSessions       AiChatSession[]
+  orgKeys              OrgKey[]
+  aiSessionKeys        AiSessionKey[]
+  roles                Role[]
+  calendarEvents       CalendarEvent[]
   calendarAccessGrants CalendarAccessGrant[]
 
   @@map("organizations")
@@ -164,7 +167,7 @@ model OrgMember {
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  role String?
+  role        String?
   memberRoles MemberRole[]
 
   createdAt DateTime @default(now())
@@ -206,10 +209,10 @@ model OrgInvite {
  * et ne peuvent pas être supprimés.
  */
 model Role {
-  id    String  @id @default(cuid())
-  name  String
-  color String? // Couleur hex (#RRGGBB)
-  icon  String? // Icône bootstrap (ex: bi-star)
+  id       String  @id @default(cuid())
+  name     String
+  color    String? // Couleur hex (#RRGGBB)
+  icon     String? // Icône bootstrap (ex: bi-star)
   isSystem Boolean @default(false) // true pour OWNER, ADMIN, MEMBER, GUEST
   position Int     @default(0) // Hiérarchie : plus le chiffre est grand, plus le rôle est haut placé
 
@@ -282,9 +285,9 @@ model SpacePermission {
   space      WorkSpace @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   roleId     String?
   role       Role?     @relation(fields: [roleId], references: [id], onDelete: Cascade)
-  userId     String?   // Override individuel (si null : override de rôle)
-  permission String    // Clé du PERMISSION_REGISTRY
-  value      String    // 'ALLOW' | 'DENY' | 'INHERIT'
+  userId     String? // Override individuel (si null : override de rôle)
+  permission String // Clé du PERMISSION_REGISTRY
+  value      String // 'ALLOW' | 'DENY' | 'INHERIT'
 
   @@unique([spaceId, roleId, userId, permission])
   @@index([spaceId])
@@ -303,8 +306,8 @@ model FolderPermission {
   roleId     String?
   role       Role?   @relation(fields: [roleId], references: [id], onDelete: Cascade)
   userId     String? // Override individuel
-  permission String  // Clé du PERMISSION_REGISTRY
-  value      String  // 'ALLOW' | 'DENY' | 'INHERIT'
+  permission String // Clé du PERMISSION_REGISTRY
+  value      String // 'ALLOW' | 'DENY' | 'INHERIT'
 
   @@unique([folderId, roleId, userId, permission])
   @@index([folderId])
@@ -321,9 +324,9 @@ model FilePermission {
   file       StoredFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
   roleId     String?
   role       Role?      @relation(fields: [roleId], references: [id], onDelete: Cascade)
-  userId     String?    // Partage individuel
-  permission String     // Clé du PERMISSION_REGISTRY
-  value      String     // 'ALLOW' | 'DENY' | 'INHERIT'
+  userId     String? // Partage individuel
+  permission String // Clé du PERMISSION_REGISTRY
+  value      String // 'ALLOW' | 'DENY' | 'INHERIT'
 
   @@unique([fileId, roleId, userId, permission])
   @@index([fileId])
@@ -346,16 +349,21 @@ model WorkSpace {
   updatedAt DateTime @updatedAt
 
   // Relations
-  categories    Category[]             @relation("WorkSpaceCategories")
-  threads       Thread[]               @relation("WorkSpaceThreads")
-  files         StoredFile[]
-  folders       Folder[]
-  webhooks      Webhook[]
-  tasks         Task[]
-  todoLists     TodoList[]
-  searchIndexes EncryptedSearchIndex[]
-  workspaceKeys WorkspaceKey[]
+  categories       Category[]             @relation("WorkSpaceCategories")
+  threads          Thread[]               @relation("WorkSpaceThreads")
+  files            StoredFile[]
+  folders          Folder[]
+  webhooks         Webhook[]
+  tasks            Task[]
+  todoLists        TodoList[]
+  searchIndexes    EncryptedSearchIndex[]
+  workspaceKeys    WorkspaceKey[]
   spacePermissions SpacePermission[]
+
+  // Dossier racine "Tâches" (id cache, pas de relation Prisma formelle)
+  // sous lequel chaque tâche obtient son propre sous-dossier de pièces
+  // jointes — voir Task.attachmentsFolderId.
+  tasksRootFolderId String?
 
   @@map("workspaces")
 }
@@ -430,7 +438,7 @@ model ThreadInvite {
   creatorId String
   expiresAt DateTime
   maxUses   Int? // null = unlimited within the validity window
-  uses      Int  @default(0)
+  uses      Int      @default(0)
 
   createdAt DateTime @default(now())
 
@@ -593,11 +601,11 @@ model DMMessageReaction {
 }
 
 model StoredFile {
-  id           String  @id @default(cuid())
-  originalName String /// @encrypted
-  encoding     String? // ex: 7bit, utf8
-  mimeType     String // ex: application/pdf
-  size         BigInt // Taille en octets (BigInt pour les fichiers > 2GB)
+  id            String  @id @default(cuid())
+  originalName  String /// @encrypted
+  encoding      String? // ex: 7bit, utf8
+  mimeType      String // ex: application/pdf
+  size          BigInt // Taille en octets (BigInt pour les fichiers > 2GB)
   // Set when the MIME type couldn't be verified by binary signature and
   // isn't on the plain-text allowlist (e.g. SVG, HTML) — forces
   // Content-Disposition: attachment on download regardless of ?inline=true,
@@ -635,13 +643,21 @@ model StoredFile {
   folderId String?
   folder   Folder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // Image pasted/attached directly to a Task for context (owned by the task,
+  // deleted with it) — distinct from taskLinks below, which references an
+  // existing file without owning it.
+  taskId String?
+  task   Task?   @relation("TaskAttachments", fields: [taskId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
   filePermissions FilePermission[]
+  taskLinks       TaskFileLink[]
 
   @@index([ownerId])
   @@index([orgId])
   @@index([messageId])
+  @@index([taskId])
   @@map("files")
 }
 
@@ -662,7 +678,7 @@ model Folder {
   subFolders Folder[] @relation("SubFolders")
 
   // Contenu
-  files StoredFile[]
+  files             StoredFile[]
   folderPermissions FolderPermission[]
 
   ownerId   String
@@ -807,6 +823,7 @@ enum NotificationType {
   MENTION
   INVITATION
   CUSTOM
+  TASK_ASSIGNED
   EVENT_INVITE
   EVENT_RSVP
   EVENT_REMINDER
@@ -863,12 +880,12 @@ model Notification {
 // ============================================
 
 model Task {
-  id          String    @id @default(uuid())
-  title       String    @db.Text /// @encrypted
-  description String?   @db.Text /// @encrypted
-  status      String    @default("TODO") // TODO, IN_PROGRESS, DONE
-  statusChangedAt DateTime @default(now())
-  dueDate     DateTime?
+  id              String    @id @default(uuid())
+  title           String    @db.Text /// @encrypted
+  description     String?   @db.Text /// @encrypted
+  status          String    @default("TODO") // TODO, IN_PROGRESS, DONE
+  statusChangedAt DateTime  @default(now())
+  dueDate         DateTime?
 
   archived   Boolean   @default(false)
   archivedAt DateTime?
@@ -893,6 +910,16 @@ model Task {
 
   orders TaskOrder[]
 
+  tags        Tag[]          @relation("TaskTags")
+  attachments StoredFile[]   @relation("TaskAttachments")
+  linkedFiles TaskFileLink[]
+
+  // Sous-dossier (dans <espace>/Tâches/<titre>) où les pièces jointes de
+  // cette tâche sont rangées dans le gestionnaire de fichiers — créé à la
+  // volée au premier upload, pas de relation Prisma formelle (simple id
+  // cache, voir ensureTaskAttachmentsFolder dans synco_api/src/cdn).
+  attachmentsFolderId String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -902,6 +929,41 @@ model Task {
   @@index([todoListId])
   @@index([archived])
   @@map("tasks")
+}
+
+model Tag {
+  id             String       @id @default(cuid())
+  name           String
+  color          String       @default("#6366f1")
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  creatorId      String
+  creator        User         @relation("CreatedTags", fields: [creatorId], references: [id], onDelete: Cascade)
+  tasks          Task[]       @relation("TaskTags")
+  createdAt      DateTime     @default(now())
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@map("tags")
+}
+
+// Référence un fichier déjà présent dans le gestionnaire de fichiers de
+// l'espace (sans le posséder — supprimer ce lien ne supprime jamais le
+// fichier), à la différence de Task.attachments qui possède le fichier.
+model TaskFileLink {
+  id        String     @id @default(cuid())
+  taskId    String
+  task      Task       @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  fileId    String
+  file      StoredFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  addedById String
+  addedBy   User       @relation("AddedTaskFileLinks", fields: [addedById], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
+
+  @@unique([taskId, fileId])
+  @@index([taskId])
+  @@index([fileId])
+  @@map("task_file_links")
 }
 
 // Ordre d'affichage des tâches, propre à chaque utilisateur (n'affecte jamais les autres membres)
@@ -990,7 +1052,7 @@ model AiChatSession {
 
   // Machine à états de la boucle d'agent serveur (providers OpenAI/Mistral/Gemini uniquement — les modes
   // pilotés client (local/Ollama/custom) ne l'utilisent pas, leur boucle tourne dans le navigateur).
-  status          String  @default("idle") // 'idle' | 'awaiting_confirmation' | 'awaiting_client_tool'
+  status          String @default("idle") // 'idle' | 'awaiting_confirmation' | 'awaiting_client_tool'
   pendingToolCall Json?
 
   // Schéma de chiffrement E2EE appliqué au contenu sensible des messages (content/toolResult/
