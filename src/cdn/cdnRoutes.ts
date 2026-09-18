@@ -180,7 +180,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
         // Structured text formats undetectable by binary signature: explicit
         // allowlist rather than trusting the client-supplied Content-Type.
-        const TEXT_MIME_ALLOWLIST = new Set(['text/plain', 'text/csv', 'application/json']);
+        const TEXT_MIME_ALLOWLIST = new Set(['text/plain', 'text/csv', 'application/json', 'text/markdown', 'text/x-markdown']);
         let safeMimeType: string;
         let forceDownload = false;
         if (typeInfo) {
