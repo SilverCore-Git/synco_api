@@ -888,15 +888,17 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     });
     
     // 5. Envoi du message dans le thread
-    const userId = req.user?.sub || webhook.creatorId;
+    // Pas de senderId : cette route est publique (pas de JWT), un message
+    // webhook n'a pas d'expéditeur humain. webhookCreatorId ne sert qu'à la
+    // gestion (qui peut supprimer), jamais à l'affichage de l'expéditeur.
     const message = await prisma.message.create({
       data: {
         threadId: targetThreadId,
-        senderId: userId,
         content: finalPayload.content || '',
         nonce: payload.nonce || crypto.randomBytes(16).toString('base64'),
         isWebhook: true,
         webhookId: webhook.id,
+        webhookCreatorId: webhook.creatorId,
         webhookName: finalPayload.username || webhook.name,
         webhookAvatar: finalPayload.avatar_url,
         embeds: finalPayload.embeds || []
@@ -944,19 +946,12 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     );
     
     // 9. Envoyer le message via WebSocket aux clients connectés au thread
-    const messageWithSender = {
-      ...message,
-      sender: {
-        id: userId,
-        name: finalPayload.username || webhook.name,
-        avatarUrl: finalPayload.avatar_url || ''
-      }
-    };
+    // Le message porte déjà isWebhook/webhookName/webhookAvatar : pas besoin
+    // (et surtout pas question) de lui fabriquer un `sender` humain.
+    io.to(`thread:${targetThreadId}`).emit('new-message', message);
 
-    io.to(`thread:${targetThreadId}`).emit('new-message', messageWithSender);
-    
-    io.to(`space:${webhook.workspaceId}`).emit("notif:new-message", { 
-      message: messageWithSender,
+    io.to(`space:${webhook.workspaceId}`).emit("notif:new-message", {
+      message,
       spaceId: webhook.workspaceId
     });
     

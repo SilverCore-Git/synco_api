@@ -491,8 +491,8 @@ model Message {
   threadId String
   thread   Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
-  senderId String
-  sender   User   @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  senderId String?
+  sender   User?   @relation(fields: [senderId], references: [id], onDelete: Cascade)
 
   replyToId    String?
   replyMessage Message?  @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
@@ -514,11 +514,12 @@ model Message {
   files     StoredFile[]
   reactions MessageReaction[]
 
-  isWebhook     Boolean @default(false)
-  webhookId     String?
-  webhookName   String?
-  webhookAvatar String?
-  embeds        Json?
+  isWebhook        Boolean @default(false)
+  webhookId        String?
+  webhookCreatorId String?
+  webhookName      String?
+  webhookAvatar    String?
+  embeds           Json?
 
   @@index([threadId])
   @@index([createdAt])

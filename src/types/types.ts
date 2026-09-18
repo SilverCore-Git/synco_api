@@ -128,7 +128,7 @@ export interface MessageReaction {
 export interface Message {
   id: string;
   threadId: string;
-  senderId: string;
+  senderId: string | null;
   content: string; // Encrypted
   context?: any;
   nonce: string;
@@ -138,6 +138,17 @@ export interface Message {
   reactions?: MessageReaction[];
   createdAt: string | Date;
   updatedAt: string | Date;
+
+  sender?: User;
+  replyMessage?: Message | null;
+  transferMessage?: Message | null;
+
+  isWebhook?: boolean;
+  webhookId?: string | null;
+  webhookCreatorId?: string | null;
+  webhookName?: string | null;
+  webhookAvatar?: string | null;
+  embeds?: any[] | null;
 }
 
 export interface DMMessageReaction {
