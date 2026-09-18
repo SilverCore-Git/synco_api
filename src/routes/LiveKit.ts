@@ -2,7 +2,7 @@ import getUserProfile from '@/utils/getUserProfile.js';
 import getPermission from '@/utils/getPermission.js';
 import { prisma } from '@/lib/prisma.js';
 import { Router, Request, Response } from 'express';
-import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
 
 const API_KEY = process.env.LIVEKIT_API_KEY;
 const API_SECRET = process.env.LIVEKIT_API_SECRET;
@@ -115,18 +115,65 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
             return res.status(401).json({ error: "Unauthorized" });
         }
 
+        if (identity === userId) {
+            return res.status(400).json({ error: "Utilisez le bouton pour quitter l'appel vous-même." });
+        }
+
         const perm = await getPermission(userId, { threadId });
-        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_MANAGE'])) {
+        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['VOICE_DISCONNECT'])) {
             return res.status(403).json({ error: "Forbidden: You do not have permission to kick this participant" });
         }
 
         await roomService.removeParticipant(threadId, identity);
         return res.json({ success: true });
 
-    } 
-    catch (error) 
+    }
+    catch (error)
     {
         return res.status(500).json({ error: "Impossible d'expulser l'utilisateur." });
+    }
+
+});
+
+/**
+ * COUPER/RÉACTIVER LE MICRO D'UN PARTICIPANT
+ * POST /api/livekit/rooms/:threadId/participants/:identity/mute
+ */
+router.post('/rooms/:threadId/participants/:identity/mute', async (req: Request, res: Response) => {
+
+    try {
+
+        const identity = String(req.params.identity);
+        const threadId = String(req.params.threadId);
+        const userId = req.user!.sub;
+        const muted = req.body?.muted !== false;
+
+        if (!userId) {
+            return res.status(401).json({ error: "Unauthorized" });
+        }
+
+        if (identity === userId) {
+            return res.status(400).json({ error: "Utilisez votre propre bouton micro." });
+        }
+
+        const perm = await getPermission(userId, { threadId });
+        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['VOICE_MUTE_OTHERS'])) {
+            return res.status(403).json({ error: "Forbidden: You do not have permission to mute this participant" });
+        }
+
+        const participant = await roomService.getParticipant(threadId, identity);
+        const micTrack = participant.tracks.find(t => t.source === TrackSource.MICROPHONE);
+
+        if (micTrack) {
+            await roomService.mutePublishedTrack(threadId, identity, micTrack.sid, muted);
+        }
+
+        return res.json({ success: true });
+
+    }
+    catch (error)
+    {
+        return res.status(500).json({ error: "Impossible de couper le micro de l'utilisateur." });
     }
 
 });
