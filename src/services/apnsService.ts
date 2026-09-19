@@ -108,9 +108,25 @@ export async function sendAPNSToToken(
 
     if (result.failed.length > 0) {
       const failure = result.failed[0];
+
+      // provider.send() résout normalement avec ce token dans `failed` pour un
+      // envoi refusé — il ne rejette pas la promesse avec un statusCode comme
+      // le fait le SDK Firebase (cf. le bloc catch plus bas, qui ne s'exécute
+      // donc jamais dans ce cas précis). Le nettoyage des tokens invalides doit
+      // se faire ici pour avoir un comportement réellement équivalent à FCM :
+      // sans ça les tokens désinstallés/expirés (Unregistered/BadDeviceToken)
+      // ne sont jamais désactivés et sont retentés indéfiniment.
+      const invalidTokenReasons = ['Unregistered', 'BadDeviceToken'];
+      if (failure.response?.reason && invalidTokenReasons.includes(failure.response.reason)) {
+        await prisma.notificationToken.updateMany({
+          where: { token },
+          data: { isActive: false },
+        });
+      }
+
       return APNSResultSchema.parse({
         success: false,
-        error: failure.error?.message || 'Unknown APNS error',
+        error: failure.response?.reason || failure.error?.message || 'Unknown APNS error',
         statusCode: failure.status,
       });
     }
@@ -126,7 +142,11 @@ export async function sendAPNSToToken(
     if (error instanceof Error) {
       const apnsError = error as { statusCode?: number };
 
-      if (apnsError.statusCode === 400 || apnsError.statusCode === 403) {
+      // 403 est une erreur d'auth/certificat côté serveur (cf. plus bas), pas
+      // un token invalide — le confondre avec 400 désactiverait potentiellement
+      // TOUS les tokens dès que le certificat APNS expire, au lieu de juste
+      // signaler le vrai problème (la config, pas les tokens des utilisateurs).
+      if (apnsError.statusCode === 400) {
         await prisma.notificationToken.updateMany({
           where: { token },
           data: { isActive: false },
