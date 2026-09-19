@@ -102,11 +102,13 @@ export async function sendPushNotification(
   // ...) quand l'utilisateur n'a pas de photo de profil : des initiales
   // générées plutôt que rien — sauf que là, l'image part directement chez
   // Google/Apple, donc pas de <img @error> pour rattraper un avatarUrl vide.
-  const senderImage = isMessage
-    ? (metadata.senderAvatar || (metadata.senderName
-        ? `https://ui-avatars.com/api/?name=${encodeURIComponent(metadata.senderName)}&background=128a60&color=fff`
-        : undefined))
-    : undefined;
+  // Pas limité à isMessage : MISSED_CALL/MISSED_MEET/WORKSPACE_ADDED (et tout
+  // futur type) portent eux aussi metadata.senderName/senderAvatar — sans
+  // quoi ces push-là retombaient sur l'icône générique de l'app au lieu de
+  // l'avatar de l'appelant/expéditeur.
+  const senderImage = metadata.senderAvatar || (metadata.senderName
+    ? `https://ui-avatars.com/api/?name=${encodeURIComponent(metadata.senderName)}&background=128a60&color=fff`
+    : undefined);
 
   const fcmResult = await sendFCMNotification(userId, {
     title: pushTitle,
