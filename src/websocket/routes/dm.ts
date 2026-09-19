@@ -160,6 +160,7 @@ export default (io: Server, socket: Socket) => {
                     ]
                 },
                 take: safeLimit + 1, // Take one extra to check if there are more
+                skip: 1, // Skip the cursor itself — without this the reference message duplicates
                 cursor: { id: before },
                 orderBy: { createdAt: 'desc' },
                 include: dmMessageInclude
