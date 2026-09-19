@@ -43,7 +43,24 @@ export default (_io: Server, socket: Socket) => {
         socket.to(`user:${callerId}`).emit('privateMeet:declined', {
             recipientId: socket.data.userId
         });
-        
+
+        return 0;
+
+    })
+
+    // Émis par l'un ou l'autre côté quand une session éphémère se termine
+    // AVANT d'avoir été établie (appelant qui raccroche/annule pendant que
+    // ça sonne, ou celui qui a accepté qui abandonne pendant l'établissement
+    // du canal) — sans ce signal, l'autre partie n'avait aucun moyen de
+    // savoir que ça ne servait plus à rien d'attendre : la carte de
+    // notification d'appel entrant restait affichée indéfiniment côté
+    // destinataire, et l'appelant continuait de sonner dans le vide.
+    socket.on('privateMeet:cancel', async ({ targetUserId }: { targetUserId: string }) => {
+
+        socket.to(`user:${targetUserId}`).emit('privateMeet:cancelled', {
+            fromUserId: socket.data.userId
+        });
+
         return 0;
 
     })
