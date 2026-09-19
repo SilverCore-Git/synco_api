@@ -435,17 +435,26 @@ export default (io: Server, socket: Socket) => {
                 
                 Promise.all(otherMembers.map(async (memberId) => {
                     try {
+                        // `/chat/thread/:threadId` n'a jamais été une route valide
+                        // (les salons vivent sous `/:orgId/:spaceId/:threadId`, ou
+                        // `/:orgId/home/:threadId` hors espace) et `orgId` ci-dessous
+                        // reprenait threadData.organizationId, null pour un thread
+                        // d'espace — jamais le fallback résolu via le workspace
+                        // calculé plus haut. Les deux faisaient qu'un clic
+                        // n'ouvrait jamais le bon salon (ni même un salon existant).
                         const notification = await createAndSendNotification({
                             userId: memberId,
                             senderId: userId,
                             type: 'MESSAGE',
                             title: `Nouveau message dans ${threadData.name}`,
-                            body: "Vous avez reçu un nouveau message", // We don't send content to avoid leak
+                            body: `${sender.name} vous a écrit`, // We don't send content to avoid leak
                             data: {
                                 threadId: payload.threadId,
                                 spaceId: threadData.workspaceId || undefined,
-                                orgId: threadData.organizationId || undefined,
-                                route: `/chat/thread/${payload.threadId}`
+                                orgId: orgId || undefined,
+                                route: orgId
+                                    ? `/${orgId}/${threadData.workspaceId || 'home'}/${payload.threadId}?type=text&select=${messageWithSender.id}`
+                                    : undefined
                             },
                             metadata: {
                                 senderName: sender.name,

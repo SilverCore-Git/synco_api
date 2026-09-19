@@ -229,21 +229,37 @@ export default (io: Server, socket: Socket) => {
             io.to(`user:${validated.recipientId}`).emit("notif:dm:new-message", newMessage);
 
             // Create notification for recipient (async)
-            createAndSendNotification({
+            // La route `/chat/dm/:userId` n'a jamais existé dans le router (les
+            // conversations privées vivent sous `/:orgId/chat/:userId`, où
+            // userId est en réalité l'OrgMember.id de l'AUTRE participant, cf.
+            // ChatView.vue) — un clic sur cette notification n'ouvrait donc
+            // jamais la conversation. On résout ici l'org partagée et l'id de
+            // membre de l'expéditeur pour construire un lien qui fonctionne
+            // réellement, avec le message mis en surbrillance à l'arrivée.
+            prisma.orgMember.findFirst({
+                where: {
+                    userId,
+                    organization: { members: { some: { userId: validated.recipientId } } }
+                },
+                select: { id: true, organizationId: true }
+            }).then((senderMembership) => createAndSendNotification({
                 userId: validated.recipientId,
                 senderId: userId,
                 type: 'MESSAGE',
                 title: `Nouveau message privé`,
-                body: "Vous avez reçu un message privé",
+                body: `${newMessage.sender.name} vous a écrit`,
                 data: {
                     dmUserId: userId,
-                    route: `/chat/dm/${userId}`
+                    orgId: senderMembership?.organizationId,
+                    route: senderMembership
+                        ? `/${senderMembership.organizationId}/chat/${senderMembership.id}?select=${newMessage.id}`
+                        : undefined
                 },
                 metadata: {
                     senderName: newMessage.sender.name,
                     senderAvatar: newMessage.sender.avatarUrl
                 }
-            }).then((notification) => {
+            })).then((notification) => {
                 if (notification) {
                     io.to(`user:${validated.recipientId}`).emit('notification:push', notification);
                 }
@@ -374,7 +390,8 @@ export default (io: Server, socket: Socket) => {
                 body: `T'invite à rejoindre le salon vocal « ${thread.name} »`,
                 data: {
                     dmUserId: userId,
-                    route: `/chat/dm/${userId}`
+                    orgId: realOrgId,
+                    route: `/${realOrgId}/chat/${senderMember.id}?select=${newMessage.id}`
                 },
                 metadata: {
                     senderName: newMessage.sender.name,

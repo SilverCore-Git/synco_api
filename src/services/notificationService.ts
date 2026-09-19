@@ -95,7 +95,7 @@ export async function sendPushNotification(
   
   if (isMessage) {
     pushTitle = metadata.senderName ? `Nouveau message de ${metadata.senderName}` : 'Nouveau message';
-    pushBody = metadata.spaceName ? `Nouveau message dans ${metadata.spaceName}` : 'Vous avez reçu un nouveau message';
+    pushBody = metadata.spaceName ? `Nouveau message dans ${metadata.spaceName}` : 'Message privé';
   }
 
   const fcmResult = await sendFCMNotification(userId, {
@@ -104,6 +104,12 @@ export async function sendPushNotification(
     data: notification.data as Record<string, unknown>,
     badge: 1,
     sound: prefs.sound !== false ? 'default' : undefined,
+    // Affiche l'avatar de l'expéditeur sur la notification desktop/web au lieu
+    // de l'icône générique de l'app — c'est ce champ que le service worker
+    // (firebase-messaging-sw.js) lit pour le champ `image`. Pas d'équivalent
+    // envoyé à APNS : une image riche y exige une Notification Service
+    // Extension côté app iOS, absente de ce projet.
+    imageUrl: isMessage && metadata.senderAvatar ? metadata.senderAvatar : undefined,
   });
 
   const apnsResult = await sendAPNSNotification(userId, {
