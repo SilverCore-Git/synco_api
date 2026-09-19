@@ -206,7 +206,13 @@ export default (io: Server, socket: Socket) => {
         
         if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
-        io.to(`space:${orgId}`).emit('space:updated', { data, orgId, spaceId });
+        // Diffusé sur la room de l'org (pas `space:${spaceId}`) : un membre
+        // qu'on vient d'ajouter n'a encore jamais rejoint la room de ce space
+        // (elle n'est auto-jointe qu'à la connexion, selon l'appartenance
+        // d'alors — cf. ws.ts), donc un event scopé au space ne l'atteindrait
+        // jamais. La room d'org, elle, est garantie pour tout membre de
+        // l'organisation, nouveau membre du space inclus.
+        io.to(`org:${orgId}`).emit('space:updated', { data, orgId, spaceId });
 
         return 0;
 

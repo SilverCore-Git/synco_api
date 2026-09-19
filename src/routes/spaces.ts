@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { fileManager } from '@/cdn/FileManager.js';
 import { io } from '@/websocket/ws.js';
 import { createSpaceMeta, updateSpaceMeta } from '../services/spacesService.js';
+import { createAndSendNotification } from '../services/notificationService.js';
 
 const router = Router();
 
@@ -873,6 +874,45 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
     ];
 
     await prisma.$transaction(operations);
+
+    // Nouveaux membres uniquement (jamais présents dans membersId avant
+    // cette requête) — sans ça, chaque simple réédition de la liste (même
+    // sans changement, ou avec un retrait) aurait renvoyé une notification
+    // "ajouté" à tout le monde. Exclut aussi le propriétaire lui-même s'il
+    // s'était laissé dans la liste.
+    const previousMemberIds = new Set(workspace.membersId || []);
+    const newlyAddedUserIds = parsed.data.membersId.filter(
+      id => !previousMemberIds.has(id) && id !== userId
+    );
+
+    if (newlyAddedUserIds.length > 0) {
+      const adder = await prisma.user.findUnique({ where: { id: userId }, select: { name: true, avatarUrl: true } });
+
+      await Promise.all(newlyAddedUserIds.map(async (addedUserId) => {
+        try {
+          const notification = await createAndSendNotification({
+            userId: addedUserId,
+            senderId: userId,
+            type: 'WORKSPACE_ADDED',
+            title: 'Ajouté à un espace',
+            body: `${adder?.name || 'Quelqu\'un'} vous a ajouté à ${workspace.name}`,
+            data: {
+              spaceId,
+              orgId: workspace.orgId,
+              route: `/${workspace.orgId}/${spaceId}`
+            },
+            metadata: {
+              senderName: adder?.name,
+              senderAvatar: adder?.avatarUrl,
+              spaceName: workspace.name
+            }
+          });
+          io.to(`user:${addedUserId}`).emit('notification:push', notification);
+        } catch (e) {
+          console.error('[Spaces] Échec de la notification d\'ajout au workspace:', e);
+        }
+      }));
+    }
 
     res.status(200).json({ success: true, membersId });
 

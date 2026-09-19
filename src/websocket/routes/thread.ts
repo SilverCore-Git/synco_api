@@ -412,20 +412,25 @@ export default (io: Server, socket: Socket) => {
                 orgId = space?.orgId || null;
             }
 
-            if (threadData?.workspaceId) 
+            // threadName voyage à part du message : le client l'affiche dans le
+            // toast de notification (nom de l'expéditeur + salon), qui ne doit
+            // jamais montrer le contenu du message, chiffré E2EE ou non.
+            if (threadData?.workspaceId)
             {
-                io.to(`space:${threadData.workspaceId}`).emit("notif:new-message", { 
-                    message: messageWithSender, 
+                io.to(`space:${threadData.workspaceId}`).emit("notif:new-message", {
+                    message: messageWithSender,
                     spaceId: threadData.workspaceId,
-                    orgId
+                    orgId,
+                    threadName: threadData.name
                 });
             }
             else if (orgId)
             {
-                io.to(`org:${orgId}`).emit("notif:new-message", { 
-                    message: messageWithSender, 
+                io.to(`org:${orgId}`).emit("notif:new-message", {
+                    message: messageWithSender,
                     spaceId: 'home',
-                    orgId
+                    orgId,
+                    threadName: threadData?.name
                 });
             }
 
@@ -435,17 +440,26 @@ export default (io: Server, socket: Socket) => {
                 
                 Promise.all(otherMembers.map(async (memberId) => {
                     try {
+                        // `/chat/thread/:threadId` n'a jamais été une route valide
+                        // (les salons vivent sous `/:orgId/:spaceId/:threadId`, ou
+                        // `/:orgId/home/:threadId` hors espace) et `orgId` ci-dessous
+                        // reprenait threadData.organizationId, null pour un thread
+                        // d'espace — jamais le fallback résolu via le workspace
+                        // calculé plus haut. Les deux faisaient qu'un clic
+                        // n'ouvrait jamais le bon salon (ni même un salon existant).
                         const notification = await createAndSendNotification({
                             userId: memberId,
                             senderId: userId,
                             type: 'MESSAGE',
                             title: `Nouveau message dans ${threadData.name}`,
-                            body: "Vous avez reçu un nouveau message", // We don't send content to avoid leak
+                            body: `${sender.name} vous a écrit`, // We don't send content to avoid leak
                             data: {
                                 threadId: payload.threadId,
                                 spaceId: threadData.workspaceId || undefined,
-                                orgId: threadData.organizationId || undefined,
-                                route: `/chat/thread/${payload.threadId}`
+                                orgId: orgId || undefined,
+                                route: orgId
+                                    ? `/${orgId}/${threadData.workspaceId || 'home'}/${payload.threadId}?type=text&select=${messageWithSender.id}`
+                                    : undefined
                             },
                             metadata: {
                                 senderName: sender.name,
