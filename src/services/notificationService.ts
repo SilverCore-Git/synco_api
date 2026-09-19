@@ -98,18 +98,29 @@ export async function sendPushNotification(
     pushBody = metadata.spaceName ? `Nouveau message dans ${metadata.spaceName}` : 'Message privé';
   }
 
+  // Même repli que partout côté client (ChatUserBtn.vue, Notifications.vue,
+  // ...) quand l'utilisateur n'a pas de photo de profil : des initiales
+  // générées plutôt que rien — sauf que là, l'image part directement chez
+  // Google/Apple, donc pas de <img @error> pour rattraper un avatarUrl vide.
+  const senderImage = isMessage
+    ? (metadata.senderAvatar || (metadata.senderName
+        ? `https://ui-avatars.com/api/?name=${encodeURIComponent(metadata.senderName)}&background=128a60&color=fff`
+        : undefined))
+    : undefined;
+
   const fcmResult = await sendFCMNotification(userId, {
     title: pushTitle,
     body: pushBody,
     data: notification.data as Record<string, unknown>,
     badge: 1,
     sound: prefs.sound !== false ? 'default' : undefined,
-    // Affiche l'avatar de l'expéditeur sur la notification desktop/web au lieu
-    // de l'icône générique de l'app — c'est ce champ que le service worker
-    // (firebase-messaging-sw.js) lit pour le champ `image`. Pas d'équivalent
-    // envoyé à APNS : une image riche y exige une Notification Service
-    // Extension côté app iOS, absente de ce projet.
-    imageUrl: isMessage && metadata.senderAvatar ? metadata.senderAvatar : undefined,
+    // Affiche l'avatar de l'expéditeur (ou ses initiales à défaut) sur la
+    // notification desktop/web au lieu de l'icône générique de l'app — c'est
+    // ce champ que le service worker (firebase-messaging-sw.js) lit pour le
+    // champ `image`. Pas d'équivalent envoyé à APNS : une image riche y
+    // exige une Notification Service Extension côté app iOS, absente de ce
+    // projet.
+    imageUrl: senderImage,
   });
 
   const apnsResult = await sendAPNSNotification(userId, {
