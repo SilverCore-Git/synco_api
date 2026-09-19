@@ -192,11 +192,22 @@ io.on("connection", (socket) => {
             socket.disconnect(true);
             return;
         }
+        // .catch(() => null) traitait un simple accroc transitoire de la BDD
+        // (timeout, reconnexion pool, ...) exactement comme "cet utilisateur
+        // n'existe plus" — coupant une session par ailleurs saine sur un
+        // problème qui n'a rien à voir avec sa validité. On ne coupe
+        // désormais que sur une réponse confirmée (requête réussie, aucun
+        // utilisateur trouvé), jamais sur un échec de la requête elle-même.
+        let dbCheckFailed = false;
         const stillValid = await prisma.user.findUnique({
             where: { id: socket.data.userId },
             select: { id: true },
-        }).catch(() => null);
-        if (!stillValid) socket.disconnect(true);
+        }).catch((err) => {
+            console.error(`[WS] Revalidation DB check failed for user=${socket.data.userId}:`, err?.message);
+            dbCheckFailed = true;
+            return undefined;
+        });
+        if (!dbCheckFailed && !stillValid) socket.disconnect(true);
     }, 60_000);
 
     socket.on('disconnect', (reason) => {
@@ -210,14 +221,24 @@ io.on("connection", (socket) => {
         try {
             const fresh = await verifyToken(token);
             if (fresh.sub !== socket.data.userId) {
-                // A refresh must not change identity — reject and close.
+                // A refresh must not change identity — that's a genuine
+                // security signal, not a network hiccup: reject and close.
                 socket.disconnect(true);
                 return;
             }
             socket.data.tokenExp = fresh.exp;
             ack?.({ ok: true });
-        } catch {
-            socket.disconnect(true);
+        } catch (err) {
+            // Do NOT disconnect here: verifyToken can fail because the
+            // token really is invalid/expired (in which case the periodic
+            // revalidate() above, with its grace period, will catch it on
+            // its own next tick) — or because of a transient JWKS/network
+            // hiccup reaching Keycloak, in which case killing an otherwise
+            // healthy session would be exactly the false-positive disconnect
+            // bug this session already fixed elsewhere. The client retries
+            // on its own 20s later (proactive refresh, keycloak.ts).
+            console.error(`[WS] auth:refresh failed for user=${socket.data.userId}:`, (err as Error)?.message);
+            ack?.({ ok: false });
         }
     });
 
