@@ -52,9 +52,10 @@ model User {
   searchIndexes      EncryptedSearchIndex[]
   aiChatSessions     AiChatSession[]
 
-  orgKeys       OrgKey[]
-  workspaceKeys WorkspaceKey[]
-  aiSessionKeys AiSessionKey[]
+  orgKeys            OrgKey[]
+  workspaceKeys      WorkspaceKey[]
+  aiSessionKeys      AiSessionKey[]
+  dmConversationKeys DMConversationKey[]
 
   // Agenda
   createdCalendarEvents   CalendarEvent[] @relation("CreatedCalendarEvents")
@@ -485,14 +486,35 @@ model WorkspaceKey {
   @@map("workspace_keys")
 }
 
+// Clé symétrique persistante pour une conversation DM (exactement 2
+// participants), même principe que WorkspaceKey mais sans entité "espace" :
+// la paire (userOneId, userTwoId) est triée pour que la recherche soit
+// symétrique quel que soit le sens de la conversation. userOneId/userTwoId
+// sont volontairement de simples ids (pas de relation Prisma), comme
+// Message.webhookCreatorId — seule ownerId a une vraie FK.
+model DMConversationKey {
+  id           String   @id @default(cuid())
+  userOneId    String
+  userTwoId    String
+  ownerId      String
+  owner        User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  version      Int      @default(1)
+  encryptedKey String   @db.Text /// @encrypted
+  createdAt    DateTime @default(now())
+
+  @@unique([userOneId, userTwoId, ownerId, version])
+  @@index([userOneId, userTwoId])
+  @@map("dm_conversation_keys")
+}
+
 model Message {
   id String @id @default(cuid())
 
   threadId String
   thread   Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
-  senderId String
-  sender   User   @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  senderId String?
+  sender   User?   @relation(fields: [senderId], references: [id], onDelete: Cascade)
 
   replyToId    String?
   replyMessage Message?  @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
@@ -514,11 +536,12 @@ model Message {
   files     StoredFile[]
   reactions MessageReaction[]
 
-  isWebhook     Boolean @default(false)
-  webhookId     String?
-  webhookName   String?
-  webhookAvatar String?
-  embeds        Json?
+  isWebhook        Boolean @default(false)
+  webhookId        String?
+  webhookCreatorId String?
+  webhookName      String?
+  webhookAvatar    String?
+  embeds           Json?
 
   @@index([threadId])
   @@index([createdAt])

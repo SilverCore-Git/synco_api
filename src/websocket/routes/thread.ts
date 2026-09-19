@@ -16,6 +16,40 @@ const userSelectMinimal = {
     avatarUrl: true,
 } as const;
 
+// Shared by join-thread and load-more so both return the exact same message
+// shape (isWebhook/webhookName/webhookAvatar/embeds/files included) — these
+// two used to diverge, which is how webhook messages lost their bot identity
+// whenever they were loaded via pagination instead of the initial join.
+const messageHistoryInclude = {
+    sender: { select: userSelectMinimal },
+    files: true,
+    reactions: {
+        include: {
+            user: { select: userSelectMinimal }
+        }
+    },
+    replyMessage: {
+        include: {
+            sender: { select: userSelectMinimal },
+            reactions: {
+                include: {
+                    user: { select: userSelectMinimal }
+                }
+            }
+        }
+    },
+    transferMessage: {
+        include: {
+            sender: { select: userSelectMinimal },
+            reactions: {
+                include: {
+                    user: { select: userSelectMinimal }
+                }
+            }
+        }
+    }
+} as const;
+
 const globalUserCache = new LRUCache<string, any>({
     max: 1000,
     ttl: 1000 * 60 * 5, // 5 minutes
@@ -211,39 +245,7 @@ export default (io: Server, socket: Socket) => {
                 where: { threadId: threadId },
                 take: 20,
                 orderBy: { createdAt: "desc" },
-                include: {
-
-                    sender: { select: userSelectMinimal },
-                    files: true,
-                    reactions: {
-                        include: {
-                            user: { select: userSelectMinimal }
-                        }
-                    },
-
-                    replyMessage: {
-                        include: {
-                            sender: { select: userSelectMinimal },
-                            reactions: {
-                                include: {
-                                    user: { select: userSelectMinimal }
-                                }
-                            }
-                        }
-                    },
-
-                    transferMessage: {
-                        include: {
-                            sender: { select: userSelectMinimal },
-                            reactions: {
-                                include: {
-                                    user: { select: userSelectMinimal }
-                                }
-                            }
-                        }
-                    }
-
-                }
+                include: messageHistoryInclude
             });
 
             socket.emit("thread-history", { threadId, messages });
@@ -278,36 +280,10 @@ export default (io: Server, socket: Socket) => {
                 skip: 1,
                 cursor: { id: before },
                 orderBy: { createdAt: 'desc' },
-                include: {
-                    sender: true,
-                    reactions: {
-                        include: {
-                            user: {
-                                select: {
-                                    id: true,
-                                    name: true,
-                                    avatarUrl: true
-                                }
-                            }
-                        }
-                    }
-                }
+                include: messageHistoryInclude
             });
 
-            const msgs = await Promise.all(
-                messages.map(async (msg: any) => ({
-                    id: msg.id,
-                    content: msg.content,
-                    nonce: msg.nonce,
-                    iv: msg.iv,
-                    createdAt: msg.createdAt,
-                    replyToId: msg.replyToId,
-                    sender: await getUser(msg.senderId),
-                    reactions: msg.reactions
-                }))
-            );
-
-            socket.emit("more-messages", msgs.reverse());
+            socket.emit("more-messages", messages.reverse());
             
         } 
         catch (e) {
@@ -324,7 +300,11 @@ export default (io: Server, socket: Socket) => {
 
             const message = await prisma.message.findUnique({ where: { id: messageId } });
             if (!message) return socket.emit("error", "Message non trouvé.");
-            if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+
+            const isOwner = message.isWebhook
+                ? message.webhookCreatorId === userId
+                : message.senderId === userId;
+            if (!isOwner) return socket.emit("error", "Interdit.");
 
             await prisma.message.delete({ where: { id: messageId } });
 

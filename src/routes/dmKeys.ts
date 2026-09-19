@@ -1,0 +1,83 @@
+import express, { Router, Request, Response } from 'express';
+import { prisma } from '@/lib/prisma.js';
+import { sharesOrgWith } from '@/websocket/routes/dm.js';
+
+const router = Router();
+
+// ============================================
+// DM Conversation Keys (E2EE pour les pièces jointes en messagerie privée)
+// ============================================
+// Même principe que les WorkspaceKey (src/routes/spaces.ts) mais scopé à
+// exactement 2 participants : pas d'entité "conversation" en base, la paire
+// (userOneId, userTwoId) est triée pour que la recherche soit symétrique
+// quel que soit qui l'initie.
+
+function sortedPair(a: string, b: string): [string, string] {
+  return a < b ? [a, b] : [b, a];
+}
+
+// GET /api/dm/:peerId/key - Get the caller's encrypted DMConversationKey for this conversation
+router.get('/:peerId/key', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const peerId = String(req.params.peerId);
+
+    if (!(await sharesOrgWith(userId, peerId))) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const [userOneId, userTwoId] = sortedPair(userId, peerId);
+
+    const key = await prisma.dMConversationKey.findFirst({
+      where: { userOneId, userTwoId, ownerId: userId },
+      orderBy: { version: 'desc' }
+    });
+
+    if (!key) {
+      res.status(404).json({ error: 'Key not found' });
+      return;
+    }
+
+    res.json(key);
+  } catch (error) {
+    console.error('GET DM Conversation Key Error:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/dm/:peerId/key - Create version 1 of the DMConversationKey (both wrapped copies)
+router.post('/:peerId/key', express.json(), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const peerId = String(req.params.peerId);
+    const { encryptedKeyForMe, encryptedKeyForPeer } = req.body;
+
+    if (typeof encryptedKeyForMe !== 'string' || typeof encryptedKeyForPeer !== 'string') {
+      res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
+
+    if (!(await sharesOrgWith(userId, peerId))) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const [userOneId, userTwoId] = sortedPair(userId, peerId);
+
+    await prisma.dMConversationKey.createMany({
+      data: [
+        { userOneId, userTwoId, ownerId: userId, version: 1, encryptedKey: encryptedKeyForMe },
+        { userOneId, userTwoId, ownerId: peerId, version: 1, encryptedKey: encryptedKeyForPeer }
+      ],
+      skipDuplicates: true
+    });
+
+    res.status(201).json({ success: true, version: 1 });
+  } catch (error) {
+    console.error('POST DM Conversation Key Error:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+export default router;
