@@ -174,8 +174,20 @@ io.on("connection", (socket) => {
     // Periodically re-check the session: the handshake token expires and
     // revocation (kicked from an org, account disabled, JWKS rotation) must
     // eventually close the socket instead of leaving it open forever (H6).
+    //
+    // REVALIDATE_GRACE_SECONDS: the client refreshes its token proactively
+    // (90s before real expiry, checked every 20s — see setupTokenRefresh()
+    // in keycloak.ts) and pushes the new expiry here via auth:refresh below,
+    // but that refresh is still a network round-trip racing against this
+    // tick, worse on a backgrounded tab where browsers throttle timers. A
+    // hard cutoff at the exact expiry second turned that latency into a
+    // spurious disconnect of an otherwise-healthy connection — this grace
+    // window absorbs it without meaningfully weakening the expiry
+    // enforcement (a socket now closes at most ~90s after real expiry
+    // instead of at most ~60s).
+    const REVALIDATE_GRACE_SECONDS = 30;
     const revalidate = setInterval(async () => {
-        if (Date.now() / 1000 >= socket.data.tokenExp) {
+        if (Date.now() / 1000 >= socket.data.tokenExp + REVALIDATE_GRACE_SECONDS) {
             socket.emit('auth:expired');
             socket.disconnect(true);
             return;
