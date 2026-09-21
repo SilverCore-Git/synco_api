@@ -5,7 +5,7 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import { checkTodoEnabled } from '../middleware/todoModule.js';
 import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
-import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask } from '../services/tasksService.js';
+import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, notifyTaskAssignment } from '../services/tasksService.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -655,11 +655,7 @@ router.delete('/:orgId/tasks/:taskId/files/:fileId', checkTodoEnabled, async (re
         const task = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
         if (!task) return res.status(404).json({ error: 'Task not found' });
 
-        if (!(await 
-              
-              
-              
-              (userId, orgId, task))) {
+        if (!(await canEditTask(userId, orgId, task))) {
             return res.status(403).json({ error: "Vous n'avez pas la permission de modifier cette tâche." });
         }
 
