@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
-import getPermission from '@/utils/getPermission.js';
+import { requireThreadAccess } from '@/utils/access.js';
 
 const router = Router();
 
@@ -10,8 +10,11 @@ async function canAccessMessageThread(userId: string, messageId: string): Promis
     select: { threadId: true },
   });
   if (!message) return false;
-  const perm = await getPermission(userId, { threadId: message.threadId });
-  return !!perm;
+  // Se réduisait à `!!perm`, donc à l'appartenance à l'organisation : un
+  // non-membre pouvait réagir à un message de salon privé, et révéler ainsi
+  // sa présence dans le salon (audit P6).
+  const access = await requireThreadAccess(userId, message.threadId);
+  return access.ok;
 }
 
 async function canAccessDmMessage(userId: string, dmMessageId: string): Promise<boolean> {
