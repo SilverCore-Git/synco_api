@@ -5,6 +5,7 @@ import * as fs from 'fs/promises';
 import { fileManager } from './FileManager.js';
 import { ensureTaskAttachmentsFolder } from './taskAttachmentFolder.js';
 import getPermission from '@/utils/getPermission.js';
+import { isSpaceMember } from '@/utils/access.js';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import path from 'path';
@@ -15,6 +16,34 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Un fichier rangé dans un espace n'est accessible qu'aux membres de cet
+ * espace. `READ` étant accordé au niveau organisation par défaut au rôle
+ * MEMBER, le seul test `perm.permissions['READ']` servait le blob quel que
+ * soit l'espace auquel le fichier appartenait (audit P7).
+ *
+ * Les fichiers sans `workspaceId` (pièces jointes de DM, de salon d'org, de
+ * tâche) ne relèvent pas de cette frontière et gardent le contrôle org-level.
+ */
+async function canAccessStoredFile(
+    userId: string,
+    metadata: { ownerId?: string | null; workspaceId?: string | null; orgId?: string | null },
+    permission: 'READ' | 'CONTENT_DELETE'
+): Promise<boolean> {
+    if (metadata.ownerId === userId) return true;
+
+    const perm = await getPermission(userId, {
+        spaceId: metadata.workspaceId || undefined,
+        orgId: metadata.orgId || undefined,
+    });
+    if (!perm || !perm.permissions[permission]) return false;
+
+    if (metadata.workspaceId) {
+        return await isSpaceMember(userId, metadata.workspaceId, perm);
+    }
+    return true;
+}
 const tempDir = path.join(__dirname, '../../temp');
 
 // Pas de valeur par défaut : un secret codé en dur ('synco_secret_key_123')
@@ -271,8 +300,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
             return;
         }
 
-        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (metadata.ownerId !== userId && (!perm || !perm.permissions['READ'])) {
+        if (!(await canAccessStoredFile(userId, metadata, 'READ'))) {
             res.status(403).json({ error: "Forbidden: You do not have access to this file" });
             return;
         }
@@ -324,9 +352,9 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
             return;
         }
 
-        // Permission check: must have READ access, or be the file owner
-        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (metadata.ownerId !== userId && (!perm || !perm.permissions['READ'])) {
+        // Permission check: must have READ access on the file AND, when it lives
+        // in a space, be a member of that space (audit P7).
+        if (!(await canAccessStoredFile(userId, metadata, 'READ'))) {
             res.status(403).json({ error: 'Forbidden: You do not have access to this file' });
             return;
         }
@@ -521,9 +549,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
             return;
         }
 
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-
-        if (!perm || (!perm.permissions['CONTENT_DELETE'] && metadata.ownerId !== userId)) {
+        if (!(await canAccessStoredFile(userId, metadata, 'CONTENT_DELETE'))) {
             res.status(403).json({ error: "Forbidden: You do not have permission to delete this file" });
             return;
         }

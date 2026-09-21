@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { WorkSpace } from '@/types/types.js';
 import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
+import { isSpaceMember } from '@/utils/access.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import { z } from 'zod';
 import { fileManager } from '@/cdn/FileManager.js';
@@ -174,6 +175,19 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
       return;
     }
 
+    // WorkSpace.membersId est une frontière applicative distincte, appliquée
+    // par GET /:spaceId mais oubliée par ses routes sœurs : `!perm` ne prouve
+    // que l'appartenance à l'ORGANISATION (audit P7).
+    if (!(await isSpaceMember(userId, spaceId, perm))) {
+      res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
+      return;
+    }
+
+    if (!perm.permissions['VIEW']) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
     const [folders, files] = await Promise.all([
       prisma.folder.findMany({
         where: { workspaceId: spaceId },
@@ -223,6 +237,14 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
       return;
     }
 
+    // WorkSpace.membersId est une frontière applicative distincte, appliquée
+    // par GET /:spaceId mais oubliée par ses routes sœurs : `!perm` ne prouve
+    // que l'appartenance à l'ORGANISATION (audit P7).
+    if (!(await isSpaceMember(userId, spaceId, perm))) {
+      res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
+      return;
+    }
+
     // Check if file exists and belongs to this workspace
     const file = await prisma.storedFile.findUnique({
       where: { 
@@ -268,6 +290,14 @@ router.get('/:spaceId/files/:fileId/messages', checkFilesEnabled, async (req: Re
 
     if (!perm) {
       res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // WorkSpace.membersId est une frontière applicative distincte, appliquée
+    // par GET /:spaceId mais oubliée par ses routes sœurs : `!perm` ne prouve
+    // que l'appartenance à l'ORGANISATION (audit P7).
+    if (!(await isSpaceMember(userId, spaceId, perm))) {
+      res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
       return;
     }
 
@@ -373,6 +403,20 @@ router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validato
       return;
     }
 
+    // WorkSpace.membersId est une frontière applicative distincte, appliquée
+    // par GET /:spaceId mais oubliée par ses routes sœurs : `!perm` ne prouve
+    // que l'appartenance à l'ORGANISATION (audit P7).
+    if (!(await isSpaceMember(userId, spaceId, perm))) {
+      res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
+      return;
+    }
+
+    // Déplacer un fichier n'exigeait AUCUNE permission (audit P7).
+    if (!perm.permissions['FOLDER_MANAGE']) {
+      res.status(403).json({ error: 'Unauthorized: permission FOLDER_MANAGE requise' });
+      return;
+    }
+
     if (folderId && folderId !== 'root') {
       const targetFolder = await prisma.folder.findFirst({
         where: { id: folderId, workspaceId: spaceId },
@@ -426,6 +470,20 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
     if (!perm)
     {
       res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // WorkSpace.membersId est une frontière applicative distincte, appliquée
+    // par GET /:spaceId mais oubliée par ses routes sœurs : `!perm` ne prouve
+    // que l'appartenance à l'ORGANISATION (audit P7).
+    if (!(await isSpaceMember(userId, spaceId, perm))) {
+      res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
+      return;
+    }
+
+    // Déplacer un dossier n'exigeait AUCUNE permission (audit P7).
+    if (!perm.permissions['FOLDER_MANAGE']) {
+      res.status(403).json({ error: 'Unauthorized: permission FOLDER_MANAGE requise' });
       return;
     }
 
@@ -632,6 +690,19 @@ router.get('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Res
     const perm = await getPermission(userId, { spaceId });
     if (!perm) 
     {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    // WorkSpace.membersId est une frontière applicative distincte, appliquée
+    // par GET /:spaceId mais oubliée par ses routes sœurs : `!perm` ne prouve
+    // que l'appartenance à l'ORGANISATION (audit P7).
+    if (!(await isSpaceMember(userId, spaceId, perm))) {
+      res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
+      return;
+    }
+
+    if (!perm.permissions['VIEW']) {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
