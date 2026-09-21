@@ -9,7 +9,8 @@ import {
     triggerManualSync,
     addIcsUrlConnection,
     addIcsFileConnection,
-    replaceIcsFile
+    replaceIcsFile,
+    updateIcsUrlConnection
 } from '../services/externalCalendarService.js';
 import { buildAuthUrl } from '../services/googleCalendar/oauthClient.js';
 
@@ -138,6 +139,29 @@ router.post('/:orgId/agenda/external/connections/:connectionId/replace-file', ch
         handleResult(res, result, 200);
     } catch (error) {
         console.error('[externalCalendarConnections] replace-file', error);
+        res.status(500).json({ error: 'Erreur serveur.' });
+    }
+});
+
+// PATCH /:orgId/agenda/external/connections/:connectionId/ics-url — change le lien suivi par une connexion ICS_URL existante
+router.patch('/:orgId/agenda/external/connections/:connectionId/ics-url', checkAgendaEnabled, async (req: Request, res: Response) => {
+    try {
+        const parsed = addIcsUrlSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({ error: parsed.error.issues[0]?.message || 'Requête invalide.' });
+            return;
+        }
+        const result = await updateIcsUrlConnection(
+            req.user!.sub,
+            String(req.params.orgId),
+            String(req.params.connectionId),
+            parsed.data.url,
+            parsed.data.label,
+            parsed.data.color
+        );
+        handleResult(res, result, 200);
+    } catch (error) {
+        console.error('[externalCalendarConnections] ics-url update', error);
         res.status(500).json({ error: 'Erreur serveur.' });
     }
 });

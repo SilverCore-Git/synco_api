@@ -181,6 +181,64 @@ export async function addIcsUrlConnection(userId: string, orgId: string, url: st
     }
 }
 
+// Change l'URL suivie par une connexion ICS_URL existante (au lieu d'en
+// recréer une, ce qui casserait le fil des events déjà importés le temps
+// qu'ils soient re-matérialisés) — le diff complet d'importIcsText nettoie
+// naturellement tout ce qui appartenait à l'ancien flux et n'est pas dans le
+// nouveau, puisqu'il ne raisonne que sur les ExternalEventMapping de CE
+// connectionId, jamais sur l'URL elle-même.
+export async function updateIcsUrlConnection(userId: string, orgId: string, connectionId: string, url: string, label: string | null | undefined, color: string | null | undefined): Promise<ServiceResult<ConnectionSummary>> {
+    const connection = await prisma.externalCalendarConnection.findFirst({ where: { id: connectionId, organizationId: orgId } });
+    if (!connection) return fail(404, 'Connexion introuvable.');
+    if (connection.userId !== userId) return fail(403, "Cette connexion n'est pas la vôtre.");
+    if (connection.provider !== 'ICS_URL') return fail(409, "Cette connexion n'est pas un lien ICS.");
+
+    const fetchResult = await fetchIcsText(url);
+    if (!fetchResult.ok || fetchResult.text === undefined) {
+        return fail(400, fetchResult.error || 'Impossible de récupérer ce lien de calendrier.');
+    }
+    try {
+        parseIcs(fetchResult.text);
+    } catch (err) {
+        return fail(400, err instanceof Error ? err.message : "Le contenu récupéré n'est pas un calendrier ICS valide.");
+    }
+
+    const externalCalendarId = sha256(url);
+    if (externalCalendarId !== connection.externalCalendarId) {
+        const conflict = await prisma.externalCalendarConnection.findUnique({
+            where: { userId_organizationId_provider_externalCalendarId: { userId, organizationId: orgId, provider: 'ICS_URL', externalCalendarId } }
+        });
+        if (conflict && conflict.id !== connectionId) return fail(409, 'Ce lien de calendrier est déjà connecté.');
+    }
+
+    const updated = await prisma.externalCalendarConnection.update({
+        where: { id: connectionId },
+        data: {
+            icsUrl: url,
+            externalCalendarId,
+            ...(label !== undefined && { label }),
+            ...(color !== undefined && { color }),
+            status: 'ACTIVE',
+            lastError: null
+        }
+    });
+
+    try {
+        await importIcsText(updated, fetchResult.text);
+        const synced = await prisma.externalCalendarConnection.update({
+            where: { id: connectionId },
+            data: { status: 'ACTIVE', lastError: null, lastSyncedAt: new Date() }
+        });
+        return ok(toSummary(synced));
+    } catch (err) {
+        const errored = await prisma.externalCalendarConnection.update({
+            where: { id: connectionId },
+            data: { status: 'ERROR', lastError: err instanceof Error ? err.message : "Échec de l'import après changement de lien." }
+        });
+        return ok(toSummary(errored));
+    }
+}
+
 export async function addIcsFileConnection(userId: string, orgId: string, fileText: string, label: string | null, color: string | null): Promise<ServiceResult<ConnectionSummary>> {
     const membership = await getPermission(userId, { orgId });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
