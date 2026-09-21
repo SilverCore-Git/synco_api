@@ -216,15 +216,6 @@ export async function importIcsText(connection: ExternalCalendarConnection, icsT
         });
     }
 
-    // ── Notifications temps réel : une requête groupée pour récupérer les
-    // lignes matérialisées plutôt qu'un fetch par événement. ───────────
-    if (allItems.length > 0) {
-        const rows = await prisma.calendarEvent.findMany({ where: { id: { in: allItems.map(i => i.calendarEventId) } } });
-        for (const row of rows) {
-            io.to(`user:${connection.userId}`).emit('agenda:event-updated', { event: row });
-        }
-    }
-
     // Diff complet : rien d'équivalent à un syncToken côté ICS — tout ce qui a
     // disparu du flux depuis le dernier import est supprimé localement.
     const staleMappings = await prisma.externalEventMapping.findMany({
@@ -233,9 +224,19 @@ export async function importIcsText(connection: ExternalCalendarConnection, icsT
     });
     if (staleMappings.length > 0) {
         await prisma.calendarEvent.deleteMany({ where: { id: { in: staleMappings.map(m => m.calendarEventId) } } });
-        for (const m of staleMappings) {
-            io.to(`user:${connection.userId}`).emit('agenda:event-deleted', { eventId: m.calendarEventId });
-        }
+    }
+
+    // ── Notification temps réel : UNE seule émission pour tout l'import,
+    // jamais une par ligne écrite. Côté front, AgendaView.vue relie CHAQUE
+    // canal agenda:event-* à un refetch() complet de l'agenda (il ne regarde
+    // même pas le contenu du payload) — émettre un événement par ligne aurait
+    // donc déclenché autant de refetch complets à la suite, exactement le
+    // « spam » observé sur un import de plusieurs centaines d'événements.
+    if (allItems.length > 0) {
+        const sample = await prisma.calendarEvent.findUnique({ where: { id: allItems[0]!.calendarEventId } });
+        if (sample) io.to(`user:${connection.userId}`).emit('agenda:event-updated', { event: sample });
+    } else if (staleMappings.length > 0) {
+        io.to(`user:${connection.userId}`).emit('agenda:event-deleted', { eventId: staleMappings[0]!.calendarEventId });
     }
 
     return { imported: allItems.length };

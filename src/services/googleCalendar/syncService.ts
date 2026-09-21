@@ -167,8 +167,10 @@ async function upsertGoogleEvent(connection: ExternalCalendarConnection, event: 
         create: { connectionId: connection.id, calendarEventId: root.id, externalEventId: event.id, externalEtag: event.etag ?? null, lastPulledAt: new Date(), lastExternalUpdatedAt: event.updated ? new Date(event.updated) : null },
         update: { externalEtag: event.etag ?? null, lastPulledAt: new Date(), lastExternalUpdatedAt: event.updated ? new Date(event.updated) : null }
     });
-
-    io.to(`user:${connection.userId}`).emit('agenda:event-updated', { event: root });
+    // Pas d'émission ici : voir le commentaire dans pullConnection ci-dessous
+    // — un pull peut toucher des centaines d'événements, émettre par ligne
+    // spammerait autant de refetch complets côté client (AgendaView.vue relie
+    // agenda:event-updated à un refetch() intégral, quel que soit le payload).
 }
 
 export async function pullConnection(connection: ExternalCalendarConnection): Promise<void> {
@@ -199,6 +201,18 @@ export async function pullConnection(connection: ExternalCalendarConnection): Pr
             where: { id: connection.id },
             data: { syncToken: nextSyncToken, lastSyncedAt: new Date(), status: 'ACTIVE', lastError: null }
         });
+
+        // Une seule notification temps réel pour tout le pull, pas une par
+        // événement traité (un premier pull peut en toucher des centaines) —
+        // le front ne regarde de toute façon que le canal, jamais le contenu
+        // du payload (voir AgendaView.vue, chaque agenda:event-* → refetch()).
+        if (events.length > 0) {
+            const sample = await prisma.calendarEvent.findFirst({
+                where: { organizationId: connection.organizationId, source: 'EXTERNAL_GOOGLE', externalMappings: { some: { connectionId: connection.id } } },
+                orderBy: { updatedAt: 'desc' }
+            });
+            if (sample) io.to(`user:${connection.userId}`).emit('agenda:event-updated', { event: sample });
+        }
     } catch (err) {
         await markConnectionError(connection.id, err);
     }
