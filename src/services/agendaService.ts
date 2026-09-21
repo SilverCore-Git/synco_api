@@ -74,14 +74,21 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
                 { attendees: { some: { userId: targetUserId } } }
             ]
         },
-        include: { attendees: { select: { userId: true, status: true } } }
+        include: {
+            attendees: { select: { userId: true, status: true } },
+            // select connectionId seul : un NATIF mirroré vers Google porte
+            // aussi une ligne ici (voir pushEventChangeToConnections), d'où le
+            // garde `source !== 'NATIVE'` plus bas avant de l'exposer.
+            externalMappings: { select: { connectionId: true } }
+        }
     });
 
     if (roots.length === 0) return ok([]);
 
     const rootIds = roots.map(r => r.id);
     const allExceptions = await prisma.calendarEvent.findMany({
-        where: { recurrenceParentId: { in: rootIds } }
+        where: { recurrenceParentId: { in: rootIds } },
+        include: { externalMappings: { select: { connectionId: true } } }
     });
 
     const exceptionsByParent = new Map<string, typeof allExceptions>();
@@ -105,7 +112,8 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             color: root.color,
             creatorId: root.creatorId,
             recurrenceRule: root.recurrenceRule as RecurrenceRule | null,
-            attendees: rootAttendees
+            attendees: rootAttendees,
+            externalConnectionId: root.source !== 'NATIVE' ? (root.externalMappings[0]?.connectionId ?? null) : null
         };
 
         // Les occurrences-exceptions n'ont pas leurs propres invités (v1) :
@@ -121,7 +129,8 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             creatorId: exc.creatorId,
             originalStartAt: exc.originalStartAt as Date,
             isCancelled: exc.isCancelled,
-            attendees: rootAttendees
+            attendees: rootAttendees,
+            externalConnectionId: exc.source !== 'NATIVE' ? (exc.externalMappings[0]?.connectionId ?? null) : null
         }));
 
         results.push(...expandOccurrences(rootLike, exceptions, from, to));
