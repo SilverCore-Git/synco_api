@@ -69,6 +69,7 @@ model User {
 
   // Agendas externes connectés (Google, ...) — strictement personnel
   externalCalendarConnections ExternalCalendarConnection[]
+  agendaFeedTokens            AgendaFeedToken[]
 
   pinSecret UserPinSecret?
 
@@ -158,6 +159,7 @@ model Organization {
   calendarEvents              CalendarEvent[]
   calendarAccessGrants        CalendarAccessGrant[]
   externalCalendarConnections ExternalCalendarConnection[]
+  agendaFeedTokens            AgendaFeedToken[]
 
   @@map("organizations")
 }
@@ -1449,4 +1451,32 @@ model ExternalEventMapping {
   @@unique([connectionId, calendarEventId])
   @@index([calendarEventId])
   @@map("external_event_mappings")
+}
+
+// Lien d'abonnement iCal en lecture seule pour partager SON PROPRE agenda
+// (jamais les calendriers de collègues consultés via CalendarAccessGrant —
+// leur propriétaire n'a autorisé qu'une consultation dans Synco, pas une
+// redistribution via un lien public) vers n'importe quel client calendrier
+// externe (Apple/Outlook/Google en mode "importer par URL", etc.), sans
+// passer par OAuth. Une seule ligne par (user, org) : régénérer remplace le
+// token existant plutôt que d'en empiler un autre, invalidant l'ancien lien
+// immédiatement. `token` en clair (même convention que ThreadInvite.code et
+// Webhook.token) : capability URL destinée à être réaffichée/recopiée depuis
+// les paramètres, pas un mot de passe.
+model AgendaFeedToken {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  token String @unique
+
+  createdAt      DateTime  @default(now())
+  lastAccessedAt DateTime?
+
+  @@unique([userId, organizationId])
+  @@map("agenda_feed_tokens")
 }

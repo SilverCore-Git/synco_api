@@ -46,6 +46,7 @@ import agendaRouter from './routes/agenda.js';
 import calendarAccessRouter from './routes/calendarAccess.js';
 import googleCalendarConnectionsRouter from './routes/googleCalendarConnections.js';
 import googleCalendarIntegrationRouter from './routes/googleCalendarIntegration.js';
+import agendaFeedRouter from './routes/agendaFeed.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -225,6 +226,9 @@ app.use('/api/webhooks', (req, res, next) => {
 // notifications push Google Calendar — publiques au même titre que les
 // webhooks ci-dessus, montées avant authMiddleware pour la même raison.
 app.use('/api/integrations', googleCalendarIntegrationRouter);
+// Flux iCal en lecture seule d'un agenda personnel (lien secret dans l'URL,
+// jamais de JWT — un client calendrier externe ne peut pas se logger).
+app.use('/api/integrations', agendaFeedRouter);
 
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
