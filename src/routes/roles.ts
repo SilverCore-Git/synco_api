@@ -9,6 +9,7 @@ import {
   permissionValueSchema,
 } from '@/config/permissions.config.js';
 import { io } from '@/websocket/ws.js';
+import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 
 
 const router = Router();
@@ -329,11 +330,27 @@ router.get('/:orgId/roles/:roleId/members', async (req: Request, res: Response):
       return;
     }
 
+    // Le rôle doit appartenir à l'organisation contre laquelle les droits
+    // viennent d'être résolus — sans ce recoupement, l'autorisation porte sur
+    // une org et l'effet sur une autre (audit P1). Même contrôle que le POST
+    // d'assignation ci-dessous.
+    const role = await prisma.role.findFirst({
+      where: { id: roleId, orgId },
+      select: { id: true },
+    });
+    if (!role) {
+      res.status(404).json({ error: 'Rôle introuvable' });
+      return;
+    }
+
     const members = await prisma.memberRole.findMany({
-      where: { roleId },
+      where: { roleId, member: { organizationId: orgId } },
       include: {
         member: {
-          include: { user: true },
+          // Liste blanche stricte : `user: true` renvoyait la ligne User
+          // entière, donc encryptedPrivateKey / keyIv / pinSalt en clair
+          // (audit P1, récurrence de C5).
+          include: { user: { select: PUBLIC_USER_SELECT } },
         },
       },
     });
