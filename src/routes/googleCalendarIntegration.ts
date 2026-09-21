@@ -57,7 +57,10 @@ router.post('/google-calendar/webhook/:connectionId', webhookLimiter, async (req
     const connection = await prisma.externalCalendarConnection.findUnique({ where: { id: connectionId } });
     // 404 générique dans tous les cas d'échec de vérification — ne jamais
     // laisser deviner si un connectionId existe via le code de réponse.
-    if (!connection || !safeEquals(receivedToken, connection.webhookToken)) {
+    // webhookToken est nul pour une connexion ICS (aucun canal Google
+    // n'existe pour elle) : ce garde-fou la rejette naturellement, sans
+    // branche dédiée par provider.
+    if (!connection || !connection.webhookToken || !safeEquals(receivedToken, connection.webhookToken)) {
         res.status(404).end();
         return;
     }

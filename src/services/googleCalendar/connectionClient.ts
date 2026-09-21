@@ -9,6 +9,33 @@ export interface GoogleClient {
     calendar: calendar_v3.Calendar;
 }
 
+// Les champs OAuth sont nullable au niveau du schéma depuis l'ajout des
+// providers ICS (qui n'en ont pas) — mais toute connexion provider=GOOGLE en
+// a forcément un jeu complet (posés à la création OAuth, jamais partiels).
+// Ce type + le garde ci-dessous font barrière une bonne fois pour toutes
+// plutôt que de parsemer des assertions non-null dans chaque appelant.
+export type GoogleConnection = ExternalCalendarConnection & {
+    accessTokenEncrypted: string;
+    accessTokenIv: string;
+    refreshTokenEncrypted: string;
+    refreshTokenIv: string;
+    tokenExpiresAt: Date;
+};
+
+export function assertGoogleConnection(connection: ExternalCalendarConnection): GoogleConnection {
+    if (
+        connection.provider !== 'GOOGLE' ||
+        !connection.accessTokenEncrypted ||
+        !connection.accessTokenIv ||
+        !connection.refreshTokenEncrypted ||
+        !connection.refreshTokenIv ||
+        !connection.tokenExpiresAt
+    ) {
+        throw new Error(`La connexion ${connection.id} n'est pas une connexion Google valide (jetons OAuth manquants).`);
+    }
+    return connection as GoogleConnection;
+}
+
 /**
  * Construit un client Google authentifié pour une connexion donnée. Le
  * rafraîchissement du access token est automatique (google-auth-library) ;
@@ -16,7 +43,8 @@ export interface GoogleClient {
  * refresh token à chaque appel (et parce que Google peut, rarement, faire
  * tourner le refresh token lui-même).
  */
-export async function getGoogleClientForConnection(connection: ExternalCalendarConnection): Promise<GoogleClient> {
+export async function getGoogleClientForConnection(rawConnection: ExternalCalendarConnection): Promise<GoogleClient> {
+    const connection = assertGoogleConnection(rawConnection);
     const client = newOAuth2Client();
 
     client.setCredentials({
