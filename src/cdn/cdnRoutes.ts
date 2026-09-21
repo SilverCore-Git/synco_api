@@ -108,6 +108,16 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
         return;
     }
 
+    // La permission UPLOAD figurait au registre et dans l'UI de configuration
+    // des rôles, mais n'était évaluée nulle part sur cette route : un GUEST
+    // (UPLOAD: DENY) déposait des fichiers jusqu'au quota de l'organisation,
+    // et tout DENY explicite posé par un administrateur restait sans effet
+    // (audit P8).
+    if (!perm.permissions['UPLOAD']) {
+        res.status(403).json({ error: "Forbidden: permission UPLOAD requise" });
+        return;
+    }
+
     try {
 
         if (!req.file) {
@@ -442,8 +452,11 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
             return;
         }
 
+        // Aligné sur POST /disable-e2ee/:id, qui testait déjà les deux
+        // permissions : écrire le contenu d'un fichier suppose UPLOAD autant
+        // que WRITE (audit P8).
         const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'])) {
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'] || !perm.permissions['UPLOAD'])) {
             res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
             return;
         }
@@ -500,8 +513,11 @@ router.put('/content-e2ee/:id', upload.single('file'), async (req: Request, res:
             return;
         }
 
+        // Aligné sur POST /disable-e2ee/:id, qui testait déjà les deux
+        // permissions : écrire le contenu d'un fichier suppose UPLOAD autant
+        // que WRITE (audit P8).
         const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'])) {
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'] || !perm.permissions['UPLOAD'])) {
             res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
             return;
         }
