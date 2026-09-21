@@ -579,6 +579,20 @@ router.get('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
       return;
     }
 
+    // Le dossier doit appartenir à l'espace ET à l'organisation contre
+    // lesquels les droits viennent d'être résolus : sans ce recoupement,
+    // l'autorisation porte sur une org et l'effet sur une autre — un
+    // deleteMany effaçait les overrides (DENY compris) d'un tenant voisin
+    // (audit P10).
+    const folder = await prisma.folder.findFirst({
+      where: { id: folderId, orgId, workspaceId: spaceId },
+      select: { id: true },
+    });
+    if (!folder) {
+      res.status(404).json({ error: 'Dossier introuvable dans cet espace' });
+      return;
+    }
+
     const permissions = await prisma.folderPermission.findMany({
       where: { folderId },
       include: { role: { select: { id: true, name: true, color: true } } },
@@ -603,6 +617,20 @@ router.put('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
     const perm = await getPermission(userId, { orgId, spaceId });
     if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
+      return;
+    }
+
+    // Le dossier doit appartenir à l'espace ET à l'organisation contre
+    // lesquels les droits viennent d'être résolus : sans ce recoupement,
+    // l'autorisation porte sur une org et l'effet sur une autre — un
+    // deleteMany effaçait les overrides (DENY compris) d'un tenant voisin
+    // (audit P10).
+    const folder = await prisma.folder.findFirst({
+      where: { id: folderId, orgId, workspaceId: spaceId },
+      select: { id: true },
+    });
+    if (!folder) {
+      res.status(404).json({ error: 'Dossier introuvable dans cet espace' });
       return;
     }
 
@@ -657,6 +685,18 @@ router.get('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
       return;
     }
 
+    // Le fichier doit appartenir à l'organisation contre laquelle les droits
+    // viennent d'être résolus (audit P10) — même recoupement que celui
+    // effectué en interne par resolvePermissionsFull pour les cibles space.
+    const file = await prisma.storedFile.findFirst({
+      where: { id: fileId, orgId },
+      select: { id: true },
+    });
+    if (!file) {
+      res.status(404).json({ error: 'Fichier introuvable dans cette organisation' });
+      return;
+    }
+
     const permissions = await prisma.filePermission.findMany({
       where: { fileId },
       include: { role: { select: { id: true, name: true, color: true } } },
@@ -680,6 +720,18 @@ router.put('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
     const perm = await getPermission(userId, { orgId });
     if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
+      return;
+    }
+
+    // Le fichier doit appartenir à l'organisation contre laquelle les droits
+    // viennent d'être résolus (audit P10) — même recoupement que celui
+    // effectué en interne par resolvePermissionsFull pour les cibles space.
+    const file = await prisma.storedFile.findFirst({
+      where: { id: fileId, orgId },
+      select: { id: true },
+    });
+    if (!file) {
+      res.status(404).json({ error: 'Fichier introuvable dans cette organisation' });
       return;
     }
 
