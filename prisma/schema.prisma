@@ -1186,6 +1186,9 @@ model CalendarEvent {
   // suite au pull d'un calendrier Google connecté — reste éditable dans
   // Synco (v1 = sync bidirectionnelle réelle, pas un simple miroir figé) et
   // toute modification est repoussée vers Google au prochain cycle.
+  // EXTERNAL_ICS = matérialisé suite au pull d'un flux ICS (URL ou fichier
+  // uploadé) — lecture seule côté Synco, jamais repoussé nulle part (un
+  // fichier/flux ICS statique n'a rien à recevoir en retour).
   source          CalendarEventSource    @default(NATIVE)
   externalMappings ExternalEventMapping[]
 
@@ -1202,6 +1205,7 @@ model CalendarEvent {
 enum CalendarEventSource {
   NATIVE
   EXTERNAL_GOOGLE
+  EXTERNAL_ICS
 }
 
 model EventAttendee {
@@ -1320,6 +1324,12 @@ model CalendarAccessGrant {
 
 enum ExternalCalendarProvider {
   GOOGLE
+  // Flux ICS souscrit par URL (webcal/ics) — resync périodique automatique
+  // (cron icsCalendarSync.ts), lecture seule.
+  ICS_URL
+  // Fichier .ics uploadé une fois — import ponctuel, jamais de resync auto ;
+  // rafraîchir = ré-uploader via "remplacer le fichier" (même connectionId).
+  ICS_FILE
 }
 
 // Ligne éphémère et à usage unique portant le flot OAuth entre l'appel de
@@ -1348,10 +1358,10 @@ enum ExternalConnectionStatus {
   REVOKED // déconnecté par l'utilisateur ou refresh token rejeté par le fournisseur
 }
 
-// Un compte Google (ou futur Outlook) connecté par un utilisateur pour SON
-// propre agenda Synco — jamais partagé au niveau de l'org (voir décision
-// produit : ajouté comme on ajoute le calendrier d'un collègue via
-// CalendarAccessGrant, donc strictement personnel).
+// Un compte Google, un flux ICS par URL ou un fichier ICS uploadé, connecté
+// par un utilisateur pour SON propre agenda Synco — jamais partagé au niveau
+// de l'org (voir décision produit : ajouté comme on ajoute le calendrier d'un
+// collègue via CalendarAccessGrant, donc strictement personnel).
 model ExternalCalendarConnection {
   id String @id @default(cuid())
 
@@ -1363,14 +1373,18 @@ model ExternalCalendarConnection {
 
   provider ExternalCalendarProvider @default(GOOGLE)
 
-  // Un utilisateur peut connecter plusieurs calendriers Google (compte perso +
-  // compte pro) : chacun est une connexion séparée, identifiée par ce couple.
-  // externalCalendarId n'est PAS chiffré : il fait partie d'une contrainte
-  // unique et d'un upsert par égalité (prisma-field-encryption chiffre en
-  // AES-GCM à IV aléatoire — non déterministe, donc inutilisable dans un
-  // `where` d'égalité). Ce n'est de toute façon qu'un identifiant technique
-  // Google ("primary" ou un id de calendrier), pas une donnée personnelle.
-  externalAccountEmail String /// @encrypted
+  // Un utilisateur peut connecter plusieurs calendriers (compte Google perso +
+  // pro, plusieurs flux ICS...) : chacun est une connexion séparée, identifiée
+  // par ce couple. externalCalendarId n'est PAS chiffré : il fait partie d'une
+  // contrainte unique et d'un upsert par égalité (prisma-field-encryption
+  // chiffre en AES-GCM à IV aléatoire — non déterministe, donc inutilisable
+  // dans un `where` d'égalité). Ce n'est de toute façon qu'un identifiant
+  // technique, pas une donnée personnelle : id de calendrier Google
+  // ("primary"...), sha256(url) pour un flux ICS_URL, ou un cuid généré une
+  // fois pour un fichier ICS_FILE (aucun id externe naturel dans ce cas).
+  // externalAccountEmail ne s'applique qu'à GOOGLE (compte tiers identifié par
+  // email) — absent pour ICS_URL/ICS_FILE, où `label` sert d'affichage.
+  externalAccountEmail String? /// @encrypted
   externalCalendarId   String
 
   label String? // nom affiché côté Synco, ex "Calendrier perso Gmail"
@@ -1379,19 +1393,25 @@ model ExternalCalendarConnection {
   // Tokens OAuth chiffrés (AES-256-GCM, clé maître dédiée distincte de celle
   // des webhooks — voir googleCalendarCrypto.ts). Jamais en clair en base,
   // jamais loggés (même règle que les tokens webhook, cf. audit P22).
-  accessTokenEncrypted  String   @db.Text
-  accessTokenIv         String
-  refreshTokenEncrypted String   @db.Text
-  refreshTokenIv        String
-  tokenExpiresAt        DateTime
+  // Nuls pour ICS_URL/ICS_FILE : pas d'OAuth, rien à révoquer.
+  accessTokenEncrypted  String?   @db.Text
+  accessTokenIv         String?
+  refreshTokenEncrypted String?   @db.Text
+  refreshTokenIv        String?
+  tokenExpiresAt        DateTime?
   scopes                String[]
 
   // Sync incrémentale Google (`nextSyncToken` renvoyé par events.list) — évite
-  // de retélécharger tout le calendrier à chaque passage.
+  // de retélécharger tout le calendrier à chaque passage. Sans équivalent en
+  // ICS (pas de sync token possible sur un flux/fichier statique) : chaque
+  // resync ICS refait un diff complet, voir icsSyncService.ts.
   syncToken String?
 
   // Canal de notification push Google (`events.watch`), renouvelé avant
-  // expiration (max 7 jours côté Google) par le job de fond.
+  // expiration (max 7 jours côté Google) par le job de fond. Sans équivalent
+  // ICS (aucun mécanisme de push sur un flux statique) : ICS_URL dépend
+  // entièrement du polling horaire (icsCalendarSync.ts), ICS_FILE d'un
+  // ré-upload manuel.
   watchChannelId  String?
   watchResourceId String?
   watchExpiresAt  DateTime?
@@ -1400,7 +1420,13 @@ model ExternalCalendarConnection {
   // notifications vers cet endpoint public. Ne prouve rien côté Google lui-
   // même : le contenu de la notification n'est de toute façon jamais lu, elle
   // ne fait que déclencher un re-fetch authentifié (voir googleCalendarSync.ts).
-  webhookToken String
+  // Nul pour ICS_URL/ICS_FILE : aucun webhook fournisseur à vérifier.
+  webhookToken String?
+
+  // URL du flux ICS (ICS_URL uniquement) — traitée comme un secret : certains
+  // fournisseurs (Google "adresse secrète au format iCal"...) encodent un
+  // jeton d'accès directement dans l'URL, au même titre qu'un refresh token.
+  icsUrl String? @db.Text /// @encrypted
 
   status       ExternalConnectionStatus @default(ACTIVE)
   lastError    String?
