@@ -146,12 +146,12 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
         userId: creatorId,
         ipAddress: getClientIp(req),
         userAgent: req.get('User-Agent'),
+        // `url` contient le token — même règle qu'à la régénération (audit P22).
         metadata: {
           name,
           description,
           permissions,
-          e2eeEnabled,
-          url
+          e2eeEnabled
         },
         success: true
       }
@@ -557,15 +557,13 @@ export async function regenerateWebhookToken(req: any, res: Response): Promise<v
         userId,
         ipAddress: getClientIp(req),
         userAgent: req.get('User-Agent'),
+        // Ne jamais consigner le token : c'est le facteur d'authentification
+        // du webhook, et le journaliser en clair annule l'intérêt même de la
+        // régénération — le nouveau token était archivé à l'instant où il
+        // remplaçait un token supposé compromis (audit P22). L'horodatage et
+        // l'auteur suffisent à tracer l'opération.
         metadata: {
-          oldToken: webhook.token,
-          newToken
-        },
-        oldValues: {
-          token: webhook.token
-        },
-        newValues: {
-          token: newToken
+          rotatedAt: new Date().toISOString()
         },
         success: true
       }
