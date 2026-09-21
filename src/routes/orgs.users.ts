@@ -5,6 +5,7 @@ import { validateRequest } from '@/middleware/validation.js';
 import { CreateInviteSchema } from '@/validators/index.js';
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
+import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 
 
 const router = Router();
@@ -451,7 +452,13 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
           role: 'MEMBER'
         },
         include: {
-          user: true
+          // Cet objet part en broadcast WebSocket à toute la room `org:<id>` :
+          // liste blanche obligatoire, jamais la ligne User complète, qui
+          // porterait encryptedPrivateKey / keyIv / pinSalt en clair
+          // (audit P2, récurrence de C5 sur le canal WebSocket).
+          // `email` est conservé : la room a exactement la même audience que
+          // GET /api/orgs/:orgId, qui le projette déjà pour l'annuaire.
+          user: { select: { ...PUBLIC_USER_SELECT, email: true, updatedAt: true, data: true } }
         }
       }),
       prisma.orgInvite.update({
