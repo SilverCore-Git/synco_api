@@ -1,6 +1,7 @@
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma.js";
-import getPermission from "@/utils/getPermission.js";
+import { requireThreadAccess } from "@/utils/access.js";
+import { reactionSchema } from "@/validators/index.js";
 
 export default (io: Server, socket: Socket) => {
 
@@ -13,6 +14,11 @@ export default (io: Server, socket: Socket) => {
                 return callback({ error: "Non autorisé. Session manquante." });
             }
 
+            // Même borne que la voie REST (audit P24).
+            if (!reactionSchema.safeParse({ emoji }).success) {
+                return callback({ error: "Emoji invalide." });
+            }
+
             const targetMessage = await prisma.message.findUnique({
                 where: { id: messageId },
                 select: { threadId: true }
@@ -20,8 +26,10 @@ export default (io: Server, socket: Socket) => {
             if (!targetMessage) {
                 return callback({ error: "Message introuvable." });
             }
-            const perms = await getPermission(userId, { threadId: targetMessage.threadId });
-            if (!perms) {
+            // Parité REST <-> WebSocket : l'appartenance à l'organisation ne
+            // suffit pas pour réagir dans un salon privé (audits P6, P24).
+            const access = await requireThreadAccess(userId, targetMessage.threadId);
+            if (!access.ok) {
                 return callback({ error: "Accès refusé à ce salon." });
             }
 
@@ -167,9 +175,8 @@ export default (io: Server, socket: Socket) => {
                 return callback({ error: "ID de message invalide." });
             }
 
-            // Validate emoji
-            if (!emoji || typeof emoji !== 'string') {
-                console.error(`[REACTIONS-DM] Invalid emoji:`, emoji);
+            // Validate emoji — même borne que la voie REST (audit P24).
+            if (!reactionSchema.safeParse({ emoji }).success) {
                 return callback({ error: "Emoji invalide." });
             }
 
