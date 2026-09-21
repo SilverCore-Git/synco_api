@@ -67,6 +67,9 @@ model User {
   calendarGrantsAsOwner   CalendarAccessGrant[] @relation("CalendarGrantsAsOwner")
   calendarGrantsAsGrantee CalendarAccessGrant[] @relation("CalendarGrantsAsGrantee")
 
+  // Agendas externes connectés (Google, ...) — strictement personnel
+  externalCalendarConnections ExternalCalendarConnection[]
+
   pinSecret UserPinSecret?
 
   // Quotas & Pricing
@@ -152,8 +155,9 @@ model Organization {
   orgKeys              OrgKey[]
   aiSessionKeys        AiSessionKey[]
   roles                Role[]
-  calendarEvents       CalendarEvent[]
-  calendarAccessGrants CalendarAccessGrant[]
+  calendarEvents              CalendarEvent[]
+  calendarAccessGrants        CalendarAccessGrant[]
+  externalCalendarConnections ExternalCalendarConnection[]
 
   @@map("organizations")
 }
@@ -1175,6 +1179,14 @@ model CalendarEvent {
   attendees EventAttendee[]
   reminders EventReminder[]
 
+  // NATIVE = créé dans Synco (peut être répliqué vers un compte externe
+  // connecté, voir ExternalEventMapping). EXTERNAL_GOOGLE = matérialisé ici
+  // suite au pull d'un calendrier Google connecté — reste éditable dans
+  // Synco (v1 = sync bidirectionnelle réelle, pas un simple miroir figé) et
+  // toute modification est repoussée vers Google au prochain cycle.
+  source          CalendarEventSource    @default(NATIVE)
+  externalMappings ExternalEventMapping[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1183,6 +1195,11 @@ model CalendarEvent {
   @@index([creatorId])
   @@index([recurrenceParentId])
   @@map("calendar_events")
+}
+
+enum CalendarEventSource {
+  NATIVE
+  EXTERNAL_GOOGLE
 }
 
 model EventAttendee {
@@ -1297,4 +1314,139 @@ model CalendarAccessGrant {
   @@index([granteeId])
   @@index([organizationId])
   @@map("calendar_access_grants")
+}
+
+enum ExternalCalendarProvider {
+  GOOGLE
+}
+
+// Ligne éphémère et à usage unique portant le flot OAuth entre l'appel de
+// /google/auth-url (authentifié, JWT) et le callback Google (public, simple
+// redirection navigateur — jamais d'en-tête Authorization). Son id sert
+// directement de paramètre `state` : c'est lui qui rattache le callback au
+// bon userId/orgId, et le PKCE verifier qu'elle porte empêche l'interception
+// du code d'autorisation. Toujours supprimée après un seul usage (ou expirée).
+model ExternalCalendarOAuthState {
+  id             String                   @id @default(cuid())
+  userId         String
+  organizationId String
+  provider       ExternalCalendarProvider @default(GOOGLE)
+  codeVerifier   String
+
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([expiresAt])
+  @@map("external_calendar_oauth_states")
+}
+
+enum ExternalConnectionStatus {
+  ACTIVE // sync opérationnelle (push + pull)
+  ERROR // dernier appel fournisseur en échec ; on retente, on n'efface rien
+  REVOKED // déconnecté par l'utilisateur ou refresh token rejeté par le fournisseur
+}
+
+// Un compte Google (ou futur Outlook) connecté par un utilisateur pour SON
+// propre agenda Synco — jamais partagé au niveau de l'org (voir décision
+// produit : ajouté comme on ajoute le calendrier d'un collègue via
+// CalendarAccessGrant, donc strictement personnel).
+model ExternalCalendarConnection {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  provider ExternalCalendarProvider @default(GOOGLE)
+
+  // Un utilisateur peut connecter plusieurs calendriers Google (compte perso +
+  // compte pro) : chacun est une connexion séparée, identifiée par ce couple.
+  // externalCalendarId n'est PAS chiffré : il fait partie d'une contrainte
+  // unique et d'un upsert par égalité (prisma-field-encryption chiffre en
+  // AES-GCM à IV aléatoire — non déterministe, donc inutilisable dans un
+  // `where` d'égalité). Ce n'est de toute façon qu'un identifiant technique
+  // Google ("primary" ou un id de calendrier), pas une donnée personnelle.
+  externalAccountEmail String /// @encrypted
+  externalCalendarId   String
+
+  label String? // nom affiché côté Synco, ex "Calendrier perso Gmail"
+  color String?
+
+  // Tokens OAuth chiffrés (AES-256-GCM, clé maître dédiée distincte de celle
+  // des webhooks — voir googleCalendarCrypto.ts). Jamais en clair en base,
+  // jamais loggés (même règle que les tokens webhook, cf. audit P22).
+  accessTokenEncrypted  String   @db.Text
+  accessTokenIv         String
+  refreshTokenEncrypted String   @db.Text
+  refreshTokenIv        String
+  tokenExpiresAt        DateTime
+  scopes                String[]
+
+  // Sync incrémentale Google (`nextSyncToken` renvoyé par events.list) — évite
+  // de retélécharger tout le calendrier à chaque passage.
+  syncToken String?
+
+  // Canal de notification push Google (`events.watch`), renouvelé avant
+  // expiration (max 7 jours côté Google) par le job de fond.
+  watchChannelId  String?
+  watchResourceId String?
+  watchExpiresAt  DateTime?
+  // Secret généré par nous (jamais par Google) et revérifié sur chaque
+  // notification reçue sur le webhook — empêche un tiers de forger des
+  // notifications vers cet endpoint public. Ne prouve rien côté Google lui-
+  // même : le contenu de la notification n'est de toute façon jamais lu, elle
+  // ne fait que déclencher un re-fetch authentifié (voir googleCalendarSync.ts).
+  webhookToken String
+
+  status       ExternalConnectionStatus @default(ACTIVE)
+  lastError    String?
+  lastSyncedAt DateTime?
+
+  eventMappings ExternalEventMapping[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  revokedAt DateTime?
+
+  @@unique([userId, organizationId, provider, externalCalendarId])
+  @@index([organizationId])
+  @@index([userId])
+  @@index([watchExpiresAt])
+  @@map("external_calendar_connections")
+}
+
+// Table de correspondance entre un CalendarEvent Synco et sa réplique chez le
+// fournisseur externe — sert dans les deux sens : un event créé nativement
+// dans Synco et poussé vers Google, ou un event pull depuis Google et
+// matérialisé comme CalendarEvent (source = EXTERNAL_GOOGLE) côté Synco.
+model ExternalEventMapping {
+  id String @id @default(cuid())
+
+  connectionId String
+  connection   ExternalCalendarConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  calendarEventId String
+  calendarEvent   CalendarEvent @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
+
+  // Non chiffré pour la même raison que ExternalCalendarConnection.externalCalendarId
+  // ci-dessus : clé d'upsert par égalité pendant le pull incrémental.
+  externalEventId String
+  externalEtag    String?
+
+  lastPushedAt DateTime?
+  lastPulledAt DateTime?
+  // Dernier "modifié le" connu côté fournisseur, pour trancher un conflit
+  // (l'event a changé des deux côtés entre deux syncs) par la modification la
+  // plus récente plutôt qu'un écrasement silencieux.
+  lastExternalUpdatedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([connectionId, externalEventId])
+  @@unique([connectionId, calendarEventId])
+  @@index([calendarEventId])
+  @@map("external_event_mappings")
 }
