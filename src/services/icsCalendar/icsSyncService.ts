@@ -2,9 +2,23 @@
 // (source EXTERNAL_ICS) — jamais de push retour, un fichier/flux ICS statique
 // n'a rien à recevoir. Pas de sync token possible côté ICS (contrairement à
 // Google) : chaque import refait un diff complet par UID plutôt qu'un delta.
+//
+// Traité en un petit nombre de requêtes groupées plutôt qu'un aller-retour DB
+// par événement (voir la v1 de ce fichier, qui faisait 3 requêtes séquentielles
+// par événement — findUnique + create/update + upsert — soit ~600 requêtes
+// pour un calendrier de 200 événements) : un agenda réel (perso ou partagé)
+// contient facilement des centaines d'événements, ce que le modèle par
+// événement rendait impraticable. Les créations utilisent un id généré côté
+// client (crypto.randomUUID()) plutôt que le cuid auto-généré par Prisma,
+// précisément pour pouvoir les insérer via une seule requête `createMany` tout
+// en connaissant déjà l'id de chaque ligne — `createManyAndReturn` renverrait
+// bien les lignes créées, mais Prisma NE GARANTIT PAS que leur ordre
+// corresponde à celui du tableau `data` fourni, donc corréler par position
+// aurait pu lier silencieusement le mauvais événement au mauvais id.
+import crypto from 'crypto';
 import { sync as icalSync } from 'node-ical';
 import type { CalendarResponse, VEvent } from 'node-ical';
-import type { ExternalCalendarConnection } from '@prisma/client';
+import type { ExternalCalendarConnection, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
 import { fromIcsEvent } from './icsEventMapper.js';
@@ -21,6 +35,37 @@ function isVEvent(component: unknown): component is VEvent {
 function uniqueOverrides(event: VEvent): VEvent[] {
     if (!event.recurrences) return [];
     return [...new Set(Object.values(event.recurrences))] as VEvent[];
+}
+
+// Un item à écrire : soit une racine, soit une occurrence RECURRENCE-ID.
+// `calendarEventId` est toujours connu par avance (existant repris de la
+// dernière sync, ou généré ici pour un nouvel import) — jamais dépendant
+// d'une valeur renvoyée par la requête d'écriture elle-même.
+interface PendingItem {
+    externalEventId: string;
+    calendarEventId: string;
+    isNew: boolean;
+    data: Prisma.CalendarEventCreateManyInput;
+}
+
+// Écrit un lot d'items : une seule requête `createMany` pour tous les
+// nouveaux, une requête `update` par item modifié (en parallèle, pas
+// séquentiel — Prisma n'a pas d'équivalent "updateMany avec des valeurs
+// différentes par ligne" pour des colonnes qui varient toutes, contrairement
+// au bump groupé de lastPulledAt plus bas où la valeur est identique pour
+// toutes les lignes).
+async function flushCalendarEvents(items: PendingItem[]): Promise<void> {
+    const toCreate = items.filter(i => i.isNew);
+    const toUpdate = items.filter(i => !i.isNew);
+
+    if (toCreate.length > 0) {
+        await prisma.calendarEvent.createMany({
+            data: toCreate.map(i => ({ id: i.calendarEventId, ...i.data }))
+        });
+    }
+    if (toUpdate.length > 0) {
+        await Promise.all(toUpdate.map(i => prisma.calendarEvent.update({ where: { id: i.calendarEventId }, data: i.data })));
+    }
 }
 
 export function parseIcs(icsText: string): CalendarResponse {
@@ -47,8 +92,18 @@ export async function importIcsText(connection: ExternalCalendarConnection, icsT
     const parsed = parseIcs(icsText);
     const masters = Object.values(parsed).filter(isVEvent);
 
+    // Un seul aller-retour pour tout l'état déjà connu de cette connexion,
+    // plutôt qu'un `findUnique` par événement.
+    const existingMappings = await prisma.externalEventMapping.findMany({
+        where: { connectionId: connection.id },
+        select: { externalEventId: true, calendarEventId: true }
+    });
+    const existingByExternalId = new Map(existingMappings.map(m => [m.externalEventId, m.calendarEventId]));
+
     const freshExternalIds = new Set<string>();
-    let imported = 0;
+
+    // ── Racines (maîtres) ──────────────────────────────────────────────
+    const rootItems: PendingItem[] = [];
 
     for (const master of masters) {
         if (!master.uid) continue;
@@ -59,7 +114,7 @@ export async function importIcsText(connection: ExternalCalendarConnection, icsT
         const hasExdate = !!master.exdate && Object.keys(master.exdate).length > 0;
         const recurrenceRule = mapIcsRecurrenceToSynco(master.rrule, hasExdate);
 
-        const rootData = {
+        const data: Prisma.CalendarEventCreateManyInput = {
             title: mapped.title,
             description: mapped.description,
             location: mapped.location,
@@ -69,26 +124,32 @@ export async function importIcsText(connection: ExternalCalendarConnection, icsT
             timezone: mapped.timezone,
             creatorId: connection.userId,
             organizationId: connection.organizationId,
-            recurrenceRule: recurrenceRule ?? undefined,
-            source: 'EXTERNAL_ICS' as const
+            recurrenceRule: (recurrenceRule as unknown as Prisma.InputJsonValue) ?? undefined,
+            source: 'EXTERNAL_ICS'
         };
 
-        const existingMapping = await prisma.externalEventMapping.findUnique({
-            where: { connectionId_externalEventId: { connectionId: connection.id, externalEventId: master.uid } }
-        });
-
-        const root = existingMapping
-            ? await prisma.calendarEvent.update({ where: { id: existingMapping.calendarEventId }, data: rootData })
-            : await prisma.calendarEvent.create({ data: rootData });
-
-        await prisma.externalEventMapping.upsert({
-            where: { connectionId_externalEventId: { connectionId: connection.id, externalEventId: master.uid } },
-            create: { connectionId: connection.id, calendarEventId: root.id, externalEventId: master.uid, lastPulledAt: new Date() },
-            update: { lastPulledAt: new Date() }
+        const existingId = existingByExternalId.get(master.uid);
+        rootItems.push({
+            externalEventId: master.uid,
+            calendarEventId: existingId ?? crypto.randomUUID(),
+            isNew: !existingId,
+            data
         });
         freshExternalIds.add(master.uid);
-        imported++;
-        io.to(`user:${connection.userId}`).emit('agenda:event-updated', { event: root });
+    }
+
+    await flushCalendarEvents(rootItems);
+    const rootIdByExternalId = new Map(rootItems.map(r => [r.externalEventId, r.calendarEventId]));
+
+    // ── Occurrences RECURRENCE-ID (overrides) ──────────────────────────
+    // Le parentId est résolu en mémoire depuis rootIdByExternalId — jamais
+    // besoin de relire le maître en base, contrairement à la v1 séquentielle.
+    const exceptionItems: PendingItem[] = [];
+
+    for (const master of masters) {
+        if (!master.uid) continue;
+        const rootId = rootIdByExternalId.get(master.uid);
+        if (!rootId) continue; // maître ignoré (mapping invalide) — rien à rattacher
 
         for (const override of uniqueOverrides(master)) {
             const overrideMapped = fromIcsEvent(override);
@@ -102,7 +163,7 @@ export async function importIcsText(connection: ExternalCalendarConnection, icsT
             // au même titre que Google génère un eventId distinct par instance.
             const externalEventId = `${master.uid}#${originalStartAt.toISOString()}`;
 
-            const exceptionData = {
+            const data: Prisma.CalendarEventCreateManyInput = {
                 title: overrideMapped.title,
                 description: overrideMapped.description,
                 location: overrideMapped.location,
@@ -112,27 +173,55 @@ export async function importIcsText(connection: ExternalCalendarConnection, icsT
                 timezone: overrideMapped.timezone,
                 creatorId: connection.userId,
                 organizationId: connection.organizationId,
-                recurrenceParentId: root.id,
+                recurrenceParentId: rootId,
                 originalStartAt,
                 isCancelled: false,
-                source: 'EXTERNAL_ICS' as const
+                source: 'EXTERNAL_ICS'
             };
 
-            const existingExceptionMapping = await prisma.externalEventMapping.findUnique({
-                where: { connectionId_externalEventId: { connectionId: connection.id, externalEventId } }
-            });
-
-            const exception = existingExceptionMapping
-                ? await prisma.calendarEvent.update({ where: { id: existingExceptionMapping.calendarEventId }, data: exceptionData })
-                : await prisma.calendarEvent.create({ data: exceptionData });
-
-            await prisma.externalEventMapping.upsert({
-                where: { connectionId_externalEventId: { connectionId: connection.id, externalEventId } },
-                create: { connectionId: connection.id, calendarEventId: exception.id, externalEventId, lastPulledAt: new Date() },
-                update: { lastPulledAt: new Date() }
+            const existingId = existingByExternalId.get(externalEventId);
+            exceptionItems.push({
+                externalEventId,
+                calendarEventId: existingId ?? crypto.randomUUID(),
+                isNew: !existingId,
+                data
             });
             freshExternalIds.add(externalEventId);
-            imported++;
+        }
+    }
+
+    await flushCalendarEvents(exceptionItems);
+
+    // ── Mappings : création groupée pour les nouveaux, bump groupé de
+    // lastPulledAt pour les existants (même valeur pour toutes les lignes
+    // touchées → updateMany fait ça en une seule requête). ──────────────
+    const allItems = [...rootItems, ...exceptionItems];
+    const newItems = allItems.filter(i => i.isNew);
+    const existingItems = allItems.filter(i => !i.isNew);
+
+    if (newItems.length > 0) {
+        await prisma.externalEventMapping.createMany({
+            data: newItems.map(i => ({
+                connectionId: connection.id,
+                calendarEventId: i.calendarEventId,
+                externalEventId: i.externalEventId,
+                lastPulledAt: new Date()
+            }))
+        });
+    }
+    if (existingItems.length > 0) {
+        await prisma.externalEventMapping.updateMany({
+            where: { connectionId: connection.id, externalEventId: { in: existingItems.map(i => i.externalEventId) } },
+            data: { lastPulledAt: new Date() }
+        });
+    }
+
+    // ── Notifications temps réel : une requête groupée pour récupérer les
+    // lignes matérialisées plutôt qu'un fetch par événement. ───────────
+    if (allItems.length > 0) {
+        const rows = await prisma.calendarEvent.findMany({ where: { id: { in: allItems.map(i => i.calendarEventId) } } });
+        for (const row of rows) {
+            io.to(`user:${connection.userId}`).emit('agenda:event-updated', { event: row });
         }
     }
 
@@ -149,7 +238,7 @@ export async function importIcsText(connection: ExternalCalendarConnection, icsT
         }
     }
 
-    return { imported };
+    return { imported: allItems.length };
 }
 
 export async function markIcsConnectionError(connectionId: string, message: string): Promise<void> {
