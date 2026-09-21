@@ -77,6 +77,8 @@ export const createFolderSchema = z.object({
 });
 
 export const moveFileSchema = z.object({
+  // Lu par le handler mais absent du schéma jusqu'ici (audit P23).
+  fileId: z.string().min(1),
   folderId: z.string().cuid().nullable().optional(),
 });
 
@@ -100,6 +102,14 @@ export const createThreadSchema = z.object({
   isReadOnly: z.boolean().optional(),
   isPrivate: z.boolean().optional(),
   writersId: z.array(z.string()).optional(),
+  // Lus par les deux handlers de création mais absents du schéma jusqu'ici :
+  // ils ne passaient que parce que la sortie Zod n'était pas réaffectée à
+  // req.body (audit P23). `keys` = ThreadKey chiffrées par destinataire.
+  keys: z.array(z.object({
+    userId: z.string().min(1),
+    encryptedKey: z.string().min(1).max(8192),
+  })).max(500).optional(),
+  accessMembersId: z.array(z.string()).max(500).optional(),
 });
 
 export const updateThreadSchema = z.object({
