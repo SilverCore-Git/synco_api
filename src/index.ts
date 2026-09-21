@@ -76,6 +76,26 @@ if (process.env.NODE_ENV === 'development') {
   console.warn('[API] NODE_ENV=development — les erreurs internes détaillées sont exposées. Ne jamais utiliser en dehors du développement local.');
 }
 
+// Fail-fast plutôt qu'avertissement : les correctifs M2 (trust proxy) et M4
+// (claim `aud`) sont tous deux conditionnés à une variable d'environnement,
+// donc silencieusement INACTIFS si elle manque — le code se comporte alors
+// exactement comme avant le correctif. Un démarrage qui échoue est visible ;
+// un warn noyé dans un flux de logs ne l'est pas (audit P14).
+if (process.env.NODE_ENV === 'production') {
+  const REQUIRED_IN_PRODUCTION = [
+    'TRUST_PROXY_HOPS',    // sans elle, tous les quotas par IP deviennent globaux
+    'KEYCLOAK_CLIENT_ID',  // sans elle, le claim `aud` n'est pas vérifié
+    'ALLOWED_ORIGINS',
+    'SUPER_ADMIN_ID',      // sans elle, repli sur un UUID codé en dur
+  ];
+  const missing = REQUIRED_IN_PRODUCTION.filter(v => !process.env[v]);
+  if (missing.length > 0) {
+    throw new Error(
+      `Variables d'environnement requises en production : ${missing.join(', ')} — voir .env.example`
+    );
+  }
+}
+
 // Create HTTP or HTTPS server based on configuration
 let server;
 if (USE_HTTPS) {
