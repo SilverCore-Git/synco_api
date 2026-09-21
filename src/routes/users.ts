@@ -292,6 +292,27 @@ router.post('/me/pin/unlock', validateRequest(validators.pinUnlockSchema), async
 });
 
 
+// Seuls ces attributs Keycloak sont pilotables par l'utilisateur lui-même.
+// `z.record()` contraint le type des VALEURS, jamais l'ensemble des CLÉS : sans
+// cette borne, n'importe quel attribut du realm était inscriptible sur son
+// propre compte via le client admin de l'API. Dès qu'un protocol mapper
+// « User Attribute -> claim » existe (motif courant pour department, tenant,
+// tier, plan), c'est un chemin d'escalade — y compris vers les autres services
+// qui consomment les tokens du même realm (audit P12).
+//
+// L'atténuation par le User Profile du realm, qui supprime silencieusement les
+// attributs non déclarés, est externe au code et peut changer : on ne s'y fie
+// pas. Les préférences applicatives passent de toute façon par
+// /api/users/me/settings (User.data.settings), pas par cette route.
+const ALLOWED_KC_ATTRIBUTES = ['locale', 'phoneNumber', 'timezone'] as const;
+
+const attributeSchema = z
+  .record(z.string(), z.union([z.string().max(256), z.array(z.string().max(256)).max(10)]))
+  .refine(
+    obj => Object.keys(obj).every(k => (ALLOWED_KC_ATTRIBUTES as readonly string[]).includes(k)),
+    { message: 'Attribut non autorisé' }
+  );
+
 // POST /api/users/me/update-attr - update keycloak attributs
 router.post('/me/update-attr', async (req: Request, res: Response): Promise<void> => {
 
@@ -305,7 +326,6 @@ router.post('/me/update-attr', async (req: Request, res: Response): Promise<void
       return;
     }
 
-    const attributeSchema = z.record(z.string(), z.union([z.string(), z.array(z.string())]));
     const parsedAttributes = attributeSchema.safeParse(attributs);
 
     if (!parsedAttributes.success) {
