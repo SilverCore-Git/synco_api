@@ -386,7 +386,7 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
 
         res.status(200).json({ ...metadata, dmPeerId });
     } catch (error: any) {
-        res.status(404).json({ error: error.message || 'Métadonnées introuvables.' });
+        res.status(404).json({ error: 'Métadonnées introuvables.' });
         console.error('[CDNRoutes] ' + error);
     }
 });
@@ -427,7 +427,7 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
         }
 
     } catch (error: any) {
-        res.status(404).json({ error: error.message || "Métadonnées introuvables." });
+        res.status(404).json({ error: "Métadonnées introuvables." });
         console.error('[CDNRoutes] ' + error);
     }
 
@@ -474,7 +474,7 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
         }
         
     } catch (error: any) {
-        res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
+        res.status(500).json({ error: "Erreur lors de la mise à jour du contenu." });
         console.error('[CDNRoutes] ' + error);
     }
 });
@@ -537,7 +537,7 @@ router.put('/content-e2ee/:id', upload.single('file'), async (req: Request, res:
         }
 
     } catch (error: any) {
-        res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
+        res.status(500).json({ error: "Erreur lors de la mise à jour du contenu." });
         console.error('[CDNRoutes] ' + error);
     } finally {
         if (req.file && req.file.path) {
@@ -578,7 +578,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
         }
         
     } catch (error: any) {
-        res.status(500).json({ error: error.message || "Erreur lors de la suppression." });
+        res.status(500).json({ error: "Erreur lors de la suppression." });
         console.error('[CDNRoutes] ' + error);
     }
 });
@@ -622,7 +622,7 @@ router.post('/disable-e2ee/:id', upload.single('file'), async (req: Request, res
         }
         
     } catch (error: any) {
-        res.status(500).json({ error: error.message || "Erreur lors de la désactivation de l'E2EE." });
+        res.status(500).json({ error: "Erreur lors de la désactivation de l'E2EE." });
         console.error('[CDNRoutes] ' + error);
     } finally {
         if (req.file && req.file.path) {

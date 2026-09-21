@@ -171,7 +171,9 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -240,7 +242,9 @@ export async function listWebhooks(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -304,7 +308,9 @@ export async function getWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -416,7 +422,9 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -484,7 +492,9 @@ export async function deleteWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -571,7 +581,9 @@ export async function regenerateWebhookToken(req: any, res: Response): Promise<v
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -646,7 +658,9 @@ export async function getWebhookStats(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -718,7 +732,9 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
