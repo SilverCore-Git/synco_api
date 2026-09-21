@@ -10,6 +10,7 @@ import {
 } from '@/config/permissions.config.js';
 import { io } from '@/websocket/ws.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
+import { resolveRoleEffectivePermissions } from '@/services/roleService.js';
 
 
 const router = Router();
@@ -412,6 +413,25 @@ router.post('/:orgId/roles/:roleId/members', async (req: Request, res: Response)
     if (role.isSystem && role.name === 'OWNER' && perm.role !== 'OWNER') {
       res.status(403).json({ error: 'Seul le propriétaire peut assigner le rôle OWNER' });
       return;
+    }
+
+    // Même borne anti-escalade qu'à la création et à l'édition d'un rôle
+    // (H1/H2) : assigner un rôle, c'est accorder ses permissions. Sans ce
+    // contrôle, ORG_ROLES seul suffisait à s'octroyer ADMIN — qui porte ALLOW
+    // sur toutes les permissions — et donc à prendre le contrôle complet de
+    // l'organisation (audit P3).
+    if (!perm.isOwner) {
+      const grantedByRole = await resolveRoleEffectivePermissions(role.id, role.name);
+      const escalating = PERMISSION_KEYS.filter(
+        k => grantedByRole[k] === 'ALLOW' && !perm.permissions[k]
+      );
+      if (escalating.length > 0) {
+        res.status(403).json({
+          error: 'Vous ne pouvez pas assigner un rôle accordant des permissions que vous ne possédez pas',
+          permissions: escalating,
+        });
+        return;
+      }
     }
 
     const memberRole = await prisma.memberRole.upsert({
