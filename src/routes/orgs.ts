@@ -245,6 +245,14 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
       let aiApiKeyToSave: string | undefined = undefined;
       
       if (activeModules && activeModules.aiConfig) {
+        // ORG_AI figurait au registre et dans l'UI des rôles (« Configurer
+        // l'assistant Synco IA ») mais n'était évaluée nulle part : la config
+        // IA — clé API comprise — était modifiable avec ORG_GENERAL seul.
+        // Même classe que P8 (VIEW / SHARE / UPLOAD jamais évaluées).
+        if (perm.role !== 'OWNER' && !perm.permissions['ORG_AI']) {
+          res.status(403).json({ error: 'Forbidden: permission ORG_AI requise pour configurer Synco IA' });
+          return;
+        }
         if (activeModules.aiConfig.apiKey !== undefined) {
           if (activeModules.aiConfig.apiKey !== '') {
             aiApiKeyToSave = activeModules.aiConfig.apiKey;
