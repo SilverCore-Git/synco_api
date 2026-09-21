@@ -435,5 +435,63 @@ git commit -m "test(security): regression suite for the 2026-09-20 pentest findi
 
 ---
 
-**Document maintenu par Mistral Vibe**  
+## 📅 **21 Septembre 2026 - Agenda : synchronisation bidirectionnelle Google Calendar**
+
+**Durée** : Session complète
+**Priorité** : ⭐⭐⭐⭐ (Haute)
+**Complexité** : Élevée
+**Statut** : 🔄 **EN COURS** (backend fait, migration/`.env`/frontend restent)
+
+### **Objectif**
+Faire suite à une demande produit "ajouter le support des liens iCal (export/import)" — la réflexion en amont (voir échange avec le propriétaire) a établi que le lien `.ics` est structurellement en lecture seule et que le besoin réel exprimé est une **vraie synchronisation bidirectionnelle** avec Google Calendar (puis Outlook en v2), ce qui exige une intégration OAuth par fournisseur plutôt qu'un simple lien. Spec complète : `vibe/features/GOOGLE_CALENDAR_SYNC_FEATURE.md`.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `prisma/schema.prisma` (ajouts) | `ExternalCalendarConnection`, `ExternalEventMapping`, `ExternalCalendarOAuthState`, enums `ExternalCalendarProvider`/`ExternalConnectionStatus`/`CalendarEventSource`, `CalendarEvent.source`. |
+| `src/utils/googleCalendarCrypto.ts` | Chiffrement AES-256-GCM des tokens OAuth, clé maître dédiée `SYNCO_GOOGLE_OAUTH_MASTER_KEY` (fail-fast au démarrage, même discipline que `webhookCrypto.ts`). |
+| `src/services/agenda/googleRRuleMapper.ts` | Correspondance `recurrenceRule` JSON Synco ↔ `RRULE` RFC 5545 Google (FREQ/INTERVAL/UNTIL/COUNT ; refuse plutôt qu'approxime BYDAY/RDATE/règles multiples). |
+| `src/services/googleCalendar/oauthClient.ts` | Flot OAuth PKCE + `state` (auth URL, échange du code, révocation). |
+| `src/services/googleCalendar/connectionClient.ts` | Client Google authentifié par connexion, persistance auto du refresh de token, détection `invalid_grant`. |
+| `src/services/googleCalendar/eventMapper.ts` | `CalendarEvent` Synco ↔ `event` Google (start/end, all-day, recurrence). |
+| `src/services/googleCalendar/syncService.ts` | Pull incrémental (`syncToken`, gestion 410, séries+exceptions), push (create/update/delete, y compris occurrences isolées via `events.instances`), résolution de conflit par `updatedAt`. |
+| `src/services/googleCalendar/watchService.ts` | Canal `events.watch`, renouvellement 24h avant expiration, no-op sans `API_PUBLIC_URL` HTTPS. |
+| `src/services/googleCalendar/connectionService.ts` | Liste/déconnexion/sync manuelle, `getPermission` + ownership strict (personnel, pas d'override admin). |
+| `src/routes/googleCalendarConnections.ts` | Routes privées `/api/orgs/:orgId/agenda/external/...`. |
+| `src/routes/googleCalendarIntegration.ts` | Routes publiques : callback OAuth + récepteur webhook Google. |
+| `src/scripts/googleCalendarSync.ts` | Cron (`node-cron`, 5 min) : renouvellement des canaux + pull de secours. |
+| `vibe/features/GOOGLE_CALENDAR_SYNC_FEATURE.md` | Spec complète (architecture, endpoints, limitations v1, sécurité). |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/services/agendaService.ts` | `createEvent`/`updateEvent`/`deleteEvent`/`updateOccurrence`/`cancelOccurrence` déclenchent le push vers les connecteurs externes (fire-and-forget, jamais awaité). |
+| `src/index.ts` | Montage des deux nouveaux routers + import du cron `googleCalendarSync.js`. |
+| `.env.example` | `API_PUBLIC_URL`, `SYNCO_GOOGLE_OAUTH_MASTER_KEY`, `GOOGLE_CALENDAR_CLIENT_ID`/`SECRET`. |
+| `package.json` | + `googleapis@178.1.1`, `google-auth-library@11.0.0` (versions pinnées ≥ 7 jours, règle du projet). |
+
+### **Fonctionnalités Implémentées**
+✅ **OAuth Google avec PKCE** : `state` à usage unique lie le callback public (redirection navigateur, sans JWT) au bon `userId`/`orgId`.
+✅ **Sync bidirectionnelle réelle** : un event créé/modifié/supprimé dans Synco se répercute sur Google et inversement, y compris pour les séries récurrentes et leurs occurrences individuellement modifiées.
+✅ **Conflit résolu par la modification la plus récente**, jamais un écrasement aveugle.
+✅ **`tsc --noEmit` : 0 erreur.**
+
+### **Non fait dans cette session**
+- Pas de migration DB appliquée (pas de Postgres local démarré dans ce sandbox) — `bun x prisma migrate dev` ou `db push` à lancer avant de tester.
+- Pas de projet OAuth Google Cloud réel configuré — `GOOGLE_CALENDAR_CLIENT_ID`/`SECRET` à renseigner.
+- Frontend (`synco_app`) non touché — UI "Connecter Google Calendar" à faire dans les paramètres agenda.
+- Outlook/Microsoft Graph : différé en v2 (même modèle, `ExternalCalendarProvider` déjà extensible).
+- Pas de commit créé (non demandé explicitement).
+
+### **Prochaines Étapes**
+1. `bun x prisma migrate dev --name add_external_calendar_sync`.
+2. Créer le projet OAuth Google Cloud, configurer `.env`.
+3. UI frontend de connexion/déconnexion dans les paramètres agenda.
+4. Tests d'intégration (mock `googleapis`, non-régression cross-org sur les routes de connexion).
+
+---
+
+**Document maintenu par Mistral Vibe**
 **Prochaine mise à jour** : Après la prochaine session de développement
