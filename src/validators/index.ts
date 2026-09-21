@@ -70,6 +70,10 @@ export const updateWorkSpaceSchema = z.object({
 // Folder & File validators
 export const createFolderSchema = z.object({
   name: z.string().min(1).max(255).regex(/^[^<>:"/\\|?*]+$/, "Nom de dossier invalide"),
+  // Lus par le handler mais absents du schéma jusqu'ici : ils ne passaient
+  // que parce que la validation n'était pas stricte (audits P18, P23).
+  parentId: z.string().min(1).nullable().optional(),
+  orgId: z.string().min(1),
 });
 
 export const moveFileSchema = z.object({

@@ -541,6 +541,25 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
       return;
     }
 
+    if (!(await isSpaceMember(userId, spaceId, perm))) {
+      res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
+      return;
+    }
+
+    // Même validation que PATCH /files/move et /folders/move : un parent d'un
+    // autre espace ferait hériter le dossier d'overrides étrangers via
+    // resolveFolderOverrides, qui remonte la chaîne des parents (audit P18).
+    if (parentId) {
+      const parent = await prisma.folder.findFirst({
+        where: { id: parentId, workspaceId: spaceId },
+        select: { id: true },
+      });
+      if (!parent) {
+        res.status(400).json({ error: 'Dossier parent invalide pour cet espace' });
+        return;
+      }
+    }
+
     const newFolder = await prisma.folder.create({
       data: {
         name: name,
