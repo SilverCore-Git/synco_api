@@ -44,7 +44,7 @@ import aiChatRouter from './routes/aiChat.js';
 import rolesRouter from './routes/roles.js';
 import agendaRouter from './routes/agenda.js';
 import calendarAccessRouter from './routes/calendarAccess.js';
-import googleCalendarConnectionsRouter from './routes/googleCalendarConnections.js';
+import externalCalendarConnectionsRouter from './routes/externalCalendarConnections.js';
 import googleCalendarIntegrationRouter from './routes/googleCalendarIntegration.js';
 import agendaFeedRouter from './routes/agendaFeed.js';
 
@@ -52,6 +52,7 @@ import './websocket/ws.js';
 import './peer-server/peer.js';
 import './scripts/agendaReminders.js';
 import './scripts/googleCalendarSync.js';
+import './scripts/icsCalendarSync.js';
 import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
 import { fileManager } from './cdn/FileManager.js';
@@ -269,7 +270,7 @@ app.use('/api/search-index', searchIndexRouter);
 app.use('/api/orgs', rolesRouter);
 app.use('/api/orgs', agendaRouter);
 app.use('/api/orgs', calendarAccessRouter);
-app.use('/api/orgs', googleCalendarConnectionsRouter);
+app.use('/api/orgs', externalCalendarConnectionsRouter);
 
 // Routes Admin
 app.use('/api/admin', authMiddleware, adminMiddleware, adminRouter);
