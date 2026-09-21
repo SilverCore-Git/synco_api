@@ -547,7 +547,7 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
   try {
 
       const userId = req.user!.sub;
-      const { name, email, avatarUrl, job, description, notificationPreferences } = req.body;
+      const { name, avatarUrl, job, description, notificationPreferences } = req.body;
 
       if (!userId) 
       {
@@ -585,7 +585,6 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         where: { id: user.id },
         data: { 
           ...(name && { name }), 
-          ...(email && { email }), 
           ...(avatarUrl && { avatarUrl }), 
           ...(job !== undefined && { job }), 
           ...(description !== undefined && { description }),

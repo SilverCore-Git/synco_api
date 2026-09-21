@@ -157,7 +157,11 @@ export const InviteCheckResponseSchema = z.object({
 // User validators
 export const updateUserSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  email: z.string().email().optional(),
+  // `email` retiré : Keycloak est la source de vérité et getUserProfile()
+  // réécrit la colonne à chaque appel — le champ était donc à la fois non
+  // vérifié (aucune preuve de possession) et non durable (audit P25). Le
+  // changement d'adresse passe par le parcours Keycloak, qui envoie un
+  // e-mail de confirmation.
   avatarUrl: z.string().optional(),
   job: z.string().optional().nullable(),
   description: z.string().optional().nullable(),
