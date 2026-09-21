@@ -731,6 +731,10 @@ model Webhook {
   // Sécurité
   token  String @unique // Token dans l'URL
   secret String @db.Text // Secret pour HMAC
+  // Signature HMAC obligatoire. Défaut `false` en base pour ne pas casser les
+  // intégrations existantes ; les NOUVEAUX webhooks sont créés à `true` par
+  // le contrôleur (audit P17).
+  requireSignature Boolean @default(false)
 
   // Chiffrement E2EE
   e2eeEnabled Boolean @default(false)

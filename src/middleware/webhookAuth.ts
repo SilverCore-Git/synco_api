@@ -74,9 +74,22 @@ export async function webhookAuth(req: Request, res: Response, next: NextFunctio
       });
     }
     
-    // 2. Vérification de la signature HMAC (si headers présents)
+    // 2. Vérification de la signature HMAC
     const signatureHeader = req.get('X-Synco-Signature');
     const timestampHeader = req.get('X-Synco-Timestamp');
+
+    // Sans ce contrôle, la signature n'est vérifiée que si l'appelant veut
+    // bien l'envoyer : quiconque possède le token d'URL — qui transite en
+    // clair et finit dans les journaux de proxy — l'omet simplement et
+    // contourne HMAC ET anti-rejeu (audit P17).
+    if (webhook.requireSignature && !(signatureHeader && timestampHeader)) {
+      await logWebhookRequest(req, webhook, 'failed', 'Signature required');
+      return res.status(401).json({
+        success: false,
+        error: 'Unauthorized',
+        message: 'X-Synco-Signature and X-Synco-Timestamp headers are required for this webhook'
+      });
+    }
     
     if (signatureHeader && timestampHeader) {
       const parsed = parseSignature(signatureHeader);

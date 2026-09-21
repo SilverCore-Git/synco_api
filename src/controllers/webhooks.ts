@@ -49,6 +49,8 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
       permissions = ['send_messages'],
       e2eeEnabled = false
     } = req.body;
+    // Lu depuis la sortie Zod pour bénéficier du défaut `true` (audit P17).
+    const requireSignature: boolean = req.validatedWebhookData?.requireSignature ?? true;
     const creatorId = req.user!.sub;
 
     const workspace = await prisma.workSpace.findUnique({
@@ -125,6 +127,7 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
         token,
         secret,
         e2eeEnabled,
+        requireSignature,
         publicKey,
         privateKey,
         keyIv,
@@ -329,6 +332,7 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
       permissions,
       isActive,
       e2eeEnabled,
+      requireSignature,
       targetChannelId
     } = req.body;
     
@@ -362,6 +366,7 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
     if (permissions !== undefined) updateData.permissions = permissions;
     if (isActive !== undefined) updateData.isActive = isActive;
     if (e2eeEnabled !== undefined) updateData.e2eeEnabled = e2eeEnabled;
+    if (requireSignature !== undefined) updateData.requireSignature = requireSignature;
     if (targetChannelId !== undefined) {
       if (targetChannelId !== null) {
         const validThread = await prisma.thread.findFirst({
