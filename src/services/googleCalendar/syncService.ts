@@ -218,7 +218,10 @@ export interface DeletedEventMapping {
 export async function pushDeletedEventToConnections(mappings: DeletedEventMapping[]): Promise<void> {
     for (const m of mappings) {
         const connection = await prisma.externalCalendarConnection.findUnique({ where: { id: m.connectionId } });
-        if (!connection) continue;
+        // Un event supprimé peut porter un mapping vers une connexion ICS
+        // (matérialisé depuis un flux ICS, lui-même mappé) — rien à répercuter
+        // là-bas, ICS n'a pas d'API d'écriture.
+        if (!connection || connection.provider !== 'GOOGLE') continue;
         try {
             const { calendar } = await getGoogleClientForConnection(connection);
             await calendar.events.delete({ calendarId: connection.externalCalendarId, eventId: m.externalEventId }).catch(() => {});
@@ -242,8 +245,12 @@ export async function pushEventChangeToConnections(eventId: string): Promise<voi
     const event = await prisma.calendarEvent.findUnique({ where: { id: eventId } });
     if (!event) return;
 
+    // provider: 'GOOGLE' est indispensable ici — un ICS_URL/ICS_FILE est
+    // lecture seule (rien à pousser vers un flux statique) et n'a pas de
+    // client Google à construire ; sans ce filtre, getGoogleClientForConnection
+    // planterait dès qu'un utilisateur a aussi une connexion ICS.
     const connections = await prisma.externalCalendarConnection.findMany({
-        where: { userId: event.creatorId, organizationId: event.organizationId, status: 'ACTIVE' }
+        where: { userId: event.creatorId, organizationId: event.organizationId, status: 'ACTIVE', provider: 'GOOGLE' }
     });
     if (connections.length === 0) return;
 

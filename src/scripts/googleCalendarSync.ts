@@ -18,8 +18,11 @@ const BATCH_SIZE = 100;
 const FALLBACK_POLL_INTERVAL_MS = 15 * 60 * 1000;
 
 async function runCycle(): Promise<void> {
+    // provider: 'GOOGLE' — les connexions ICS_URL ont leur propre cron
+    // (icsCalendarSync.ts) ; ensureWatchChannel/pullConnection sont
+    // spécifiques à l'API Google et planteraient sur une connexion ICS.
     const connections = await prisma.externalCalendarConnection.findMany({
-        where: { status: 'ACTIVE' },
+        where: { status: 'ACTIVE', provider: 'GOOGLE' },
         take: BATCH_SIZE
     });
 
