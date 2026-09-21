@@ -602,18 +602,15 @@ export async function getWebhookStats(req: any, res: Response): Promise<void> {
     // Vérifier les permissions
     const isCreator = webhook.creatorId === userId;
     if (!isCreator) {
-      // Vérifier si l'utilisateur a la permission view_stats
-      const workspaceMember = await prisma.orgMember.findFirst({
-        where: {
-          userId,
-          organizationId: webhook.workspace.orgId
-        }
-      });
-      if (!workspaceMember) {
+      // La simple appartenance à l'organisation ne suffit pas : la télémétrie
+      // d'usage d'une intégration relève de la même permission que sa lecture
+      // et sa création (audit P11).
+      const perm = await getPermission(userId, { spaceId: webhook.workspaceId });
+      if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
         res.status(403).json({
           success: false,
           error: 'Forbidden',
-          message: 'You do not have permission to view stats for this webhook'
+          message: 'Permission ORG_WEBHOOKS requise'
         });
         return;
       }
@@ -684,17 +681,18 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     // Vérifier les permissions
     const isCreator = webhook.creatorId === userId;
     if (!isCreator) {
-      const workspaceMember = await prisma.orgMember.findFirst({
-        where: {
-          userId,
-          organizationId: webhook.workspace.orgId
-        }
-      });
-      if (!workspaceMember) {
+      // `testWebhook` ne simule rien : il délègue à receiveWebhook(), qui crée
+      // un vrai Message en base et le diffuse — sous une identité d'expéditeur
+      // choisie par l'appelant (username / avatar_url), et potentiellement dans
+      // un salon privé dont il n'est pas membre. La simple appartenance à
+      // l'organisation ne suffit donc pas : il faut la même permission que pour
+      // créer ou lire le webhook (audit P11).
+      const perm = await getPermission(userId, { spaceId: webhook.workspaceId });
+      if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
         res.status(403).json({
           success: false,
           error: 'Forbidden',
-          message: 'You do not have permission to test this webhook'
+          message: 'Permission ORG_WEBHOOKS requise'
         });
         return;
       }
