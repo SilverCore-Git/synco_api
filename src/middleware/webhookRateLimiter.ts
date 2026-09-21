@@ -149,10 +149,13 @@ export function createCustomWebhookLimiter(maxRequests: number, windowMs: number
   return rateLimit({
     windowMs,
     max: maxRequests,
+    // Clé composite IP + webhookId. `webhookId` seul est un segment d'URL
+    // librement choisi par l'appelant : chaque identifiant inventé ouvrait son
+    // propre compteur, ce qui annulait la limite — et c'est précisément pour
+    // cette raison que le correctif M7 (unknownWebhookLimiter) était inopérant
+    // sur des identifiants aléatoires (audit P13).
     // @ts-ignore - keyGenerator peut retourner string
-  keyGenerator: (req) => {
-    return req.params.webhookId || getClientIp(req) || 'unknown';
-  },
+  keyGenerator: (req) => `${getClientIp(req) || 'unknown'}:${req.params.webhookId || '-'}`,
     handler: (_req: Request, res: Response) => {
       res.status(429).json({
         success: false,
@@ -204,3 +207,29 @@ export async function isWebhookRateLimited(webhookId: string): Promise<boolean> 
   
   return true;
 }
+
+/**
+ * Plafond absolu par IP sur les requêtes webhook non authentifiées,
+ * indépendant du `webhookId` fourni : c'est lui qui borne réellement la
+ * croissance de `WebhookAuditLog`, puisqu'un attaquant contrôle librement le
+ * segment d'URL (audit P13).
+ *
+ * Se désactive dès qu'un webhook est authentifié — le quota par webhook
+ * légitime prend alors le relais.
+ */
+export const unknownWebhookIpLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: parseInt(process.env.WEBHOOK_UNKNOWN_IP_RATE_LIMIT_PER_MINUTE || '100'),
+  keyGenerator: (req: Request) => getClientIp(req) || 'unknown',
+  handler: (_req: Request, res: Response) => {
+    res.status(429).json({
+      success: false,
+      error: 'Rate limited',
+      message: 'Too many unauthenticated webhook requests from this IP address.',
+      retryAfter: 60
+    });
+  },
+  skip: (req: Request) => (req as any).webhookAuthenticated === true,
+  standardHeaders: true,
+  legacyHeaders: false,
+});

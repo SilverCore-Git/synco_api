@@ -7,7 +7,12 @@ const peerServer = PeerServer({
     port: port, 
     path: '/webrtc',
     key: process.env.PEER_PUBLISHABLE_KEY || 'peerjs',
-    allow_discovery: true,
+    // allow_discovery exposait GET /<key>/peers — la liste de tous les pairs
+    // connectés, donc des utilisateurs en ligne — sans aucune authentification,
+    // la `key` étant publiable par définition. Aucun usage côté synco_app : les
+    // identifiants de pairs transitent par la signalisation Socket.IO, déjà
+    // authentifiée (audit P21).
+    allow_discovery: false,
     proxied: isProxied
 });
 

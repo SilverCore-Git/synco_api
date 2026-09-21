@@ -70,9 +70,15 @@ export const updateWorkSpaceSchema = z.object({
 // Folder & File validators
 export const createFolderSchema = z.object({
   name: z.string().min(1).max(255).regex(/^[^<>:"/\\|?*]+$/, "Nom de dossier invalide"),
+  // Lus par le handler mais absents du schéma jusqu'ici : ils ne passaient
+  // que parce que la validation n'était pas stricte (audits P18, P23).
+  parentId: z.string().min(1).nullable().optional(),
+  orgId: z.string().min(1),
 });
 
 export const moveFileSchema = z.object({
+  // Lu par le handler mais absent du schéma jusqu'ici (audit P23).
+  fileId: z.string().min(1),
   folderId: z.string().cuid().nullable().optional(),
 });
 
@@ -96,6 +102,14 @@ export const createThreadSchema = z.object({
   isReadOnly: z.boolean().optional(),
   isPrivate: z.boolean().optional(),
   writersId: z.array(z.string()).optional(),
+  // Lus par les deux handlers de création mais absents du schéma jusqu'ici :
+  // ils ne passaient que parce que la sortie Zod n'était pas réaffectée à
+  // req.body (audit P23). `keys` = ThreadKey chiffrées par destinataire.
+  keys: z.array(z.object({
+    userId: z.string().min(1),
+    encryptedKey: z.string().min(1).max(8192),
+  })).max(500).optional(),
+  accessMembersId: z.array(z.string()).max(500).optional(),
 });
 
 export const updateThreadSchema = z.object({
@@ -143,7 +157,11 @@ export const InviteCheckResponseSchema = z.object({
 // User validators
 export const updateUserSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  email: z.string().email().optional(),
+  // `email` retiré : Keycloak est la source de vérité et getUserProfile()
+  // réécrit la colonne à chaque appel — le champ était donc à la fois non
+  // vérifié (aucune preuve de possession) et non durable (audit P25). Le
+  // changement d'adresse passe par le parcours Keycloak, qui envoie un
+  // e-mail de confirmation.
   avatarUrl: z.string().optional(),
   job: z.string().optional().nullable(),
   description: z.string().optional().nullable(),
@@ -164,4 +182,14 @@ export const updateUserNameSchema = z.object({
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: z.string().min(8).max(128),
+});
+
+// Reactions — borner ce champ comme tous les autres champs texte libres de
+// l'API (cf. webhookValidation.ts) : sans limite, une « réaction » pouvait
+// peser 1 Mo, être persistée sans plafond de lignes par message (unicité sur
+// (messageId, userId, emoji)) et rediffusée à toute la room à chaque
+// chargement d'historique (audit P24). 16 caractères couvrent les séquences
+// emoji composées (ZWJ, modificateurs de teint, drapeaux).
+export const reactionSchema = z.object({
+  emoji: z.string().min(1).max(16),
 });

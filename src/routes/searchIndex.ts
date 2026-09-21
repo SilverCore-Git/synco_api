@@ -1,7 +1,20 @@
 import { Router, Request, Response } from 'express';
+import { z } from 'zod';
 import { prisma } from '@/lib/prisma.js';
+import { requireThreadAccess } from '@/utils/access.js';
 
 const router = Router();
+
+// Aucun des cinq champs du corps n'était validé : borner les blobs comme tous
+// les autres champs texte libres de l'API (audit P5).
+const createIndexSchema = z.object({
+  workspaceId: z.string().min(1).optional().nullable(),
+  threadId: z.string().min(1).optional().nullable(),
+  type: z.string().min(1).max(64),
+  resourceId: z.string().min(1).max(128),
+  encryptedBlob: z.string().min(1).max(256 * 1024),
+  iv: z.string().min(1).max(256),
+});
 
 // Récupérer les index d'un Workspace
 router.get('/workspace/:workspaceId', async (req: Request, res: Response) => {
@@ -60,6 +73,16 @@ router.get('/thread/:threadId', async (req: Request, res: Response) => {
       return;
     }
 
+    // Seule condition avant ce correctif : être authentifié. Le threadId venant
+    // du client atteignait Prisma sans aucun contrôle d'appartenance, ce qui
+    // rendait l'index de n'importe quel salon de la plateforme lisible, toutes
+    // organisations confondues (audit P5).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
     const indexes = await prisma.encryptedSearchIndex.findMany({
       where: { threadId }
     });
@@ -101,12 +124,12 @@ router.post('/', async (req: Request, res: Response) => {
       return;
     }
 
-    const { workspaceId, threadId, type, resourceId, encryptedBlob, iv } = req.body;
-
-    if (!type || !resourceId || !encryptedBlob || !iv) {
-      res.status(400).json({ error: 'Missing required fields' });
+    const parsed = createIndexSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Validation Error' });
       return;
     }
+    const { workspaceId, threadId, type, resourceId, encryptedBlob, iv } = parsed.data;
 
     if (workspaceId) {
       // Vérifier que l'utilisateur a accès au workspace
@@ -121,6 +144,17 @@ router.post('/', async (req: Request, res: Response) => {
 
       if (!workspace) {
         res.status(403).json({ error: 'Forbidden or Workspace not found' });
+        return;
+      }
+    }
+
+    // `threadId` n'était contrôlé nulle part : n'envoyer que lui contournait
+    // l'unique garde et permettait d'empoisonner l'index du salon de n'importe
+    // quelle organisation (audit P5).
+    if (threadId) {
+      const access = await requireThreadAccess(userId, threadId);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error });
         return;
       }
     }

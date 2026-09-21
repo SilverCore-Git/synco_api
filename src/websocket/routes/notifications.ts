@@ -37,6 +37,21 @@ export default (io: Server, socket: Socket) => {
         const senderId = socket.data.userId;
         const { userId, type, title, body, data, metadata } = validated;
 
+        // Même règle que POST /api/notifications depuis N3 : un client ne
+        // notifie que lui-même. Sans ça, tout compte authentifié — y compris
+        // sans aucune appartenance commune avec la cible — poussait un titre
+        // et un corps arbitraires vers n'importe quel utilisateur de la
+        // plateforme, jusque dans ses notifications système via FCM/APNS,
+        // avec le branding légitime de l'application (audit P9).
+        //
+        // Les notifications inter-utilisateurs légitimes passent par
+        // createAndSendNotification(), côté serveur, après un contrôle métier
+        // (assignation de tâche, ajout à un espace, mention).
+        if (userId !== senderId) {
+          callback({ success: false, error: 'Cannot send notification to other users' });
+          return;
+        }
+
         // 1. Créer la notification en base
         const notification = await prisma.notification.create({
           data: {

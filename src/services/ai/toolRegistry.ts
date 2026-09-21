@@ -95,7 +95,11 @@ export const toolRegistry: ToolSpec[] = [
         parameters: z.object({ taskId: z.string() }),
         category: 'server',
         mutating: false,
-        execute: async ({ orgId, args }) => getTask(orgId, args.taskId),
+        // getTask(userId, orgId, taskId) — le paramètre userId a été ajouté par
+        // le correctif N1 sans mettre à jour cet appelant, qui passait donc
+        // userId = orgId, orgId = taskId, taskId = undefined et échouait à
+        // chaque invocation (audit P26, fail-closed).
+        execute: async ({ orgId, userId, args }) => getTask(userId, orgId, args.taskId),
     },
     {
         name: 'list_spaces',

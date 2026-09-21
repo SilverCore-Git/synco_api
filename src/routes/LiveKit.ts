@@ -1,5 +1,6 @@
 import getUserProfile from '@/utils/getUserProfile.js';
 import getPermission from '@/utils/getPermission.js';
+import { requireThreadAccess } from '@/utils/access.js';
 import { prisma } from '@/lib/prisma.js';
 import { Router, Request, Response } from 'express';
 import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
@@ -32,10 +33,22 @@ router.post('/token', async (req: Request, res: Response) => {
             return res.status(400).json({ error: "threadId et userId sont requis." });
         }
 
-        const perm = await getPermission(userId, { threadId });
-        if (!perm)
+        // Le message d'erreur annonçait un contrôle d'appartenance AU SALON que
+        // `getPermission` ne fait pas : il ne consulte ni isPrivate ni membersId,
+        // donc tout membre de l'organisation obtenait un token LiveKit pour un
+        // salon vocal privé. C'est la règle qu'appliquait déjà le handler
+        // WebSocket join-thread (audit P4).
+        const access = await requireThreadAccess(userId, threadId);
+        if (!access.ok)
         {
-            return res.status(403).json({ error: "Vous n'êtes pas membre de ce salon." });
+            return res.status(access.status).json({ error: access.error });
+        }
+        const perm = access.perm;
+
+        const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+        if (!thread)
+        {
+            return res.status(404).json({ error: "Salon introuvable." });
         }
 
         const userProfile = await getUserProfile(userId);
@@ -54,9 +67,8 @@ router.post('/token', async (req: Request, res: Response) => {
         // WRITE mirrors the text-channel permission model: a GUEST or a
         // non-writer on a read-only thread shouldn't be able to broadcast
         // audio/video merely because voice access was already granted (M5).
-        const thread = await prisma.thread.findUnique({ where: { id: threadId } });
         const canPublish = !!perm.permissions['WRITE']
-            && !(thread?.isReadOnly
+            && !(thread.isReadOnly
                 && thread.ownerId !== userId
                 && !thread.writersId.includes(userId)
                 && !perm.permissions['FOLDER_MANAGE']);
@@ -192,10 +204,13 @@ router.get('/rooms', async (req: Request, res: Response) => {
         // Les noms de salons LiveKit sont les threadId (cf. /token ci-dessus) : ne
         // renvoyer que ceux correspondant à des threads réellement accessibles à
         // l'utilisateur, jamais la liste complète de la plateforme (cf. audit CRIT-E).
+        // Même règle que POST /token : sans le contrôle des salons privés, cette
+        // liste énumérait les salons vocaux privés actifs de l'organisation
+        // (audit P4).
         const visibleRooms = [];
         for (const room of rooms) {
-            const perm = await getPermission(userId, { threadId: room.name });
-            if (perm) visibleRooms.push(room);
+            const access = await requireThreadAccess(userId, room.name);
+            if (access.ok) visibleRooms.push(room);
         }
 
         return res.json(visibleRooms);

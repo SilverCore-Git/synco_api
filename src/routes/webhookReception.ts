@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { receiveWebhook } from '@/controllers/webhooks.js';
-import { webhookIPLimiter, createCustomWebhookLimiter } from '@/middleware/webhookRateLimiter.js';
+import { webhookIPLimiter, createCustomWebhookLimiter, unknownWebhookIpLimiter } from '@/middleware/webhookRateLimiter.js';
 import { webhookAuth } from '@/middleware/webhookAuth.js';
 import { webhookValidation } from '@/middleware/webhookValidation.js';
 import { extractRawBody } from '@/utils/webhookSecurity.js';
@@ -35,6 +35,7 @@ const tagGithubWebhook = (req: any, _res: any, next: any) => {
 router.post(
   '/:webhookId/:token',
   webhookIPLimiter,
+  unknownWebhookIpLimiter,
   unknownWebhookLimiter,
   extractRawBody(),
   webhookLimiter,
@@ -46,6 +47,7 @@ router.post(
 router.post(
   '/:webhookId/:token/github',
   webhookIPLimiter,
+  unknownWebhookIpLimiter,
   unknownWebhookLimiter,
   extractRawBody(),
   webhookLimiter,

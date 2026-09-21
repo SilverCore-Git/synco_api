@@ -3,6 +3,8 @@ import {
   SYSTEM_ROLES,
   SYSTEM_ROLE_DEFAULTS,
   PERMISSION_KEYS,
+  type Permission,
+  type PermissionValue,
 } from '@/config/permissions.config.js';
 
 /**
@@ -134,4 +136,33 @@ function mapLegacyRole(legacy: string): string {
     'MEMBER': 'MEMBER',
   };
   return mapping[legacy] || 'MEMBER';
+}
+
+/**
+ * Permissions effectives accordées par un rôle : les lignes `RolePermission`
+ * en base, complétées par les defaults système pour les clés absentes ou
+ * laissées à `INHERIT`.
+ *
+ * Sert à empêcher qu'assigner un rôle ne devienne un chemin d'escalade :
+ * la borne anti-escalade de H1/H2 ne couvrait que l'écriture déclarative des
+ * permissions (création/édition d'un rôle), pas le rattachement d'un membre à
+ * un rôle qui les porte déjà (audit P3).
+ */
+export async function resolveRoleEffectivePermissions(
+  roleId: string,
+  roleName: string
+): Promise<Record<Permission, PermissionValue>> {
+  const dbPerms = await prisma.rolePermission.findMany({ where: { roleId } });
+  const systemDefaults = SYSTEM_ROLE_DEFAULTS[roleName];
+
+  const effective = {} as Record<Permission, PermissionValue>;
+  for (const key of PERMISSION_KEYS) {
+    const dbPerm = dbPerms.find(p => p.permission === key);
+    if (dbPerm && dbPerm.value !== 'INHERIT') {
+      effective[key] = dbPerm.value as PermissionValue;
+    } else {
+      effective[key] = systemDefaults?.[key] ?? 'INHERIT';
+    }
+  }
+  return effective;
 }

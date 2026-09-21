@@ -5,6 +5,7 @@ import * as fs from 'fs/promises';
 import { fileManager } from './FileManager.js';
 import { ensureTaskAttachmentsFolder } from './taskAttachmentFolder.js';
 import getPermission from '@/utils/getPermission.js';
+import { isSpaceMember } from '@/utils/access.js';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import path from 'path';
@@ -15,6 +16,34 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Un fichier rangé dans un espace n'est accessible qu'aux membres de cet
+ * espace. `READ` étant accordé au niveau organisation par défaut au rôle
+ * MEMBER, le seul test `perm.permissions['READ']` servait le blob quel que
+ * soit l'espace auquel le fichier appartenait (audit P7).
+ *
+ * Les fichiers sans `workspaceId` (pièces jointes de DM, de salon d'org, de
+ * tâche) ne relèvent pas de cette frontière et gardent le contrôle org-level.
+ */
+async function canAccessStoredFile(
+    userId: string,
+    metadata: { ownerId?: string | null; workspaceId?: string | null; orgId?: string | null },
+    permission: 'READ' | 'CONTENT_DELETE'
+): Promise<boolean> {
+    if (metadata.ownerId === userId) return true;
+
+    const perm = await getPermission(userId, {
+        spaceId: metadata.workspaceId || undefined,
+        orgId: metadata.orgId || undefined,
+    });
+    if (!perm || !perm.permissions[permission]) return false;
+
+    if (metadata.workspaceId) {
+        return await isSpaceMember(userId, metadata.workspaceId, perm);
+    }
+    return true;
+}
 const tempDir = path.join(__dirname, '../../temp');
 
 // Pas de valeur par défaut : un secret codé en dur ('synco_secret_key_123')
@@ -76,6 +105,16 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
     const perm = await getPermission(ownerId, { orgId, spaceId: workspaceId });
     if (!perm) {
         res.status(403).json({ error: "Unauthorized" });
+        return;
+    }
+
+    // La permission UPLOAD figurait au registre et dans l'UI de configuration
+    // des rôles, mais n'était évaluée nulle part sur cette route : un GUEST
+    // (UPLOAD: DENY) déposait des fichiers jusqu'au quota de l'organisation,
+    // et tout DENY explicite posé par un administrateur restait sans effet
+    // (audit P8).
+    if (!perm.permissions['UPLOAD']) {
+        res.status(403).json({ error: "Forbidden: permission UPLOAD requise" });
         return;
     }
 
@@ -271,8 +310,7 @@ router.get('/download/:id', async (req: Request, res: Response) => {
             return;
         }
 
-        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (metadata.ownerId !== userId && (!perm || !perm.permissions['READ'])) {
+        if (!(await canAccessStoredFile(userId, metadata, 'READ'))) {
             res.status(403).json({ error: "Forbidden: You do not have access to this file" });
             return;
         }
@@ -324,9 +362,9 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
             return;
         }
 
-        // Permission check: must have READ access, or be the file owner
-        const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (metadata.ownerId !== userId && (!perm || !perm.permissions['READ'])) {
+        // Permission check: must have READ access on the file AND, when it lives
+        // in a space, be a member of that space (audit P7).
+        if (!(await canAccessStoredFile(userId, metadata, 'READ'))) {
             res.status(403).json({ error: 'Forbidden: You do not have access to this file' });
             return;
         }
@@ -348,7 +386,7 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
 
         res.status(200).json({ ...metadata, dmPeerId });
     } catch (error: any) {
-        res.status(404).json({ error: error.message || 'Métadonnées introuvables.' });
+        res.status(404).json({ error: 'Métadonnées introuvables.' });
         console.error('[CDNRoutes] ' + error);
     }
 });
@@ -389,7 +427,7 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
         }
 
     } catch (error: any) {
-        res.status(404).json({ error: error.message || "Métadonnées introuvables." });
+        res.status(404).json({ error: "Métadonnées introuvables." });
         console.error('[CDNRoutes] ' + error);
     }
 
@@ -414,8 +452,11 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
             return;
         }
 
+        // Aligné sur POST /disable-e2ee/:id, qui testait déjà les deux
+        // permissions : écrire le contenu d'un fichier suppose UPLOAD autant
+        // que WRITE (audit P8).
         const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'])) {
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'] || !perm.permissions['UPLOAD'])) {
             res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
             return;
         }
@@ -433,7 +474,7 @@ router.put('/content/:id', express.text({ type: '*/*', limit: '5mb' }), async (r
         }
         
     } catch (error: any) {
-        res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
+        res.status(500).json({ error: "Erreur lors de la mise à jour du contenu." });
         console.error('[CDNRoutes] ' + error);
     }
 });
@@ -472,8 +513,11 @@ router.put('/content-e2ee/:id', upload.single('file'), async (req: Request, res:
             return;
         }
 
+        // Aligné sur POST /disable-e2ee/:id, qui testait déjà les deux
+        // permissions : écrire le contenu d'un fichier suppose UPLOAD autant
+        // que WRITE (audit P8).
         const perm = await getPermission(userId, { fileId, spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'])) {
+        if (metadata.ownerId !== userId && (!perm || !perm.permissions['WRITE'] || !perm.permissions['UPLOAD'])) {
             res.status(403).json({ error: "Interdit : Vous n'avez pas la permission d'éditer ce fichier" });
             return;
         }
@@ -493,7 +537,7 @@ router.put('/content-e2ee/:id', upload.single('file'), async (req: Request, res:
         }
 
     } catch (error: any) {
-        res.status(500).json({ error: error.message || "Erreur lors de la mise à jour du contenu." });
+        res.status(500).json({ error: "Erreur lors de la mise à jour du contenu." });
         console.error('[CDNRoutes] ' + error);
     } finally {
         if (req.file && req.file.path) {
@@ -521,9 +565,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
             return;
         }
 
-        const perm = await getPermission(userId, { spaceId: metadata.workspaceId || undefined, orgId: metadata.orgId || undefined });
-
-        if (!perm || (!perm.permissions['CONTENT_DELETE'] && metadata.ownerId !== userId)) {
+        if (!(await canAccessStoredFile(userId, metadata, 'CONTENT_DELETE'))) {
             res.status(403).json({ error: "Forbidden: You do not have permission to delete this file" });
             return;
         }
@@ -536,7 +578,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
         }
         
     } catch (error: any) {
-        res.status(500).json({ error: error.message || "Erreur lors de la suppression." });
+        res.status(500).json({ error: "Erreur lors de la suppression." });
         console.error('[CDNRoutes] ' + error);
     }
 });
@@ -580,7 +622,7 @@ router.post('/disable-e2ee/:id', upload.single('file'), async (req: Request, res
         }
         
     } catch (error: any) {
-        res.status(500).json({ error: error.message || "Erreur lors de la désactivation de l'E2EE." });
+        res.status(500).json({ error: "Erreur lors de la désactivation de l'E2EE." });
         console.error('[CDNRoutes] ' + error);
     } finally {
         if (req.file && req.file.path) {

@@ -49,6 +49,8 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
       permissions = ['send_messages'],
       e2eeEnabled = false
     } = req.body;
+    // Lu depuis la sortie Zod pour bénéficier du défaut `true` (audit P17).
+    const requireSignature: boolean = req.validatedWebhookData?.requireSignature ?? true;
     const creatorId = req.user!.sub;
 
     const workspace = await prisma.workSpace.findUnique({
@@ -125,6 +127,7 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
         token,
         secret,
         e2eeEnabled,
+        requireSignature,
         publicKey,
         privateKey,
         keyIv,
@@ -143,12 +146,12 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
         userId: creatorId,
         ipAddress: getClientIp(req),
         userAgent: req.get('User-Agent'),
+        // `url` contient le token — même règle qu'à la régénération (audit P22).
         metadata: {
           name,
           description,
           permissions,
-          e2eeEnabled,
-          url
+          e2eeEnabled
         },
         success: true
       }
@@ -171,7 +174,9 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -240,7 +245,9 @@ export async function listWebhooks(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -304,7 +311,9 @@ export async function getWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -323,6 +332,7 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
       permissions,
       isActive,
       e2eeEnabled,
+      requireSignature,
       targetChannelId
     } = req.body;
     
@@ -356,6 +366,7 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
     if (permissions !== undefined) updateData.permissions = permissions;
     if (isActive !== undefined) updateData.isActive = isActive;
     if (e2eeEnabled !== undefined) updateData.e2eeEnabled = e2eeEnabled;
+    if (requireSignature !== undefined) updateData.requireSignature = requireSignature;
     if (targetChannelId !== undefined) {
       if (targetChannelId !== null) {
         const validThread = await prisma.thread.findFirst({
@@ -416,7 +427,9 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -484,7 +497,9 @@ export async function deleteWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -542,15 +557,13 @@ export async function regenerateWebhookToken(req: any, res: Response): Promise<v
         userId,
         ipAddress: getClientIp(req),
         userAgent: req.get('User-Agent'),
+        // Ne jamais consigner le token : c'est le facteur d'authentification
+        // du webhook, et le journaliser en clair annule l'intérêt même de la
+        // régénération — le nouveau token était archivé à l'instant où il
+        // remplaçait un token supposé compromis (audit P22). L'horodatage et
+        // l'auteur suffisent à tracer l'opération.
         metadata: {
-          oldToken: webhook.token,
-          newToken
-        },
-        oldValues: {
-          token: webhook.token
-        },
-        newValues: {
-          token: newToken
+          rotatedAt: new Date().toISOString()
         },
         success: true
       }
@@ -571,7 +584,9 @@ export async function regenerateWebhookToken(req: any, res: Response): Promise<v
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -602,18 +617,15 @@ export async function getWebhookStats(req: any, res: Response): Promise<void> {
     // Vérifier les permissions
     const isCreator = webhook.creatorId === userId;
     if (!isCreator) {
-      // Vérifier si l'utilisateur a la permission view_stats
-      const workspaceMember = await prisma.orgMember.findFirst({
-        where: {
-          userId,
-          organizationId: webhook.workspace.orgId
-        }
-      });
-      if (!workspaceMember) {
+      // La simple appartenance à l'organisation ne suffit pas : la télémétrie
+      // d'usage d'une intégration relève de la même permission que sa lecture
+      // et sa création (audit P11).
+      const perm = await getPermission(userId, { spaceId: webhook.workspaceId });
+      if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
         res.status(403).json({
           success: false,
           error: 'Forbidden',
-          message: 'You do not have permission to view stats for this webhook'
+          message: 'Permission ORG_WEBHOOKS requise'
         });
         return;
       }
@@ -649,7 +661,9 @@ export async function getWebhookStats(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }
@@ -684,17 +698,18 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     // Vérifier les permissions
     const isCreator = webhook.creatorId === userId;
     if (!isCreator) {
-      const workspaceMember = await prisma.orgMember.findFirst({
-        where: {
-          userId,
-          organizationId: webhook.workspace.orgId
-        }
-      });
-      if (!workspaceMember) {
+      // `testWebhook` ne simule rien : il délègue à receiveWebhook(), qui crée
+      // un vrai Message en base et le diffuse — sous une identité d'expéditeur
+      // choisie par l'appelant (username / avatar_url), et potentiellement dans
+      // un salon privé dont il n'est pas membre. La simple appartenance à
+      // l'organisation ne suffit donc pas : il faut la même permission que pour
+      // créer ou lire le webhook (audit P11).
+      const perm = await getPermission(userId, { spaceId: webhook.workspaceId });
+      if (!perm || !perm.permissions['ORG_WEBHOOKS']) {
         res.status(403).json({
           success: false,
           error: 'Forbidden',
-          message: 'You do not have permission to test this webhook'
+          message: 'Permission ORG_WEBHOOKS requise'
         });
         return;
       }
@@ -720,7 +735,9 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     res.status(500).json({
       success: false,
       error: 'Internal Server Error',
-      message: error.message
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
     });
   }
 }

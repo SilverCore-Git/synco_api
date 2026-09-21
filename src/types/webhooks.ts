@@ -152,6 +152,7 @@ export interface Webhook {
 
   // Chiffrement E2EE
   e2eeEnabled: boolean;
+  requireSignature: boolean;
   publicKey?: string | null;
   privateKey?: string | null;
   keyIv?: string | null;

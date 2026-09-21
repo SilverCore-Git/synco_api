@@ -330,10 +330,46 @@ router.patch(
         return;
       }
 
+      const existing = await prisma.thread.findUnique({
+        where: { id: threadId },
+        select: { organizationId: true, workspaceId: true, ownerId: true, isPrivate: true },
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Thread not found' });
+        return;
+      }
+
       const perm = await getPermission(userId, { threadId });
       if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_MANAGE'])) {
         res.status(403).json({ error: 'Forbidden: You do not have permission to update this thread' });
         return;
+      }
+
+      // Rendre public un salon privé n'est pas une opération de gestion
+      // ordinaire : FOLDER_MANAGE est une permission d'organisation, pas une
+      // permission sur CE salon. Réservé au propriétaire du salon et au
+      // propriétaire de l'organisation (audit P19).
+      if (isPrivate !== undefined && isPrivate !== existing.isPrivate) {
+        if (existing.ownerId !== userId && !perm.isOwner) {
+          res.status(403).json({ error: 'Seul le propriétaire du salon peut changer sa confidentialité' });
+          return;
+        }
+      }
+
+      // Même validation qu'à la création (POST /org/:orgId, POST /space/:spaceId) :
+      // la catégorie doit appartenir au même conteneur que le salon, sinon il
+      // apparaît dans l'arborescence d'un autre espace (audit P19).
+      if (categoryId) {
+        const category = await prisma.category.findFirst({
+          where: existing.workspaceId
+            ? { id: categoryId, workspaceId: existing.workspaceId }
+            : { id: categoryId, organizationId: existing.organizationId ?? undefined },
+          select: { id: true },
+        });
+        if (!category) {
+          res.status(400).json({ error: 'Catégorie invalide pour ce salon' });
+          return;
+        }
       }
 
       const thread = await prisma.thread.update({
