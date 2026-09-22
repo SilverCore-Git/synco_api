@@ -197,7 +197,7 @@ export default (io: Server, socket: Socket) => {
       encryptedAesKey: z.string().optional(),
       selfEncryptedAesKey: z.string().optional(),
       replyToId: z.string().optional(),
-      references: z.array(z.object({ type: z.enum(['user', 'thread', 'task', 'file']), id: z.string().min(1) })).max(50).optional()
+      references: z.array(z.object({ type: z.enum(['user', 'thread', 'task', 'file', 'role']), id: z.string().min(1) })).max(50).optional()
     });
 
     socket.on("dm:send-message", async (payload, callback?: (res: any) => void) => {

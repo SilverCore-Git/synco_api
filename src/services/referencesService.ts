@@ -5,7 +5,7 @@ import { createAndSendNotification } from './notificationService.js';
 import type { ReferenceTargetType } from '@prisma/client';
 
 export interface RawReference {
-    type: 'user' | 'thread' | 'task' | 'file';
+    type: 'user' | 'thread' | 'task' | 'file' | 'role';
     id: string;
 }
 
@@ -14,6 +14,7 @@ const TARGET_TYPE_MAP: Record<RawReference['type'], ReferenceTargetType> = {
     thread: 'THREAD',
     task: 'TASK',
     file: 'FILE',
+    role: 'ROLE',
 };
 
 /**
@@ -72,6 +73,19 @@ export async function validateReferences(
                 if (!file || file.orgId !== scope.orgId) return null;
                 const perm = await getPermission(senderId, { fileId: ref.id });
                 return perm ? ref : null;
+            }
+            case 'role': {
+                // Un rôle n'est pas une ressource privée avec sa propre ACL
+                // (contrairement à thread/task/file) : n'importe quel
+                // membre de l'org peut référencer n'importe quel rôle de
+                // son org, exactement comme pour 'user' ci-dessus — pas de
+                // getPermission ici, juste la vérification d'org.
+                const role = await prisma.role.findUnique({
+                    where: { id: ref.id },
+                    select: { orgId: true },
+                });
+                if (!role || role.orgId !== scope.orgId) return null;
+                return ref;
             }
             default:
                 return null;
@@ -133,9 +147,34 @@ interface NotifyMentionsArgs {
  * rien qu'en le taguant).
  */
 export async function notifyMentionedUsers(args: NotifyMentionsArgs): Promise<void> {
-    const mentionedUserIds = args.references
-        .filter(r => r.type === 'user' && r.id !== args.senderId)
+    const directUserIds = args.references
+        .filter(r => r.type === 'user')
         .map(r => r.id);
+
+    const roleIds = args.references
+        .filter(r => r.type === 'role')
+        .map(r => r.id);
+
+    let roleExpandedUserIds: string[] = [];
+    if (roleIds.length > 0) {
+        // Un <role:id> mentionné notifie tous les membres qui portent ce
+        // rôle — on repasse par MemberRole -> OrgMember pour retrouver les
+        // userId, scopé à l'org de la source (un rôle appartient à une org,
+        // pas à un membre en particulier).
+        const memberRoles = await prisma.memberRole.findMany({
+            where: {
+                roleId: { in: roleIds },
+                member: { organizationId: args.scope.orgId },
+            },
+            select: { member: { select: { userId: true } } },
+        });
+        roleExpandedUserIds = memberRoles.map(mr => mr.member.userId);
+    }
+
+    // Dédupe (un user peut être @mentionné directement ET couvert par un
+    // rôle mentionné dans le même message) et on exclut toujours l'émetteur.
+    const mentionedUserIds = Array.from(new Set([...directUserIds, ...roleExpandedUserIds]))
+        .filter(userId => userId !== args.senderId);
     if (mentionedUserIds.length === 0) return;
 
     await Promise.all(mentionedUserIds.map(async (userId) => {

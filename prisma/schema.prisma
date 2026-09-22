@@ -944,8 +944,8 @@ model Task {
   attachments StoredFile[]   @relation("TaskAttachments")
   linkedFiles TaskFileLink[]
 
-  // Références <@:id>/<#:id>/<task:id>/<file:id> trouvées dans description
-  // (le titre n'est pas scanné, voir useReferences.ts côté front).
+  // Références <@:id>/<#:id>/<task:id>/<file:id>/<role:id> trouvées dans
+  // description (le titre n'est pas scanné, voir useReferences.ts côté front).
   descriptionReferences MessageReference[] @relation("TaskDescriptionReferences")
 
   // Sous-dossier (dans <espace>/Tâches/<titre>) où les pièces jointes de
@@ -1005,9 +1005,10 @@ enum ReferenceTargetType {
   THREAD
   TASK
   FILE
+  ROLE
 }
 
-// Sidecar non chiffré des tokens <@:id>/<#:id>/<task:id>/<file:id> trouvés
+// Sidecar non chiffré des tokens <@:id>/<#:id>/<task:id>/<file:id>/<role:id> trouvés
 // dans un message ou une description de tâche. Alimenté par le serveur à
 // partir des références déclarées par le client (jamais dérivé du contenu
 // chiffré de Message/DMMessage, ni parsé depuis Task.description côté

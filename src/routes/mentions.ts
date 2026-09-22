@@ -22,7 +22,7 @@ function matches(q: string, ...values: (string | null | undefined)[]): boolean {
 
 const searchQuerySchema = z.object({
     q: z.string().max(200).optional().default(''),
-    types: z.string().optional().default('user,thread,task,file'),
+    types: z.string().optional().default('user,thread,task,file,role'),
     orgId: z.string(),
     spaceId: z.string().optional(),
 });
@@ -44,8 +44,8 @@ router.get('/search', async (req: Request, res: Response): Promise<void> => {
             return;
         }
 
-        const result: { user: SearchEntry[]; thread: SearchEntry[]; task: SearchEntry[]; file: SearchEntry[] } = {
-            user: [], thread: [], task: [], file: [],
+        const result: { user: SearchEntry[]; thread: SearchEntry[]; task: SearchEntry[]; file: SearchEntry[]; role: SearchEntry[] } = {
+            user: [], thread: [], task: [], file: [], role: [],
         };
 
         if (requestedTypes.has('user')) {
@@ -96,6 +96,18 @@ router.get('/search', async (req: Request, res: Response): Promise<void> => {
                 .filter((_, i) => accessChecks[i] !== null)
                 .slice(0, CANDIDATE_TAKE)
                 .map(f => ({ id: f.id, label: f.originalName, subtitle: f.mimeType }));
+        }
+
+        if (requestedTypes.has('role')) {
+            // Role.name n'est pas chiffré (pas de `/// @encrypted` sur ce
+            // champ) — contrairement à user/task/file ci-dessus, on peut
+            // filtrer directement en SQL via `contains`.
+            const roles = await prisma.role.findMany({
+                where: { orgId, name: { contains: q, mode: 'insensitive' } },
+                select: { id: true, name: true },
+                take: CANDIDATE_TAKE,
+            });
+            result.role = roles.map(r => ({ id: r.id, label: r.name }));
         }
 
         res.json(result);
@@ -152,7 +164,7 @@ router.get('/file/:fileId', async (req: Request, res: Response): Promise<void> =
 const resolveBodySchema = z.object({
     orgId: z.string(),
     items: z.array(z.object({
-        type: z.enum(['user', 'thread', 'task', 'file']),
+        type: z.enum(['user', 'thread', 'task', 'file', 'role']),
         id: z.string().min(1),
     })).max(100),
 });
@@ -201,6 +213,15 @@ router.post('/resolve', async (req: Request, res: Response): Promise<void> => {
                     const file = await prisma.storedFile.findUnique({ where: { id: item.id }, select: { originalName: true, workspaceId: true } });
                     if (!file) return { ...item, ok: false as const };
                     return { ...item, ok: true as const, label: file.originalName, spaceId: file.workspaceId };
+                }
+                case 'role': {
+                    // Un rôle est un objet d'org, pas d'espace : simple
+                    // vérification d'appartenance à l'org, comme 'user'.
+                    const perm = await getPermission(userId, { orgId });
+                    if (!perm) return { ...item, ok: false as const };
+                    const role = await prisma.role.findUnique({ where: { id: item.id }, select: { name: true, orgId: true } });
+                    if (!role || role.orgId !== orgId) return { ...item, ok: false as const };
+                    return { ...item, ok: true as const, label: role.name };
                 }
                 default:
                     return { ...item, ok: false as const };
