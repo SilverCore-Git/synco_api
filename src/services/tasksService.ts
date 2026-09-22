@@ -106,6 +106,24 @@ export async function canEditTask(userId: string, orgId: string, task: { creator
     return false;
 }
 
+/**
+ * Même matrice de décision que canEditTask() pour les LISTES : créateur,
+ * owner d'org, ou permission globale correspondante. Sans ça, tout membre de
+ * l'organisation renommait, réassignait ou supprimait n'importe quelle liste
+ * — et, par cascade, les tâches qu'elle contient (audit P20, reliquat de N1).
+ */
+export async function canEditTodoList(
+    userId: string,
+    orgId: string,
+    list: { creatorId: string },
+    action: 'update' | 'delete'
+): Promise<boolean> {
+    if (list.creatorId === userId) return true;
+    const perm = await getPermission(userId, { orgId });
+    if (perm?.isOwner) return true;
+    return !!perm?.permissions[action === 'delete' ? 'TASK_DELETE_ALL' : 'TASK_UPDATE_ALL'];
+}
+
 export interface CreateTaskInput {
     title: string;
     description?: string | null;

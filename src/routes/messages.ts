@@ -5,6 +5,7 @@ import { validateRequest } from '@/middleware/validation.js';
 import type { Message } from '@/types/types.js';
 import parsePrismaMessage from '@/utils/parsePrismaMessage.js';
 import getPermission from '@/utils/getPermission.js';
+import { requireThreadAccess } from '@/utils/access.js';
 import { z } from 'zod';
 
 
@@ -25,9 +26,17 @@ router.get('/threads/:threadId', async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    const perm = await getPermission(userId, { threadId });
-    if (!perm) {
-      res.status(403).json({ error: 'Forbidden' });
+    // Mêmes règles que POST /api/messages et que le handler WebSocket
+    // join-thread : l'appartenance à l'organisation ne donne accès ni à un
+    // salon privé, ni au contenu si READ est explicitement refusé (audit P6).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
+    if (!access.perm.permissions['READ']) {
+      res.status(403).json({ error: 'Forbidden: read permission required' });
       return;
     }
 
@@ -183,9 +192,16 @@ router.get('/message/:messageId', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const perm = await getPermission(userId, { threadId: message.threadId });
-    if (!perm) {
-      res.status(403).json({ error: 'Forbidden' });
+    // Même règle que le listing ci-dessus : un message d'un salon privé n'est
+    // pas lisible du seul fait d'appartenir à l'organisation (audit P6).
+    const access = await requireThreadAccess(userId, message.threadId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
+    if (!access.perm.permissions['READ']) {
+      res.status(403).json({ error: 'Forbidden: read permission required' });
       return;
     }
 

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import crypto from 'crypto';
-import getPermission from '@/utils/getPermission.js';
+import { requireThreadAccess } from '@/utils/access.js';
 import getUserProfile from '@/utils/getUserProfile.js';
 import { AccessToken } from 'livekit-server-sdk';
 
@@ -26,13 +26,23 @@ router.post('/:threadId/invites', async (req: Request, res: Response) => {
 
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
 
-        // Vérifier que l'utilisateur a accès au salon (doit être membre de l'orga ou avoir accès)
-        const perm = await getPermission(userId, { threadId });
-        if (!perm) return res.status(403).json({ error: 'Accès refusé au salon' });
+        // `getPermission` seul ne vérifie que l'appartenance à l'ORGANISATION :
+        // il laissait donc tout membre fabriquer un lien d'accès publiant, valable
+        // jusqu'à 30 jours et transmissible hors de l'organisation, vers un salon
+        // vocal privé dont il n'est pas membre (audit P4).
+        const access = await requireThreadAccess(userId, threadId);
+        if (!access.ok) return res.status(access.status).json({ error: access.error });
+        const perm = access.perm;
 
         const thread = await prisma.thread.findUnique({ where: { id: threadId } });
         if (!thread || thread.type !== 'vocal') {
             return res.status(400).json({ error: 'Salon introuvable ou ce n\'est pas un salon vocal.' });
+        }
+
+        // Partager un salon est une action distincte d'y accéder : la réserver
+        // au propriétaire du salon et aux porteurs de SHARE (audit P4).
+        if (thread.ownerId !== userId && !perm.permissions['SHARE'] && !perm.isOwner) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de partager ce salon." });
         }
 
         // Générer un code unique (16 chars)
@@ -75,8 +85,10 @@ router.get('/:threadId/invites', async (req: Request, res: Response) => {
 
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
 
-        const perm = await getPermission(userId, { threadId });
-        if (!perm) return res.status(403).json({ error: 'Accès refusé au salon' });
+        // Ce listing renvoie les codes eux-mêmes : y donner accès à tout membre
+        // de l'organisation équivaut à lui ouvrir le salon privé (audit P4).
+        const access = await requireThreadAccess(userId, threadId);
+        if (!access.ok) return res.status(access.status).json({ error: access.error });
 
         const invites = await prisma.threadInvite.findMany({
             where: { 
@@ -131,8 +143,10 @@ router.delete('/invites/:inviteId', async (req: Request, res: Response) => {
         const invite = await prisma.threadInvite.findUnique({ where: { id: inviteId } });
         if (!invite) return res.status(404).json({ error: 'Lien introuvable' });
 
-        const perm = await getPermission(userId, { threadId: invite.threadId });
-        if (!perm) return res.status(403).json({ error: 'Accès refusé' });
+        // Même frontière : révoquer le lien d'un salon privé suppose d'y avoir
+        // accès (audit P4).
+        const access = await requireThreadAccess(userId, invite.threadId);
+        if (!access.ok) return res.status(access.status).json({ error: access.error });
 
         await prisma.threadInvite.delete({ where: { id: inviteId } });
 

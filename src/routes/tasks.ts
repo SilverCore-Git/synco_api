@@ -343,6 +343,10 @@ router.put('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | any,
         const existingList = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
         if (!existingList) return res.status(404).json({ error: 'List not found' });
 
+        if (!(await canEditTodoList(userId, orgId, existingList, 'update'))) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de modifier cette liste." });
+        }
+
         const list = await prisma.todoList.update({
             where: { id: listId },
             data: validated,
@@ -366,8 +370,14 @@ router.delete('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | a
         const perm = await getPermission(userId, { orgId });
         if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
 
-        const result = await prisma.todoList.deleteMany({ where: { id: listId, organizationId: orgId } });
-        if (result.count === 0) return res.status(404).json({ error: 'List not found' });
+        const existingList = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
+        if (!existingList) return res.status(404).json({ error: 'List not found' });
+
+        if (!(await canEditTodoList(userId, orgId, existingList, 'delete'))) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de supprimer cette liste." });
+        }
+
+        await prisma.todoList.delete({ where: { id: listId } });
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Server error' });
@@ -658,11 +668,7 @@ router.delete('/:orgId/tasks/:taskId/files/:fileId', checkTodoEnabled, async (re
         const task = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
         if (!task) return res.status(404).json({ error: 'Task not found' });
 
-        if (!(await 
-              
-              
-              
-              (userId, orgId, task))) {
+        if (!(await canEditTask(userId, orgId, task))) {
             return res.status(403).json({ error: "Vous n'avez pas la permission de modifier cette tâche." });
         }
 
