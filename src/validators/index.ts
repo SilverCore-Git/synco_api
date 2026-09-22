@@ -165,3 +165,11 @@ export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: z.string().min(8).max(128),
 });
+
+// Sidecar non chiffré des références <@:id>/<#:id>/<task:id>/<file:id>
+// extraites côté client d'un message/tâche avant chiffrement — voir
+// src/services/referencesService.ts.
+export const referencesSidecarSchema = z.array(z.object({
+  type: z.enum(['user', 'thread', 'task', 'file']),
+  id: z.string().min(1),
+})).max(50);
