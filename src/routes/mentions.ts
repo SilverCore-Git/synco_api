@@ -105,6 +105,50 @@ router.get('/search', async (req: Request, res: Response): Promise<void> => {
     }
 });
 
+const fileParamsSchema = z.object({ fileId: z.string().min(1) });
+const fileQuerySchema = z.object({ orgId: z.string() });
+
+// Contrepartie de GET /api/tasks/:orgId/tasks/:taskId (déjà utilisé pour
+// afficher une TaskCard réelle) mais pour StoredFile — nécessaire pour que le
+// chat puisse embarquer le vrai FileCard.vue (pas une carte HTML statique) :
+// il lui faut le modèle complet, pas juste {label, spaceId} de /resolve.
+// Même contrôle par-fichier que /resolve (voir commentaire ci-dessus) : un
+// lecteur peut avoir un accès restreint à ce fichier précis même s'il est
+// membre de l'espace.
+router.get('/file/:fileId', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = req.user!.sub;
+        const parsedParams = fileParamsSchema.safeParse(req.params);
+        const parsedQuery = fileQuerySchema.safeParse(req.query);
+        if (!parsedParams.success || !parsedQuery.success) {
+            res.status(400).json({ error: 'Invalid request' });
+            return;
+        }
+        const { fileId } = parsedParams.data;
+        const { orgId } = parsedQuery.data;
+
+        const perm = await getPermission(userId, { fileId, orgId });
+        if (!perm) {
+            res.status(403).json({ error: 'Forbidden' });
+            return;
+        }
+
+        const file = await prisma.storedFile.findUnique({
+            where: { id: fileId, orgId },
+            include: { _count: { select: { filePermissions: true } } },
+        });
+        if (!file) {
+            res.status(404).json({ error: 'Not found' });
+            return;
+        }
+
+        res.json({ ...file, size: Number(file.size) });
+    } catch (error) {
+        console.error('[mentions/file]', error);
+        res.status(500).json({ error: 'Internal Server Error' });
+    }
+});
+
 const resolveBodySchema = z.object({
     orgId: z.string(),
     items: z.array(z.object({
