@@ -5,7 +5,8 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import { checkTodoEnabled } from '../middleware/todoModule.js';
 import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
-import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, canEditTodoList, notifyTaskAssignment } from '../services/tasksService.js';
+import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask } from '../services/tasksService.js';
+import { referencesSidecarSchema } from '../validators/index.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -38,7 +39,8 @@ const createTaskSchema = z.object({
     assigneeIds: z.array(z.string()).max(200).optional(),
     tagIds: z.array(z.string()).max(20).optional(),
     spaceId: z.string().optional().nullable(),
-    parentTaskId: z.string().optional().nullable()
+    parentTaskId: z.string().optional().nullable(),
+    references: referencesSidecarSchema.optional()
 });
 
 const updateTaskSchema = z.object({
@@ -49,7 +51,8 @@ const updateTaskSchema = z.object({
     assigneeIds: z.array(z.string()).max(200).optional(),
     tagIds: z.array(z.string()).max(20).optional(),
     todoListId: z.string().optional().nullable(), // For moving tasks between lists
-    archived: z.boolean().optional()
+    archived: z.boolean().optional(),
+    references: referencesSidecarSchema.optional()
 });
 
 const taskOrderSchema = z.object({

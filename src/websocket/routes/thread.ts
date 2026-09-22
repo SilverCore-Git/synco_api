@@ -6,6 +6,8 @@ import { Folder, StoredFile } from "@/types/types.js";
 import { createAndSendNotification } from "../../services/notificationService.js";
 import parsePrismaThread from "@/utils/parsePrismaThread.js";
 import { fileManager } from "@/cdn/FileManager.js";
+import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
+import { referencesSidecarSchema } from "@/validators/index.js";
 
 import { LRUCache } from 'lru-cache';
 
@@ -320,13 +322,14 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on("send-message", async (payload: { 
-        threadId: string, 
-        content: string, 
+    socket.on("send-message", async (payload: {
+        threadId: string,
+        content: string,
         iv: string,
         nonce: string,
         replyToId?: string,
-        context: 'home' | 'workspace' | 'dm' 
+        context: 'home' | 'workspace' | 'dm',
+        references?: RawReference[]
     }, callback?: (res: any) => void) => {
 
         const userId = socket.data.userId;
@@ -412,6 +415,15 @@ export default (io: Server, socket: Socket) => {
                 orgId = space?.orgId || null;
             }
 
+            let validatedReferences: RawReference[] = [];
+            if (orgId && payload.references?.length) {
+                const parsedRefs = referencesSidecarSchema.safeParse(payload.references);
+                if (parsedRefs.success) {
+                    validatedReferences = await validateReferences(userId, { orgId, spaceId: threadData?.workspaceId || undefined }, parsedRefs.data);
+                    await persistReferences({ messageId: newMessage.id }, validatedReferences);
+                }
+            }
+
             // threadName voyage à part du message : le client l'affiche dans le
             // toast de notification (nom de l'expéditeur + salon), qui ne doit
             // jamais montrer le contenu du message, chiffré E2EE ou non.
@@ -434,10 +446,30 @@ export default (io: Server, socket: Socket) => {
                 });
             }
 
+            // Un membre mentionné reçoit MENTION (via notifyMentionedUsers, qui
+            // revérifie son accès au salon) au lieu de MESSAGE, jamais les deux —
+            // sinon double notification pour le même envoi.
+            const mentionedMemberIds = new Set(validatedReferences.filter(r => r.type === 'user').map(r => r.id));
+            if (mentionedMemberIds.size > 0) {
+                notifyMentionedUsers({
+                    senderId: userId,
+                    scope: { orgId: orgId || '', spaceId: threadData?.workspaceId || undefined, threadId: payload.threadId },
+                    references: validatedReferences,
+                    notify: {
+                        title: `Vous avez été mentionné dans ${threadData?.name}`,
+                        body: `${sender.name} vous a mentionné`,
+                        route: orgId
+                            ? `/${orgId}/${threadData?.workspaceId || 'home'}/${payload.threadId}?type=text&select=${messageWithSender.id}`
+                            : undefined,
+                        metadata: { senderName: sender.name, senderAvatar: sender.avatarUrl, spaceName: threadData?.name },
+                    },
+                }).catch(err => console.error("[WS] Error notifying mentions", err));
+            }
+
             // Create notification for other members (async, no await to not block WS)
             if (threadData && threadData.membersId.length > 0) {
-                const otherMembers = threadData.membersId.filter(id => id !== userId);
-                
+                const otherMembers = threadData.membersId.filter(id => id !== userId && !mentionedMemberIds.has(id));
+
                 Promise.all(otherMembers.map(async (memberId) => {
                     try {
                         // `/chat/thread/:threadId` n'a jamais été une route valide
@@ -488,7 +520,7 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on("edit-message", async ({ id, content, iv }: { id: string, content: string, iv: string }) => {
+    socket.on("edit-message", async ({ id, content, iv, references }: { id: string, content: string, iv: string, references?: RawReference[] }) => {
 
         const userId = socket.data.userId;
 
@@ -513,7 +545,37 @@ export default (io: Server, socket: Socket) => {
 
             io.to(`thread:${message.threadId}`).emit("edit-message", updatedMessage);
 
-        } 
+            const perms = await getPermission(userId, { threadId: message.threadId });
+            if (perms && references?.length) {
+                const parsedRefs = referencesSidecarSchema.safeParse(references);
+                if (parsedRefs.success) {
+                    const threadData = await prisma.thread.findUnique({
+                        where: { id: message.threadId },
+                        select: { workspaceId: true, organizationId: true, name: true },
+                    });
+                    const orgId = threadData?.organizationId
+                        ?? (threadData?.workspaceId ? (await prisma.workSpace.findUnique({ where: { id: threadData.workspaceId }, select: { orgId: true } }))?.orgId : undefined);
+                    if (orgId) {
+                        const validated = await validateReferences(userId, { orgId, spaceId: threadData?.workspaceId || undefined }, parsedRefs.data);
+                        const { added } = await replaceReferences({ messageId: id }, validated);
+                        if (added.some(r => r.type === 'user')) {
+                            notifyMentionedUsers({
+                                senderId: userId,
+                                scope: { orgId, spaceId: threadData?.workspaceId || undefined, threadId: message.threadId },
+                                references: added,
+                                notify: {
+                                    title: `Vous avez été mentionné dans ${threadData?.name}`,
+                                    body: `${updatedMessage.sender?.name} vous a mentionné`,
+                                    route: `/${orgId}/${threadData?.workspaceId || 'home'}/${message.threadId}?type=text&select=${id}`,
+                                    metadata: { senderName: updatedMessage.sender?.name, senderAvatar: updatedMessage.sender?.avatarUrl, spaceName: threadData?.name },
+                                },
+                            }).catch(err => console.error("[WS] Error notifying mentions on edit", err));
+                        }
+                    }
+                }
+            }
+
+        }
         catch (e) {
             socket.emit("error", "Erreur lors de la modification.");
             console.error("Erreur edit-message : ", e);

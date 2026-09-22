@@ -44,6 +44,7 @@ import aiChatRouter from './routes/aiChat.js';
 import rolesRouter from './routes/roles.js';
 import agendaRouter from './routes/agenda.js';
 import calendarAccessRouter from './routes/calendarAccess.js';
+import mentionsRouter from './routes/mentions.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -253,6 +254,7 @@ app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
+app.use('/api/mentions', mentionsRouter);
 app.use('/api/search-index', searchIndexRouter);
 app.use('/api/orgs', rolesRouter);
 app.use('/api/orgs', agendaRouter);

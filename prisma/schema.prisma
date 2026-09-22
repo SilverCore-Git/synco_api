@@ -543,6 +543,8 @@ model Message {
   webhookAvatar    String?
   embeds           Json?
 
+  references MessageReference[]
+
   @@index([threadId])
   @@index([createdAt])
   @@index([threadId, createdAt])
@@ -600,6 +602,8 @@ model DMMessage {
 
   files     StoredFile[]
   reactions DMMessageReaction[]
+
+  references MessageReference[]
 
   @@index([senderId, recipientId, createdAt(sort: Desc)])
   @@index([recipientId, senderId, createdAt(sort: Desc)])
@@ -944,6 +948,10 @@ model Task {
   attachments StoredFile[]   @relation("TaskAttachments")
   linkedFiles TaskFileLink[]
 
+  // Références <@:id>/<#:id>/<task:id>/<file:id>/<role:id> trouvées dans
+  // description (le titre n'est pas scanné, voir useReferences.ts côté front).
+  descriptionReferences MessageReference[] @relation("TaskDescriptionReferences")
+
   // Sous-dossier (dans <espace>/Tâches/<titre>) où les pièces jointes de
   // cette tâche sont rangées dans le gestionnaire de fichiers — créé à la
   // volée au premier upload, pas de relation Prisma formelle (simple id
@@ -994,6 +1002,52 @@ model TaskFileLink {
   @@index([taskId])
   @@index([fileId])
   @@map("task_file_links")
+}
+
+enum ReferenceTargetType {
+  USER
+  THREAD
+  TASK
+  FILE
+  ROLE
+}
+
+// Sidecar non chiffré des tokens <@:id>/<#:id>/<task:id>/<file:id>/<role:id> trouvés
+// dans un message ou une description de tâche. Alimenté par le serveur à
+// partir des références déclarées par le client (jamais dérivé du contenu
+// chiffré de Message/DMMessage, ni parsé depuis Task.description côté
+// serveur) — voir src/services/referencesService.ts. Sert à : déclencher
+// NotificationType.MENTION, alimenter les backlinks, et la résolution des
+// chips à l'affichage, filtrée par lecteur via /api/mentions/resolve.
+//
+// Exactement une des trois sources (sourceMessageId/sourceDmMessageId/
+// sourceTaskId) est renseignée par ligne — contrainte applicative, pas de
+// check DB (une seule table plutôt que trois : targetId n'a de toute façon
+// pas de FK typée puisqu'il pointe vers 4 modèles différents, donc garder la
+// source "loose" aussi ne perd rien, et les requêtes de backlink restent une
+// simple requête au lieu d'un UNION).
+model MessageReference {
+  id String @id @default(cuid())
+
+  sourceMessageId String?
+  sourceMessage   Message? @relation(fields: [sourceMessageId], references: [id], onDelete: Cascade)
+
+  sourceDmMessageId String?
+  sourceDmMessage   DMMessage? @relation(fields: [sourceDmMessageId], references: [id], onDelete: Cascade)
+
+  sourceTaskId String?
+  sourceTask   Task?   @relation("TaskDescriptionReferences", fields: [sourceTaskId], references: [id], onDelete: Cascade)
+
+  targetType ReferenceTargetType
+  targetId   String
+
+  createdAt DateTime @default(now())
+
+  @@index([sourceMessageId])
+  @@index([sourceDmMessageId])
+  @@index([sourceTaskId])
+  @@index([targetType, targetId])
+  @@map("message_references")
 }
 
 // Ordre d'affichage des tâches, propre à chaque utilisateur (n'affecte jamais les autres membres)
