@@ -191,36 +191,16 @@ router.post('/resolve', async (req: Request, res: Response): Promise<void> => {
                 case 'task': {
                     const perm = await getPermission(userId, { taskId: item.id, orgId });
                     if (!perm) return { ...item, ok: false as const };
-                    const task = await prisma.task.findUnique({
-                        where: { id: item.id },
-                        select: { title: true, spaceId: true, status: true, dueDate: true },
-                    });
+                    const task = await prisma.task.findUnique({ where: { id: item.id }, select: { title: true, spaceId: true } });
                     if (!task) return { ...item, ok: false as const };
-                    return {
-                        ...item,
-                        ok: true as const,
-                        label: task.title,
-                        spaceId: task.spaceId,
-                        status: task.status,
-                        dueDate: task.dueDate ? task.dueDate.toISOString() : null,
-                    };
+                    return { ...item, ok: true as const, label: task.title, spaceId: task.spaceId };
                 }
                 case 'file': {
                     const perm = await getPermission(userId, { fileId: item.id, orgId });
                     if (!perm) return { ...item, ok: false as const };
-                    const file = await prisma.storedFile.findUnique({
-                        where: { id: item.id },
-                        select: { originalName: true, workspaceId: true, mimeType: true, size: true },
-                    });
+                    const file = await prisma.storedFile.findUnique({ where: { id: item.id }, select: { originalName: true, workspaceId: true } });
                     if (!file) return { ...item, ok: false as const };
-                    return {
-                        ...item,
-                        ok: true as const,
-                        label: file.originalName,
-                        spaceId: file.workspaceId,
-                        mimeType: file.mimeType,
-                        size: Number(file.size),
-                    };
+                    return { ...item, ok: true as const, label: file.originalName, spaceId: file.workspaceId };
                 }
                 default:
                     return { ...item, ok: false as const };
