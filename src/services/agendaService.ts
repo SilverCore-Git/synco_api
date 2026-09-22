@@ -5,6 +5,7 @@ import { filterOrgMemberIds } from '@/utils/orgMembership.js';
 import { io } from '@/websocket/ws.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
+import { pushEventChangeToConnections, pushDeletedEventToConnections } from './googleCalendar/syncService.js';
 import {
     expandOccurrences,
     type RootEventLike,
@@ -73,14 +74,21 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
                 { attendees: { some: { userId: targetUserId } } }
             ]
         },
-        include: { attendees: { select: { userId: true, status: true } } }
+        include: {
+            attendees: { select: { userId: true, status: true } },
+            // select connectionId seul : un NATIF mirroré vers Google porte
+            // aussi une ligne ici (voir pushEventChangeToConnections), d'où le
+            // garde `source !== 'NATIVE'` plus bas avant de l'exposer.
+            externalMappings: { select: { connectionId: true } }
+        }
     });
 
     if (roots.length === 0) return ok([]);
 
     const rootIds = roots.map(r => r.id);
     const allExceptions = await prisma.calendarEvent.findMany({
-        where: { recurrenceParentId: { in: rootIds } }
+        where: { recurrenceParentId: { in: rootIds } },
+        include: { externalMappings: { select: { connectionId: true } } }
     });
 
     const exceptionsByParent = new Map<string, typeof allExceptions>();
@@ -104,7 +112,8 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             color: root.color,
             creatorId: root.creatorId,
             recurrenceRule: root.recurrenceRule as RecurrenceRule | null,
-            attendees: rootAttendees
+            attendees: rootAttendees,
+            externalConnectionId: root.source !== 'NATIVE' ? (root.externalMappings[0]?.connectionId ?? null) : null
         };
 
         // Les occurrences-exceptions n'ont pas leurs propres invités (v1) :
@@ -120,7 +129,8 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             creatorId: exc.creatorId,
             originalStartAt: exc.originalStartAt as Date,
             isCancelled: exc.isCancelled,
-            attendees: rootAttendees
+            attendees: rootAttendees,
+            externalConnectionId: exc.source !== 'NATIVE' ? (exc.externalMappings[0]?.connectionId ?? null) : null
         }));
 
         results.push(...expandOccurrences(rootLike, exceptions, from, to));
@@ -193,7 +203,18 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
         io.to(`user:${uid}`).emit('agenda:event-created', { event });
     }
 
+    schedulePushToExternalCalendars(event.id);
+
     return ok(event);
+}
+
+// Jamais awaité par les appelants : un calendrier Google connecté lent ou en
+// erreur ne doit jamais retarder ni faire échouer une action sur l'agenda
+// Synco natif (voir googleCalendar/syncService.ts).
+function schedulePushToExternalCalendars(eventId: string): void {
+    pushEventChangeToConnections(eventId).catch(err => {
+        console.error('[agendaService] échec de la répercussion vers un calendrier externe pour', eventId, err instanceof Error ? err.message : err);
+    });
 }
 
 export async function getEvent(userId: string, orgId: string, eventId: string): Promise<ServiceResult<any>> {
@@ -286,6 +307,8 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
         io.to(`user:${uid}`).emit('agenda:event-updated', { event: updated });
     }
 
+    schedulePushToExternalCalendars(updated.id);
+
     return ok(updated);
 }
 
@@ -301,11 +324,25 @@ export async function deleteEvent(userId: string, orgId: string, eventId: string
 
     const involvedUserIds = new Set([event.creatorId, ...event.attendees.map(a => a.userId)]);
 
+    // Capturé AVANT la suppression : le delete efface en cascade les lignes
+    // ExternalEventMapping de cet event, elles ne seraient plus retrouvables
+    // ensuite pour répercuter la suppression vers Google (voir syncService).
+    const externalMappings = await prisma.externalEventMapping.findMany({
+        where: { calendarEventId: eventId },
+        select: { connectionId: true, externalEventId: true }
+    });
+
     // Suppression en cascade (DB) des exceptions, invités et rappels associés.
     await prisma.calendarEvent.delete({ where: { id: eventId } });
 
     for (const uid of involvedUserIds) {
         io.to(`user:${uid}`).emit('agenda:event-deleted', { eventId });
+    }
+
+    if (externalMappings.length > 0) {
+        pushDeletedEventToConnections(externalMappings).catch(err => {
+            console.error('[agendaService] échec de la répercussion de suppression vers un calendrier externe pour', eventId, err instanceof Error ? err.message : err);
+        });
     }
 
     return ok({ eventId });
@@ -364,6 +401,8 @@ export async function updateOccurrence(userId: string, orgId: string, eventId: s
         io.to(`user:${uid}`).emit('agenda:occurrence-updated', { eventId, occurrence: exception });
     }
 
+    schedulePushToExternalCalendars(exception.id);
+
     return ok(exception);
 }
 
@@ -379,10 +418,12 @@ export async function cancelOccurrence(userId: string, orgId: string, eventId: s
         where: { recurrenceParentId: eventId, originalStartAt: occurrenceStartAt }
     });
 
+    let cancelledOccurrenceId: string;
     if (existingException) {
-        await prisma.calendarEvent.update({ where: { id: existingException.id }, data: { isCancelled: true } });
+        const updated = await prisma.calendarEvent.update({ where: { id: existingException.id }, data: { isCancelled: true } });
+        cancelledOccurrenceId = updated.id;
     } else {
-        await prisma.calendarEvent.create({
+        const created = await prisma.calendarEvent.create({
             data: {
                 title: root.title,
                 description: root.description,
@@ -398,6 +439,7 @@ export async function cancelOccurrence(userId: string, orgId: string, eventId: s
                 isCancelled: true
             }
         });
+        cancelledOccurrenceId = created.id;
     }
 
     const attendees = await prisma.eventAttendee.findMany({ where: { eventId }, select: { userId: true } });
@@ -405,6 +447,8 @@ export async function cancelOccurrence(userId: string, orgId: string, eventId: s
     for (const uid of new Set([root.creatorId, ...attendees.map(a => a.userId)])) {
         io.to(`user:${uid}`).emit('agenda:occurrence-cancelled', { eventId, occurrenceStartAt: occurrenceStartAtIso });
     }
+
+    schedulePushToExternalCalendars(cancelledOccurrenceId);
 
     return ok({ eventId, occurrenceStartAt: occurrenceStartAtIso });
 }
