@@ -266,6 +266,7 @@ app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
+app.use('/api/mentions', mentionsRouter);
 app.use('/api/search-index', searchIndexRouter);
 app.use('/api/orgs', rolesRouter);
 app.use('/api/orgs', agendaRouter);

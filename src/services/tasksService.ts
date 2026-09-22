@@ -5,6 +5,7 @@ import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
+import { validateReferences, replaceReferences, notifyMentionedUsers, type RawReference } from './referencesService.js';
 
 const userSelect = { id: true, name: true, avatarUrl: true } as const;
 const tagSelect = { id: true, name: true, color: true } as const;
@@ -132,10 +133,11 @@ export interface CreateTaskInput {
     tagIds?: string[];
     spaceId?: string | null;
     parentTaskId?: string | null;
+    references?: RawReference[];
 }
 
 export async function createTask(userId: string, orgId: string, input: CreateTaskInput): Promise<ServiceResult<any>> {
-    const { assigneeIds, tagIds, parentTaskId, ...taskData } = input;
+    const { assigneeIds, tagIds, parentTaskId, references, ...taskData } = input;
 
     const membership = await getPermission(userId, { orgId, spaceId: input.spaceId || undefined });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
@@ -181,6 +183,23 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
         await notifyTaskAssignment(task, validAssigneeIds, userId);
     }
 
+    if (references?.length) {
+        const validatedRefs = await validateReferences(userId, { orgId, spaceId: task.spaceId || undefined }, references);
+        const { added } = await replaceReferences({ taskId: task.id }, validatedRefs);
+        if (added.some(r => r.type === 'user')) {
+            notifyMentionedUsers({
+                senderId: userId,
+                scope: { orgId, spaceId: task.spaceId || undefined },
+                references: added,
+                notify: {
+                    title: 'Vous avez été mentionné dans une tâche',
+                    body: `${task.title}`,
+                    route: task.spaceId ? `/${orgId}/${task.spaceId}/tasks?select=${task.id}` : `/${orgId}/tasks?select=${task.id}`,
+                },
+            }).catch(err => console.error('[tasksService] Error notifying mentions', err));
+        }
+    }
+
     io.to(`org:${orgId}`).emit('todo-added', { task });
 
     return ok(task);
@@ -195,6 +214,7 @@ export interface UpdateTaskInput {
     tagIds?: string[];
     todoListId?: string | null;
     archived?: boolean;
+    references?: RawReference[];
 }
 
 export async function updateTask(userId: string, orgId: string, taskId: string, input: UpdateTaskInput): Promise<ServiceResult<any>> {
@@ -235,7 +255,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         }
     }
 
-    const { assigneeIds, tagIds, ...taskData } = input;
+    const { assigneeIds, tagIds, references, ...taskData } = input;
     const statusChanged = 'status' in taskData && taskData.status !== existingTask.status;
     const archivedChanged = 'archived' in taskData && taskData.archived !== existingTask.archived;
     const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
@@ -267,6 +287,23 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         const newlyAssigned = validAssigneeIds.filter(id => !previousAssigneeIds.has(id));
         if (newlyAssigned.length > 0) {
             await notifyTaskAssignment(task, newlyAssigned, userId);
+        }
+    }
+
+    if (references) {
+        const validatedRefs = await validateReferences(userId, { orgId, spaceId: task.spaceId || undefined }, references);
+        const { added } = await replaceReferences({ taskId: task.id }, validatedRefs);
+        if (added.some(r => r.type === 'user')) {
+            notifyMentionedUsers({
+                senderId: userId,
+                scope: { orgId, spaceId: task.spaceId || undefined },
+                references: added,
+                notify: {
+                    title: 'Vous avez été mentionné dans une tâche',
+                    body: `${task.title}`,
+                    route: task.spaceId ? `/${orgId}/${task.spaceId}/tasks?select=${task.id}` : `/${orgId}/tasks?select=${task.id}`,
+                },
+            }).catch(err => console.error('[tasksService] Error notifying mentions', err));
         }
     }
 
