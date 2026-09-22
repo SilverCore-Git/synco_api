@@ -148,6 +148,9 @@ router.get('/:orgId/archived/me', checkTodoEnabled, async (req: Request | any, r
         const { orgId } = req.params;
         const userId = req.user!.sub;
 
+        const perm = await getPermission(userId, { orgId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+
         const archivedTasks = await prisma.task.findMany({
             where: {
                 organizationId: orgId,
