@@ -5,7 +5,7 @@
 //   serveurs Google, pas par un utilisateur.
 // Montées AVANT authMiddleware dans index.ts, comme webhookReception.ts.
 import { Router, Request, Response } from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { prisma } from '@/lib/prisma.js';
 import { safeEquals } from '@/utils/safeCompare.js';
 import { handleOAuthCallback } from '@/services/googleCalendar/oauthClient.js';
@@ -43,7 +43,7 @@ router.get('/google-calendar/oauth-callback', async (req: Request, res: Response
 const webhookLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 120,
-    keyGenerator: (req) => String(req.params.connectionId || req.ip || 'unknown'),
+    keyGenerator: (req) => req.params.connectionId || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
     standardHeaders: true,
     legacyHeaders: false
 });

@@ -4,7 +4,7 @@
 // secret (le token), il n'y a pas d'autre authentification : voir
 // feedTokenService.ts pour la génération/révocation côté utilisateur.
 import { Router, Request, Response } from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { prisma } from '@/lib/prisma.js';
 import { resolveAndTouchFeedToken } from '@/services/agenda/feedTokenService.js';
 import { buildAgendaIcsFeed } from '@/services/agenda/icsFeedService.js';
@@ -17,7 +17,7 @@ const router = Router();
 const feedLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 30,
-    keyGenerator: (req) => String(req.params.token || req.ip || 'unknown'),
+    keyGenerator: (req) => req.params.token || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
     standardHeaders: true,
     legacyHeaders: false
 });
