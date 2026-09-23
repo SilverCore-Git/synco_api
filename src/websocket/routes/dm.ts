@@ -24,7 +24,11 @@ const userSelectMinimal = {
 
 const dmMessageInclude = {
     sender: { select: userSelectLight },
-    recipient: { select: userSelectMinimal },
+    // publicKey is needed client-side to re-wrap the AES key for the peer
+    // when a message gets edited (see ChatMessage.vue's saveEdit) — must
+    // stay userSelectLight, not userSelectMinimal, or edits silently corrupt
+    // the recipient's copy of the message.
+    recipient: { select: userSelectLight },
     replyMessage: {
         include: {
             sender: { select: userSelectMinimal },
