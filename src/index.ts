@@ -47,6 +47,7 @@ import calendarAccessRouter from './routes/calendarAccess.js';
 import externalCalendarConnectionsRouter from './routes/externalCalendarConnections.js';
 import googleCalendarIntegrationRouter from './routes/googleCalendarIntegration.js';
 import agendaFeedRouter from './routes/agendaFeed.js';
+import mentionsRouter from './routes/mentions.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
