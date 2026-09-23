@@ -20,6 +20,7 @@ import {
   isSyncoPayload
 } from '@/utils/webhookMappers.js';
 import { logWebhookMessage } from '@/middleware/webhookLogger.js';
+import { createAndSendNotification } from '@/services/notificationService.js';
 import type { Response } from 'express';
 import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
 import crypto from 'crypto';
@@ -971,7 +972,63 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
       message,
       spaceId: webhook.workspaceId
     });
-    
+
+    // 10. Notifications persistées + push (Home, FCM/APNS) pour les membres du
+    // salon — jusqu'ici un message webhook ne faisait que les deux emits
+    // socket ci-dessus (état éphémère pour un client déjà ouvert sur ce
+    // salon), jamais createAndSendNotification : rien n'atterrissait dans
+    // Home ni sur les appareils mobiles, contrairement à un message envoyé
+    // par un humain (cf. thread.ts::sendMessage). Fire-and-forget pour ne
+    // pas retarder la réponse HTTP au webhook.
+    (async () => {
+      try {
+        const targetThread = await prisma.thread.findUnique({
+          where: { id: targetThreadId },
+          select: { membersId: true, name: true }
+        });
+        if (!targetThread || targetThread.membersId.length === 0) return;
+
+        const workspace = await prisma.workSpace.findUnique({
+          where: { id: webhook.workspaceId },
+          select: { orgId: true }
+        });
+        const orgId = workspace?.orgId;
+        if (!orgId) return;
+
+        const senderName = finalPayload.username || webhook.name;
+
+        await Promise.all(targetThread.membersId.map(async (memberId) => {
+          try {
+            const notification = await createAndSendNotification({
+              userId: memberId,
+              senderId: webhook.creatorId,
+              type: 'MESSAGE',
+              title: `Nouveau message dans ${targetThread.name}`,
+              body: `${senderName} a envoyé un message`,
+              data: {
+                threadId: targetThreadId,
+                spaceId: webhook.workspaceId,
+                orgId,
+                route: `/${orgId}/${webhook.workspaceId}/${targetThreadId}?type=text&select=${message.id}`
+              },
+              metadata: {
+                senderName,
+                senderAvatar: finalPayload.avatar_url,
+                spaceName: targetThread.name
+              }
+            });
+            if (notification) {
+              io.to(`user:${memberId}`).emit('notification:push', notification);
+            }
+          } catch (err) {
+            console.error('[WebhookController] Error sending notification to member', memberId, err);
+          }
+        }));
+      } catch (err) {
+        console.error('[WebhookController] Error creating webhook notifications:', err);
+      }
+    })();
+
     res.status(200).json({
       success: true,
       messageId: message.id,
