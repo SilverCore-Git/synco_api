@@ -191,3 +191,13 @@ export const referencesSidecarSchema = z.array(z.object({
   type: z.enum(['user', 'thread', 'task', 'file', 'role']),
   id: z.string().min(1),
 })).max(50);
+
+// Reactions — borner ce champ comme tous les autres champs texte libres de
+// l'API (cf. webhookValidation.ts) : sans limite, une « réaction » pouvait
+// peser 1 Mo, être persistée sans plafond de lignes par message (unicité sur
+// (messageId, userId, emoji)) et rediffusée à toute la room à chaque
+// chargement d'historique (audit P24). 16 caractères couvrent les séquences
+// emoji composées (ZWJ, modificateurs de teint, drapeaux).
+export const reactionSchema = z.object({
+  emoji: z.string().min(1).max(16),
+});
