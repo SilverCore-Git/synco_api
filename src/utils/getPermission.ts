@@ -26,13 +26,13 @@ const permissionCache = new LRUCache<string, CachedPermission>({
     ttl: 1000 * 30, // 30 seconds
 });
 
-function buildCacheKey(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string }): string {
-    return `${userId}:${target.orgId || ''}:${target.spaceId || ''}:${target.threadId || ''}:${target.folderId || ''}:${target.fileId || ''}`;
+function buildCacheKey(userId: string, target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string, taskId?: string }): string {
+    return `${userId}:${target.orgId || ''}:${target.spaceId || ''}:${target.threadId || ''}:${target.folderId || ''}:${target.fileId || ''}:${target.taskId || ''}`;
 }
 
 async function getPermission(
     userId: string,
-    target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string }
+    target: { spaceId?: string, threadId?: string, orgId?: string, folderId?: string, fileId?: string, taskId?: string }
 ): Promise<PermissionResult | null>
 {
     // Check cache first
@@ -58,6 +58,10 @@ async function getPermission(
                 select: { organizationId: true, workspace: { select: { orgId: true } } },
             });
             orgId = thread?.organizationId ?? thread?.workspace?.orgId ?? undefined;
+        } else if (target.taskId) {
+            const t = await prisma.task.findUnique({ where: { id: target.taskId }, select: { organizationId: true, spaceId: true } });
+            orgId = t?.organizationId;
+            if (!target.spaceId && t?.spaceId) target.spaceId = t.spaceId;
         }
     }
 

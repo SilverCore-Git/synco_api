@@ -365,5 +365,133 @@ git commit -m "feat(tasks): link tasks to existing file-manager files"
 
 ---
 
-**Document maintenu par Mistral Vibe**  
+## 📅 **21 Septembre 2026 - Correctifs du pentest complet du 20/09 (26 failles)**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute — 2 critiques, 6 élevées)  
+**Complexité** : Élevée  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Corriger l'intégralité des 26 fiches de [`audits/fix_audit_pentest_full_2026-09-20/`](../audits/fix_audit_pentest_full_2026-09-20/README.md) (renommé depuis `audit_…` selon la convention), un commit par faille, puis vérifier chaque correctif. Branche `pentest/200926`.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/utils/access.ts` | `requireSpaceAccess()`, `requireThreadAccess()`, `isSpaceMember()` — le correctif structurel du plan de remédiation : `getPermission()` ne prouve que l'appartenance à l'**org**, ces helpers portent en plus `WorkSpace.membersId` et `Thread.isPrivate/membersId`. Utilisés par P4, P5, P6, P7, P18, P24. |
+| `src/utils/userSelect.ts` | `PUBLIC_USER_SELECT` — projection `User` sans `encryptedPrivateKey`/`keyIv`/`pinSalt` (P1, P2, troisième récurrence de C5). |
+| `src/scripts/purge-webhook-tokens-from-audit-log.ts` | Purge one-shot des tokens déjà journalisés en clair (P22). **À exécuter une fois après déploiement.** |
+| `src/security/pentest-2026-09-20.static.test.ts` | 37 cliquets statiques : chaque clé de `PERMISSION_REGISTRY` évaluée, `user: true` confiné à une allowlist, plus d'`error.message` en réponse, `allow_discovery: false`, etc. |
+| `src/security/pentest-2026-09-20.test.ts` | 41 tests de frontière contre la base réelle (« membre org / non-membre espace → 403 », « non-membre salon privé → 403 », « org A sur ressource org B → 404 », « ORG_ROLES → ADMIN → 403 »…). `ws.js` mocké, fixtures par run, nettoyage par cascade. |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/routes/roles.ts` | P1 (recoupement `roleId`↔`orgId` + allowlist), P3 (borne anti-escalade à l'assignation), P10 (recoupement fichier/dossier↔org sur les 4 routes d'overrides). |
+| `src/routes/orgs.users.ts` | P2 (`member:new` projeté), P3 (même borne sur `PATCH /role/:memberId`). |
+| `src/services/roleService.ts` | `resolveRoleEffectivePermissions()` (P3). |
+| `src/routes/LiveKit.ts`, `src/routes/ThreadInvites.ts` | P4 — `requireThreadAccess` sur `/token`, `/rooms`, et les 3 routes d'invitation ; `SHARE` requis pour créer un lien. |
+| `src/routes/searchIndex.ts` | P5 — accès salon en lecture et écriture, corps borné par Zod. |
+| `src/routes/messages.ts`, `src/routes/reactions.ts`, `src/websocket/routes/reactions.ts` | P6 / P24 — règle des salons privés + `READ` en REST ; `reactionSchema` (≤ 16 car.) sur REST, paramètre d'URL et WS. |
+| `src/routes/spaces.ts` | P7 (`isSpaceMember` sur 7 routes, `FOLDER_MANAGE` sur les `move`, `VIEW` sur les listings), P18 (`parentId` recoupé). |
+| `src/cdn/cdnRoutes.ts` | P7 (`canAccessStoredFile()` : frontière d'espace sur download/meta/delete), P8 (`UPLOAD` sur `/upload` et les deux `PUT /content*`), P16. |
+| `src/websocket/routes/notifications.ts` | P9 — `userId !== senderId` refusé (parité avec `POST /api/notifications`). |
+| `src/controllers/webhooks.ts` | P11 (`ORG_WEBHOOKS` sur `/test` et `/stats`), P16 (8 `error.message`), P17 (`requireSignature`), P22 (plus de token dans l'audit log). |
+| `src/middleware/webhookAuth.ts`, `webhookRateLimiter.ts`, `webhookValidation.ts`, `src/routes/webhookReception.ts`, `src/types/webhooks.ts` | P13 (clé `ip:webhookId`, `unknownWebhookIpLimiter`, plus de ligne d'audit sur id inexistant), P17. |
+| `prisma/schema.prisma` | `Webhook.requireSignature Boolean @default(false)` (P17) — appliqué via `prisma db push` sur la base de dev. |
+| `src/routes/users.ts`, `src/lib/keycloak.ts` | P12 (allowlist `locale`/`phoneNumber`/`timezone`, plus de `...user` réétalé), P25 (`email` retiré de `PATCH /me`). |
+| `src/index.ts`, `.env.example` | P14 (fail-fast en production sans `TRUST_PROXY_HOPS`/`KEYCLOAK_CLIENT_ID`/`ALLOWED_ORIGINS`/`SUPER_ADMIN_ID`), P15 (`passwordLimiter`, `aiLimiter`), P21 (confinement `PEER_PORT` documenté). |
+| `src/routes/threads.ts` | P19 — bascule `isPrivate` réservée au propriétaire du salon / de l'org ; `categoryId` recoupé. |
+| `src/routes/tasks.ts`, `src/services/tasksService.ts` | P20 (`canEditTodoList()`), **plus** réparation préalable d'un appel `canEditTask` mutilé ligne 662 (le contrôle passait toujours) et d'un import manquant qui cassaient `tsc`. |
+| `src/middleware/validation.ts`, `src/validators/index.ts` | P23 — `req.body = await schema.parseAsync(req.body)` ; `keys`, `accessMembersId`, `fileId`, `parentId`, `orgId` déclarés. |
+| `src/peer-server/peer.ts` | P21 — `allow_discovery: false`. |
+| `src/services/ai/toolRegistry.ts` | P26 — `getTask(userId, orgId, args.taskId)`. |
+| `src/routes/orgs.ts` | `ORG_AI` évalué sur l'écriture de `aiConfig` (découvert par le test de couverture P8 : dernière clé du registre jamais évaluée). |
+| `synco_app` (branche `fix/user-email-readonly`, `3fee802`) | Champ e-mail en lecture seule dans `UserSettings.vue`, retiré du payload et du dirty-check (compagnon de P25). |
+
+### **Fonctionnalités Implémentées**
+✅ **26/26 fiches corrigées**, un commit par fiche (`9e4af6f` → `68d13e5`), table commit↔fiche↔vérification ajoutée en fin du README de l'audit.  
+✅ **Classe fermée plutôt que cas** : les deux helpers `access.ts` sont désormais la voie normale pour toute route portant un `spaceId`/`threadId` ; le test statique interdit toute nouvelle permission non câblée et tout nouveau `user: true` hors allowlist.  
+✅ **Vérifié de bout en bout** : pour P2, P9, P12, P18, P25, l'appelant `synco_app` a été lu avant de restreindre (règle du projet — ne jamais créditer un contrôle serveur sans confirmer ce que le client envoie). `ProfileUploader.vue` envoie l'objet `user` entier à `PATCH /me` → c'est pourquoi `.strict()` (P23 étape 2) est différé.  
+✅ **`tsc --noEmit` : 0 erreur** (5 au départ, dont P26). **`bun test` : 87 pass / 0 fail.** `bun run lint` non exécutable : `eslint` absent de `node_modules` (préexistant).
+
+### **Commits**
+```bash
+# 30 commits sur pentest/200926 — voir `git log 651dd41^..c98cc0d`
+git commit -m "security(roles): stop leaking E2EE key material via role members (P1)"
+# … un par fiche jusqu'à …
+git commit -m "test(security): regression suite for the 2026-09-20 pentest findings"
+```
+**Date** : 21 Septembre 2026
+
+### **Prochaines Étapes**
+1. **Opérateur** — P17 : `bun run prisma:push` en production ; P22 : exécuter le script de purge une fois ; P14 : renseigner les 4 variables + `NODE_ENV=production` (le serveur refuse désormais de démarrer sans) après avoir vérifié la valeur `aud` du realm.
+2. **P1 / P2** — si l'instance a tourné en production avec ces routes, rotation des clés E2EE des comptes exposés (fuite irréversible).
+3. **P23 étape 2** — passer `validators/index.ts` en `.strict()` une fois le filtrage exercé contre le front (corriger d'abord `ProfileUploader.vue`).
+4. `synco_app` : ouvrir la PR `fix/user-email-readonly` → `main`.
+5. Les deux routes de modération LiveKit (`kick`, `mute`) gardent un contrôle org-level (`VOICE_DISCONNECT`/`VOICE_MUTE_OTHERS`, `DENY` par défaut) sans frontière de salon privé — non flagué par l'audit, laissé tel quel volontairement pour ne pas casser la modération ; à arbitrer.
+
+---
+
+## 📅 **21 Septembre 2026 - Agenda : synchronisation bidirectionnelle Google Calendar**
+
+**Durée** : Session complète
+**Priorité** : ⭐⭐⭐⭐ (Haute)
+**Complexité** : Élevée
+**Statut** : 🔄 **EN COURS** (backend fait, migration/`.env`/frontend restent)
+
+### **Objectif**
+Faire suite à une demande produit "ajouter le support des liens iCal (export/import)" — la réflexion en amont (voir échange avec le propriétaire) a établi que le lien `.ics` est structurellement en lecture seule et que le besoin réel exprimé est une **vraie synchronisation bidirectionnelle** avec Google Calendar (puis Outlook en v2), ce qui exige une intégration OAuth par fournisseur plutôt qu'un simple lien. Spec complète : `vibe/features/GOOGLE_CALENDAR_SYNC_FEATURE.md`.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `prisma/schema.prisma` (ajouts) | `ExternalCalendarConnection`, `ExternalEventMapping`, `ExternalCalendarOAuthState`, enums `ExternalCalendarProvider`/`ExternalConnectionStatus`/`CalendarEventSource`, `CalendarEvent.source`. |
+| `src/utils/googleCalendarCrypto.ts` | Chiffrement AES-256-GCM des tokens OAuth, clé maître dédiée `SYNCO_GOOGLE_OAUTH_MASTER_KEY` (fail-fast au démarrage, même discipline que `webhookCrypto.ts`). |
+| `src/services/agenda/googleRRuleMapper.ts` | Correspondance `recurrenceRule` JSON Synco ↔ `RRULE` RFC 5545 Google (FREQ/INTERVAL/UNTIL/COUNT ; refuse plutôt qu'approxime BYDAY/RDATE/règles multiples). |
+| `src/services/googleCalendar/oauthClient.ts` | Flot OAuth PKCE + `state` (auth URL, échange du code, révocation). |
+| `src/services/googleCalendar/connectionClient.ts` | Client Google authentifié par connexion, persistance auto du refresh de token, détection `invalid_grant`. |
+| `src/services/googleCalendar/eventMapper.ts` | `CalendarEvent` Synco ↔ `event` Google (start/end, all-day, recurrence). |
+| `src/services/googleCalendar/syncService.ts` | Pull incrémental (`syncToken`, gestion 410, séries+exceptions), push (create/update/delete, y compris occurrences isolées via `events.instances`), résolution de conflit par `updatedAt`. |
+| `src/services/googleCalendar/watchService.ts` | Canal `events.watch`, renouvellement 24h avant expiration, no-op sans `API_PUBLIC_URL` HTTPS. |
+| `src/services/googleCalendar/connectionService.ts` | Liste/déconnexion/sync manuelle, `getPermission` + ownership strict (personnel, pas d'override admin). |
+| `src/routes/googleCalendarConnections.ts` | Routes privées `/api/orgs/:orgId/agenda/external/...`. |
+| `src/routes/googleCalendarIntegration.ts` | Routes publiques : callback OAuth + récepteur webhook Google. |
+| `src/scripts/googleCalendarSync.ts` | Cron (`node-cron`, 5 min) : renouvellement des canaux + pull de secours. |
+| `vibe/features/GOOGLE_CALENDAR_SYNC_FEATURE.md` | Spec complète (architecture, endpoints, limitations v1, sécurité). |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/services/agendaService.ts` | `createEvent`/`updateEvent`/`deleteEvent`/`updateOccurrence`/`cancelOccurrence` déclenchent le push vers les connecteurs externes (fire-and-forget, jamais awaité). |
+| `src/index.ts` | Montage des deux nouveaux routers + import du cron `googleCalendarSync.js`. |
+| `.env.example` | `API_PUBLIC_URL`, `SYNCO_GOOGLE_OAUTH_MASTER_KEY`, `GOOGLE_CALENDAR_CLIENT_ID`/`SECRET`. |
+| `package.json` | + `googleapis@178.1.1`, `google-auth-library@11.0.0` (versions pinnées ≥ 7 jours, règle du projet). |
+
+### **Fonctionnalités Implémentées**
+✅ **OAuth Google avec PKCE** : `state` à usage unique lie le callback public (redirection navigateur, sans JWT) au bon `userId`/`orgId`.
+✅ **Sync bidirectionnelle réelle** : un event créé/modifié/supprimé dans Synco se répercute sur Google et inversement, y compris pour les séries récurrentes et leurs occurrences individuellement modifiées.
+✅ **Conflit résolu par la modification la plus récente**, jamais un écrasement aveugle.
+✅ **`tsc --noEmit` : 0 erreur.**
+
+### **Non fait dans cette session**
+- Pas de migration DB appliquée (pas de Postgres local démarré dans ce sandbox) — `bun x prisma migrate dev` ou `db push` à lancer avant de tester.
+- Pas de projet OAuth Google Cloud réel configuré — `GOOGLE_CALENDAR_CLIENT_ID`/`SECRET` à renseigner.
+- Frontend (`synco_app`) non touché — UI "Connecter Google Calendar" à faire dans les paramètres agenda.
+- Outlook/Microsoft Graph : différé en v2 (même modèle, `ExternalCalendarProvider` déjà extensible).
+- Pas de commit créé (non demandé explicitement).
+
+### **Prochaines Étapes**
+1. `bun x prisma migrate dev --name add_external_calendar_sync`.
+2. Créer le projet OAuth Google Cloud, configurer `.env`.
+3. UI frontend de connexion/déconnexion dans les paramètres agenda.
+4. Tests d'intégration (mock `googleapis`, non-régression cross-org sur les routes de connexion).
+
+---
+
+**Document maintenu par Mistral Vibe**
 **Prochaine mise à jour** : Après la prochaine session de développement

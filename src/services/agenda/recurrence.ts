@@ -50,6 +50,14 @@ export interface RootEventLike {
     creatorId: string;
     recurrenceRule: RecurrenceRule | null;
     attendees: AttendeeLike[];
+    // Id de l'ExternalCalendarConnection dont cet événement a été importé
+    // (Google ou ICS), null pour un événement natif — y compris un natif
+    // mirroré vers Google (il porte alors aussi un ExternalEventMapping, mais
+    // pour la relation inverse ; voir agendaService.ts::listEvents où ce champ
+    // est résolu en excluant explicitement ce cas). Sert uniquement au
+    // masquage d'un calendrier externe côté client, jamais à une logique de
+    // permission.
+    externalConnectionId: string | null;
 }
 
 export interface ExceptionEventLike {
@@ -64,6 +72,7 @@ export interface ExceptionEventLike {
     originalStartAt: Date;
     isCancelled: boolean;
     attendees: AttendeeLike[];
+    externalConnectionId: string | null;
 }
 
 export interface OccurrenceInstance {
@@ -80,6 +89,7 @@ export interface OccurrenceInstance {
     isException: boolean;
     creatorId: string;
     attendees: AttendeeLike[];
+    externalConnectionId: string | null;
 }
 
 function overlaps(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
@@ -153,7 +163,7 @@ function estimateStartK(rootStart: Date, rangeStart: Date, freq: RecurrenceFreq,
 }
 
 function toInstance(
-    src: { title: string; description: string | null; location: string | null; startAt: Date; endAt: Date; allDay: boolean; color: string | null; creatorId: string; attendees: AttendeeLike[] },
+    src: { title: string; description: string | null; location: string | null; startAt: Date; endAt: Date; allDay: boolean; color: string | null; creatorId: string; attendees: AttendeeLike[]; externalConnectionId: string | null },
     eventId: string,
     isRecurring: boolean,
     isException: boolean,
@@ -173,6 +183,7 @@ function toInstance(
         isException,
         creatorId: src.creatorId,
         attendees: src.attendees,
+        externalConnectionId: src.externalConnectionId,
     };
 }
 

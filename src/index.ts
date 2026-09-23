@@ -14,7 +14,7 @@ import 'dotenv/config';
 import helmet from 'helmet';
 import cors from 'cors';
 import morgan from 'morgan';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 
 import { handleErrors } from './middleware/auth.js';
 
@@ -44,10 +44,16 @@ import aiChatRouter from './routes/aiChat.js';
 import rolesRouter from './routes/roles.js';
 import agendaRouter from './routes/agenda.js';
 import calendarAccessRouter from './routes/calendarAccess.js';
+import externalCalendarConnectionsRouter from './routes/externalCalendarConnections.js';
+import googleCalendarIntegrationRouter from './routes/googleCalendarIntegration.js';
+import agendaFeedRouter from './routes/agendaFeed.js';
+import mentionsRouter from './routes/mentions.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
 import './scripts/agendaReminders.js';
+import './scripts/googleCalendarSync.js';
+import './scripts/icsCalendarSync.js';
 import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
 import { fileManager } from './cdn/FileManager.js';
@@ -74,6 +80,26 @@ const USE_HTTPS = process.env.API_USE_HTTPS !== 'false';
 // (y compris NODE_ENV absent) retombe sur le message générique de production.
 if (process.env.NODE_ENV === 'development') {
   console.warn('[API] NODE_ENV=development — les erreurs internes détaillées sont exposées. Ne jamais utiliser en dehors du développement local.');
+}
+
+// Fail-fast plutôt qu'avertissement : les correctifs M2 (trust proxy) et M4
+// (claim `aud`) sont tous deux conditionnés à une variable d'environnement,
+// donc silencieusement INACTIFS si elle manque — le code se comporte alors
+// exactement comme avant le correctif. Un démarrage qui échoue est visible ;
+// un warn noyé dans un flux de logs ne l'est pas (audit P14).
+if (process.env.NODE_ENV === 'production') {
+  const REQUIRED_IN_PRODUCTION = [
+    'TRUST_PROXY_HOPS',    // sans elle, tous les quotas par IP deviennent globaux
+    'KEYCLOAK_CLIENT_ID',  // sans elle, le claim `aud` n'est pas vérifié
+    'ALLOWED_ORIGINS',
+    'SUPER_ADMIN_ID',      // sans elle, repli sur un UUID codé en dur
+  ];
+  const missing = REQUIRED_IN_PRODUCTION.filter(v => !process.env[v]);
+  if (missing.length > 0) {
+    throw new Error(
+      `Variables d'environnement requises en production : ${missing.join(', ')} — voir .env.example`
+    );
+  }
 }
 
 // Create HTTP or HTTPS server based on configuration
@@ -151,7 +177,34 @@ const cdnLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Brute-force du mot de passe courant : la route délègue la vérification à
+// Keycloak (grant ROPC), et le quota /api global (300/15 min) est un quota de
+// confort, pas une protection — contraste avec /me/pin/unlock, qui a son
+// propre verrou exponentiel. Une prise de contrôle réussie change ensuite le
+// mot de passe ET révoque toutes les sessions SSO de la victime (audit P15).
+const passwordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { error: 'Trop de tentatives de changement de mot de passe, réessayez plus tard.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Le proxy IA et le chat IA relaient vers le fournisseur avec la clé API — et
+// donc le budget — de l'organisation, facturé au tenant à chaque requête.
+// Quota par utilisateur authentifié plutôt que par IP (audit P15). Doit être
+// monté APRÈS authMiddleware pour disposer de req.user.
+const aiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  message: { error: 'Trop de requêtes IA, réessayez dans un instant.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 app.use('/api', apiLimiter);
+app.use('/api/users/me/password', passwordLimiter);
 app.use('/cdn', cdnLimiter);
 app.use('/api/cdn', cdnLimiter);
 
@@ -171,6 +224,17 @@ app.use('/api/webhooks', (req, res, next) => {
   webhookReceptionRouter(req, res, next);
 });
 
+// Callback OAuth Google (redirection navigateur, sans JWT) + récepteur de
+// notifications push Google Calendar — publiques au même titre que les
+// webhooks ci-dessus, montées avant authMiddleware pour la même raison.
+app.use('/api/integrations', googleCalendarIntegrationRouter);
+// Flux iCal en lecture seule d'un agenda personnel (lien secret dans l'URL,
+// jamais de JWT — un client calendrier externe ne peut pas se logger).
+app.use('/api/integrations', agendaFeedRouter);
+
+// Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
+// /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
+app.use('/api/orgs/:orgId/ai', authMiddleware, aiLimiter);
 app.use('/api/orgs', authMiddleware, aiProxyRouter);
 app.use(express.json({ limit: '1mb' })); 
 
@@ -203,10 +267,12 @@ app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
+app.use('/api/mentions', mentionsRouter);
 app.use('/api/search-index', searchIndexRouter);
 app.use('/api/orgs', rolesRouter);
 app.use('/api/orgs', agendaRouter);
 app.use('/api/orgs', calendarAccessRouter);
+app.use('/api/orgs', externalCalendarConnectionsRouter);
 
 // Routes Admin
 app.use('/api/admin', authMiddleware, adminMiddleware, adminRouter);

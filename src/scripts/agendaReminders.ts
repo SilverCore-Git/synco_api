@@ -92,7 +92,10 @@ async function fireRecurringReminders(): Promise<void> {
                 color: root.color,
                 creatorId: root.creatorId,
                 recurrenceRule: root.recurrenceRule as unknown as RecurrenceRule,
-                attendees: []
+                attendees: [],
+                // Sans effet ici : externalConnectionId ne sert qu'au masquage
+                // client d'un calendrier externe, jamais au calcul de rappel.
+                externalConnectionId: null
             };
             const exceptionLikes: ExceptionEventLike[] = exceptions.map(exc => ({
                 title: exc.title,
@@ -105,7 +108,8 @@ async function fireRecurringReminders(): Promise<void> {
                 creatorId: exc.creatorId,
                 originalStartAt: exc.originalStartAt as Date,
                 isCancelled: exc.isCancelled,
-                attendees: []
+                attendees: [],
+                externalConnectionId: null
             }));
 
             const next = computeNextOccurrenceOnOrAfter(rootLike, exceptionLikes, searchFrom);

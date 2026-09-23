@@ -45,14 +45,17 @@ export async function requestAccess(requesterId: string, orgId: string, ownerId:
             data: { organizationId: orgId, ownerId, granteeId: requesterId, level, status: 'PENDING', initiatedBy: 'REQUESTER' }
         });
 
-    await createAndSendNotification({
+    const requester = await prisma.user.findUnique({ where: { id: requesterId }, select: userSummarySelect });
+    const notification = await createAndSendNotification({
         userId: ownerId,
         senderId: requesterId,
         type: 'CALENDAR_ACCESS_REQUEST',
         title: 'Demande d\'accès à votre agenda',
         body: level === 'WRITE' ? 'Souhaite pouvoir modifier votre agenda.' : 'Souhaite consulter votre agenda.',
-        data: { type: 'CALENDAR_ACCESS_REQUEST', grantId: grant.id, ...notifyRoute(orgId) }
+        data: { type: 'CALENDAR_ACCESS_REQUEST', grantId: grant.id, ...notifyRoute(orgId) },
+        metadata: { senderName: requester?.name, senderAvatar: requester?.avatarUrl }
     });
+    io.to(`user:${ownerId}`).emit('notification:push', notification);
 
     return ok(grant);
 }
@@ -79,14 +82,17 @@ export async function inviteAccess(ownerId: string, orgId: string, granteeId: st
             data: { organizationId: orgId, ownerId, granteeId, level, status: 'PENDING', initiatedBy: 'OWNER' }
         });
 
-    await createAndSendNotification({
+    const owner = await prisma.user.findUnique({ where: { id: ownerId }, select: userSummarySelect });
+    const notification = await createAndSendNotification({
         userId: granteeId,
         senderId: ownerId,
         type: 'CALENDAR_ACCESS_INVITE',
         title: 'Accès à un agenda proposé',
         body: level === 'WRITE' ? 'Vous propose un accès en modification à son agenda.' : 'Vous propose de consulter son agenda.',
-        data: { type: 'CALENDAR_ACCESS_INVITE', grantId: grant.id, ...notifyRoute(orgId) }
+        data: { type: 'CALENDAR_ACCESS_INVITE', grantId: grant.id, ...notifyRoute(orgId) },
+        metadata: { senderName: owner?.name, senderAvatar: owner?.avatarUrl }
     });
+    io.to(`user:${granteeId}`).emit('notification:push', notification);
 
     return ok(grant);
 }
@@ -113,7 +119,8 @@ export async function respondToGrant(userId: string, grantId: string, action: 'A
     });
 
     const initiatorId = grant.initiatedBy === 'REQUESTER' ? grant.granteeId : grant.ownerId;
-    await createAndSendNotification({
+    const responder = await prisma.user.findUnique({ where: { id: userId }, select: userSummarySelect });
+    const notification = await createAndSendNotification({
         userId: initiatorId,
         senderId: userId,
         type: status === 'ACCEPTED' ? 'CALENDAR_ACCESS_GRANTED' : 'CALENDAR_ACCESS_DECLINED',
@@ -121,8 +128,10 @@ export async function respondToGrant(userId: string, grantId: string, action: 'A
         body: status === 'ACCEPTED'
             ? (updated.level === 'WRITE' ? 'Accès en modification accordé.' : 'Accès en lecture seule accordé.')
             : 'Votre demande a été refusée.',
-        data: { type: `CALENDAR_ACCESS_${status}`, grantId: updated.id, ...notifyRoute(updated.organizationId) }
+        data: { type: `CALENDAR_ACCESS_${status}`, grantId: updated.id, ...notifyRoute(updated.organizationId) },
+        metadata: { senderName: responder?.name, senderAvatar: responder?.avatarUrl }
     });
+    io.to(`user:${initiatorId}`).emit('notification:push', notification);
 
     broadcastGrant(updated);
     return ok(updated);
@@ -138,14 +147,17 @@ export async function revokeGrant(userId: string, grantId: string): Promise<Serv
 
     const otherPartyId = userId === grant.ownerId ? grant.granteeId : grant.ownerId;
     if (grant.status === 'ACCEPTED') {
-        await createAndSendNotification({
+        const revoker = await prisma.user.findUnique({ where: { id: userId }, select: userSummarySelect });
+        const notification = await createAndSendNotification({
             userId: otherPartyId,
             senderId: userId,
             type: 'CALENDAR_ACCESS_REVOKED',
             title: 'Accès à l\'agenda retiré',
             body: userId === grant.ownerId ? "L'accès à cet agenda a été retiré." : 'A cessé de partager son agenda.',
-            data: { type: 'CALENDAR_ACCESS_REVOKED', grantId, ...notifyRoute(grant.organizationId) }
+            data: { type: 'CALENDAR_ACCESS_REVOKED', grantId, ...notifyRoute(grant.organizationId) },
+            metadata: { senderName: revoker?.name, senderAvatar: revoker?.avatarUrl }
         });
+        io.to(`user:${otherPartyId}`).emit('notification:push', notification);
     }
 
     broadcastGrant(updated);

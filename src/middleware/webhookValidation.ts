@@ -80,7 +80,11 @@ export const createWebhookSchema = z.object({
   targetChannelId: z.string().optional(),
   permissions: z.array(z.enum(['send_messages', 'send_embeds', 'send_attachments', 'manage_webhook', 'view_stats']))
     .default(['send_messages']),
-  e2eeEnabled: z.boolean().optional().default(false)
+  e2eeEnabled: z.boolean().optional().default(false),
+  // Vrai par défaut pour les nouveaux webhooks : sans signature obligatoire, le
+  // token d'URL — qui transite en clair et finit dans les journaux de proxy —
+  // est le seul facteur d'authentification effectif (audit P17).
+  requireSignature: z.boolean().optional().default(true)
 });
 
 // Schema pour la mise à jour d'un webhook
@@ -91,7 +95,8 @@ export const updateWebhookSchema = z.object({
   permissions: z.array(z.enum(['send_messages', 'send_embeds', 'send_attachments', 'manage_webhook', 'view_stats']))
     .optional(),
   isActive: z.boolean().optional(),
-  e2eeEnabled: z.boolean().optional()
+  e2eeEnabled: z.boolean().optional(),
+  requireSignature: z.boolean().optional()
 });
 
 // Schema pour les paramètres de requête (workspaceId, webhookId, etc.)

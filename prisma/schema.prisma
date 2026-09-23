@@ -67,6 +67,10 @@ model User {
   calendarGrantsAsOwner   CalendarAccessGrant[] @relation("CalendarGrantsAsOwner")
   calendarGrantsAsGrantee CalendarAccessGrant[] @relation("CalendarGrantsAsGrantee")
 
+  // Agendas externes connectés (Google, ...) — strictement personnel
+  externalCalendarConnections ExternalCalendarConnection[]
+  agendaFeedTokens            AgendaFeedToken[]
+
   pinSecret UserPinSecret?
 
   // Quotas & Pricing
@@ -152,8 +156,10 @@ model Organization {
   orgKeys              OrgKey[]
   aiSessionKeys        AiSessionKey[]
   roles                Role[]
-  calendarEvents       CalendarEvent[]
-  calendarAccessGrants CalendarAccessGrant[]
+  calendarEvents              CalendarEvent[]
+  calendarAccessGrants        CalendarAccessGrant[]
+  externalCalendarConnections ExternalCalendarConnection[]
+  agendaFeedTokens            AgendaFeedToken[]
 
   @@map("organizations")
 }
@@ -543,6 +549,8 @@ model Message {
   webhookAvatar    String?
   embeds           Json?
 
+  references MessageReference[]
+
   @@index([threadId])
   @@index([createdAt])
   @@index([threadId, createdAt])
@@ -600,6 +608,8 @@ model DMMessage {
 
   files     StoredFile[]
   reactions DMMessageReaction[]
+
+  references MessageReference[]
 
   @@index([senderId, recipientId, createdAt(sort: Desc)])
   @@index([recipientId, senderId, createdAt(sort: Desc)])
@@ -731,6 +741,10 @@ model Webhook {
   // Sécurité
   token  String @unique // Token dans l'URL
   secret String @db.Text // Secret pour HMAC
+  // Signature HMAC obligatoire. Défaut `false` en base pour ne pas casser les
+  // intégrations existantes ; les NOUVEAUX webhooks sont créés à `true` par
+  // le contrôleur (audit P17).
+  requireSignature Boolean @default(false)
 
   // Chiffrement E2EE
   e2eeEnabled Boolean @default(false)
@@ -940,6 +954,10 @@ model Task {
   attachments StoredFile[]   @relation("TaskAttachments")
   linkedFiles TaskFileLink[]
 
+  // Références <@:id>/<#:id>/<task:id>/<file:id>/<role:id> trouvées dans
+  // description (le titre n'est pas scanné, voir useReferences.ts côté front).
+  descriptionReferences MessageReference[] @relation("TaskDescriptionReferences")
+
   // Sous-dossier (dans <espace>/Tâches/<titre>) où les pièces jointes de
   // cette tâche sont rangées dans le gestionnaire de fichiers — créé à la
   // volée au premier upload, pas de relation Prisma formelle (simple id
@@ -990,6 +1008,52 @@ model TaskFileLink {
   @@index([taskId])
   @@index([fileId])
   @@map("task_file_links")
+}
+
+enum ReferenceTargetType {
+  USER
+  THREAD
+  TASK
+  FILE
+  ROLE
+}
+
+// Sidecar non chiffré des tokens <@:id>/<#:id>/<task:id>/<file:id>/<role:id> trouvés
+// dans un message ou une description de tâche. Alimenté par le serveur à
+// partir des références déclarées par le client (jamais dérivé du contenu
+// chiffré de Message/DMMessage, ni parsé depuis Task.description côté
+// serveur) — voir src/services/referencesService.ts. Sert à : déclencher
+// NotificationType.MENTION, alimenter les backlinks, et la résolution des
+// chips à l'affichage, filtrée par lecteur via /api/mentions/resolve.
+//
+// Exactement une des trois sources (sourceMessageId/sourceDmMessageId/
+// sourceTaskId) est renseignée par ligne — contrainte applicative, pas de
+// check DB (une seule table plutôt que trois : targetId n'a de toute façon
+// pas de FK typée puisqu'il pointe vers 4 modèles différents, donc garder la
+// source "loose" aussi ne perd rien, et les requêtes de backlink restent une
+// simple requête au lieu d'un UNION).
+model MessageReference {
+  id String @id @default(cuid())
+
+  sourceMessageId String?
+  sourceMessage   Message? @relation(fields: [sourceMessageId], references: [id], onDelete: Cascade)
+
+  sourceDmMessageId String?
+  sourceDmMessage   DMMessage? @relation(fields: [sourceDmMessageId], references: [id], onDelete: Cascade)
+
+  sourceTaskId String?
+  sourceTask   Task?   @relation("TaskDescriptionReferences", fields: [sourceTaskId], references: [id], onDelete: Cascade)
+
+  targetType ReferenceTargetType
+  targetId   String
+
+  createdAt DateTime @default(now())
+
+  @@index([sourceMessageId])
+  @@index([sourceDmMessageId])
+  @@index([sourceTaskId])
+  @@index([targetType, targetId])
+  @@map("message_references")
 }
 
 // Ordre d'affichage des tâches, propre à chaque utilisateur (n'affecte jamais les autres membres)
@@ -1171,6 +1235,17 @@ model CalendarEvent {
   attendees EventAttendee[]
   reminders EventReminder[]
 
+  // NATIVE = créé dans Synco (peut être répliqué vers un compte externe
+  // connecté, voir ExternalEventMapping). EXTERNAL_GOOGLE = matérialisé ici
+  // suite au pull d'un calendrier Google connecté — reste éditable dans
+  // Synco (v1 = sync bidirectionnelle réelle, pas un simple miroir figé) et
+  // toute modification est repoussée vers Google au prochain cycle.
+  // EXTERNAL_ICS = matérialisé suite au pull d'un flux ICS (URL ou fichier
+  // uploadé) — lecture seule côté Synco, jamais repoussé nulle part (un
+  // fichier/flux ICS statique n'a rien à recevoir en retour).
+  source          CalendarEventSource    @default(NATIVE)
+  externalMappings ExternalEventMapping[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1179,6 +1254,12 @@ model CalendarEvent {
   @@index([creatorId])
   @@index([recurrenceParentId])
   @@map("calendar_events")
+}
+
+enum CalendarEventSource {
+  NATIVE
+  EXTERNAL_GOOGLE
+  EXTERNAL_ICS
 }
 
 model EventAttendee {
@@ -1293,4 +1374,189 @@ model CalendarAccessGrant {
   @@index([granteeId])
   @@index([organizationId])
   @@map("calendar_access_grants")
+}
+
+enum ExternalCalendarProvider {
+  GOOGLE
+  // Flux ICS souscrit par URL (webcal/ics) — resync périodique automatique
+  // (cron icsCalendarSync.ts), lecture seule.
+  ICS_URL
+  // Fichier .ics uploadé une fois — import ponctuel, jamais de resync auto ;
+  // rafraîchir = ré-uploader via "remplacer le fichier" (même connectionId).
+  ICS_FILE
+}
+
+// Ligne éphémère et à usage unique portant le flot OAuth entre l'appel de
+// /google/auth-url (authentifié, JWT) et le callback Google (public, simple
+// redirection navigateur — jamais d'en-tête Authorization). Son id sert
+// directement de paramètre `state` : c'est lui qui rattache le callback au
+// bon userId/orgId, et le PKCE verifier qu'elle porte empêche l'interception
+// du code d'autorisation. Toujours supprimée après un seul usage (ou expirée).
+model ExternalCalendarOAuthState {
+  id             String                   @id @default(cuid())
+  userId         String
+  organizationId String
+  provider       ExternalCalendarProvider @default(GOOGLE)
+  codeVerifier   String
+
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([expiresAt])
+  @@map("external_calendar_oauth_states")
+}
+
+enum ExternalConnectionStatus {
+  ACTIVE // sync opérationnelle (push + pull)
+  ERROR // dernier appel fournisseur en échec ; on retente, on n'efface rien
+  REVOKED // déconnecté par l'utilisateur ou refresh token rejeté par le fournisseur
+}
+
+// Un compte Google, un flux ICS par URL ou un fichier ICS uploadé, connecté
+// par un utilisateur pour SON propre agenda Synco — jamais partagé au niveau
+// de l'org (voir décision produit : ajouté comme on ajoute le calendrier d'un
+// collègue via CalendarAccessGrant, donc strictement personnel).
+model ExternalCalendarConnection {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  provider ExternalCalendarProvider @default(GOOGLE)
+
+  // Un utilisateur peut connecter plusieurs calendriers (compte Google perso +
+  // pro, plusieurs flux ICS...) : chacun est une connexion séparée, identifiée
+  // par ce couple. externalCalendarId n'est PAS chiffré : il fait partie d'une
+  // contrainte unique et d'un upsert par égalité (prisma-field-encryption
+  // chiffre en AES-GCM à IV aléatoire — non déterministe, donc inutilisable
+  // dans un `where` d'égalité). Ce n'est de toute façon qu'un identifiant
+  // technique, pas une donnée personnelle : id de calendrier Google
+  // ("primary"...), sha256(url) pour un flux ICS_URL, ou un cuid généré une
+  // fois pour un fichier ICS_FILE (aucun id externe naturel dans ce cas).
+  // externalAccountEmail ne s'applique qu'à GOOGLE (compte tiers identifié par
+  // email) — absent pour ICS_URL/ICS_FILE, où `label` sert d'affichage.
+  externalAccountEmail String? /// @encrypted
+  externalCalendarId   String
+
+  label String? // nom affiché côté Synco, ex "Calendrier perso Gmail"
+  color String?
+
+  // Tokens OAuth chiffrés (AES-256-GCM, clé maître dédiée distincte de celle
+  // des webhooks — voir googleCalendarCrypto.ts). Jamais en clair en base,
+  // jamais loggés (même règle que les tokens webhook, cf. audit P22).
+  // Nuls pour ICS_URL/ICS_FILE : pas d'OAuth, rien à révoquer.
+  accessTokenEncrypted  String?   @db.Text
+  accessTokenIv         String?
+  refreshTokenEncrypted String?   @db.Text
+  refreshTokenIv        String?
+  tokenExpiresAt        DateTime?
+  scopes                String[]
+
+  // Sync incrémentale Google (`nextSyncToken` renvoyé par events.list) — évite
+  // de retélécharger tout le calendrier à chaque passage. Sans équivalent en
+  // ICS (pas de sync token possible sur un flux/fichier statique) : chaque
+  // resync ICS refait un diff complet, voir icsSyncService.ts.
+  syncToken String?
+
+  // Canal de notification push Google (`events.watch`), renouvelé avant
+  // expiration (max 7 jours côté Google) par le job de fond. Sans équivalent
+  // ICS (aucun mécanisme de push sur un flux statique) : ICS_URL dépend
+  // entièrement du polling horaire (icsCalendarSync.ts), ICS_FILE d'un
+  // ré-upload manuel.
+  watchChannelId  String?
+  watchResourceId String?
+  watchExpiresAt  DateTime?
+  // Secret généré par nous (jamais par Google) et revérifié sur chaque
+  // notification reçue sur le webhook — empêche un tiers de forger des
+  // notifications vers cet endpoint public. Ne prouve rien côté Google lui-
+  // même : le contenu de la notification n'est de toute façon jamais lu, elle
+  // ne fait que déclencher un re-fetch authentifié (voir googleCalendarSync.ts).
+  // Nul pour ICS_URL/ICS_FILE : aucun webhook fournisseur à vérifier.
+  webhookToken String?
+
+  // URL du flux ICS (ICS_URL uniquement) — traitée comme un secret : certains
+  // fournisseurs (Google "adresse secrète au format iCal"...) encodent un
+  // jeton d'accès directement dans l'URL, au même titre qu'un refresh token.
+  icsUrl String? @db.Text /// @encrypted
+
+  status       ExternalConnectionStatus @default(ACTIVE)
+  lastError    String?
+  lastSyncedAt DateTime?
+
+  eventMappings ExternalEventMapping[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  revokedAt DateTime?
+
+  @@unique([userId, organizationId, provider, externalCalendarId])
+  @@index([organizationId])
+  @@index([userId])
+  @@index([watchExpiresAt])
+  @@map("external_calendar_connections")
+}
+
+// Table de correspondance entre un CalendarEvent Synco et sa réplique chez le
+// fournisseur externe — sert dans les deux sens : un event créé nativement
+// dans Synco et poussé vers Google, ou un event pull depuis Google et
+// matérialisé comme CalendarEvent (source = EXTERNAL_GOOGLE) côté Synco.
+model ExternalEventMapping {
+  id String @id @default(cuid())
+
+  connectionId String
+  connection   ExternalCalendarConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  calendarEventId String
+  calendarEvent   CalendarEvent @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
+
+  // Non chiffré pour la même raison que ExternalCalendarConnection.externalCalendarId
+  // ci-dessus : clé d'upsert par égalité pendant le pull incrémental.
+  externalEventId String
+  externalEtag    String?
+
+  lastPushedAt DateTime?
+  lastPulledAt DateTime?
+  // Dernier "modifié le" connu côté fournisseur, pour trancher un conflit
+  // (l'event a changé des deux côtés entre deux syncs) par la modification la
+  // plus récente plutôt qu'un écrasement silencieux.
+  lastExternalUpdatedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([connectionId, externalEventId])
+  @@unique([connectionId, calendarEventId])
+  @@index([calendarEventId])
+  @@map("external_event_mappings")
+}
+
+// Lien d'abonnement iCal en lecture seule pour partager SON PROPRE agenda
+// (jamais les calendriers de collègues consultés via CalendarAccessGrant —
+// leur propriétaire n'a autorisé qu'une consultation dans Synco, pas une
+// redistribution via un lien public) vers n'importe quel client calendrier
+// externe (Apple/Outlook/Google en mode "importer par URL", etc.), sans
+// passer par OAuth. Une seule ligne par (user, org) : régénérer remplace le
+// token existant plutôt que d'en empiler un autre, invalidant l'ancien lien
+// immédiatement. `token` en clair (même convention que ThreadInvite.code et
+// Webhook.token) : capability URL destinée à être réaffichée/recopiée depuis
+// les paramètres, pas un mot de passe.
+model AgendaFeedToken {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  token String @unique
+
+  createdAt      DateTime  @default(now())
+  lastAccessedAt DateTime?
+
+  @@unique([userId, organizationId])
+  @@map("agenda_feed_tokens")
 }

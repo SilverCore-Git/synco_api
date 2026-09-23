@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import authMiddleware from '../middleware/authMiddleware.js';
 import { checkAgendaEnabled } from '../middleware/agendaModule.js';
+import { getFeedTokenStatus, regenerateFeedToken, disableFeedToken } from '../services/agenda/feedTokenService.js';
 import {
     listEvents,
     createEvent,
@@ -333,6 +334,47 @@ router.delete('/:orgId/agenda/events/:eventId/reminders/:reminderId', checkAgend
         handleResult(res, result, 200, ({ reminderId }) => ({ success: true, reminderId }));
     } catch (error) {
         console.error('[DELETE /agenda/events/:eventId/reminders/:reminderId]', error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// ─── Partage en lecture seule de mon agenda par lien iCal ───────────────────
+// Volontairement distinct des connexions Google (googleCalendarConnections.ts)
+// : ici, aucun compte externe n'est impliqué, juste une URL secrète que
+// n'importe quel client calendrier (Apple, Outlook, un autre Synco...) peut
+// interroger périodiquement. Voir icsFeedService.ts pour la portée exacte
+// (mes événements uniquement, jamais les calendriers de collègues consultés
+// via CalendarAccessGrant).
+
+// GET /:orgId/agenda/feed-token — état actuel (lien existant ou non)
+router.get('/:orgId/agenda/feed-token', checkAgendaEnabled, async (req: Request, res: Response) => {
+    try {
+        const result = await getFeedTokenStatus(req.user!.sub, String(req.params.orgId));
+        handleResult(res, result, 200);
+    } catch (error) {
+        console.error('[GET /agenda/feed-token]', error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// POST /:orgId/agenda/feed-token/regenerate — (re)génère le lien, invalide l'ancien
+router.post('/:orgId/agenda/feed-token/regenerate', checkAgendaEnabled, async (req: Request, res: Response) => {
+    try {
+        const result = await regenerateFeedToken(req.user!.sub, String(req.params.orgId));
+        handleResult(res, result, 200);
+    } catch (error) {
+        console.error('[POST /agenda/feed-token/regenerate]', error);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// DELETE /:orgId/agenda/feed-token — désactive le partage (supprime le lien)
+router.delete('/:orgId/agenda/feed-token', checkAgendaEnabled, async (req: Request, res: Response) => {
+    try {
+        const result = await disableFeedToken(req.user!.sub, String(req.params.orgId));
+        handleResult(res, result, 200);
+    } catch (error) {
+        console.error('[DELETE /agenda/feed-token]', error);
         res.status(500).json({ error: 'Server error' });
     }
 });

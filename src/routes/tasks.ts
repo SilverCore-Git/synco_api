@@ -6,6 +6,7 @@ import { checkTodoEnabled } from '../middleware/todoModule.js';
 import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
 import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask } from '../services/tasksService.js';
+import { referencesSidecarSchema } from '../validators/index.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -38,7 +39,8 @@ const createTaskSchema = z.object({
     assigneeIds: z.array(z.string()).max(200).optional(),
     tagIds: z.array(z.string()).max(20).optional(),
     spaceId: z.string().optional().nullable(),
-    parentTaskId: z.string().optional().nullable()
+    parentTaskId: z.string().optional().nullable(),
+    references: referencesSidecarSchema.optional()
 });
 
 const updateTaskSchema = z.object({
@@ -49,7 +51,8 @@ const updateTaskSchema = z.object({
     assigneeIds: z.array(z.string()).max(200).optional(),
     tagIds: z.array(z.string()).max(20).optional(),
     todoListId: z.string().optional().nullable(), // For moving tasks between lists
-    archived: z.boolean().optional()
+    archived: z.boolean().optional(),
+    references: referencesSidecarSchema.optional()
 });
 
 const taskOrderSchema = z.object({
@@ -144,6 +147,9 @@ router.get('/:orgId/archived/me', checkTodoEnabled, async (req: Request | any, r
     try {
         const { orgId } = req.params;
         const userId = req.user!.sub;
+
+        const perm = await getPermission(userId, { orgId });
+        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
 
         const archivedTasks = await prisma.task.findMany({
             where: {
@@ -340,6 +346,10 @@ router.put('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | any,
         const existingList = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
         if (!existingList) return res.status(404).json({ error: 'List not found' });
 
+        if (!(await canEditTodoList(userId, orgId, existingList, 'update'))) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de modifier cette liste." });
+        }
+
         const list = await prisma.todoList.update({
             where: { id: listId },
             data: validated,
@@ -363,8 +373,14 @@ router.delete('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | a
         const perm = await getPermission(userId, { orgId });
         if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
 
-        const result = await prisma.todoList.deleteMany({ where: { id: listId, organizationId: orgId } });
-        if (result.count === 0) return res.status(404).json({ error: 'List not found' });
+        const existingList = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
+        if (!existingList) return res.status(404).json({ error: 'List not found' });
+
+        if (!(await canEditTodoList(userId, orgId, existingList, 'delete'))) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de supprimer cette liste." });
+        }
+
+        await prisma.todoList.delete({ where: { id: listId } });
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Server error' });
@@ -655,11 +671,7 @@ router.delete('/:orgId/tasks/:taskId/files/:fileId', checkTodoEnabled, async (re
         const task = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
         if (!task) return res.status(404).json({ error: 'Task not found' });
 
-        if (!(await 
-              
-              
-              
-              (userId, orgId, task))) {
+        if (!(await canEditTask(userId, orgId, task))) {
             return res.status(403).json({ error: "Vous n'avez pas la permission de modifier cette tâche." });
         }
 

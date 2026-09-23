@@ -14,17 +14,20 @@ kcAdminClient.auth({
 });
 
 
-async function updateUserSettings(userId: string, attributes: any)
+async function updateUserSettings(userId: string, attributes: Record<string, string | string[]>)
 {
     const client = await getAdminClient();
     const user = await client.users.findOne({ id: userId });
 
     if (!user) throw new Error("Utilisateur non trouvé");
 
+    // Ne fusionner QUE les attributs : réétaler `...user` renvoyait à Keycloak
+    // la représentation complète relue juste avant (enabled, emailVerified,
+    // requiredActions, groups...), au risque d'écraser une modification
+    // concurrente et d'élargir inutilement la surface d'écriture (audit P12).
     await client.users.update(
         { id: userId },
         { 
-            ...user,
             attributes: {
                 ...user.attributes,
                 ...attributes

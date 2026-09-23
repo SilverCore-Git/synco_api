@@ -52,6 +52,40 @@ function isPrivateIp(ip: string): boolean {
 }
 
 /**
+ * Resolves a hostname and rejects it if any of its addresses is private or
+ * reserved. Returns the first resolved address so the caller can pin its
+ * connection to it: without this, the caller would perform its own DNS
+ * resolution at request time and a low-TTL record could rebind to a private
+ * address in between the check and the actual request (TOCTOU, see audit M1).
+ * Shared by every SSRF-sensitive outbound fetch in this codebase (AI proxy,
+ * ICS calendar subscriptions...) — provider-specific rules (protocol,
+ * allowlists) stay in each caller.
+ */
+export async function resolveAndPinHost(hostname: string): Promise<{ safe: boolean; error?: string; reason?: 'dns_error' | 'private_ip'; resolvedIp?: string }> {
+    try {
+        const addresses = await dns.resolve4(hostname).catch(() => [] as string[]);
+        const addresses6 = await dns.resolve6(hostname).catch(() => [] as string[]);
+        const allAddresses = [...addresses, ...addresses6];
+
+        if (allAddresses.length === 0) {
+            return { safe: false, reason: 'dns_error', error: `Impossible de résoudre le DNS pour ${hostname}` };
+        }
+
+        let safeAddr: string | undefined;
+        for (const addr of allAddresses) {
+            if (isPrivateIp(addr)) {
+                return { safe: false, reason: 'private_ip', error: 'Cet hôte pointe vers une adresse IP privée ou réservée' };
+            }
+            safeAddr ??= addr;
+        }
+
+        return { safe: true, resolvedIp: safeAddr };
+    } catch (err) {
+        return { safe: false, reason: 'dns_error', error: `Erreur de résolution DNS pour ${hostname}` };
+    }
+}
+
+/**
  * Validates a URL for SSRF safety.
  * - Must use HTTPS (except in development)
  * - Must not resolve to private/reserved IPs
@@ -78,29 +112,42 @@ export async function validateProxyUrl(urlString: string): Promise<{ safe: boole
     }
 
     // For custom endpoints, resolve DNS and check for private IPs
-    try {
-        const addresses = await dns.resolve4(parsed.hostname).catch(() => [] as string[]);
-        const addresses6 = await dns.resolve6(parsed.hostname).catch(() => [] as string[]);
-        const allAddresses = [...addresses, ...addresses6];
-
-        if (allAddresses.length === 0) {
-            return { safe: false, error: `Impossible de résoudre le DNS pour ${parsed.hostname}` };
-        }
-
-        let safeAddr: string | undefined;
-        for (const addr of allAddresses) {
-            if (isPrivateIp(addr)) {
-                return { safe: false, error: 'L\'endpoint AI ne peut pas pointer vers une adresse IP privée ou réservée' };
-            }
-            safeAddr ??= addr;
-        }
-
-        // Pin the connection to the IP validated here: without this, the
-        // caller performs its own DNS resolution at request time and a
-        // low-TTL record can rebind to a private address in between
-        // (TOCTOU, see audit M1).
-        return { safe: true, resolvedIp: safeAddr };
-    } catch (err) {
-        return { safe: false, error: 'Erreur de résolution DNS pour l\'endpoint AI' };
+    const result = await resolveAndPinHost(parsed.hostname);
+    if (!result.safe) {
+        return {
+            safe: false,
+            error: result.reason === 'private_ip'
+                ? 'L\'endpoint AI ne peut pas pointer vers une adresse IP privée ou réservée'
+                : result.error
+        };
     }
+    return result;
+}
+
+/**
+ * Validates an ICS calendar feed URL for SSRF safety (used both when a user
+ * subscribes to a feed and on every periodic resync — DNS can rebind between
+ * two syncs, so this must be re-run each time, never cached from creation).
+ * Unlike validateProxyUrl there is no host allowlist: ICS feeds are hosted by
+ * arbitrary third parties (Google/Outlook/Apple exports, personal sites...)
+ * by design, so every non-private host is accepted once DNS-resolved.
+ */
+export async function validateExternalCalendarUrl(urlString: string): Promise<{ safe: boolean; error?: string; resolvedIp?: string }> {
+    let parsed: URL;
+
+    try {
+        parsed = new URL(urlString);
+    } catch {
+        return { safe: false, error: 'URL invalide' };
+    }
+
+    const isDev = process.env.NODE_ENV === 'development';
+    if (!isDev && parsed.protocol !== 'https:') {
+        return { safe: false, error: 'Seul HTTPS est autorisé pour un lien de calendrier ICS' };
+    }
+    if (isDev && parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { safe: false, error: 'Protocole non supporté pour un lien de calendrier ICS' };
+    }
+
+    return resolveAndPinHost(parsed.hostname);
 }

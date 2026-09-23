@@ -1,6 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
-import getPermission from '@/utils/getPermission.js';
+import { requireThreadAccess } from '@/utils/access.js';
+import { validateRequest } from '@/middleware/validation.js';
+import { reactionSchema } from '@/validators/index.js';
 
 const router = Router();
 
@@ -10,8 +12,11 @@ async function canAccessMessageThread(userId: string, messageId: string): Promis
     select: { threadId: true },
   });
   if (!message) return false;
-  const perm = await getPermission(userId, { threadId: message.threadId });
-  return !!perm;
+  // Se réduisait à `!!perm`, donc à l'appartenance à l'organisation : un
+  // non-membre pouvait réagir à un message de salon privé, et révéler ainsi
+  // sa présence dans le salon (audit P6).
+  const access = await requireThreadAccess(userId, message.threadId);
+  return access.ok;
 }
 
 async function canAccessDmMessage(userId: string, dmMessageId: string): Promise<boolean> {
@@ -24,7 +29,7 @@ async function canAccessDmMessage(userId: string, dmMessageId: string): Promise<
 }
 
 // POST /api/messages/:messageId/reactions - Add reaction to a thread message
-router.post('/messages/:messageId/reactions', async (req: Request, res: Response): Promise<void> => {
+router.post('/messages/:messageId/reactions', validateRequest(reactionSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const messageId = String(req.params.messageId);
     const userId = req.user!.sub;
@@ -142,7 +147,12 @@ router.delete('/messages/:messageId/reactions/:emoji', async (req: Request, res:
   try {
     const messageId = String(req.params.messageId);
     const userId = req.user!.sub;
-    const emoji = String(req.params.emoji);
+    const emojiParsed = reactionSchema.safeParse({ emoji: req.params.emoji });
+    if (!emojiParsed.success) {
+      res.status(400).json({ error: 'Emoji invalide' });
+      return;
+    }
+    const emoji = emojiParsed.data.emoji;
 
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });
@@ -239,7 +249,7 @@ router.get('/messages/:messageId/reactions', async (req: Request, res: Response)
 });
 
 // POST /api/dm/:dmMessageId/reactions - Add reaction to a DM message
-router.post('/dm/:dmMessageId/reactions', async (req: Request, res: Response): Promise<void> => {
+router.post('/dm/:dmMessageId/reactions', validateRequest(reactionSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const dmMessageId = String(req.params.dmMessageId);
     const userId = req.user!.sub;
@@ -355,7 +365,12 @@ router.delete('/dm/:dmMessageId/reactions/:emoji', async (req: Request, res: Res
   try {
     const dmMessageId = String(req.params.dmMessageId);
     const userId = req.user!.sub;
-    const emoji = String(req.params.emoji);
+    const emojiParsed = reactionSchema.safeParse({ emoji: req.params.emoji });
+    if (!emojiParsed.success) {
+      res.status(400).json({ error: 'Emoji invalide' });
+      return;
+    }
+    const emoji = emojiParsed.data.emoji;
 
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });

@@ -9,6 +9,8 @@ import {
   permissionValueSchema,
 } from '@/config/permissions.config.js';
 import { io } from '@/websocket/ws.js';
+import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
+import { resolveRoleEffectivePermissions } from '@/services/roleService.js';
 
 
 const router = Router();
@@ -329,11 +331,27 @@ router.get('/:orgId/roles/:roleId/members', async (req: Request, res: Response):
       return;
     }
 
+    // Le rôle doit appartenir à l'organisation contre laquelle les droits
+    // viennent d'être résolus — sans ce recoupement, l'autorisation porte sur
+    // une org et l'effet sur une autre (audit P1). Même contrôle que le POST
+    // d'assignation ci-dessous.
+    const role = await prisma.role.findFirst({
+      where: { id: roleId, orgId },
+      select: { id: true },
+    });
+    if (!role) {
+      res.status(404).json({ error: 'Rôle introuvable' });
+      return;
+    }
+
     const members = await prisma.memberRole.findMany({
-      where: { roleId },
+      where: { roleId, member: { organizationId: orgId } },
       include: {
         member: {
-          include: { user: true },
+          // Liste blanche stricte : `user: true` renvoyait la ligne User
+          // entière, donc encryptedPrivateKey / keyIv / pinSalt en clair
+          // (audit P1, récurrence de C5).
+          include: { user: { select: PUBLIC_USER_SELECT } },
         },
       },
     });
@@ -395,6 +413,25 @@ router.post('/:orgId/roles/:roleId/members', async (req: Request, res: Response)
     if (role.isSystem && role.name === 'OWNER' && perm.role !== 'OWNER') {
       res.status(403).json({ error: 'Seul le propriétaire peut assigner le rôle OWNER' });
       return;
+    }
+
+    // Même borne anti-escalade qu'à la création et à l'édition d'un rôle
+    // (H1/H2) : assigner un rôle, c'est accorder ses permissions. Sans ce
+    // contrôle, ORG_ROLES seul suffisait à s'octroyer ADMIN — qui porte ALLOW
+    // sur toutes les permissions — et donc à prendre le contrôle complet de
+    // l'organisation (audit P3).
+    if (!perm.isOwner) {
+      const grantedByRole = await resolveRoleEffectivePermissions(role.id, role.name);
+      const escalating = PERMISSION_KEYS.filter(
+        k => grantedByRole[k] === 'ALLOW' && !perm.permissions[k]
+      );
+      if (escalating.length > 0) {
+        res.status(403).json({
+          error: 'Vous ne pouvez pas assigner un rôle accordant des permissions que vous ne possédez pas',
+          permissions: escalating,
+        });
+        return;
+      }
     }
 
     const memberRole = await prisma.memberRole.upsert({
@@ -542,6 +579,20 @@ router.get('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
       return;
     }
 
+    // Le dossier doit appartenir à l'espace ET à l'organisation contre
+    // lesquels les droits viennent d'être résolus : sans ce recoupement,
+    // l'autorisation porte sur une org et l'effet sur une autre — un
+    // deleteMany effaçait les overrides (DENY compris) d'un tenant voisin
+    // (audit P10).
+    const folder = await prisma.folder.findFirst({
+      where: { id: folderId, orgId, workspaceId: spaceId },
+      select: { id: true },
+    });
+    if (!folder) {
+      res.status(404).json({ error: 'Dossier introuvable dans cet espace' });
+      return;
+    }
+
     const permissions = await prisma.folderPermission.findMany({
       where: { folderId },
       include: { role: { select: { id: true, name: true, color: true } } },
@@ -566,6 +617,20 @@ router.put('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
     const perm = await getPermission(userId, { orgId, spaceId });
     if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
+      return;
+    }
+
+    // Le dossier doit appartenir à l'espace ET à l'organisation contre
+    // lesquels les droits viennent d'être résolus : sans ce recoupement,
+    // l'autorisation porte sur une org et l'effet sur une autre — un
+    // deleteMany effaçait les overrides (DENY compris) d'un tenant voisin
+    // (audit P10).
+    const folder = await prisma.folder.findFirst({
+      where: { id: folderId, orgId, workspaceId: spaceId },
+      select: { id: true },
+    });
+    if (!folder) {
+      res.status(404).json({ error: 'Dossier introuvable dans cet espace' });
       return;
     }
 
@@ -620,6 +685,18 @@ router.get('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
       return;
     }
 
+    // Le fichier doit appartenir à l'organisation contre laquelle les droits
+    // viennent d'être résolus (audit P10) — même recoupement que celui
+    // effectué en interne par resolvePermissionsFull pour les cibles space.
+    const file = await prisma.storedFile.findFirst({
+      where: { id: fileId, orgId },
+      select: { id: true },
+    });
+    if (!file) {
+      res.status(404).json({ error: 'Fichier introuvable dans cette organisation' });
+      return;
+    }
+
     const permissions = await prisma.filePermission.findMany({
       where: { fileId },
       include: { role: { select: { id: true, name: true, color: true } } },
@@ -643,6 +720,18 @@ router.put('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
     const perm = await getPermission(userId, { orgId });
     if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
+      return;
+    }
+
+    // Le fichier doit appartenir à l'organisation contre laquelle les droits
+    // viennent d'être résolus (audit P10) — même recoupement que celui
+    // effectué en interne par resolvePermissionsFull pour les cibles space.
+    const file = await prisma.storedFile.findFirst({
+      where: { id: fileId, orgId },
+      select: { id: true },
+    });
+    if (!file) {
+      res.status(404).json({ error: 'Fichier introuvable dans cette organisation' });
       return;
     }
 

@@ -5,6 +5,9 @@ import { validateRequest } from '@/middleware/validation.js';
 import { CreateInviteSchema } from '@/validators/index.js';
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
+import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
+import { resolveRoleEffectivePermissions } from '@/services/roleService.js';
+import { PERMISSION_KEYS } from '@/config/permissions.config.js';
 
 
 const router = Router();
@@ -451,7 +454,13 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
           role: 'MEMBER'
         },
         include: {
-          user: true
+          // Cet objet part en broadcast WebSocket à toute la room `org:<id>` :
+          // liste blanche obligatoire, jamais la ligne User complète, qui
+          // porterait encryptedPrivateKey / keyIv / pinSalt en clair
+          // (audit P2, récurrence de C5 sur le canal WebSocket).
+          // `email` est conservé : la room a exactement la même audience que
+          // GET /api/orgs/:orgId, qui le projette déjà pour l'annuaire.
+          user: { select: { ...PUBLIC_USER_SELECT, email: true, updatedAt: true, data: true } }
         }
       }),
       prisma.orgInvite.update({
@@ -549,7 +558,9 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
 
     const targetMember = await prisma.orgMember.findUnique({
       where: { id: memberId },
-      include: { user: true }
+      // Seuls `role` et `organizationId` sont lus ici : pas de raison de
+      // charger la ligne User complète (défense en profondeur, cf. P1/P2).
+      select: { id: true, role: true, organizationId: true }
     });
 
     if (!targetMember || targetMember.organizationId !== orgId) {
@@ -565,6 +576,25 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
     if (newRoles.length !== roleIds.length) {
       res.status(404).json({ error: 'Un ou plusieurs rôles sont introuvables ou n\'appartiennent pas à cette organisation' });
       return;
+    }
+
+    // Même borne que POST /roles/:roleId/members (audit P3) : un porteur de
+    // ORG_ROLES ne peut pas s'octroyer — ni octroyer à un tiers — un rôle plus
+    // puissant que le sien en remplaçant la liste en bloc par cette route.
+    if (!perm.isOwner) {
+      for (const role of newRoles) {
+        const granted = await resolveRoleEffectivePermissions(role.id, role.name);
+        const escalating = PERMISSION_KEYS.filter(
+          k => granted[k] === 'ALLOW' && !perm.permissions[k]
+        );
+        if (escalating.length > 0) {
+          res.status(403).json({
+            error: `Le rôle "${role.name}" accorde des permissions que vous ne possédez pas`,
+            permissions: escalating,
+          });
+          return;
+        }
+      }
     }
 
     // Trouver le rôle OWNER de l'organisation

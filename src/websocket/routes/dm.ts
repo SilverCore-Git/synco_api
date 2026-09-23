@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma.js";
 import { z } from "zod";
 import { LRUCache } from 'lru-cache';
 import { createAndSendNotification } from "../../services/notificationService.js";
+import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
+import { referencesSidecarSchema } from "@/validators/index.js";
 
 // Reusable select fragments — only fetch fields needed for display
 // Avoids prisma-field-encryption decrypting heavy fields (encryptedPrivateKey, keyIv, pinSalt, etc.)
@@ -22,7 +24,11 @@ const userSelectMinimal = {
 
 const dmMessageInclude = {
     sender: { select: userSelectLight },
-    recipient: { select: userSelectMinimal },
+    // publicKey is needed client-side to re-wrap the AES key for the peer
+    // when a message gets edited (see ChatMessage.vue's saveEdit) — must
+    // stay userSelectLight, not userSelectMinimal, or edits silently corrupt
+    // the recipient's copy of the message.
+    recipient: { select: userSelectLight },
     replyMessage: {
         include: {
             sender: { select: userSelectMinimal },
@@ -194,7 +200,8 @@ export default (io: Server, socket: Socket) => {
       nonce: z.string().min(1),
       encryptedAesKey: z.string().optional(),
       selfEncryptedAesKey: z.string().optional(),
-      replyToId: z.string().optional()
+      replyToId: z.string().optional(),
+      references: z.array(z.object({ type: z.enum(['user', 'thread', 'task', 'file', 'role']), id: z.string().min(1) })).max(50).optional()
     });
 
     socket.on("dm:send-message", async (payload, callback?: (res: any) => void) => {
@@ -228,6 +235,38 @@ export default (io: Server, socket: Socket) => {
             io.to(dmRoomId).emit("dm:new-message", newMessage);
             io.to(`user:${validated.recipientId}`).emit("notif:dm:new-message", newMessage);
 
+            // Une DM n'a pas d'orgId propre (contrairement à un salon) — on le
+            // résout via l'org partagée entre les deux participants, seule
+            // portée valable pour vérifier l'accès aux entités référencées.
+            let dmMentionedRecipient = false;
+            if (validated.references?.length) {
+                const parsedRefs = referencesSidecarSchema.safeParse(validated.references);
+                if (parsedRefs.success) {
+                    const membership = await prisma.orgMember.findFirst({
+                        where: { userId, organization: { members: { some: { userId: validated.recipientId } } } },
+                        select: { id: true, organizationId: true }
+                    });
+                    if (membership) {
+                        const validatedRefs = await validateReferences(userId, { orgId: membership.organizationId }, parsedRefs.data);
+                        await persistReferences({ dmMessageId: newMessage.id }, validatedRefs);
+                        dmMentionedRecipient = validatedRefs.some(r => r.type === 'user' && r.id === validated.recipientId);
+                        if (validatedRefs.some(r => r.type === 'user')) {
+                            notifyMentionedUsers({
+                                senderId: userId,
+                                scope: { orgId: membership.organizationId, dmParticipantIds: [userId, validated.recipientId] },
+                                references: validatedRefs,
+                                notify: {
+                                    title: `Vous avez été mentionné`,
+                                    body: `${newMessage.sender.name} vous a mentionné`,
+                                    route: `/${membership.organizationId}/chat/${membership.id}?select=${newMessage.id}`,
+                                    metadata: { senderName: newMessage.sender.name, senderAvatar: newMessage.sender.avatarUrl },
+                                },
+                            }).catch(err => console.error("[WS] Error notifying DM mentions", err));
+                        }
+                    }
+                }
+            }
+
             // Create notification for recipient (async)
             // La route `/chat/dm/:userId` n'a jamais existé dans le router (les
             // conversations privées vivent sous `/:orgId/chat/:userId`, où
@@ -236,34 +275,36 @@ export default (io: Server, socket: Socket) => {
             // jamais la conversation. On résout ici l'org partagée et l'id de
             // membre de l'expéditeur pour construire un lien qui fonctionne
             // réellement, avec le message mis en surbrillance à l'arrivée.
-            prisma.orgMember.findFirst({
-                where: {
-                    userId,
-                    organization: { members: { some: { userId: validated.recipientId } } }
-                },
-                select: { id: true, organizationId: true }
-            }).then((senderMembership) => createAndSendNotification({
-                userId: validated.recipientId,
-                senderId: userId,
-                type: 'MESSAGE',
-                title: `Nouveau message privé`,
-                body: `${newMessage.sender.name} vous a écrit`,
-                data: {
-                    dmUserId: userId,
-                    orgId: senderMembership?.organizationId,
-                    route: senderMembership
-                        ? `/${senderMembership.organizationId}/chat/${senderMembership.id}?select=${newMessage.id}`
-                        : undefined
-                },
-                metadata: {
-                    senderName: newMessage.sender.name,
-                    senderAvatar: newMessage.sender.avatarUrl
-                }
-            })).then((notification) => {
-                if (notification) {
-                    io.to(`user:${validated.recipientId}`).emit('notification:push', notification);
-                }
-            }).catch(err => console.error("[WS] Error sending DM notification", err));
+            if (!dmMentionedRecipient) {
+                prisma.orgMember.findFirst({
+                    where: {
+                        userId,
+                        organization: { members: { some: { userId: validated.recipientId } } }
+                    },
+                    select: { id: true, organizationId: true }
+                }).then((senderMembership) => createAndSendNotification({
+                    userId: validated.recipientId,
+                    senderId: userId,
+                    type: 'MESSAGE',
+                    title: `Nouveau message privé`,
+                    body: `${newMessage.sender.name} vous a écrit`,
+                    data: {
+                        dmUserId: userId,
+                        orgId: senderMembership?.organizationId,
+                        route: senderMembership
+                            ? `/${senderMembership.organizationId}/chat/${senderMembership.id}?select=${newMessage.id}`
+                            : undefined
+                    },
+                    metadata: {
+                        senderName: newMessage.sender.name,
+                        senderAvatar: newMessage.sender.avatarUrl
+                    }
+                })).then((notification) => {
+                    if (notification) {
+                        io.to(`user:${validated.recipientId}`).emit('notification:push', notification);
+                    }
+                }).catch(err => console.error("[WS] Error sending DM notification", err));
+            }
 
         }
         catch (error) {
@@ -443,7 +484,8 @@ export default (io: Server, socket: Socket) => {
         newContent: string,
         encryptedAesKey: string,
         selfEncryptedAesKey: string,
-        nonce: string
+        nonce: string,
+        references?: RawReference[]
     }) => {
 
         const userId = socket.data.userId;
@@ -469,6 +511,33 @@ export default (io: Server, socket: Socket) => {
             });
 
             io.to(dmRoomId).emit("dm:edit-message", updatedMessage);
+
+            if (payload.references?.length) {
+                const parsedRefs = referencesSidecarSchema.safeParse(payload.references);
+                if (parsedRefs.success) {
+                    const membership = await prisma.orgMember.findFirst({
+                        where: { userId, organization: { members: { some: { userId: message.recipientId } } } },
+                        select: { id: true, organizationId: true }
+                    });
+                    if (membership) {
+                        const validatedRefs = await validateReferences(userId, { orgId: membership.organizationId }, parsedRefs.data);
+                        const { added } = await replaceReferences({ dmMessageId: payload.id }, validatedRefs);
+                        if (added.some(r => r.type === 'user')) {
+                            notifyMentionedUsers({
+                                senderId: userId,
+                                scope: { orgId: membership.organizationId, dmParticipantIds: [userId, message.recipientId] },
+                                references: added,
+                                notify: {
+                                    title: `Vous avez été mentionné`,
+                                    body: `${updatedMessage.sender.name} vous a mentionné`,
+                                    route: `/${membership.organizationId}/chat/${membership.id}?select=${payload.id}`,
+                                    metadata: { senderName: updatedMessage.sender.name, senderAvatar: updatedMessage.sender.avatarUrl },
+                                },
+                            }).catch(err => console.error("[WS] Error notifying DM mentions on edit", err));
+                        }
+                    }
+                }
+            }
 
         }
         catch (e) {
