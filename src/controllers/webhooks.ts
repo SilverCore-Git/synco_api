@@ -25,6 +25,7 @@ import type { Response } from 'express';
 import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
 import crypto from 'crypto';
 import { webhookPayloadSchema } from '@/middleware/webhookValidation.js';
+import { ZodError } from 'zod';
 import { missingWebhookPermissions } from '@/utils/webhookPermissions.js';
 
 // ============================================
@@ -767,6 +768,22 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     await receiveWebhook(req, res);
     
   } catch (error: any) {
+    // Le payload est validé ici et non par un middleware : sans ce cas, une
+    // simple faute de frappe dans le formulaire de test remontait en 500
+    // « An unexpected error occurred », impossible à corriger côté appelant.
+    if (error instanceof ZodError) {
+      res.status(400).json({
+        success: false,
+        error: 'Validation error',
+        message: 'Invalid payload format',
+        details: error.issues.map(issue => ({
+          path: issue.path.join('.'),
+          message: issue.message
+        }))
+      });
+      return;
+    }
+
     console.error('[WebhookController] testWebhook error:', error);
     res.status(500).json({
       success: false,
