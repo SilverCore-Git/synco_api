@@ -33,6 +33,7 @@ import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
 import webhookReceptionRouter from './routes/webhookReception.js';
+import { isWebhookReceptionPath } from './utils/webhookRouting.js';
 import webhooksRouter from './routes/webhooks.js';
 import notificationsRouter from './routes/notifications.js';
 import tasksRouter from './routes/tasks.js';
@@ -217,10 +218,7 @@ app.use('/api/cdn', authMiddleware, CDNRouter);
 // Cette route doit être accessible sans authentification JWT
 // On la place AVANT express.json() car extractRawBody() a besoin du stream brut
 app.use('/api/webhooks', (req, res, next) => {
-  // Ignorer les requêtes de test pour les laisser passer vers webhooksRouter
-  if (req.path.endsWith('/test')) {
-    return next();
-  }
+  if (!isWebhookReceptionPath(req.path)) return next();
   webhookReceptionRouter(req, res, next);
 });
 

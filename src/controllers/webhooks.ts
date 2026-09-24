@@ -418,9 +418,21 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
       }
     });
     
+    // Même politique de masquage que getWebhook : l'objet Prisma brut
+    // contient le secret HMAC, la clé privée E2EE et son IV, qui n'ont
+    // aucune raison de ressortir d'une mise à jour (le listing et la lecture
+    // les masquent déjà, cf. audit H3). Le jeton et l'URL restent visibles :
+    // cette route est déjà réservée au créateur.
     res.json({
       success: true,
-      webhook: updatedWebhook
+      webhook: {
+        ...updatedWebhook,
+        secret: '***',
+        url: `${API_URL}/api/webhooks/${updatedWebhook.id}/${updatedWebhook.token}`,
+        urlPreview: `${API_URL}/api/webhooks/${updatedWebhook.id}/${'•'.repeat(24)}`,
+        privateKey: undefined,
+        keyIv: undefined
+      }
     });
     
   } catch (error: any) {
