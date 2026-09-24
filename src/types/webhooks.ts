@@ -144,6 +144,8 @@ export interface Webhook {
   // Métadonnées
   name: string;
   description?: string | null;
+  // Data URL servant d'avatar par défaut aux messages postés par ce webhook.
+  avatarUrl?: string | null;
   defaultThreadId?: string | null;
 
   // Sécurité

@@ -25,6 +25,7 @@ import type { Response } from 'express';
 import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
 import crypto from 'crypto';
 import { webhookPayloadSchema } from '@/middleware/webhookValidation.js';
+import { missingWebhookPermissions } from '@/utils/webhookPermissions.js';
 
 // ============================================
 // Configuration
@@ -52,6 +53,9 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
     } = req.body;
     // Lu depuis la sortie Zod pour bénéficier du défaut `true` (audit P17).
     const requireSignature: boolean = req.validatedWebhookData?.requireSignature ?? true;
+    // Idem : la photo passe par la sortie Zod, seule à faire respecter la
+    // borne de taille et le format data URL.
+    const avatarUrl: string | undefined = req.validatedWebhookData?.avatarUrl;
     const creatorId = req.user!.sub;
 
     const workspace = await prisma.workSpace.findUnique({
@@ -124,6 +128,7 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
         creatorId,
         name,
         description,
+        avatarUrl,
         defaultThreadId: targetChannelId,
         token,
         secret,
@@ -336,6 +341,10 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
       requireSignature,
       targetChannelId
     } = req.body;
+    // Depuis la sortie Zod : c'est elle qui borne la taille et impose le
+    // format data URL. `null` retire la photo, `undefined` la laisse telle
+    // quelle.
+    const avatarUrl: string | null | undefined = req.validatedWebhookData?.avatarUrl;
     
     const webhook = await prisma.webhook.findUnique({
       where: { id: webhookId }
@@ -364,9 +373,23 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
     const updateData: any = {};
     if (name !== undefined) updateData.name = name;
     if (description !== undefined) updateData.description = description;
+    if (avatarUrl !== undefined) updateData.avatarUrl = avatarUrl;
     if (permissions !== undefined) updateData.permissions = permissions;
     if (isActive !== undefined) updateData.isActive = isActive;
     if (e2eeEnabled !== undefined) updateData.e2eeEnabled = e2eeEnabled;
+
+    // La paire ECDH n'était générée qu'à la création : activer le chiffrement
+    // après coup produisait un webhook marqué E2EE mais sans clé publique à
+    // donner au service externe, donc inutilisable. On la génère ici si elle
+    // manque. Une paire déjà présente n'est jamais remplacée : les messages
+    // chiffrés en vol avec l'ancienne clé publique doivent rester lisibles.
+    if (e2eeEnabled === true && !webhook.publicKey) {
+      const keyPair = await generateECDHKeyPair();
+      const encrypted = await encryptPrivateKey(keyPair.privateKey);
+      updateData.publicKey = keyPair.publicKey;
+      updateData.privateKey = encrypted.encrypted;
+      updateData.keyIv = encrypted.iv;
+    }
     if (requireSignature !== undefined) updateData.requireSignature = requireSignature;
     if (targetChannelId !== undefined) {
       if (targetChannelId !== null) {
@@ -843,6 +866,37 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
       finalPayload = mapGitHubToSynco(payload, payload._synco?.mappings);
     }
     
+    // 2 bis. Application des permissions du webhook
+    //
+    // `checkWebhookPermission` existait mais n'était montée sur aucune route :
+    // le tableau `permissions` n'était donc qu'un ornement, et un webhook
+    // n'ayant que `send_messages` postait quand même embeds et pièces jointes.
+    // Le contrôle a lieu ICI et pas dans un middleware : il porte sur le
+    // payload APRÈS mapping, seul endroit où l'on sait ce qui sera réellement
+    // publié (un payload GitHub brut devient des embeds).
+    const missingPermissions = missingWebhookPermissions(finalPayload, webhook.permissions);
+
+    if (missingPermissions.length > 0) {
+      await prisma.webhookAuditLog.create({
+        data: {
+          webhookId: webhook.id,
+          action: 'call',
+          ipAddress: getClientIp(req),
+          userAgent: req.get('User-Agent'),
+          success: false,
+          errorMessage: `Missing permissions: ${missingPermissions.join(', ')}`
+        }
+      });
+
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: `This webhook is not allowed to: ${missingPermissions.join(', ')}`,
+        missingPermissions
+      });
+      return;
+    }
+
     // 3. Déterminer le thread cible
     // Par défaut, on envoie dans le premier thread du workspace
     // Ou utiliser _synco.targetThreadId si spécifié
@@ -910,7 +964,9 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
         nonce: payload.nonce,
         isEncrypted: payload.encrypted || false,
         senderName: finalPayload.username,
-        senderAvatar: finalPayload.avatar_url,
+        // Le payload peut surcharger l'identité message par message (comme
+        // Discord) ; sans surcharge, on retombe sur celle du webhook.
+        senderAvatar: finalPayload.avatar_url || webhook.avatarUrl,
         senderIp: getClientIp(req),
         userAgent: req.get('User-Agent'),
         status: 'pending'
@@ -930,7 +986,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
         webhookId: webhook.id,
         webhookCreatorId: webhook.creatorId,
         webhookName: finalPayload.username || webhook.name,
-        webhookAvatar: finalPayload.avatar_url,
+        webhookAvatar: finalPayload.avatar_url || webhook.avatarUrl,
         embeds: finalPayload.embeds || []
       }
     });
@@ -1025,7 +1081,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
               },
               metadata: {
                 senderName,
-                senderAvatar: finalPayload.avatar_url,
+                senderAvatar: finalPayload.avatar_url || webhook.avatarUrl,
                 spaceName: targetThread.name
               }
             });

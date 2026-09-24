@@ -36,7 +36,12 @@ describe('stockage de la clé privée du webhook', () => {
     const { privateKey } = await mod.generateECDHKeyPair();
     const stored = await mod.encryptPrivateKey(privateKey);
     const [ciphertext, tag] = stored.encrypted.split('.');
-    const flipped = 'A' + ciphertext!.slice(1);
+
+    // On bascule un bit sur les octets décodés : altérer un caractère base64
+    // « au hasard » peut retomber sur le même octet et ne rien changer.
+    const bytes = Buffer.from(ciphertext!, 'base64');
+    bytes[0] ^= 0xff;
+    const flipped = bytes.toString('base64');
 
     expect(mod.decryptPrivateKey(`${flipped}.${tag}`, stored.iv)).rejects.toThrow();
   });

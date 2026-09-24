@@ -74,9 +74,17 @@ export const webhookPayloadSchema = z.object({
 });
 
 // Schema pour la création d'un webhook
+// Une photo de profil est une data URL (image/jpeg 256×256 produite côté
+// client, ~30 Ko en base64). La borne haute laisse de la marge sans ouvrir
+// la porte à un payload arbitrairement gros dans une colonne chiffrée.
+const webhookAvatarSchema = z.string()
+  .max(200_000)
+  .regex(/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/, 'avatarUrl must be an image data URL');
+
 export const createWebhookSchema = z.object({
   name: z.string().min(1).max(256),
   description: z.string().max(1024).optional(),
+  avatarUrl: webhookAvatarSchema.optional(),
   targetChannelId: z.string().optional(),
   permissions: z.array(z.enum(['send_messages', 'send_embeds', 'send_attachments', 'manage_webhook', 'view_stats']))
     .default(['send_messages']),
@@ -91,6 +99,8 @@ export const createWebhookSchema = z.object({
 export const updateWebhookSchema = z.object({
   name: z.string().min(1).max(256).optional(),
   description: z.string().max(1024).optional(),
+  // `null` retire explicitement la photo, `undefined` la laisse inchangée.
+  avatarUrl: webhookAvatarSchema.nullable().optional(),
   targetChannelId: z.string().optional(),
   permissions: z.array(z.enum(['send_messages', 'send_embeds', 'send_attachments', 'manage_webhook', 'view_stats']))
     .optional(),

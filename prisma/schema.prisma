@@ -737,6 +737,10 @@ model Webhook {
   name            String /// @encrypted
   description     String? /// @encrypted
   defaultThreadId String? /// @encrypted
+  // Photo de profil du webhook, stockée en data URL comme User.avatarUrl et
+  // Organization.logo. Sert d'avatar par défaut aux messages qu'il poste,
+  // sauf `avatar_url` explicite dans le payload reçu.
+  avatarUrl       String? @db.Text /// @encrypted
 
   // Sécurité
   token  String @unique // Token dans l'URL
