@@ -41,7 +41,7 @@ Les **Webhooks Synco** fournissent une API REST simple pour envoyer des messages
 | **URL de base** | `https://api.synco.fr/api/webhooks/` |
 | **Format** | JSON (Content-Type: application/json) |
 | **Méthode HTTP** | POST uniquement |
-| **Authentification** | Token URL + HMAC-SHA256 (optionnel) |
+| **Authentification** | Token URL + HMAC-SHA256 (obligatoire par défaut, cf. `requireSignature`) |
 | **Taille max payload** | 1 Mo |
 | **Rate limiting** | 100/min/webhook, 1000/min/IP |
 | **Timeout** | 30 secondes |
@@ -898,7 +898,7 @@ send_embed_message "Notification" "✅ Test réussi" "Tout fonctionne correcteme
 #### **Créer un Webhook**
 
 ```
-POST /api/workspaces/{workspaceId}/webhooks
+POST /api/space/{spaceId}/webhooks
 ```
 
 **Headers:**
@@ -951,7 +951,7 @@ Content-Type: application/json
 #### **Lister les Webhooks**
 
 ```
-GET /api/workspaces/{workspaceId}/webhooks
+GET /api/space/{spaceId}/webhooks
 ```
 
 **Headers:**
