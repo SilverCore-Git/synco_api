@@ -49,23 +49,35 @@ const attachmentSchema = z.object({
   size: z.number().int().positive().optional()
 });
 
+/**
+ * Rend un champ optionnel tolérant au `null`.
+ *
+ * Sérialiser un champ absent en `null` est le comportement par défaut de
+ * beaucoup de clients (et de notre propre formulaire de test quand le
+ * webhook n'a pas de photo) : le rejeter en erreur de validation n'apporte
+ * rien, on le ramène à `undefined`.
+ */
+function optionalNullable<T extends z.ZodTypeAny>(schema: T) {
+  return schema.nullish().transform(value => value ?? undefined);
+}
+
 // Schema principal pour le payload webhook
 export const webhookPayloadSchema = z.object({
-  content: z.string().max(4096).optional(),
-  embeds: z.array(embedSchema).max(10).optional(),
-  mentions: z.array(z.string().max(100)).max(50).optional(),
-  attachments: z.array(attachmentSchema).max(10).optional(),
-  username: z.string().max(100).optional(),
-  avatar_url: z.string().url().optional(),
-  encrypted: z.boolean().optional().default(false),
-  nonce: z.string().max(64).optional(),
-  tag: z.string().max(64).optional(),
+  content: optionalNullable(z.string().max(4096)),
+  embeds: optionalNullable(z.array(embedSchema).max(10)),
+  mentions: optionalNullable(z.array(z.string().max(100)).max(50)),
+  attachments: optionalNullable(z.array(attachmentSchema).max(10)),
+  username: optionalNullable(z.string().max(100)),
+  avatar_url: optionalNullable(z.string().url()),
+  encrypted: z.boolean().nullish().transform(value => value ?? false),
+  nonce: optionalNullable(z.string().max(64)),
+  tag: optionalNullable(z.string().max(64)),
   // ECDH P-256 (SPKI/PEM) ephemeral public key + HKDF salt used to derive the
   // AES key for this message — required for `encrypted: true` payloads since
   // the webhook's own key pair is now a real asymmetric ECDH pair (see H4).
-  senderPublicKey: z.string().max(512).optional(),
-  salt: z.string().max(64).optional(),
-  ephemeral: z.boolean().optional().default(false),
+  senderPublicKey: optionalNullable(z.string().max(512)),
+  salt: optionalNullable(z.string().max(64)),
+  ephemeral: z.boolean().nullish().transform(value => value ?? false),
   _synco: z.object({
     encrypted: z.boolean().optional(),
     targetThreadId: z.string().optional(),
@@ -74,9 +86,17 @@ export const webhookPayloadSchema = z.object({
 });
 
 // Schema pour la création d'un webhook
+// Une photo de profil est une data URL (image/jpeg 256×256 produite côté
+// client, ~30 Ko en base64). La borne haute laisse de la marge sans ouvrir
+// la porte à un payload arbitrairement gros dans une colonne chiffrée.
+const webhookAvatarSchema = z.string()
+  .max(200_000)
+  .regex(/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/, 'avatarUrl must be an image data URL');
+
 export const createWebhookSchema = z.object({
   name: z.string().min(1).max(256),
   description: z.string().max(1024).optional(),
+  avatarUrl: webhookAvatarSchema.optional(),
   targetChannelId: z.string().optional(),
   permissions: z.array(z.enum(['send_messages', 'send_embeds', 'send_attachments', 'manage_webhook', 'view_stats']))
     .default(['send_messages']),
@@ -91,6 +111,8 @@ export const createWebhookSchema = z.object({
 export const updateWebhookSchema = z.object({
   name: z.string().min(1).max(256).optional(),
   description: z.string().max(1024).optional(),
+  // `null` retire explicitement la photo, `undefined` la laisse inchangée.
+  avatarUrl: webhookAvatarSchema.nullable().optional(),
   targetChannelId: z.string().optional(),
   permissions: z.array(z.enum(['send_messages', 'send_embeds', 'send_attachments', 'manage_webhook', 'view_stats']))
     .optional(),

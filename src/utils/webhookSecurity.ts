@@ -52,18 +52,31 @@ export function generateTimestamp(): string {
 // ============================================
 
 /**
+ * Calcule le condensé HMAC-SHA256 hexadécimal d'une requête.
+ * C'est cette valeur seule que porte le champ `v1=` de l'en-tête.
+ */
+function computeSignatureHex(timestamp: string, body: string, secret: string): string {
+  const hmac = crypto.createHmac('sha256', secret);
+  hmac.update(timestamp + body);
+  return hmac.digest('hex');
+}
+
+/**
  * Crée une signature HMAC-SHA256
  * Format: t=<timestamp>,v1=<signature_hex>
  */
 export function createSignature(timestamp: string, body: string, secret: string): string {
-  const hmac = crypto.createHmac('sha256', secret);
-  hmac.update(timestamp + body);
-  const signature = hmac.digest('hex');
-  return `t=${timestamp},v1=${signature}`;
+  return `t=${timestamp},v1=${computeSignatureHex(timestamp, body, secret)}`;
 }
 
 /**
- * Vérifie une signature HMAC-SHA256
+ * Vérifie une signature HMAC-SHA256.
+ *
+ * `signature` est le condensé hexadécimal seul — ce que renvoie
+ * `parseSignature()` dans son champ `signature` — et non l'en-tête complet.
+ * La comparer à la sortie de `createSignature()` (qui préfixe `t=…,v1=`)
+ * confrontait 64 octets à 95 : `timingSafeEqual` lève alors, l'exception
+ * était avalée, et TOUTE signature valide était rejetée.
  */
 export function verifySignature(
   signature: string,
@@ -72,11 +85,15 @@ export function verifySignature(
   secret: string
 ): boolean {
   try {
-    const expectedSignature = createSignature(timestamp, body, secret);
-    return crypto.timingSafeEqual(
-      Buffer.from(signature),
-      Buffer.from(expectedSignature)
-    );
+    const expected = computeSignatureHex(timestamp, body, secret);
+    const received = Buffer.from(signature, 'utf8');
+    const reference = Buffer.from(expected, 'utf8');
+
+    // `timingSafeEqual` exige des longueurs égales : on écarte d'abord le cas
+    // trivial, la longueur du condensé n'étant pas un secret.
+    if (received.length !== reference.length) return false;
+
+    return crypto.timingSafeEqual(received, reference);
   } catch {
     return false;
   }

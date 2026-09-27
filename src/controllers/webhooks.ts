@@ -25,6 +25,8 @@ import type { Response } from 'express';
 import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
 import crypto from 'crypto';
 import { webhookPayloadSchema } from '@/middleware/webhookValidation.js';
+import { ZodError } from 'zod';
+import { missingWebhookPermissions } from '@/utils/webhookPermissions.js';
 
 // ============================================
 // Configuration
@@ -52,6 +54,9 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
     } = req.body;
     // Lu depuis la sortie Zod pour bénéficier du défaut `true` (audit P17).
     const requireSignature: boolean = req.validatedWebhookData?.requireSignature ?? true;
+    // Idem : la photo passe par la sortie Zod, seule à faire respecter la
+    // borne de taille et le format data URL.
+    const avatarUrl: string | undefined = req.validatedWebhookData?.avatarUrl;
     const creatorId = req.user!.sub;
 
     const workspace = await prisma.workSpace.findUnique({
@@ -124,6 +129,7 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
         creatorId,
         name,
         description,
+        avatarUrl,
         defaultThreadId: targetChannelId,
         token,
         secret,
@@ -183,6 +189,90 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
 }
 
 /**
+ * Masque d'un webhook renvoyé dans un listing.
+ *
+ * L'URL complète (jeton compris) n'est révélée qu'à la création et à la
+ * régénération explicite — jamais dans un listing (cf. audit H3).
+ */
+function toListedWebhook(webhook: any) {
+  return {
+    ...webhook,
+    secret: undefined,
+    token: undefined,
+    privateKey: undefined,
+    keyIv: undefined,
+    urlPreview: `${API_URL}/api/webhooks/${webhook.id}/${'•'.repeat(24)}`
+  };
+}
+
+/**
+ * Liste les webhooks de TOUS les workspaces d'une organisation.
+ * Requiert: JWT auth, et la permission ORG_WEBHOOKS workspace par workspace.
+ */
+export async function listOrgWebhooks(req: any, res: Response): Promise<void> {
+  try {
+    const { orgId } = req.params;
+    const userId = req.user!.sub;
+
+    // Appartenance à l'organisation d'abord : sans ce contrôle, un inconnu
+    // apprendrait au moins qu'elle existe et combien de workspaces elle n'a
+    // pas voulu lui montrer.
+    const orgPerm = await getPermission(userId, { orgId });
+    if (!orgPerm) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: 'You do not have access to this organization'
+      });
+      return;
+    }
+
+    const workspaces = await prisma.workSpace.findMany({
+      where: { orgId },
+      select: { id: true }
+    });
+
+    // ORG_WEBHOOKS se résout workspace par workspace : la permission peut
+    // être accordée sur l'un et refusée sur l'autre, donc on ne peut pas se
+    // contenter du verdict au niveau de l'organisation. Les lookups sont
+    // servis par le cache LRU de getPermission.
+    const allowedWorkspaceIds: string[] = [];
+    for (const workspace of workspaces) {
+      const perm = await getPermission(userId, { spaceId: workspace.id });
+      if (perm?.permissions['ORG_WEBHOOKS']) allowedWorkspaceIds.push(workspace.id);
+    }
+
+    if (allowedWorkspaceIds.length === 0) {
+      res.json({ success: true, webhooks: [], total: 0 });
+      return;
+    }
+
+    const webhooks = await prisma.webhook.findMany({
+      where: { workspaceId: { in: allowedWorkspaceIds } },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    const result = webhooks.map(toListedWebhook);
+
+    res.json({
+      success: true,
+      webhooks: result,
+      total: result.length
+    });
+
+  } catch (error: any) {
+    console.error('[WebhookController] listOrgWebhooks error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
+    });
+  }
+}
+
+/**
  * Liste les webhooks d'un workspace
  * Requiert: JWT auth, permissions sur le workspace
  */
@@ -225,16 +315,7 @@ export async function listWebhooks(req: any, res: Response): Promise<void> {
       orderBy: { createdAt: 'desc' }
     });
 
-    // L'URL complète (jeton compris) n'est révélée qu'à la création et à la
-    // régénération explicite — jamais dans un listing (cf. audit H3).
-    const result = webhooks.map(wh => ({
-      ...wh,
-      secret: undefined,
-      token: undefined,
-      privateKey: undefined,
-      keyIv: undefined,
-      urlPreview: `${API_URL}/api/webhooks/${wh.id}/${'•'.repeat(24)}`
-    }));
+    const result = webhooks.map(toListedWebhook);
 
     res.json({
       success: true,
@@ -336,6 +417,10 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
       requireSignature,
       targetChannelId
     } = req.body;
+    // Depuis la sortie Zod : c'est elle qui borne la taille et impose le
+    // format data URL. `null` retire la photo, `undefined` la laisse telle
+    // quelle.
+    const avatarUrl: string | null | undefined = req.validatedWebhookData?.avatarUrl;
     
     const webhook = await prisma.webhook.findUnique({
       where: { id: webhookId }
@@ -364,9 +449,23 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
     const updateData: any = {};
     if (name !== undefined) updateData.name = name;
     if (description !== undefined) updateData.description = description;
+    if (avatarUrl !== undefined) updateData.avatarUrl = avatarUrl;
     if (permissions !== undefined) updateData.permissions = permissions;
     if (isActive !== undefined) updateData.isActive = isActive;
     if (e2eeEnabled !== undefined) updateData.e2eeEnabled = e2eeEnabled;
+
+    // La paire ECDH n'était générée qu'à la création : activer le chiffrement
+    // après coup produisait un webhook marqué E2EE mais sans clé publique à
+    // donner au service externe, donc inutilisable. On la génère ici si elle
+    // manque. Une paire déjà présente n'est jamais remplacée : les messages
+    // chiffrés en vol avec l'ancienne clé publique doivent rester lisibles.
+    if (e2eeEnabled === true && !webhook.publicKey) {
+      const keyPair = await generateECDHKeyPair();
+      const encrypted = await encryptPrivateKey(keyPair.privateKey);
+      updateData.publicKey = keyPair.publicKey;
+      updateData.privateKey = encrypted.encrypted;
+      updateData.keyIv = encrypted.iv;
+    }
     if (requireSignature !== undefined) updateData.requireSignature = requireSignature;
     if (targetChannelId !== undefined) {
       if (targetChannelId !== null) {
@@ -418,9 +517,21 @@ export async function updateWebhook(req: any, res: Response): Promise<void> {
       }
     });
     
+    // Même politique de masquage que getWebhook : l'objet Prisma brut
+    // contient le secret HMAC, la clé privée E2EE et son IV, qui n'ont
+    // aucune raison de ressortir d'une mise à jour (le listing et la lecture
+    // les masquent déjà, cf. audit H3). Le jeton et l'URL restent visibles :
+    // cette route est déjà réservée au créateur.
     res.json({
       success: true,
-      webhook: updatedWebhook
+      webhook: {
+        ...updatedWebhook,
+        secret: '***',
+        url: `${API_URL}/api/webhooks/${updatedWebhook.id}/${updatedWebhook.token}`,
+        urlPreview: `${API_URL}/api/webhooks/${updatedWebhook.id}/${'•'.repeat(24)}`,
+        privateKey: undefined,
+        keyIv: undefined
+      }
     });
     
   } catch (error: any) {
@@ -732,6 +843,22 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
     await receiveWebhook(req, res);
     
   } catch (error: any) {
+    // Le payload est validé ici et non par un middleware : sans ce cas, une
+    // simple faute de frappe dans le formulaire de test remontait en 500
+    // « An unexpected error occurred », impossible à corriger côté appelant.
+    if (error instanceof ZodError) {
+      res.status(400).json({
+        success: false,
+        error: 'Validation error',
+        message: 'Invalid payload format',
+        details: error.issues.map(issue => ({
+          path: issue.path.join('.'),
+          message: issue.message
+        }))
+      });
+      return;
+    }
+
     console.error('[WebhookController] testWebhook error:', error);
     res.status(500).json({
       success: false,
@@ -831,6 +958,37 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
       finalPayload = mapGitHubToSynco(payload, payload._synco?.mappings);
     }
     
+    // 2 bis. Application des permissions du webhook
+    //
+    // `checkWebhookPermission` existait mais n'était montée sur aucune route :
+    // le tableau `permissions` n'était donc qu'un ornement, et un webhook
+    // n'ayant que `send_messages` postait quand même embeds et pièces jointes.
+    // Le contrôle a lieu ICI et pas dans un middleware : il porte sur le
+    // payload APRÈS mapping, seul endroit où l'on sait ce qui sera réellement
+    // publié (un payload GitHub brut devient des embeds).
+    const missingPermissions = missingWebhookPermissions(finalPayload, webhook.permissions);
+
+    if (missingPermissions.length > 0) {
+      await prisma.webhookAuditLog.create({
+        data: {
+          webhookId: webhook.id,
+          action: 'call',
+          ipAddress: getClientIp(req),
+          userAgent: req.get('User-Agent'),
+          success: false,
+          errorMessage: `Missing permissions: ${missingPermissions.join(', ')}`
+        }
+      });
+
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: `This webhook is not allowed to: ${missingPermissions.join(', ')}`,
+        missingPermissions
+      });
+      return;
+    }
+
     // 3. Déterminer le thread cible
     // Par défaut, on envoie dans le premier thread du workspace
     // Ou utiliser _synco.targetThreadId si spécifié
@@ -898,7 +1056,9 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
         nonce: payload.nonce,
         isEncrypted: payload.encrypted || false,
         senderName: finalPayload.username,
-        senderAvatar: finalPayload.avatar_url,
+        // Le payload peut surcharger l'identité message par message (comme
+        // Discord) ; sans surcharge, on retombe sur celle du webhook.
+        senderAvatar: finalPayload.avatar_url || webhook.avatarUrl,
         senderIp: getClientIp(req),
         userAgent: req.get('User-Agent'),
         status: 'pending'
@@ -918,7 +1078,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
         webhookId: webhook.id,
         webhookCreatorId: webhook.creatorId,
         webhookName: finalPayload.username || webhook.name,
-        webhookAvatar: finalPayload.avatar_url,
+        webhookAvatar: finalPayload.avatar_url || webhook.avatarUrl,
         embeds: finalPayload.embeds || []
       }
     });
@@ -1013,7 +1173,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
               },
               metadata: {
                 senderName,
-                senderAvatar: finalPayload.avatar_url,
+                senderAvatar: finalPayload.avatar_url || webhook.avatarUrl,
                 spaceName: targetThread.name
               }
             });
