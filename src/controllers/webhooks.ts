@@ -189,6 +189,90 @@ export async function createWebhook(req: any, res: Response): Promise<void> {
 }
 
 /**
+ * Masque d'un webhook renvoyé dans un listing.
+ *
+ * L'URL complète (jeton compris) n'est révélée qu'à la création et à la
+ * régénération explicite — jamais dans un listing (cf. audit H3).
+ */
+function toListedWebhook(webhook: any) {
+  return {
+    ...webhook,
+    secret: undefined,
+    token: undefined,
+    privateKey: undefined,
+    keyIv: undefined,
+    urlPreview: `${API_URL}/api/webhooks/${webhook.id}/${'•'.repeat(24)}`
+  };
+}
+
+/**
+ * Liste les webhooks de TOUS les workspaces d'une organisation.
+ * Requiert: JWT auth, et la permission ORG_WEBHOOKS workspace par workspace.
+ */
+export async function listOrgWebhooks(req: any, res: Response): Promise<void> {
+  try {
+    const { orgId } = req.params;
+    const userId = req.user!.sub;
+
+    // Appartenance à l'organisation d'abord : sans ce contrôle, un inconnu
+    // apprendrait au moins qu'elle existe et combien de workspaces elle n'a
+    // pas voulu lui montrer.
+    const orgPerm = await getPermission(userId, { orgId });
+    if (!orgPerm) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden',
+        message: 'You do not have access to this organization'
+      });
+      return;
+    }
+
+    const workspaces = await prisma.workSpace.findMany({
+      where: { orgId },
+      select: { id: true }
+    });
+
+    // ORG_WEBHOOKS se résout workspace par workspace : la permission peut
+    // être accordée sur l'un et refusée sur l'autre, donc on ne peut pas se
+    // contenter du verdict au niveau de l'organisation. Les lookups sont
+    // servis par le cache LRU de getPermission.
+    const allowedWorkspaceIds: string[] = [];
+    for (const workspace of workspaces) {
+      const perm = await getPermission(userId, { spaceId: workspace.id });
+      if (perm?.permissions['ORG_WEBHOOKS']) allowedWorkspaceIds.push(workspace.id);
+    }
+
+    if (allowedWorkspaceIds.length === 0) {
+      res.json({ success: true, webhooks: [], total: 0 });
+      return;
+    }
+
+    const webhooks = await prisma.webhook.findMany({
+      where: { workspaceId: { in: allowedWorkspaceIds } },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    const result = webhooks.map(toListedWebhook);
+
+    res.json({
+      success: true,
+      webhooks: result,
+      total: result.length
+    });
+
+  } catch (error: any) {
+    console.error('[WebhookController] listOrgWebhooks error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Internal Server Error',
+      // Jamais error.message brut : noms de modèles/colonnes Prisma, chemins
+      // du système de fichiers, hôtes internes (audit P16).
+      message: 'An unexpected error occurred'
+    });
+  }
+}
+
+/**
  * Liste les webhooks d'un workspace
  * Requiert: JWT auth, permissions sur le workspace
  */
@@ -231,16 +315,7 @@ export async function listWebhooks(req: any, res: Response): Promise<void> {
       orderBy: { createdAt: 'desc' }
     });
 
-    // L'URL complète (jeton compris) n'est révélée qu'à la création et à la
-    // régénération explicite — jamais dans un listing (cf. audit H3).
-    const result = webhooks.map(wh => ({
-      ...wh,
-      secret: undefined,
-      token: undefined,
-      privateKey: undefined,
-      keyIv: undefined,
-      urlPreview: `${API_URL}/api/webhooks/${wh.id}/${'•'.repeat(24)}`
-    }));
+    const result = webhooks.map(toListedWebhook);
 
     res.json({
       success: true,
