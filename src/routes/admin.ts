@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
 import { disconnectBannedUser } from '@/websocket/ws.js';
-import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
+import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 
 const router = Router();
 
@@ -32,6 +32,9 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
         userId,
         isAdmin: true, // garanti par adminMiddleware en amont
         isSuperAdmin: userId === SUPER_ADMIN_ID,
+        // Permet au panel de distinguer « vous n'êtes pas l'administrateur
+        // principal » d'une API mal configurée, où personne ne l'est.
+        superAdminConfigured: IS_SUPER_ADMIN_CONFIGURED,
     });
 });
 

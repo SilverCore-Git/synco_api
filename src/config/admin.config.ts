@@ -10,3 +10,20 @@
  * sans AdminGrant, donc bloqué hors du panel qu'il est seul à pouvoir peupler.
  */
 export const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
+
+/**
+ * Faux si la variable n'est pas configurée : la valeur de repli ci-dessus ne
+ * correspond alors à aucun compte réel, donc PERSONNE ne peut donner le rôle
+ * administrateur ni sanctionner un administrateur — panne silencieuse dont le
+ * symptôme (« le bouton n'apparaît pas ») n'a rien à voir avec la cause.
+ * Exposé par GET /api/admin/me pour que le panel puisse l'expliquer.
+ */
+export const IS_SUPER_ADMIN_CONFIGURED = Boolean(process.env.SUPER_ADMIN_ID);
+
+if (!IS_SUPER_ADMIN_CONFIGURED) {
+    console.warn(
+        '[ADMIN] SUPER_ADMIN_ID n\'est pas défini : aucun compte ne pourra attribuer le rôle ' +
+        'administrateur ni bannir un administrateur. Renseignez l\'identifiant du compte ' +
+        'administrateur principal dans .env, puis redémarrez l\'API.'
+    );
+}
