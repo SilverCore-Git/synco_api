@@ -495,3 +495,34 @@ Faire suite à une demande produit "ajouter le support des liens iCal (export/im
 
 **Document maintenu par Mistral Vibe**
 **Prochaine mise à jour** : Après la prochaine session de développement
+
+---
+
+## 📅 **28 Septembre 2026 - OnlyOffice : limiter les sessions d'édition aux formats bureautiques**
+
+**Durée** : Session courte  
+**Priorité** : ⭐⭐⭐⭐ (Haute — surface d'écriture serveur)  
+**Complexité** : Basse  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Volet backend d'une demande côté `synco_app` : OnlyOffice ne doit être proposé que pour Word, Excel et PowerPoint. Le filtre côté client ne suffit pas — `POST /api/cdn/onlyoffice-config` signait un token pour n'importe quelle extension, et le callback OnlyOffice réécrit ensuite le fichier en clair.
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/cdn/cdnRoutes.ts` | Ajout de `ONLYOFFICE_ALLOWED_EXTENSIONS` (`doc`, `docx`, `xls`, `xlsx`, `ppt`, `pptx`) et du helper `isOnlyOfficeEditable()`. La route `/onlyoffice-config` renvoie 400 pour toute autre extension, **après** la vérification de permission `WRITE` afin de ne rien révéler à un utilisateur non autorisé. L'extension est lue sur `metadata.originalName`, pas sur le `document.fileType` fourni par le client. |
+
+### **Fonctionnalités Implémentées**
+✅ **Périmètre OnlyOffice verrouillé côté serveur** : plus de session d'édition (donc plus d'écriture par callback) sur un `.txt`, `.csv`, `.md` ou un fichier de code.
+
+### **Commits**
+```bash
+cd9bf52 security(cdn): refuser les sessions OnlyOffice hors formats bureautiques
+```
+**Date** : 28 Septembre 2026
+
+### **Prochaines Étapes**
+1. `bun run type-check` remonte encore des erreurs préexistantes sur les services calendrier (client Prisma non régénéré sur les modèles `ExternalCalendarConnection` / `ExternalEventMapping`) — sans rapport avec cette session, mais à traiter.
+2. Aucun test automatisé sur `/onlyoffice-config` : le refus 400 hors bureautique et le 403 sans `WRITE` méritent un test d'intégration.
