@@ -94,6 +94,10 @@ async function tick(): Promise<void> {
 
             console.log(`[activityReports] ${report.id}: ${outcome} (${totalItems} éléments)`);
         } catch (error) {
+            // nextRunAt a déjà avancé (réservation plus haut), donc cette
+            // occurrence-ci est perdue — volontairement, pour ne pas boucler
+            // sur un rapport qui échoue. Le contenu ne l'est pas : lastSentAt
+            // n'ayant pas bougé, le prochain envoi couvrira la période manquée.
             console.error(`[activityReports] Échec de génération pour ${report.id}:`, error);
         }
     }
@@ -111,10 +115,13 @@ async function backfillMissingSchedules(): Promise<void> {
 
     for (const report of orphans) {
         const next = computeNextRunAt(scheduleOf(report), new Date());
-        if (!next) continue;
+
+        // Pas de prochaine échéance = le rapport a passé sa date de fin. On le
+        // désactive, sinon il ressort de cette requête à chaque minute sans
+        // qu'aucun passage ne puisse jamais lui donner un nextRunAt.
         await prisma.activityReport.update({
             where: { id: report.id },
-            data: { nextRunAt: next },
+            data: next ? { nextRunAt: next } : { enabled: false },
         });
     }
 }
