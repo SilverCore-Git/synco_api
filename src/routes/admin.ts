@@ -3,10 +3,9 @@ import { prisma } from '@/lib/prisma.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
 import { disconnectBannedUser } from '@/websocket/ws.js';
+import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 
 const router = Router();
-
-const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
 
 const userSelect = { id: true, name: true, email: true, avatarUrl: true } as const;
 
