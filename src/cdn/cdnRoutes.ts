@@ -633,6 +633,16 @@ router.post('/disable-e2ee/:id', upload.single('file'), async (req: Request, res
     }
 });
 
+// Seuls les formats bureautiques Word / Excel / PowerPoint passent par
+// OnlyOffice : tout le reste (.txt, .csv, code...) s'édite dans l'éditeur
+// texte du client, sans session d'édition externe ni écriture par callback.
+const ONLYOFFICE_ALLOWED_EXTENSIONS = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx']);
+
+const isOnlyOfficeEditable = (fileName: string): boolean => {
+    const ext = fileName.split('.').pop()?.toLowerCase() || '';
+    return ONLYOFFICE_ALLOWED_EXTENSIONS.has(ext);
+};
+
 // .strict() is the point: it rejects any extra field (like a forged
 // `status`/`url` save command) smuggled alongside a legitimate editor config.
 const onlyOfficeConfigSchema = z.object({
@@ -670,6 +680,11 @@ router.post('/onlyoffice-config', express.json(), async (req: Request, res: Resp
         });
         if (!perm || !perm.permissions['WRITE']) {
             res.status(403).json({ error: "Forbidden" });
+            return;
+        }
+
+        if (!isOnlyOfficeEditable(metadata.originalName)) {
+            res.status(400).json({ error: "Ce format de fichier n'est pas éditable avec OnlyOffice" });
             return;
         }
 
