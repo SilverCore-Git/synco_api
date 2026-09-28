@@ -55,6 +55,7 @@ import './peer-server/peer.js';
 import './scripts/agendaReminders.js';
 import './scripts/googleCalendarSync.js';
 import './scripts/icsCalendarSync.js';
+import './scripts/activityReports.js';
 import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
 import banMiddleware from './middleware/banMiddleware.js';
