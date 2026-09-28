@@ -114,6 +114,13 @@ io.use((socket: any, next: any) => {
                 console.error("[WS] User not found:", sub);
                 return next(new Error("Unauthorized: User not found in database"));
             }
+            // Un compte banni garde un jeton Keycloak valide : sans ce
+            // contrôle, le temps réel (messages, présence, appels) resterait
+            // un contournement complet du bannissement appliqué côté HTTP.
+            if (dbUser.bannedAt) {
+                console.log("[WS] Refus handshake, compte banni:", sub);
+                return next(new Error("Unauthorized: Account banned"));
+            }
             socket.data.userId = dbUser.id;
             // The handshake token expires; without revalidation the session
             // would outlive it indefinitely regardless of expiry or
@@ -201,13 +208,24 @@ io.on("connection", (socket) => {
         let dbCheckFailed = false;
         const stillValid = await prisma.user.findUnique({
             where: { id: socket.data.userId },
-            select: { id: true },
+            select: { id: true, bannedAt: true },
         }).catch((err) => {
             console.error(`[WS] Revalidation DB check failed for user=${socket.data.userId}:`, err?.message);
             dbCheckFailed = true;
             return undefined;
         });
-        if (!dbCheckFailed && !stillValid) socket.disconnect(true);
+        if (dbCheckFailed) return;
+        if (!stillValid) {
+            socket.disconnect(true);
+            return;
+        }
+        // Filet de sécurité si le bannissement a été posé hors du panel admin
+        // (script, base) : dans le parcours normal, disconnectBannedUser()
+        // ci-dessous a déjà coupé la connexion à l'instant du bannissement.
+        if (stillValid.bannedAt) {
+            socket.emit('auth:banned', { bannedAt: stillValid.bannedAt });
+            socket.disconnect(true);
+        }
     }, 60_000);
 
     socket.on('disconnect', (reason) => {
@@ -279,6 +297,18 @@ io.on("connection", (socket) => {
 
 });
 
+
+/**
+ * Coupe immédiatement toutes les connexions temps réel d'un compte qui vient
+ * d'être banni, après leur avoir dit pourquoi — sans cet événement, le client
+ * ne verrait le bannissement qu'au prochain appel HTTP (ou au prochain tick de
+ * revalidation, jusqu'à 60s plus tard).
+ */
+export const disconnectBannedUser = async (userId: string, bannedAt: Date, reason: string | null): Promise<void> => {
+    io.to(`user:${userId}`).emit('auth:banned', { bannedAt, reason });
+    const sockets = await io.in(`user:${userId}`).fetchSockets();
+    sockets.forEach(s => s.disconnect(true));
+};
 
 console.log("Socket.IO server running...");
 

@@ -57,6 +57,7 @@ import './scripts/googleCalendarSync.js';
 import './scripts/icsCalendarSync.js';
 import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
+import banMiddleware from './middleware/banMiddleware.js';
 import { fileManager } from './cdn/FileManager.js';
 
 
@@ -211,8 +212,8 @@ app.use('/api/cdn', cdnLimiter);
 
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-app.use('/cdn', authMiddleware, CDNRouter);
-app.use('/api/cdn', authMiddleware, CDNRouter);
+app.use('/cdn', authMiddleware, banMiddleware, CDNRouter);
+app.use('/api/cdn', authMiddleware, banMiddleware, CDNRouter);
 
 // Route de réception des webhooks (PUBLIQUE - avant authMiddleware et avant express.json)
 // Cette route doit être accessible sans authentification JWT
@@ -233,7 +234,7 @@ app.use('/api/integrations', agendaFeedRouter);
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
 app.use('/api/orgs/:orgId/ai', authMiddleware, aiLimiter);
-app.use('/api/orgs', authMiddleware, aiProxyRouter);
+app.use('/api/orgs', authMiddleware, banMiddleware, aiProxyRouter);
 app.use(express.json({ limit: '1mb' })); 
 
 // Health check
@@ -243,6 +244,14 @@ app.get('/health', (_req, res) => {
 
 // Auth middleware for all /api routes
 app.use('/api', authMiddleware);
+
+// Bannissement : monté immédiatement après l'authentification, donc AVANT
+// toute route métier, pour qu'un compte banni ne puisse contourner sa
+// sanction par aucun appel d'API (cf. middleware/banMiddleware.ts). Les
+// routes publiques montées plus haut (réception de webhooks, callbacks
+// Google, flux iCal) n'ont pas d'utilisateur authentifié et ne sont donc
+// pas concernées.
+app.use('/api', banMiddleware);
 
 // Routes de gestion des webhooks (PRIVÉES - après authMiddleware)
 // Ces routes nécessitent une authentification JWT valide
@@ -273,7 +282,7 @@ app.use('/api/orgs', calendarAccessRouter);
 app.use('/api/orgs', externalCalendarConnectionsRouter);
 
 // Routes Admin
-app.use('/api/admin', authMiddleware, adminMiddleware, adminRouter);
+app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
 
 // Error handling
 app.use(handleErrors);

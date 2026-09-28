@@ -1,6 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import { getAdminClient } from '@/lib/keycloak.js';
+import { invalidateBanState } from '@/services/banService.js';
+import { disconnectBannedUser } from '@/websocket/ws.js';
 
 const router = Router();
 
@@ -13,8 +15,25 @@ const getAdminsList = async (): Promise<string[]> => {
     return grants.map(g => g.userId);
 };
 
+const isAdminUser = async (userId: string): Promise<boolean> => {
+    if (userId === SUPER_ADMIN_ID) return true;
+    return (await prisma.adminGrant.findUnique({ where: { userId }, select: { userId: true } })) !== null;
+};
+
 router.get('/admins', async (_req: Request, res: Response): Promise<void> => {
     res.json(await getAdminsList());
+});
+
+// GET /api/admin/me - Qui suis-je dans le panel admin ?
+// Le front en a besoin pour n'afficher les actions réservées à
+// l'administrateur principal (donner/retirer le rôle admin) qu'à lui.
+router.get('/me', async (req: Request, res: Response): Promise<void> => {
+    const userId = req.user?.sub ?? '';
+    res.json({
+        userId,
+        isAdmin: true, // garanti par adminMiddleware en amont
+        isSuperAdmin: userId === SUPER_ADMIN_ID,
+    });
 });
 
 router.post('/admins/:id', async (req: Request, res: Response): Promise<void> => {
@@ -24,6 +43,19 @@ router.post('/admins/:id', async (req: Request, res: Response): Promise<void> =>
             return;
         }
         const userId = String(req.params.id);
+
+        // Un identifiant qui ne correspond à aucun compte créerait un droit
+        // admin fantôme, invisible dans la liste des utilisateurs du panel.
+        const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, bannedAt: true } });
+        if (!target) {
+            res.status(404).json({ error: 'Utilisateur introuvable' });
+            return;
+        }
+        if (target.bannedAt) {
+            res.status(409).json({ error: 'Ce compte est banni. Levez le bannissement avant de le passer administrateur.' });
+            return;
+        }
+
         await prisma.adminGrant.upsert({
             where: { userId },
             update: {},
@@ -69,7 +101,9 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
         email: true,
         maxOrgs: true,
         orgMaxUsers: true,
-        orgMaxStorage: true
+        orgMaxStorage: true,
+        bannedAt: true,
+        bannedReason: true
       },
       orderBy: {
         name: 'asc'
@@ -109,7 +143,11 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
       ownedOrgsCount: orgCountsMap.get(user.id) || 0,
       organizations: membershipsMap.get(user.id) || [],
       orgMaxStorage: user.orgMaxStorage.toString(), // Convertir BigInt en String pour JSON
-      isAdmin: adminsList.includes(user.id)
+      isAdmin: adminsList.includes(user.id) || user.id === SUPER_ADMIN_ID,
+      isSuperAdmin: user.id === SUPER_ADMIN_ID,
+      isBanned: user.bannedAt !== null,
+      bannedAt: user.bannedAt,
+      bannedReason: user.bannedReason
     }));
 
     res.json(formattedUsers);
@@ -197,6 +235,118 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
     } catch (error) {
         console.error(`[ADMIN] Erreur lors de la suppression de l'utilisateur ${req.params.id}:`, error);
         res.status(500).json({ error: 'Erreur lors de la suppression' });
+    }
+});
+
+const MAX_BAN_REASON_LENGTH = 500;
+
+/**
+ * Garde-fous communs au bannissement et au débannissement.
+ *
+ * Tout administrateur peut bannir un utilisateur ordinaire, mais un admin
+ * n'est pas bannissable par un autre admin (seul l'administrateur principal
+ * peut sanctionner un admin), et l'administrateur principal ne l'est jamais —
+ * sans quoi un seul compte admin compromis suffirait à verrouiller toute
+ * l'équipe d'administration hors de Synco.
+ */
+const checkBanTarget = async (requesterId: string | undefined, targetId: string): Promise<string | null> => {
+    if (!requesterId) return 'Non authentifié';
+    if (targetId === requesterId) return 'Vous ne pouvez pas vous bannir vous-même.';
+    if (targetId === SUPER_ADMIN_ID) return 'Impossible de bannir l\'administrateur principal.';
+    if (requesterId !== SUPER_ADMIN_ID && await isAdminUser(targetId)) {
+        return 'Seul l\'administrateur principal peut bannir un autre administrateur.';
+    }
+    return null;
+};
+
+// POST /api/admin/users/:id/ban - Bannir un utilisateur
+router.post('/users/:id/ban', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = String(req.params.id);
+        const requesterId = req.user?.sub;
+
+        const refusal = await checkBanTarget(requesterId, userId);
+        if (refusal) {
+            res.status(403).json({ error: refusal });
+            return;
+        }
+
+        const rawReason = req.body?.reason;
+        if (rawReason !== undefined && typeof rawReason !== 'string') {
+            res.status(400).json({ error: 'reason doit être une chaîne de caractères' });
+            return;
+        }
+        const reason = typeof rawReason === 'string' ? rawReason.trim().slice(0, MAX_BAN_REASON_LENGTH) : '';
+
+        const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+        if (!target) {
+            res.status(404).json({ error: 'Utilisateur introuvable' });
+            return;
+        }
+
+        const bannedAt = new Date();
+        const user = await prisma.user.update({
+            where: { id: userId },
+            data: {
+                bannedAt,
+                bannedReason: reason || null,
+                bannedById: requesterId,
+            },
+            select: { id: true, bannedAt: true, bannedReason: true }
+        });
+
+        // Le cache du middleware est invalidé AVANT de couper les sockets :
+        // le bannissement doit déjà être opposable à la prochaine requête HTTP
+        // au moment où le client apprend qu'il est banni.
+        invalidateBanState(userId);
+        await disconnectBannedUser(userId, bannedAt, user.bannedReason).catch(err =>
+            console.error('[ADMIN] Déconnexion temps réel du compte banni impossible:', err)
+        );
+
+        // La session Keycloak est volontairement laissée intacte : c'est ce qui
+        // permet à l'app d'afficher SON écran de bannissement (avec le motif)
+        // au lancement, avant l'écran de code PIN, au lieu de renvoyer
+        // l'utilisateur sur un message générique de Keycloak. Le bannissement
+        // ne repose pas sur la révocation du jeton mais sur banMiddleware, qui
+        // refuse chaque requête, jeton valide ou non.
+        res.json({ success: true, isBanned: true, bannedAt: user.bannedAt, bannedReason: user.bannedReason });
+    } catch (error) {
+        console.error(`[ADMIN] Erreur lors du bannissement de l'utilisateur ${req.params.id}:`, error);
+        res.status(500).json({ error: 'Erreur lors du bannissement' });
+    }
+});
+
+// DELETE /api/admin/users/:id/ban - Lever le bannissement d'un utilisateur
+router.delete('/users/:id/ban', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = String(req.params.id);
+        const requesterId = req.user?.sub;
+
+        // Mêmes règles que pour bannir : qui n'a pas le droit de sanctionner un
+        // compte n'a pas non plus celui de lever la sanction d'un autre admin.
+        const refusal = await checkBanTarget(requesterId, userId);
+        if (refusal) {
+            res.status(403).json({ error: refusal });
+            return;
+        }
+
+        const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+        if (!target) {
+            res.status(404).json({ error: 'Utilisateur introuvable' });
+            return;
+        }
+
+        await prisma.user.update({
+            where: { id: userId },
+            data: { bannedAt: null, bannedReason: null, bannedById: null }
+        });
+
+        invalidateBanState(userId);
+
+        res.json({ success: true, isBanned: false });
+    } catch (error) {
+        console.error(`[ADMIN] Erreur lors du débannissement de l'utilisateur ${req.params.id}:`, error);
+        res.status(500).json({ error: 'Erreur lors du débannissement' });
     }
 });
 

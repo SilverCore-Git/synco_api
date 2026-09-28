@@ -78,6 +78,16 @@ model User {
   orgMaxUsers   Int    @default(1) // Nombre max d'utilisateurs par défaut pour les orgs créées
   orgMaxStorage BigInt @default(0) // 0 Go par défaut pour les orgs créées
 
+  // Bannissement plateforme (panel admin). `bannedAt` non nul = compte banni :
+  // toute requête API/WS est refusée (cf. middleware/banMiddleware.ts) et
+  // l'app affiche l'écran de bannissement avant même l'écran de code PIN.
+  // Volontairement PAS /// @encrypted : ce sont des métadonnées d'administration
+  // (à filtrer/trier côté base), pas du contenu utilisateur.
+  bannedAt     DateTime?
+  bannedReason String?   @db.Text
+  bannedById   String?
+
+  @@index([bannedAt])
   @@map("users")
 }
 
