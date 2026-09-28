@@ -707,7 +707,6 @@ router.patch('/me/name', validateRequest(validators.updateUserNameSchema), async
 
 });
 
-// POST /api/users/me/password - Change current user's password (self-service, via Keycloak)
 // PATCH /api/users/me/email - Change the current user's email address
 //
 // Keycloak reste la source de vérité (getUserProfile() réécrit User.email
@@ -822,6 +821,7 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
 
 });
 
+// POST /api/users/me/password - Change current user's password (self-service, via Keycloak)
 router.post('/me/password', validateRequest(validators.changePasswordSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
