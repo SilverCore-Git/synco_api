@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { io } from '../websocket/ws.js';
 import { safeEquals } from '@/utils/safeCompare.js';
 import { syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
+import { sendEmail } from '@/services/emailService.js';
 
 // Le super-admin ne doit jamais pouvoir se retrouver sans compte exploitable
 // sur la plateforme — même mécanisme de protection que sur /api/admin (cf. src/routes/admin.ts).
@@ -707,6 +708,95 @@ router.patch('/me/name', validateRequest(validators.updateUserNameSchema), async
 });
 
 // POST /api/users/me/password - Change current user's password (self-service, via Keycloak)
+// PATCH /api/users/me/email - Change the current user's email address
+//
+// Keycloak reste la source de vérité (getUserProfile() réécrit User.email
+// depuis lui à chaque appel), mais l'utilisateur ne le voit jamais : on écrit
+// via l'Admin API puis on répercute en base — même schéma que /me/name.
+//
+// Pas de double opt-in sur la nouvelle adresse (choix produit) : le
+// changement est immédiat. Deux conséquences assumées, d'où le code plus bas :
+//   - `emailVerified` repasse à false, pour ne pas affirmer à Keycloak qu'une
+//     adresse jamais confirmée l'a été (elle le redeviendra via le parcours
+//     de vérification si on en ajoute un) ;
+//   - l'ANCIENNE adresse reçoit une alerte, seul signal restant si la session
+//     de l'utilisateur a été détournée — l'e-mail étant l'identifiant de
+//     connexion et le canal de réinitialisation du mot de passe.
+router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user!.sub;
+    const { email } = req.body;
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const kcAdminClient = await getAdminClient();
+    const kcUser = await kcAdminClient.users.findOne({ id: userId });
+
+    if (!kcUser) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const previousEmail = kcUser.email || '';
+
+    // Sortie silencieuse plutôt qu'une écriture Keycloak + un e-mail d'alerte
+    // pour un enregistrement qui ne change rien (le front renvoie le champ
+    // tel quel dès que l'utilisateur touche au poste ou à la description).
+    if (previousEmail.toLowerCase() === email) {
+      res.status(200).json(await getUserProfile(userId));
+      return;
+    }
+
+    // Collision détectée ici pour rendre un 409 lisible : Keycloak refuserait
+    // de toute façon, mais avec un 500 opaque côté client.
+    const existing = await kcAdminClient.users.find({ email, exact: true });
+    if (existing.some(u => u.id !== userId)) {
+      res.status(409).json({ error: 'Cette adresse e-mail est déjà utilisée par un autre compte.' });
+      return;
+    }
+
+    try {
+      await kcAdminClient.users.update({ id: userId }, { email, emailVerified: false });
+    } catch (updateError: any) {
+      // Le realm peut refuser pour ses propres raisons (unicité gagnée par une
+      // requête concurrente, format, politique) — les masquer derrière un 500
+      // priverait l'utilisateur du motif.
+      const kcMessage = updateError?.response?.data?.errorMessage;
+      res.status(400).json({ error: kcMessage || "Cette adresse e-mail a été refusée." });
+      return;
+    }
+
+    // Keycloak a accepté : la base peut suivre. En cas d'échec ici, le prochain
+    // getUserProfile() réaligne la colonne de lui-même, donc on ne tente pas
+    // de revenir en arrière côté Keycloak.
+    await prisma.user.update({ where: { id: userId }, data: { email } });
+
+    // Fire-and-forget : l'alerte ne doit pas faire échouer un changement déjà
+    // appliqué des deux côtés.
+    if (previousEmail) {
+      sendEmail({
+        to: previousEmail,
+        subject: "Synco : l'adresse e-mail de votre compte a changé",
+        html: `<p>L'adresse e-mail de votre compte Synco vient d'être remplacée par <strong>${email}</strong>.</p><p>Si vous n'êtes pas à l'origine de ce changement, votre compte est probablement compromis : connectez-vous immédiatement et changez votre mot de passe.</p>`,
+        text: `L'adresse e-mail de votre compte Synco vient d'être remplacée par ${email}. Si vous n'êtes pas à l'origine de ce changement, connectez-vous immédiatement et changez votre mot de passe.`,
+      }).catch(err => console.error('[users/me/email] Alerte à l\'ancienne adresse non envoyée:', err));
+    }
+
+    res.status(200).json(await getUserProfile(userId));
+
+  }
+  catch (error) {
+    console.error("Erreur dans PATCH /me/email:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
 router.post('/me/password', validateRequest(validators.changePasswordSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
