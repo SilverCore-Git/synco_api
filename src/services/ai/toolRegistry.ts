@@ -74,10 +74,32 @@ export const toolRegistry: ToolSpec[] = [
         category: 'client',
         mutating: true,
     },
+    // Les trois outils de documentation sont category:'client' : les fichiers
+    // markdown sont embarqués dans le bundle de synco_app (dossier `doc/`), pas
+    // servis par l'API. Le backend n'a donc rien à exécuter, il se contente de
+    // déclarer leur signature aux providers pilotés serveur.
+    {
+        name: 'list_documentation',
+        description: "Lister les chapitres de documentation Synco disponibles (guide utilisateur et documentation de sécurité), avec leur identifiant et un résumé. À appeler en premier quand le chapitre pertinent n'est pas connu.",
+        parameters: z.object({}),
+        category: 'client',
+        mutating: false,
+    },
     {
         name: 'read_documentation',
-        description: "Lire la documentation officielle de Synco pour répondre aux questions sur le fonctionnement de l'application.",
-        parameters: z.object({}),
+        description: "Lire un chapitre précis de la documentation officielle de Synco (fonctionnement de l'application, sécurité, chiffrement), désigné par son identifiant. Sans identifiant, renvoie la liste des chapitres disponibles.",
+        parameters: z.object({
+            docId: z.string().optional(),
+        }),
+        category: 'client',
+        mutating: false,
+    },
+    {
+        name: 'search_documentation',
+        description: "Rechercher un mot ou une expression dans toute la documentation Synco (guide + sécurité) et obtenir les extraits correspondants avec leur chapitre d'origine.",
+        parameters: z.object({
+            query: z.string().min(1),
+        }),
         category: 'client',
         mutating: false,
     },
