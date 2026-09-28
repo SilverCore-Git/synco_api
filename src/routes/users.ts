@@ -760,8 +760,24 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
       return;
     }
 
+    // Le realm est en `registrationEmailAsUsername` : username == email pour
+    // tous les comptes. Déplacer la seule adresse laisserait le username sur
+    // l'ancienne — donc `User.pseudo` en base (getUserProfile() le recopie
+    // depuis username) et, pour un compte sans prénom/nom, le nom affiché.
+    // La condition garde le cas d'un realm à usernames distincts, où il ne
+    // faut surtout pas les réécrire.
+    const usernameFollowsEmail = !!kcUser.username
+      && kcUser.username.toLowerCase() === previousEmail.toLowerCase();
+
     try {
-      await kcAdminClient.users.update({ id: userId }, { email, emailVerified: false });
+      await kcAdminClient.users.update(
+        { id: userId },
+        {
+          email,
+          emailVerified: false,
+          ...(usernameFollowsEmail && { username: email }),
+        }
+      );
     } catch (updateError: any) {
       // Le realm peut refuser pour ses propres raisons (unicité gagnée par une
       // requête concurrente, format, politique) — les masquer derrière un 500
@@ -771,10 +787,19 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
       return;
     }
 
-    // Keycloak a accepté : la base peut suivre. En cas d'échec ici, le prochain
-    // getUserProfile() réaligne la colonne de lui-même, donc on ne tente pas
-    // de revenir en arrière côté Keycloak.
-    await prisma.user.update({ where: { id: userId }, data: { email } });
+    // Keycloak a accepté : la base peut suivre. Un échec ici ne doit pas faire
+    // remonter un 500 sur un changement déjà appliqué côté identité — même
+    // arbitrage que DELETE /me. `pseudo` étant @unique, une ligne locale
+    // périmée portant déjà cette valeur suffirait à faire échouer l'écriture ;
+    // le prochain getUserProfile() réaligne de toute façon depuis Keycloak.
+    try {
+      await prisma.user.update({
+        where: { id: userId },
+        data: { email, ...(usernameFollowsEmail && { pseudo: email }) },
+      });
+    } catch (dbError) {
+      console.error(`[users/me/email] Email changé côté Keycloak pour ${userId} mais échec de la mise à jour locale:`, dbError);
+    }
 
     // Fire-and-forget : l'alerte ne doit pas faire échouer un changement déjà
     // appliqué des deux côtés.
