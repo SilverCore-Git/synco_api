@@ -9,6 +9,7 @@
 import type { ActivityReportSectionType } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
 import { sendEmail } from '../emailService.js';
+import { appDomain } from '../emailLayout.js';
 import { computeWindowStart, type Rhythm } from './schedule.js';
 import { renderReport, type RenderSection } from './render.js';
 import { SECTION_LABEL, emptySection, type CollectContext, type SectionResult } from './types.js';
@@ -35,10 +36,7 @@ const COLLECTORS: Partial<Record<ActivityReportSectionType, Collector>> = {
     TASKS_STATUS_CHANGED: collectTasksStatusChanged,
 };
 
-export function appDomain(): string {
-    // Slash final retiré : les routes stockées commencent déjà par '/'.
-    return (process.env.APP_URL || process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
-}
+
 
 const REPORT_INCLUDE = {
     sections: { orderBy: { position: 'asc' } },

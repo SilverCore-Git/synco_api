@@ -12,7 +12,12 @@
 
 import { prisma } from '@/lib/prisma.js';
 import { SpaceAccessGate } from '../permissionGate.js';
-import { emptySection, type CollectContext, type SectionItem, type SectionResult } from '../types.js';
+import type { Tone } from '../../emailLayout.js';
+import {
+    emptySection,
+    type CollectContext, type ItemBadge, type ItemLeading,
+    type SectionItem, type SectionResult,
+} from '../types.js';
 
 /** Marge de sécurité : on lit plus que `itemLimit` pour que le filtrage par
  *  permission ne vide pas une page entière, sans charger toute la base. */
@@ -67,6 +72,7 @@ const taskSelect = {
     dueDate: true,
     status: true,
     todoList: { select: { title: true } },
+    tags: { select: { name: true } },
 } as const;
 
 type TaskRow = {
@@ -77,6 +83,7 @@ type TaskRow = {
     dueDate: Date | null;
     status: string;
     todoList: { title: string } | null;
+    tags: { name: string }[];
 };
 
 function routeFor(task: TaskRow): string {
@@ -85,27 +92,106 @@ function routeFor(task: TaskRow): string {
         : `/${task.organizationId}/tasks?select=${task.id}`;
 }
 
+const dayFmt = new Intl.DateTimeFormat('fr-FR', { day: 'numeric' });
+const monthFmt = new Intl.DateTimeFormat('fr-FR', { month: 'short' });
 const dateFmt = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long' });
 
-function dueMeta(dueDate: Date | null, now: Date): string | undefined {
+/** Écart en jours pleins : c'est lui qui décide du ton, pas l'heure exacte. */
+function daysUntil(due: Date, now: Date): number {
+    return Math.round((due.getTime() - now.getTime()) / (24 * 60 * 60 * 1000));
+}
+
+/** Puce d'échéance — la couleur porte l'urgence, le texte porte la date. */
+function dueBadge(dueDate: Date | null, now: Date): ItemBadge | null {
+    if (!dueDate) return null;
+    const days = daysUntil(dueDate, now);
+
+    if (days < 0) {
+        const late = Math.abs(days);
+        return { text: `En retard de ${late} jour${late > 1 ? 's' : ''}`, tone: 'danger' };
+    }
+    if (days === 0) return { text: "Aujourd'hui", tone: 'warning' };
+    if (days === 1) return { text: 'Demain', tone: 'warning' };
+    return { text: dateFmt.format(dueDate), tone: 'muted' };
+}
+
+/** Bloc de gauche : le quantième, pour situer une échéance d'un coup d'œil. */
+function dueLeading(dueDate: Date | null, now: Date): ItemLeading | undefined {
     if (!dueDate) return undefined;
-    const days = Math.round((dueDate.getTime() - now.getTime()) / (24 * 60 * 60 * 1000));
-    if (days < 0) return `en retard de ${Math.abs(days)} jour${Math.abs(days) > 1 ? 's' : ''}`;
-    if (days === 0) return "échéance aujourd'hui";
-    if (days === 1) return 'échéance demain';
-    return `échéance le ${dateFmt.format(dueDate)}`;
+    const days = daysUntil(dueDate, now);
+    return {
+        kind: 'date',
+        primary: dayFmt.format(dueDate),
+        // 'oct.' -> 'oct' : le point fait doublon avec les capitales de la pastille.
+        secondary: monthFmt.format(dueDate).replace('.', ''),
+        tone: days < 0 ? 'danger' : days <= 1 ? 'warning' : 'muted',
+    };
+}
+
+const STATUS_LABEL: Record<string, string> = {
+    TODO: 'À faire',
+    IN_PROGRESS: 'En cours',
+    DONE: 'Terminée',
+};
+
+const STATUS_TONE: Record<string, Tone> = {
+    TODO: 'muted',
+    IN_PROGRESS: 'warning',
+    DONE: 'success',
+};
+
+interface CardOptions {
+    /** Faux quand l'échéance n'apporte rien (une tâche terminée, par exemple). */
+    showDue?: boolean;
+    showStatus?: boolean;
+    /** Force le liseré ; sinon rouge si en retard, vert sinon. */
+    accent?: Tone;
 }
 
 /** Applique le garde-fou de permission, puis la limite d'affichage. */
-async function toResult(ctx: CollectContext, rows: TaskRow[], now: Date): Promise<SectionResult> {
+async function toResult(
+    ctx: CollectContext,
+    rows: TaskRow[],
+    now: Date,
+    opts: CardOptions = {}
+): Promise<SectionResult> {
     const gate = new SpaceAccessGate(ctx.userId, ctx.scope.orgId);
     const allowed = await gate.filter(rows, t => t.spaceId);
 
-    const items: SectionItem[] = allowed.slice(0, ctx.itemLimit).map(task => ({
-        label: task.title,
-        meta: [dueMeta(task.dueDate, now), task.todoList?.title].filter(Boolean).join(' · ') || undefined,
-        route: routeFor(task),
-    }));
+    const items: SectionItem[] = allowed.slice(0, ctx.itemLimit).map(task => {
+        const badges: ItemBadge[] = [];
+
+        if (opts.showStatus) {
+            badges.push({
+                text: STATUS_LABEL[task.status] ?? task.status,
+                tone: STATUS_TONE[task.status] ?? 'muted',
+            });
+        }
+        if (opts.showDue !== false) {
+            const due = dueBadge(task.dueDate, now);
+            if (due) badges.push(due);
+        }
+        if (task.todoList?.title) {
+            badges.push({ text: task.todoList.title, tone: 'muted' });
+        }
+        // Un seul tag affiché : au-delà, les puces mangent la ligne et le titre
+        // de la tâche cesse d'être ce qu'on lit en premier.
+        if (task.tags.length > 0 && task.tags[0]) {
+            badges.push({ text: task.tags[0].name, tone: 'default' });
+        }
+
+        const overdue = task.dueDate != null && daysUntil(task.dueDate, now) < 0;
+
+        return {
+            label: task.title,
+            // Conservé pour la version texte brut, où les puces n'existent pas.
+            meta: badges.map(b => b.text).join(' · ') || undefined,
+            badges,
+            leading: opts.showDue !== false ? dueLeading(task.dueDate, now) : undefined,
+            accent: opts.accent ?? (overdue ? 'danger' : 'default'),
+            route: routeFor(task),
+        };
+    });
 
     return { items, counts: [], total: allowed.length };
 }
@@ -138,7 +224,8 @@ export async function collectTasksCompleted(ctx: CollectContext): Promise<Sectio
         orderBy: { statusChangedAt: 'desc' },
         take: fetchSize(ctx.itemLimit),
     });
-    return toResult(ctx, rows, ctx.window.end);
+    // L'échéance d'une tâche terminée n'apprend plus rien : le liseré vert suffit.
+    return toResult(ctx, rows, ctx.window.end, { showDue: false, accent: 'success' });
 }
 
 /**
@@ -157,7 +244,7 @@ export async function collectTasksOverdue(ctx: CollectContext): Promise<SectionR
         orderBy: { dueDate: 'asc' },
         take: fetchSize(ctx.itemLimit),
     });
-    return toResult(ctx, rows, ctx.window.end);
+    return toResult(ctx, rows, ctx.window.end, { accent: 'danger' });
 }
 
 /** Section d'état également : les échéances des N prochains jours. */
@@ -192,25 +279,7 @@ export async function collectTasksStatusChanged(ctx: CollectContext): Promise<Se
         orderBy: { statusChangedAt: 'desc' },
         take: fetchSize(ctx.itemLimit),
     });
-
-    const gate = new SpaceAccessGate(ctx.userId, ctx.scope.orgId);
-    const allowed = await gate.filter(rows, t => t.spaceId);
-
-    const statusLabel: Record<string, string> = {
-        TODO: 'à faire',
-        IN_PROGRESS: 'en cours',
-        DONE: 'terminée',
-    };
-
-    return {
-        items: allowed.slice(0, ctx.itemLimit).map(task => ({
-            label: task.title,
-            meta: `passée à « ${statusLabel[task.status] ?? task.status} »`,
-            route: routeFor(task),
-        })),
-        counts: [],
-        total: allowed.length,
-    };
+    return toResult(ctx, rows, ctx.window.end, { showStatus: true, showDue: false, accent: 'warning' });
 }
 
 export const EMPTY = emptySection;

@@ -9,6 +9,7 @@
  */
 
 import type { ActivityReportSectionType, ActivityReportDisplayMode } from '@prisma/client';
+import type { Tone } from '../emailLayout.js';
 
 /** Ce sur quoi porte un rapport : une organisation, ou un espace précis dedans. */
 export interface ReportScope {
@@ -23,12 +24,36 @@ export interface ReportWindow {
     end: Date;
 }
 
+/** Puce colorée sous le titre d'un élément (échéance, liste, statut). */
+export interface ItemBadge {
+    text: string;
+    tone?: Tone;
+}
+
+/**
+ * Bloc affiché à gauche de l'élément — c'est lui qui donne aux lignes leur
+ * allure de composant plutôt que de liste à puces.
+ *  - `date` : quantième au-dessus du mois, pour les échéances et événements
+ *  - `token` : trois ou quatre lettres dans une pastille, pour un type de fichier
+ *  - `initials` : initiales d'une personne
+ */
+export interface ItemLeading {
+    kind: 'date' | 'token' | 'initials';
+    primary: string;
+    secondary?: string;
+    tone?: Tone;
+}
+
 /** Une ligne affichable dans une section. */
 export interface SectionItem {
     /** Texte principal — titre de tâche, nom de fichier, intitulé d'événement. */
     label: string;
-    /** Précision secondaire : échéance, auteur, salon. */
+    /** Précision secondaire, reprise telle quelle dans la version texte. */
     meta?: string;
+    badges?: ItemBadge[];
+    leading?: ItemLeading;
+    /** Couleur du liseré gauche de la carte. */
+    accent?: Tone;
     /** Route applicative, transformée en lien absolu au rendu. */
     route?: string;
 }

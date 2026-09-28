@@ -1,6 +1,7 @@
 import { sendFCMNotification } from './fcmService.js';
 import { sendAPNSNotification } from './apnsService.js';
 import { sendEmail } from './emailService.js';
+import { appDomain } from './emailLayout.js';
 import { buildNotificationEmail, type NotificationEmailDetail, type NotificationEmailKind } from './emailTemplates.js';
 import { prisma } from '../lib/prisma.js';
 import type { Notification } from '@prisma/client';
@@ -116,11 +117,9 @@ export async function sendEmailNotification(
       })
     : null;
 
-  // APP_URL n'est pas toujours défini ; FRONTEND_URL l'est côté déploiement.
-  // Slash final retiré : les routes stockées commencent déjà par '/'.
-  const appDomain = (process.env.APP_URL || process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+  const domain = appDomain();
   const route = notification.data ? (notification.data as any).route : '';
-  const ctaLink = route ? `${appDomain}${route}` : appDomain;
+  const ctaLink = route ? `${domain}${route}` : domain;
 
   const { context, details } = emailContent(kind, metadata);
 

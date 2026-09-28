@@ -15,6 +15,21 @@
 
 export const BRAND = '#16ac77';
 export const BRAND_DARK = '#0d7551';
+/** Bandeau d'en-tête : la bannière est blanche, elle exige un fond sombre. */
+export const BRAND_DEEP = '#062d1f';
+
+/** Tons sémantiques des puces et liserés. Assez contrastés pour rester
+ *  lisibles sur fond clair comme sur fond sombre, les clients e-mail
+ *  n'appliquant pas tous le thème sombre aux couleurs inline. */
+export type Tone = 'default' | 'danger' | 'warning' | 'success' | 'muted';
+
+export const TONES: Record<Tone, { fg: string; bg: string; solid: string }> = {
+    default: { fg: '#0d7551', bg: '#e7f6f0', solid: '#16ac77' },
+    danger:  { fg: '#b42318', bg: '#fdeceb', solid: '#e5484d' },
+    warning: { fg: '#a15c07', bg: '#fdf3e4', solid: '#f0a02a' },
+    success: { fg: '#0d7551', bg: '#e7f6f0', solid: '#16ac77' },
+    muted:   { fg: '#5b6472', bg: '#f0f2f4', solid: '#98a2b3' },
+};
 
 export function escapeHtml(value: string): string {
     return value
@@ -107,10 +122,19 @@ export const EMAIL_STYLE = `body, table, td, a { -webkit-text-size-adjust:100%; 
     [data-ogsc] .item-meta { color:#9ca3af !important; }
     [data-ogsc] .intro { background-color:#1d2021 !important; color:#d4d4d8 !important; }`;
 
+/**
+ * Racine absolue de l'application, servant les liens et la bannière.
+ * APP_URL n'est pas toujours défini ; FRONTEND_URL l'est côté déploiement.
+ * Slash final retiré : les routes stockées commencent déjà par '/'.
+ */
+export function appDomain(): string {
+    return (process.env.APP_URL || process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+}
+
 export interface ShellOptions {
     /** Titre de l'onglet et objet repris dans <title>. */
     subject: string;
-    /** Libellé en capitales à droite de l'en-tête. */
+    /** Libellé en capitales à droite de la bannière. */
     eyebrow: string;
     /** Texte de prévisualisation en boîte de réception. */
     preview: string;
@@ -146,20 +170,22 @@ ${EMAIL_STYLE}
     <tr>
       <td align="center" style="padding:32px 12px;">
         <table role="presentation" class="card" width="600" cellpadding="0" cellspacing="0" border="0"
-          style="width:600px;max-width:600px;background-color:#ffffff;border:1px solid #e6e8ea;border-radius:16px;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+          style="width:600px;max-width:600px;background-color:#ffffff;border:1px solid #e6e8ea;border-radius:14px;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
 
           <tr>
-            <td style="height:4px;line-height:4px;font-size:0;background-color:${BRAND};">&nbsp;</td>
-          </tr>
-
-          <tr>
-            <td class="pad-x" style="padding:28px 32px 20px 32px;">
+            <td bgcolor="${BRAND_DEEP}" style="padding:18px 32px;background-color:${BRAND_DEEP};">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
-                  <td style="font-size:17px;line-height:22px;font-weight:700;letter-spacing:-0.3px;color:${BRAND_DARK};">
-                    Synco
+                  <td>
+                    <!-- La bannière est blanche : d'où le bandeau sombre, qui la
+                         rend lisible en clair comme en sombre sans dépendre d'un
+                         échange d'image que peu de clients savent faire. Le texte
+                         de repli couvre les images bloquées par défaut. -->
+                    <img src="${safeUrl(`${appDomain()}/banner.png`)}" alt="Synco"
+                      width="112" height="36"
+                      style="display:block;width:112px;height:36px;border:0;outline:none;text-decoration:none;font-size:19px;line-height:36px;font-weight:700;letter-spacing:-0.3px;color:#ffffff;" />
                   </td>
-                  <td align="right" class="muted" style="font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#71717a;">
+                  <td align="right" style="font-size:11px;line-height:16px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#8fd9bd;">
                     ${escapeHtml(opts.eyebrow)}
                   </td>
                 </tr>
