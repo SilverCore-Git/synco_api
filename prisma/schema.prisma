@@ -73,6 +73,8 @@ model User {
 
   pinSecret UserPinSecret?
 
+  activityReports ActivityReport[] @relation("UserActivityReports")
+
   // Quotas & Pricing
   maxOrgs       Int    @default(1) // Nombre max d'organisations qu'il peut créer (tout le monde peut en créer une par défaut)
   orgMaxUsers   Int    @default(1) // Nombre max d'utilisateurs par défaut pour les orgs créées
@@ -170,6 +172,7 @@ model Organization {
   calendarAccessGrants        CalendarAccessGrant[]
   externalCalendarConnections ExternalCalendarConnection[]
   agendaFeedTokens            AgendaFeedToken[]
+  activityReports             ActivityReport[]
 
   @@map("organizations")
 }
@@ -376,6 +379,7 @@ model WorkSpace {
   searchIndexes    EncryptedSearchIndex[]
   workspaceKeys    WorkspaceKey[]
   spacePermissions SpacePermission[]
+  activityReports  ActivityReport[]
 
   // Dossier racine "Tâches" (id cache, pas de relation Prisma formelle)
   // sous lequel chaque tâche obtient son propre sous-dossier de pièces
@@ -1573,4 +1577,135 @@ model AgendaFeedToken {
 
   @@unique([userId, organizationId])
   @@map("agenda_feed_tokens")
+}
+
+// ============================================
+// Activity Reports
+// ============================================
+
+enum ActivityReportRhythm {
+  HOURLY
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+/// Fenêtre couverte par un rapport.
+/// WATERMARK : depuis le dernier envoi réussi (rien ne passe entre les
+/// mailles, mais un long arrêt produit un rapport massif — d'où windowCapDays).
+/// FIXED : durée fixe précédant l'envoi (prévisible, mais un tick manqué
+/// laisse un trou définitif).
+enum ActivityReportWindowMode {
+  WATERMARK
+  FIXED
+}
+
+enum ActivityReportDisplayMode {
+  DETAILED
+  COMPACT
+  COUNT_ONLY
+}
+
+/// Le contenu des messages est E2EE (Message.content + nonce + ThreadKey) :
+/// aucune section ne peut le restituer. MESSAGE_ACTIVITY se limite donc à des
+/// compteurs, et le détail lisible vient de MENTIONS / MISSED_CALLS, dont les
+/// Notification.title/body sont déchiffrables côté serveur.
+enum ActivityReportSectionType {
+  TASKS_ASSIGNED
+  TASKS_COMPLETED
+  TASKS_OVERDUE
+  TASKS_DUE_SOON
+  TASKS_STATUS_CHANGED
+  EVENTS_UPCOMING
+  EVENTS_NEW_INVITES
+  EVENTS_PENDING_RSVP
+  FILES_ADDED
+  MESSAGE_ACTIVITY
+  MENTIONS
+  MISSED_CALLS
+  TAG_ACTIVITY
+}
+
+model ActivityReport {
+  id     String  @id @default(cuid())
+  userId String
+  user   User    @relation("UserActivityReports", fields: [userId], references: [id], onDelete: Cascade)
+  name   String /// @encrypted
+  enabled Boolean @default(true)
+
+  // Portée : une organisation, ou un espace précis dans celle-ci (spaceId nul
+  // = toute l'organisation). La portée dit ce que l'utilisateur veut voir ;
+  // les permissions, revérifiées à la génération, disent ce qu'il a le droit
+  // de voir — c'est la seconde qui tranche.
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  spaceId        String?
+  space          WorkSpace?   @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+
+  rhythm ActivityReportRhythm @default(DAILY)
+  /// Minutes depuis minuit, dans `timezone`. Plusieurs valeurs = plusieurs
+  /// envois par jour (ex. [510, 1080] pour 8h30 et 18h).
+  sendTimes Int[] @default([510])
+  /// 1 = lundi ... 7 = dimanche (ISO-8601). Vide = tous les jours.
+  activeWeekdays Int[] @default([])
+  /// HOURLY seulement : intervalle entre deux envois.
+  intervalHours Int?
+  /// HOURLY seulement : bornes de la plage d'envoi, en minutes depuis minuit.
+  activeFromMinute  Int?
+  activeUntilMinute Int?
+  /// MONTHLY seulement : quantième, ou -1 pour « dernier jour du mois ».
+  dayOfMonth Int?
+  timezone   String @default("Europe/Paris")
+
+  startsAt DateTime?
+  endsAt   DateTime?
+
+  windowMode    ActivityReportWindowMode @default(WATERMARK)
+  /// Plafond de rattrapage : borne la fenêtre après un arrêt prolongé.
+  windowCapDays Int                      @default(7)
+  /// Sans ça, un rapport horaire enverrait 24 e-mails vides par jour.
+  sendIfEmpty Boolean @default(false)
+  minItems    Int     @default(1)
+  introText   String? @db.Text /// @encrypted
+
+  /// Instant du prochain envoi dû. Le poller le réserve par updateMany
+  /// conditionné sur cette valeur : sans ça, deux instances d'API enverraient
+  /// chaque rapport deux fois (les crons tournent dans le process API).
+  nextRunAt DateTime?
+  lastRunAt DateTime?
+  /// Borne basse de la prochaine fenêtre en mode WATERMARK.
+  lastSentAt DateTime?
+
+  sections ActivityReportSection[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([enabled, nextRunAt])
+  @@map("activity_reports")
+}
+
+model ActivityReportSection {
+  id       String         @id @default(cuid())
+  reportId String
+  report   ActivityReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  type     ActivityReportSectionType
+  position Int
+  enabled  Boolean                   @default(true)
+
+  /// Intitulé choisi par l'utilisateur, à la place du libellé par défaut.
+  customTitle   String? /// @encrypted
+  displayMode   ActivityReportDisplayMode @default(DETAILED)
+  itemLimit     Int                       @default(10)
+  hideWhenEmpty Boolean                   @default(true)
+
+  /// Critères propres au type (personnes, tags, espaces, seuils). En Json
+  /// plutôt qu'en colonnes : chaque type a les siens, et les normaliser
+  /// donnerait une table creuse. La forme est garantie par Zod à l'écriture.
+  filters Json?
+
+  @@index([reportId])
+  @@map("activity_report_sections")
 }
