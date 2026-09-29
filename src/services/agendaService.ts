@@ -14,6 +14,22 @@ import {
     type RecurrenceRule
 } from './agenda/recurrence.js';
 
+/**
+ * Champs repris par l'e-mail d'invitation (date, lieu) — voir
+ * notificationService.emailContent(). Sans eux, l'e-mail se contente du titre
+ * de l'événement et l'invité doit ouvrir l'app pour savoir quand ça a lieu.
+ */
+function eventEmailMetadata(event: { title: string; startAt: Date; endAt: Date; allDay: boolean; timezone: string | null; location: string | null }) {
+    return {
+        eventTitle: event.title,
+        startAt: event.startAt.toISOString(),
+        endAt: event.endAt.toISOString(),
+        allDay: event.allDay,
+        timezone: event.timezone || 'Europe/Paris',
+        location: event.location || undefined,
+    };
+}
+
 // Accès "propriétaire de l'agenda" — self, org owner, ou un accès explicite
 // accordé via CalendarAccessGrant (voir calendarAccessService.ts). Une ligne
 // de grant ne compte que si elle est ACCEPTED : PENDING/DECLINED/REVOKED
@@ -195,7 +211,8 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
             type: 'EVENT_INVITE',
             title: 'Invitation à un événement',
             body: `Vous avez été invité(e) à "${event.title}"`,
-            data: { type: 'EVENT_INVITE', eventId: event.id, route: `/${orgId}/agenda?eventId=${event.id}` }
+            data: { type: 'EVENT_INVITE', eventId: event.id, route: `/${orgId}/agenda?eventId=${event.id}` },
+            metadata: eventEmailMetadata(event)
         });
     }
 
@@ -296,7 +313,8 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
                     type: 'EVENT_INVITE',
                     title: 'Invitation à un événement',
                     body: `Vous avez été invité(e) à "${updated.title}"`,
-                    data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` }
+                    data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` },
+                    metadata: eventEmailMetadata(updated)
                 });
             }
         }
@@ -479,7 +497,8 @@ export async function addAttendees(userId: string, orgId: string, eventId: strin
             type: 'EVENT_INVITE',
             title: 'Invitation à un événement',
             body: `Vous avez été invité(e) à "${event.title}"`,
-            data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` }
+            data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` },
+            metadata: eventEmailMetadata(event)
         });
         io.to(`user:${id}`).emit('agenda:event-updated', { event });
     }

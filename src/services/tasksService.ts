@@ -22,7 +22,16 @@ const linkedFileSelect = { id: true, originalName: true, mimeType: true, size: t
  * création, la mise à jour et la route de création de tâche dans une liste.
  */
 export async function notifyTaskAssignment(
-    task: { id: string; title: string; spaceId?: string | null; organizationId: string },
+    task: {
+        id: string;
+        title: string;
+        spaceId?: string | null;
+        organizationId: string;
+        // Repris dans l'e-mail « tâche assignée » (échéance + liste d'origine).
+        // Optionnels : tous les appelants n'incluent pas la relation todoList.
+        dueDate?: Date | null;
+        todoList?: { title: string } | null;
+    },
     assigneeIds: string[],
     actorId: string
 ): Promise<void> {
@@ -42,6 +51,11 @@ export async function notifyTaskAssignment(
                 spaceId: task.spaceId || undefined,
                 orgId: task.organizationId,
                 route
+            },
+            metadata: {
+                taskTitle: task.title,
+                dueDate: task.dueDate ? task.dueDate.toISOString() : undefined,
+                listName: task.todoList?.title,
             }
         });
 
