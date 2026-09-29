@@ -526,3 +526,44 @@ fix(cdn): ne plus compter les lectures dans le quota d'upload
 ### **Prochaines Étapes**
 1. Quotas par IP : des utilisateurs derrière un même NAT partagent 1500 lectures / 15 min. Passer à une clé par utilisateur imposerait de monter le limiteur après `authMiddleware`.
 2. Côté frontend, chaque aperçu fait `/meta` + `/download` ; `/meta` pourrait être évité en réutilisant les champs E2EE déjà présents sur `msg.files`.
+
+---
+
+## 📅 **29 Septembre 2026 - Pièces jointes : un dossier par salon, un sous-dossier par jour**
+
+**Durée** : Courte  
+**Priorité** : ⭐⭐⭐⭐ (Haute)  
+**Complexité** : Moyenne  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Chaque message avec pièces jointes créait un nouveau dossier « #<salon> » dans le gestionnaire de fichiers. Attendu : un seul dossier par salon, et dedans un dossier par jour.
+
+### **Cause**
+`edit-message-files` (`src/websocket/routes/thread.ts`) cherchait un dossier nommé `thread.name` mais créait `'#' + thread.name` → jamais retrouvé. De toute façon `Folder.name` est `@encrypted` (non déterministe) : impossible de le chercher par `WHERE`, et un nom casse au renommage du salon.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/cdn/threadAttachmentFolder.ts` | `ensureThreadAttachmentsFolder(thread, orgId, ownerId, sentAt)` → id de `#<salon>/<AAAA-MM-JJ>` (jour à Paris). Dossier du salon mémorisé dans `Thread.attachmentsFolderId`, recréé s'il a été supprimé ; get-or-create sérialisé par salon (verrou en mémoire). Réparation au premier usage : adoption du plus ancien `#<salon>`, rangement par jour des pièces jointes (`messageId` non nul) des doublons, suppression des doublons vides. |
+| `src/cdn/threadAttachmentFolder.test.ts` | 7 tests d'intégration (base locale) : réutilisation, jours distincts, envois concurrents, renommage, dossier supprimé, fusion des doublons, doublon non vide conservé. |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `prisma/schema.prisma` | `Thread.attachmentsFolderId String?` (comme `Task.attachmentsFolderId`). |
+| `src/websocket/routes/thread.ts` | `edit-message-files` utilise `ensureThreadAttachmentsFolder` (−48 lignes de logique dupliquée). |
+
+### **Commit**
+```bash
+9e1ad68 fix(files): un dossier par salon et un sous-dossier par jour pour les pièces jointes
+```
+**Date** : 29 Septembre 2026
+
+### **Prochaines Étapes**
+1. **Déploiement** : `prisma db push` (nouvelle colonne `threads.attachmentsFolderId`) puis redémarrage de l'API — `bun --hot` ne recharge pas un client Prisma régénéré.
+2. Verrou en mémoire : suffisant pour une instance ; en multi-instances, deux premiers envois simultanés sur deux nœuds pourraient encore créer deux dossiers de jour.
+3. Les DM n'ont pas de rangement en dossier (pas d'espace de travail) — inchangé.
+4. Les doublons existants ne sont fusionnés qu'au prochain envoi de pièce jointe dans le salon concerné (réparation paresseuse).
