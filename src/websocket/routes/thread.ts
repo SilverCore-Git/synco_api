@@ -636,14 +636,21 @@ export default (io: Server, socket: Socket) => {
             if (ownedFileIds.length > 0) {
                 // "#<salon>/<AAAA-MM-JJ>" — un seul dossier par salon, un
                 // sous-dossier par jour (cf. cdn/threadAttachmentFolder.ts).
-                const folderId = await ensureThreadAttachmentsFolder(thread, threadOrgId, userId, message.createdAt);
-                await prisma.storedFile.updateMany({
-                    where: {
-                        id: { in: ownedFileIds },
-                        ownerId: userId
-                    },
-                    data: { folderId }
-                });
+                // Rangement secondaire : s'il échoue, les fichiers sont déjà
+                // liés au message, qui doit quand même être diffusé plus bas
+                // — sinon ses pièces jointes n'apparaissent qu'au rechargement.
+                try {
+                    const folderId = await ensureThreadAttachmentsFolder(thread, threadOrgId, userId, message.createdAt);
+                    await prisma.storedFile.updateMany({
+                        where: {
+                            id: { in: ownedFileIds },
+                            ownerId: userId
+                        },
+                        data: { folderId }
+                    });
+                } catch (e) {
+                    console.error("Rangement des pièces jointes impossible : ", e);
+                }
             }
 
             const sender = await getUser(userId);
