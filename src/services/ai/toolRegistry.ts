@@ -190,6 +190,40 @@ export const toolRegistry: ToolSpec[] = [
         execute: async ({ userId, args }) => updateSpaceMeta(userId, args.spaceId, { name: args.name, logo: args.logo }),
     },
     {
+        // Catégorie 'client' obligatoire : le contenu est chiffré de bout en bout
+        // côté navigateur avant l'upload, le serveur ne peut pas le produire.
+        // La liste des extensions fait référence à synco_app/src/assets/utils/
+        // textFileFormats.ts, qui valide pour de vrai à l'exécution.
+        name: 'create_file',
+        description: "Créer un fichier texte UTF-8 dans l'espace Fichiers d'un espace de travail. "
+            + "Extensions autorisées : txt, md, log, csv, json, xml, yml, ini, sql, html, css, scss, js, ts, vue, py, sh, java, c, cpp, cs, php, go, rs, rb. "
+            + "Utilise list_spaces pour connaître les spaceId. Le résultat contient l'identifiant du fichier créé : "
+            + "insère-le dans ta réponse sous la forme <file:IDENTIFIANT> pour que l'utilisateur voie une carte cliquable vers ce fichier.",
+        parameters: z.object({
+            spaceId: z.string(),
+            name: z.string().min(1).max(255),
+            content: z.string().optional(),
+            folderId: z.string().optional(),
+        }),
+        category: 'client',
+        mutating: true,
+    },
+    {
+        // 'client' aussi : même route et mêmes permissions que la création
+        // manuelle depuis le gestionnaire de fichiers, donc aucune logique
+        // d'autorisation à redupliquer côté serveur.
+        name: 'create_folder',
+        description: "Créer un dossier dans l'espace Fichiers d'un espace de travail. "
+            + "Utilise list_spaces pour connaître les spaceId. parentFolderId permet de créer un sous-dossier.",
+        parameters: z.object({
+            spaceId: z.string(),
+            name: z.string().min(1).max(255),
+            parentFolderId: z.string().optional(),
+        }),
+        category: 'client',
+        mutating: true,
+    },
+    {
         name: 'request_image_upload',
         description: "Demande à l'utilisateur de sélectionner et recadrer une image (ex: pour le logo d'un espace).",
         parameters: z.object({
