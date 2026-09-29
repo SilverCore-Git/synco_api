@@ -567,3 +567,9 @@ Chaque message avec pièces jointes créait un nouveau dossier « #<salon> » da
 2. Verrou en mémoire : suffisant pour une instance ; en multi-instances, deux premiers envois simultanés sur deux nœuds pourraient encore créer deux dossiers de jour.
 3. Les DM n'ont pas de rangement en dossier (pas d'espace de travail) — inchangé.
 4. Les doublons existants ne sont fusionnés qu'au prochain envoi de pièce jointe dans le salon concerné (réparation paresseuse).
+
+### **Suite : images restées à la racine**
+- Cause : l'API tournait depuis 09:14 avec l'ancien client Prisma (régénéré à 10:17) → `attachmentsFolderId` inconnu, exception dans `edit-message-files`. Les fichiers étaient liés au message mais sans dossier, et le message n'était pas diffusé.
+- `0404b9d fix(files): ne plus bloquer la diffusion d'un message si le rangement échoue` : le rangement est isolé dans son propre try/catch.
+- Les 8 images concernées ont été rangées à la main (script ponctuel via `ensureThreadAttachmentsFolder`) dans `#nnn/2026-09-29` ; les doublons `#nnn`, déjà vides, ont été supprimés par la réparation.
+- Constat : les 12 fichiers des anciens doublons `#nnn` n'existaient plus (ni en base, ni sur disque dans `data/`) — supprimés via l'interface (`DELETE /api/cdn/:id`), la réparation ne supprimant jamais de fichier.
