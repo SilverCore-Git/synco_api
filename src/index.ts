@@ -163,9 +163,17 @@ app.use(cors({
 }));
 
 // Rate Limiting pour protéger contre les attaques par force brute et DoS
+// Lectures de fichiers (GET /cdn/meta, /cdn/download…) : l'aperçu en ligne
+// des médias joints aux messages en émet deux par pièce jointe dès
+// l'ouverture d'un fil. Elles ont leur propre quota ci-dessous et ne doivent
+// consommer ni le quota d'upload (30/15 min — une quinzaine d'images
+// suffisait à bloquer tout téléchargement), ni le quota /api global.
+const isCdnRead = (req: express.Request) => req.method === 'GET' || req.method === 'HEAD';
+
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300, // Limite raisonnable pour une utilisation normale
+  skip: (req) => isCdnRead(req) && req.path.startsWith('/cdn/'),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -173,8 +181,20 @@ const apiLimiter = rateLimit({
 
 const cdnLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 30, // Limite d'uploads par IP
+  max: 30, // Limite d'uploads / écritures par IP
+  skip: isCdnRead,
   message: { error: 'Too many uploads, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Chaque lecture reste authentifiée et soumise à canAccessStoredFile : ce
+// quota ne borne que le volume (bande passante) par IP.
+const cdnReadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 1500,
+  skip: (req) => !isCdnRead(req),
+  message: { error: 'Too many file requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -207,8 +227,8 @@ const aiLimiter = rateLimit({
 
 app.use('/api', apiLimiter);
 app.use('/api/users/me/password', passwordLimiter);
-app.use('/cdn', cdnLimiter);
-app.use('/api/cdn', cdnLimiter);
+app.use('/cdn', cdnLimiter, cdnReadLimiter);
+app.use('/api/cdn', cdnLimiter, cdnReadLimiter);
 
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
