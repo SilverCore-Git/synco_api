@@ -495,3 +495,34 @@ Faire suite à une demande produit "ajouter le support des liens iCal (export/im
 
 **Document maintenu par Mistral Vibe**
 **Prochaine mise à jour** : Après la prochaine session de développement
+
+---
+
+## 📅 **29 Septembre 2026 - Quotas CDN : séparer lectures et uploads**
+
+**Durée** : Courte  
+**Priorité** : ⭐⭐⭐⭐ (Haute — bloquant pour l'aperçu des médias)  
+**Complexité** : Basse  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+L'aperçu des médias joints aux messages (frontend, voir `synco_app/vibe/features/MESSAGE_MEDIA_PREVIEW_FEATURE.md`) renvoyait `429 « Too many uploads »` : le limiteur d'upload était appliqué à toutes les requêtes `/api/cdn`, lectures comprises.
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/index.ts` | `cdnLimiter` (30/15 min/IP) ignore GET/HEAD ; nouveau `cdnReadLimiter` (1500/15 min/IP) pour les lectures ; `apiLimiter` ignore les lectures `/api/cdn/*` (plus de double comptage). |
+
+### **Fonctionnalités Implémentées**
+✅ **Lectures CDN** : `/meta` et `/download` ne consomment plus le quota d'upload ni le quota /api global. Vérifié sur l'API locale via les en-têtes `RateLimit-*` (lecture → politique 1500, POST /upload → politique 30).
+
+### **Commit**
+```bash
+fix(cdn): ne plus compter les lectures dans le quota d'upload
+```
+**Date** : 29 Septembre 2026
+
+### **Prochaines Étapes**
+1. Quotas par IP : des utilisateurs derrière un même NAT partagent 1500 lectures / 15 min. Passer à une clé par utilisateur imposerait de monter le limiteur après `authMiddleware`.
+2. Côté frontend, chaque aperçu fait `/meta` + `/download` ; `/meta` pourrait être évité en réutilisant les champs E2EE déjà présents sur `msg.files`.
