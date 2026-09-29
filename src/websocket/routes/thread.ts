@@ -2,7 +2,8 @@ import { Server, Socket } from "socket.io";
 import getPermission from "@/utils/getPermission.js";
 import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
-import { Folder, StoredFile } from "@/types/types.js";
+import { StoredFile } from "@/types/types.js";
+import { ensureThreadAttachmentsFolder } from "@/cdn/threadAttachmentFolder.js";
 import { createAndSendNotification } from "../../services/notificationService.js";
 import parsePrismaThread from "@/utils/parsePrismaThread.js";
 import { fileManager } from "@/cdn/FileManager.js";
@@ -632,52 +633,17 @@ export default (io: Server, socket: Socket) => {
                     : null);
             if (!threadOrgId) return socket.emit("error", "Organisation introuvable pour ce thread.");
 
-            const folders = await prisma.folder.findMany({
-                where: {
-                    workspaceId: thread.workspaceId || undefined,
-                }
-            });
-
             if (ownedFileIds.length > 0) {
-                if (folders.find((f: Folder) => f.name == thread?.name))
-                {
-
-                    const folderId = folders.find((f: Folder) => f.name == thread?.name)?.id;
-
-                    await prisma.storedFile.updateMany({
-                        where: {
-                            id: { in: ownedFileIds },
-                            ownerId: userId
-                        },
-                        data: {
-                            folderId: folderId
-                        }
-                    });
-
-                }
-                else
-                {
-
-                    const newFolder = await prisma.folder.create({
-                        data: {
-                            name: '#' + thread.name,
-                            orgId: threadOrgId,
-                            workspaceId: thread.workspaceId || null,
-                            ownerId: userId
-                        }
-                    });
-
-                    await prisma.storedFile.updateMany({
-                        where: {
-                            id: { in: ownedFileIds },
-                            ownerId: userId
-                        },
-                        data: {
-                            folderId: newFolder.id
-                        }
-                    });
-
-                }
+                // "#<salon>/<AAAA-MM-JJ>" — un seul dossier par salon, un
+                // sous-dossier par jour (cf. cdn/threadAttachmentFolder.ts).
+                const folderId = await ensureThreadAttachmentsFolder(thread, threadOrgId, userId, message.createdAt);
+                await prisma.storedFile.updateMany({
+                    where: {
+                        id: { in: ownedFileIds },
+                        ownerId: userId
+                    },
+                    data: { folderId }
+                });
             }
 
             const sender = await getUser(userId);
