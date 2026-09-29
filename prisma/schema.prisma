@@ -441,6 +441,11 @@ model Thread {
   ownerId   String
   membersId String[]
 
+  // Dossier "#<salon>" du gestionnaire de fichiers où sont rangées les pièces
+  // jointes (un sous-dossier par jour) — voir cdn/threadAttachmentFolder.ts.
+  // Mémorisé par id : Folder.name est chiffré, introuvable par WHERE.
+  attachmentsFolderId String?
+
   // Relations
   messages Message[]
 
