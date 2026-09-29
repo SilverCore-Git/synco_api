@@ -498,20 +498,32 @@ Faire suite à une demande produit "ajouter le support des liens iCal (export/im
 
 ---
 
+
 ## 📅 **29 Septembre 2026 - Quotas CDN : séparer lectures et uploads**
 
 **Durée** : Courte  
 **Priorité** : ⭐⭐⭐⭐ (Haute — bloquant pour l'aperçu des médias)  
+
+## 📅 **28 Septembre 2026 - OnlyOffice : limiter les sessions d'édition aux formats bureautiques**
+
+**Durée** : Session courte  
+**Priorité** : ⭐⭐⭐⭐ (Haute — surface d'écriture serveur)  
+
 **Complexité** : Basse  
 **Statut** : ✅ **TERMINÉ**
 
 ### **Objectif**
+
 L'aperçu des médias joints aux messages (frontend, voir `synco_app/vibe/features/MESSAGE_MEDIA_PREVIEW_FEATURE.md`) renvoyait `429 « Too many uploads »` : le limiteur d'upload était appliqué à toutes les requêtes `/api/cdn`, lectures comprises.
+
+Volet backend d'une demande côté `synco_app` : OnlyOffice ne doit être proposé que pour Word, Excel et PowerPoint. Le filtre côté client ne suffit pas — `POST /api/cdn/onlyoffice-config` signait un token pour n'importe quelle extension, et le callback OnlyOffice réécrit ensuite le fichier en clair.
+
 
 ### **Fichiers Modifiés**
 
 | Fichier | Modification |
 |---------|--------------|
+
 | `src/index.ts` | `cdnLimiter` (30/15 min/IP) ignore GET/HEAD ; nouveau `cdnReadLimiter` (1500/15 min/IP) pour les lectures ; `apiLimiter` ignore les lectures `/api/cdn/*` (plus de double comptage). |
 
 ### **Fonctionnalités Implémentées**
@@ -573,3 +585,19 @@ Chaque message avec pièces jointes créait un nouveau dossier « #<salon> » da
 - `0404b9d fix(files): ne plus bloquer la diffusion d'un message si le rangement échoue` : le rangement est isolé dans son propre try/catch.
 - Les 8 images concernées ont été rangées à la main (script ponctuel via `ensureThreadAttachmentsFolder`) dans `#nnn/2026-09-29` ; les doublons `#nnn`, déjà vides, ont été supprimés par la réparation.
 - Constat : les 12 fichiers des anciens doublons `#nnn` n'existaient plus (ni en base, ni sur disque dans `data/`) — supprimés via l'interface (`DELETE /api/cdn/:id`), la réparation ne supprimant jamais de fichier.
+=======
+| `src/cdn/cdnRoutes.ts` | Ajout de `ONLYOFFICE_ALLOWED_EXTENSIONS` (`doc`, `docx`, `xls`, `xlsx`, `ppt`, `pptx`) et du helper `isOnlyOfficeEditable()`. La route `/onlyoffice-config` renvoie 400 pour toute autre extension, **après** la vérification de permission `WRITE` afin de ne rien révéler à un utilisateur non autorisé. L'extension est lue sur `metadata.originalName`, pas sur le `document.fileType` fourni par le client. |
+
+### **Fonctionnalités Implémentées**
+✅ **Périmètre OnlyOffice verrouillé côté serveur** : plus de session d'édition (donc plus d'écriture par callback) sur un `.txt`, `.csv`, `.md` ou un fichier de code.
+
+### **Commits**
+```bash
+cd9bf52 security(cdn): refuser les sessions OnlyOffice hors formats bureautiques
+```
+**Date** : 28 Septembre 2026
+
+### **Prochaines Étapes**
+1. `bun run type-check` remonte encore des erreurs préexistantes sur les services calendrier (client Prisma non régénéré sur les modèles `ExternalCalendarConnection` / `ExternalEventMapping`) — sans rapport avec cette session, mais à traiter.
+2. Aucun test automatisé sur `/onlyoffice-config` : le refus 400 hors bureautique et le 403 sans `WRITE` méritent un test d'intégration.
+

@@ -49,12 +49,14 @@ import externalCalendarConnectionsRouter from './routes/externalCalendarConnecti
 import googleCalendarIntegrationRouter from './routes/googleCalendarIntegration.js';
 import agendaFeedRouter from './routes/agendaFeed.js';
 import mentionsRouter from './routes/mentions.js';
+import activityReportsRouter from './routes/activityReports.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
 import './scripts/agendaReminders.js';
 import './scripts/googleCalendarSync.js';
 import './scripts/icsCalendarSync.js';
+import './scripts/activityReports.js';
 import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
 import banMiddleware from './middleware/banMiddleware.js';
@@ -295,6 +297,7 @@ app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
 app.use('/api/mentions', mentionsRouter);
+app.use('/api/activity-reports', activityReportsRouter);
 app.use('/api/search-index', searchIndexRouter);
 app.use('/api/orgs', rolesRouter);
 app.use('/api/orgs', agendaRouter);
