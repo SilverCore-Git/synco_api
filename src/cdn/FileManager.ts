@@ -157,7 +157,8 @@ class FileManager
         sourceFilePath: string, 
         originalName: string, 
         mimeType: string,
-        context: FileContext
+        context: FileContext,
+        options?: { hash?: string }
     ) : Promise<StoreFileResult> 
     {
         // Validation des entrées
@@ -177,12 +178,17 @@ class FileManager
         
         let encryptedDataSize = stats.size;
         let metadata_crypto = undefined;
+        let fileHash: string;
 
         if (context.isE2EE) {
-            // Fichier déjà chiffré par le client, on le copie simplement
-            await fs.copyFile(sourceFilePath, encryptedFilePath);
+            // Fichier déjà chiffré par le client : simple déplacement (rename,
+            // aucune copie des octets) — le hash est celui fourni par
+            // l'appelant s'il l'a déjà calculé, sinon une seule lecture.
+            fileHash = options?.hash ?? await calculateFileHash(sourceFilePath);
+            await moveFile(sourceFilePath, encryptedFilePath);
         } else {
-            // Chiffrement serveur (SSE) - Legacy
+            // Chiffrement serveur (SSE) - Legacy. Le hash du clair est
+            // calculé pendant le chiffrement, sans relecture.
             const result = await encryptFile(
                 sourceFilePath, 
                 encryptedFilePath, 
@@ -190,22 +196,18 @@ class FileManager
             );
             metadata_crypto = result.metadata;
             encryptedDataSize = result.encryptedDataSize;
+            fileHash = result.plaintextHash;
+
+            try {
+                await fs.unlink(sourceFilePath);
+            } catch (err) {
+                console.warn(`[FileManager] Impossible de supprimer le fichier temporaire: ${sourceFilePath}`);
+            }
         }
 
-        // Vérifier que le fichier final a bien été créé
-        await fs.access(encryptedFilePath);
-        
-        // Calculer le hash du fichier original (pour vérification future)
-        const fileHash = await calculateFileHash(sourceFilePath);
-        
-        // Nettoyer le fichier source temporaire
-        try {
-            await fs.unlink(sourceFilePath);
-        } catch (err) {
-            console.warn(`[FileManager] Impossible de supprimer le fichier temporaire: ${sourceFilePath}`);
-        }
-
-        // Stocker les métadonnées dans la base de données
+        // Stocker les métadonnées dans la base de données. En cas d'échec, le
+        // fichier déjà en place deviendrait orphelin (compté nulle part, jamais
+        // supprimé) : on le retire.
         const fileRecord = await prisma.storedFile.create({
             data: {
                 id,
@@ -227,6 +229,9 @@ class FileManager
                 hash: fileHash,
                 forceDownload: context.forceDownload || false
             }
+        }).catch(async (error) => {
+            await fs.unlink(encryptedFilePath).catch(() => {});
+            throw error;
         });
 
         console.log(`[FileManager] Fichier stocké: ${id} (${stats.size} octets -> ${encryptedDataSize} octets chiffrés)`);
@@ -269,24 +274,23 @@ class FileManager
         const stats = await fs.stat(sourceFilePath);
 
         try {
+            let fileHash: string;
             if (context?.isE2EE) {
-                // Contenu déjà chiffré côté client : on le copie tel quel,
-                // jamais de réchiffrement serveur (cf. storeFile()).
-                await fs.copyFile(sourceFilePath, tempEncryptedFilePath);
+                // Contenu déjà chiffré côté client : déplacé tel quel (hash
+                // du chiffré, cohérent avec storeFile()), jamais de
+                // réchiffrement serveur.
+                fileHash = await calculateFileHash(sourceFilePath);
+                await moveFile(sourceFilePath, tempEncryptedFilePath);
             } else {
-                // Chiffrer le nouveau fichier dans un fichier temporaire
-                await encryptFile(
+                // Chiffrer le nouveau fichier dans un fichier temporaire ; le
+                // hash du clair est calculé pendant le chiffrement.
+                const result = await encryptFile(
                     sourceFilePath,
                     tempEncryptedFilePath,
                     this.encryptionKey
                 );
+                fileHash = result.plaintextHash;
             }
-
-            // Vérifier que le fichier chiffré temporaire a bien été créé
-            await fs.access(tempEncryptedFilePath);
-
-            // Calculer le hash du nouveau fichier (chiffré pour E2EE, en clair sinon — cohérent avec storeFile())
-            const fileHash = await calculateFileHash(sourceFilePath);
 
             // Remplacer l'ancien fichier de manière atomique (sur le même système de fichiers)
             await fs.rename(tempEncryptedFilePath, encryptedFilePath);
@@ -318,11 +322,13 @@ class FileManager
             } catch (err) { }
             throw error;
         } finally {
-            // Nettoyer le fichier source non chiffré
+            // Nettoyer le fichier source (déjà déplacé dans le cas E2EE)
             try {
                 await fs.unlink(sourceFilePath);
-            } catch (err) {
-                console.warn(`[FileManager] Impossible de supprimer le fichier temporaire: ${sourceFilePath}`);
+            } catch (err: any) {
+                if (err?.code !== 'ENOENT') {
+                    console.warn(`[FileManager] Impossible de supprimer le fichier temporaire: ${sourceFilePath}`);
+                }
             }
         }
     }
@@ -418,18 +424,21 @@ class FileManager
             // Fichier chiffré de bout en bout, on renvoie directement le flux brut
             stream = createReadStream(encryptedPath);
         } else {
-            // Vérifier l'intégrité du fichier avant de le déchiffrer
-            const isIntegrityValid = await verifyFileIntegrity(encryptedPath, this.encryptionKey);
-            if (!isIntegrityValid) {
-                throw new IntegrityError(`Fichier ${id} corrompu ou modifié - intégrité compromise`);
+            // createDecryptStream vérifie le HMAC avant de déchiffrer (une
+            // vérification préalable séparée relisait tout le fichier une
+            // fois de plus pour rien).
+            try {
+                const result = await createDecryptStream(
+                    encryptedPath,
+                    this.encryptionKey
+                );
+                stream = result.stream;
+            } catch (err) {
+                if (err instanceof IntegrityError) {
+                    throw new IntegrityError(`Fichier ${id} corrompu ou modifié - intégrité compromise`);
+                }
+                throw err;
             }
-
-            // Créer le stream de déchiffrement avec vérification complète
-            const result = await createDecryptStream(
-                encryptedPath,
-                this.encryptionKey
-            );
-            stream = result.stream;
         }
 
         return { 
@@ -483,6 +492,23 @@ class FileManager
     }
 
     /**
+     * Chemin sur disque du fichier stocké — servi tel quel (avec Range) pour
+     * les fichiers E2EE, dont les octets sont déjà ceux attendus par le client.
+     */
+    public getStoredFilePath(id: string): string {
+        return this.getEncryptedPath(id);
+    }
+
+    /**
+     * Répertoire de stockage (les uploads par morceaux y assemblent leurs
+     * fichiers pour que l'étape finale soit un simple rename, même système
+     * de fichiers garanti).
+     */
+    public getStorageDir(): string {
+        return this.storageDir;
+    }
+
+    /**
      * Génère un chemin de fichier chiffré
      * 
      * @param id - ID du fichier
@@ -492,6 +518,21 @@ class FileManager
         return path.join(this.storageDir, `${id}.enc`);
     }
 
+}
+
+
+/**
+ * Déplace un fichier : rename (aucune copie) sur le même système de fichiers,
+ * copie + suppression sinon (EXDEV, ex. temp/ et stockage sur deux volumes).
+ */
+export async function moveFile(from: string, to: string): Promise<void> {
+    try {
+        await fs.rename(from, to);
+    } catch (err: any) {
+        if (err?.code !== 'EXDEV') throw err;
+        await fs.copyFile(from, to);
+        await fs.unlink(from).catch(() => {});
+    }
 }
 
 

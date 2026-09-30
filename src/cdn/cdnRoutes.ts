@@ -315,16 +315,35 @@ router.get('/download/:id', async (req: Request, res: Response) => {
             return;
         }
 
+        const safeName = metadata.originalName.replace(/[^\w\s\-_.]/g, '_');
+
+        const disposition = (!metadata.forceDownload && req.query.inline === 'true') ? 'inline' : 'attachment';
+
+        if (metadata.isE2EE) {
+            // Les octets sur disque sont exactement ceux attendus par le
+            // client (chiffré opaque) : sendFile gère Range (téléchargement
+            // par morceaux en parallèle, reprise), ETag et sendfile(2) sans
+            // passer les données par JavaScript.
+            res.setHeader('Content-Type', metadata.mimeType);
+            res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+            res.setHeader('Cache-Control', 'private, no-cache');
+            res.sendFile(path.resolve(fileManager.getStoredFilePath(fileId)), {
+                cacheControl: false,
+                dotfiles: 'deny',
+            }, (err) => {
+                if (err && !res.headersSent) {
+                    console.error("Erreur d'envoi du fichier:", err);
+                    res.status(404).json({ error: "Fichier introuvable." });
+                }
+            });
+            return;
+        }
+
         const {
             decryptedStream,
-            originalName,
             mimeType,
             size
         } = await fileManager.getDownloadStream(fileId);
-
-        const safeName = originalName.replace(/[^\w\s\-_.]/g, '_');
-
-        const disposition = (!metadata.forceDownload && req.query.inline === 'true') ? 'inline' : 'attachment';
 
         res.setHeader('Content-Type', mimeType);
         res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);

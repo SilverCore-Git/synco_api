@@ -413,7 +413,7 @@ export async function createDecryptStream(
     
     // Lire et valider l'en-tête, puis le HMAC en streaming
     const header = await readEncryptedHeader(inputPath);
-    const { version, iv, authTag, hmac: storedHmac, dataOffset: offset } = header;
+    const { iv, authTag, hmac: storedHmac, dataOffset: offset } = header;
     
     if (!(await verifyHeaderHmac(inputPath, hmacKey, header))) {
         throw new IntegrityError('HMAC verification failed - file may have been tampered with');
@@ -436,7 +436,7 @@ export async function createDecryptStream(
     const decryptedStream = readStream.pipe(decipher);
     
     const metadata: EncryptionMetadata = {
-        version,
+        version: ENCRYPTION_VERSION, // vérifiée par readEncryptedHeader
         iv,
         authTag,
         hmac: storedHmac,
