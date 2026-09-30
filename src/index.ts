@@ -15,6 +15,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import morgan from 'morgan';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './middleware/cdnRateLimits.js';
 
 import { handleErrors } from './middleware/auth.js';
 
@@ -166,75 +167,20 @@ app.use(cors({
 }));
 
 // Rate Limiting pour protéger contre les attaques par force brute et DoS
-// Lectures de fichiers (GET /cdn/meta, /cdn/download…) : l'aperçu en ligne
-// des médias joints aux messages en émet deux par pièce jointe dès
-// l'ouverture d'un fil. Elles ont leur propre quota ci-dessous et ne doivent
-// consommer ni le quota d'upload (30/15 min — une quinzaine d'images
-// suffisait à bloquer tout téléchargement), ni le quota /api global.
-const isCdnRead = (req: express.Request) => req.method === 'GET' || req.method === 'HEAD';
-
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300, // Limite raisonnable pour une utilisation normale
-  // Le CDN a ses propres quotas (lectures, écritures, parts d'upload).
+  // Le CDN a ses propres quotas (cf. middleware/cdnRateLimits.ts).
   skip: (req) => req.path.startsWith('/cdn/'),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
-// Écritures CDN par IP, AVANT authentification : ne borne que le volume
-// brut (y compris les requêtes au token invalide). Chaque part d'un upload
-// par morceaux est une requête : l'ancienne limite (30 / 15 min) interdisait
-// tout envoi de plus de 30 parts, et derrière un NAT tout un bureau
-// partageait ce quota. Les limites fines sont par utilisateur, ci-dessous.
-const cdnLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20000,
-  skip: isCdnRead,
-  message: { error: 'Too many uploads, please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-// Écritures CDN par utilisateur authentifié (monté après authMiddleware).
-// Les parts d'un upload par morceaux ont leur propre quota : elles sont
-// déjà bornées par la session (taille déclarée, quota de stockage réservé,
-// nombre de sessions par utilisateur).
-const isUploadPart = (req: express.Request) => req.method === 'PUT' && /^\/uploads\/[^/]+\/parts\/\d+$/.test(req.path);
-
-const cdnUserWriteLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 300,
-  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
-  skip: (req) => isCdnRead(req) || isUploadPart(req),
-  message: { error: 'Trop d\'envois, réessayez plus tard.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-// 10 Go en parts de 4 Mo ≈ 2 560 requêtes : large marge pour plusieurs
-// gros fichiers et les renvois de parts en échec.
-const cdnUserPartLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10000,
-  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
-  skip: (req) => !isUploadPart(req),
-  message: { error: 'Trop d\'envois, réessayez plus tard.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-// Chaque lecture reste authentifiée et soumise à canAccessStoredFile : ce
-// quota ne borne que le volume (bande passante) par IP.
-const cdnReadLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 1500,
-  skip: (req) => !isCdnRead(req),
-  message: { error: 'Too many file requests, please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+// CDN : échecs d'authentification par IP avant authMiddleware, puis quotas
+// par utilisateur (ouvertures comptées, morceaux seulement plafonnés).
+const cdnAuthFailureLimiter = createCdnAuthFailureLimiter();
+const cdnUserLimiters = createCdnUserLimiters();
 
 // Brute-force du mot de passe courant : la route délègue la vérification à
 // Keycloak (grant ROPC), et le quota /api global (300/15 min) est un quota de
@@ -264,13 +210,13 @@ const aiLimiter = rateLimit({
 
 app.use('/api', apiLimiter);
 app.use('/api/users/me/password', passwordLimiter);
-app.use('/cdn', cdnLimiter, cdnReadLimiter);
-app.use('/api/cdn', cdnLimiter, cdnReadLimiter);
+app.use('/cdn', cdnAuthFailureLimiter);
+app.use('/api/cdn', cdnAuthFailureLimiter);
 
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-app.use('/cdn', authMiddleware, banMiddleware, cdnUserWriteLimiter, cdnUserPartLimiter, CDNRouter);
-app.use('/api/cdn', authMiddleware, banMiddleware, cdnUserWriteLimiter, cdnUserPartLimiter, CDNRouter);
+app.use('/cdn', authMiddleware, banMiddleware, ...cdnUserLimiters, CDNRouter);
+app.use('/api/cdn', authMiddleware, banMiddleware, ...cdnUserLimiters, CDNRouter);
 
 // Route de réception des webhooks (PUBLIQUE - avant authMiddleware et avant express.json)
 // Cette route doit être accessible sans authentification JWT
