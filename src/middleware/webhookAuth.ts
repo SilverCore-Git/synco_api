@@ -1,7 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import { verifySignature, parseSignature, validateTimestamp } from '@/utils/webhookSecurity.js';
-import type { Webhook } from '@/types/webhooks.js';
 import { safeEquals as safeTokenEquals } from '@/utils/safeCompare.js';
 
 // Utilitaire pour obtenir l'IP comme string
@@ -202,39 +201,11 @@ async function logWebhookRequest(
   }
 }
 
-// ============================================
-// Middleware de vérification des permissions
-// ============================================
-
-/**
- * Vérifie que le webhook a une permission spécifique
- */
-export function checkWebhookPermission(permission: string) {
-  return (req: Request, res: Response, next: NextFunction): void => {
-    const webhook = (req as any).webhook as Webhook | undefined;
-    
-    if (!webhook) {
-      res.status(403).json({
-        success: false,
-        error: 'Forbidden',
-        message: 'Webhook not authenticated'
-      });
-      return;
-    }
-    
-    const hasPermission = webhook.permissions.includes(permission as any);
-    if (!hasPermission) {
-      res.status(403).json({
-        success: false,
-        error: 'Forbidden',
-        message: `Webhook does not have permission: ${permission}`
-      });
-      return;
-    }
-    
-    next();
-  };
-}
+// Les permissions d'un webhook sont appliquées dans `receiveWebhook`
+// (src/controllers/webhooks.ts, étape 2 bis) et non ici : elles portent sur
+// le payload APRÈS mapping, que ce middleware ne voit pas. L'ancienne
+// `checkWebhookPermission`, jamais montée sur aucune route, donnait
+// l'illusion inverse.
 
 // ============================================
 // Middleware de vérification de l'état du webhook

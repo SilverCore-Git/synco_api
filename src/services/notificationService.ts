@@ -1,9 +1,87 @@
 import { sendFCMNotification } from './fcmService.js';
 import { sendAPNSNotification } from './apnsService.js';
 import { sendEmail } from './emailService.js';
-import { buildNotificationEmailTemplate } from './emailTemplates.js';
+import { appDomain } from './emailLayout.js';
+import { buildNotificationEmail, type NotificationEmailDetail, type NotificationEmailKind } from './emailTemplates.js';
 import { prisma } from '../lib/prisma.js';
 import type { Notification } from '@prisma/client';
+
+/**
+ * Seuls ces trois types déclenchent un e-mail : on est explicitement sollicité
+ * (mention, invitation à un événement, tâche assignée). Tout le reste —
+ * MESSAGE, CALL/MISSED_CALL, INVITATION, RSVP, accès calendrier... — reste en
+ * push/in-app uniquement : un appel manqué n'a plus d'intérêt une fois l'e-mail
+ * arrivé, et le volume noyait les notifications qui comptent.
+ */
+const EMAILED_TYPES: Record<string, NotificationEmailKind> = {
+  MENTION: 'MENTION',
+  EVENT_INVITE: 'EVENT_INVITE',
+  TASK_ASSIGNED: 'TASK_ASSIGNED',
+};
+
+function formatDateRange(startAt?: string, endAt?: string, allDay?: boolean, timezone?: string): string {
+  if (!startAt) return '';
+  const start = new Date(startAt);
+  if (Number.isNaN(start.getTime())) return '';
+
+  const tz = timezone || 'Europe/Paris';
+  const dayFmt = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: tz });
+  if (allDay) return `${dayFmt.format(start)} (toute la journée)`;
+
+  const timeFmt = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: tz });
+  const base = `${dayFmt.format(start)} à ${timeFmt.format(start)}`;
+
+  const end = endAt ? new Date(endAt) : null;
+  if (!end || Number.isNaN(end.getTime())) return base;
+
+  // Même jour : on n'affiche la date qu'une fois (« ... de 14:00 à 15:30 »).
+  const sameDay = dayFmt.format(start) === dayFmt.format(end);
+  return sameDay
+    ? `${dayFmt.format(start)}, de ${timeFmt.format(start)} à ${timeFmt.format(end)}`
+    : `${base} → ${dayFmt.format(end)} à ${timeFmt.format(end)}`;
+}
+
+function formatDueDate(dueDate?: string, timezone?: string): string {
+  if (!dueDate) return '';
+  const date = new Date(dueDate);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('fr-FR', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: timezone || 'Europe/Paris',
+  }).format(date);
+}
+
+/**
+ * Contexte (« où ») et lignes de détail affichés dans l'e-mail, extraits de
+ * `notification.metadata` — les call sites (referencesService, agendaService,
+ * tasksService) renseignent ces champs ; leur absence dégrade proprement vers
+ * un e-mail sans ces lignes plutôt que d'échouer.
+ */
+function emailContent(kind: NotificationEmailKind, metadata: Record<string, any>): {
+  context: string | null;
+  details: NotificationEmailDetail[];
+} {
+  if (kind === 'EVENT_INVITE') {
+    return {
+      context: metadata.spaceName || null,
+      details: [
+        { label: 'Quand', value: formatDateRange(metadata.startAt, metadata.endAt, metadata.allDay, metadata.timezone) },
+        { label: 'Lieu', value: metadata.location || '' },
+      ],
+    };
+  }
+
+  if (kind === 'TASK_ASSIGNED') {
+    return {
+      context: metadata.listName || metadata.spaceName || null,
+      details: [
+        { label: 'Échéance', value: formatDueDate(metadata.dueDate) },
+      ],
+    };
+  }
+
+  // MENTION : le salon/DM suffit comme contexte, pas de ligne de détail.
+  return { context: metadata.spaceName || metadata.threadName || null, details: [] };
+}
 
 /**
  * Envoyer une notification par email (si activé)
@@ -12,6 +90,9 @@ export async function sendEmailNotification(
   userId: string,
   notification: Notification
 ): Promise<boolean> {
+  const kind = EMAILED_TYPES[notification.type];
+  if (!kind) return false;
+
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { email: true, notificationPreferences: true }
@@ -21,37 +102,38 @@ export async function sendEmailNotification(
 
   const prefs: any = user.notificationPreferences || { push: true, email: true, sound: true, mentionsOnly: false };
 
-  // 1. Vérifier si les emails sont activés globalement
   if (prefs.email === false) return false;
+  if (prefs.mentionsOnly === true && kind !== 'MENTION') return false;
 
-  // 2. Éviter le spam : pas d'email immédiat pour un simple 'MESSAGE'
-  const allowedImmediateTypes = ['MENTION', 'INVITATION', 'CALL'];
-  if (!allowedImmediateTypes.includes(notification.type)) {
-    return false;
-  }
+  const metadata = (notification.metadata as Record<string, any>) || {};
 
-  // 3. Mentions uniquement
-  if (prefs.mentionsOnly === true && notification.type !== 'MENTION') {
-    return false;
-  }
+  // L'expéditeur vient de la base plutôt que de metadata : tous les call sites
+  // ne renseignent pas senderName/senderAvatar, et le nom peut avoir changé
+  // depuis la création de la notification.
+  const sender = notification.senderId && notification.senderId !== userId
+    ? await prisma.user.findUnique({
+        where: { id: notification.senderId },
+        select: { name: true, avatarUrl: true },
+      })
+    : null;
 
-  // 4. Générer l'email
-  // Idéalement on récupère le domaine depuis les env, pour l'instant fallback à localhost ou domaine en dur
-  const appDomain = process.env.APP_URL || 'http://localhost:5173';
+  const domain = appDomain();
   const route = notification.data ? (notification.data as any).route : '';
-  const ctaLink = route ? `${appDomain}${route}` : appDomain;
+  const ctaLink = route ? `${domain}${route}` : domain;
 
-  const html = buildNotificationEmailTemplate(
-    notification.title,
-    notification.body,
-    ctaLink
-  );
+  const { context, details } = emailContent(kind, metadata);
 
-  return await sendEmail({
-    to: user.email,
-    subject: `Nouveau sur Synco : ${notification.title}`,
-    html
+  const { subject, html, text } = buildNotificationEmail({
+    kind,
+    sender: sender ?? (metadata.senderName ? { name: metadata.senderName, avatarUrl: metadata.senderAvatar } : null),
+    title: notification.title,
+    body: notification.body,
+    context,
+    details,
+    ctaLink,
   });
+
+  return await sendEmail({ to: user.email, subject, html, text });
 }
 
 /**

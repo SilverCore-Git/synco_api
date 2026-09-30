@@ -495,3 +495,109 @@ Faire suite à une demande produit "ajouter le support des liens iCal (export/im
 
 **Document maintenu par Mistral Vibe**
 **Prochaine mise à jour** : Après la prochaine session de développement
+
+---
+
+
+## 📅 **29 Septembre 2026 - Quotas CDN : séparer lectures et uploads**
+
+**Durée** : Courte  
+**Priorité** : ⭐⭐⭐⭐ (Haute — bloquant pour l'aperçu des médias)  
+
+## 📅 **28 Septembre 2026 - OnlyOffice : limiter les sessions d'édition aux formats bureautiques**
+
+**Durée** : Session courte  
+**Priorité** : ⭐⭐⭐⭐ (Haute — surface d'écriture serveur)  
+
+**Complexité** : Basse  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+
+L'aperçu des médias joints aux messages (frontend, voir `synco_app/vibe/features/MESSAGE_MEDIA_PREVIEW_FEATURE.md`) renvoyait `429 « Too many uploads »` : le limiteur d'upload était appliqué à toutes les requêtes `/api/cdn`, lectures comprises.
+
+Volet backend d'une demande côté `synco_app` : OnlyOffice ne doit être proposé que pour Word, Excel et PowerPoint. Le filtre côté client ne suffit pas — `POST /api/cdn/onlyoffice-config` signait un token pour n'importe quelle extension, et le callback OnlyOffice réécrit ensuite le fichier en clair.
+
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+
+| `src/index.ts` | `cdnLimiter` (30/15 min/IP) ignore GET/HEAD ; nouveau `cdnReadLimiter` (1500/15 min/IP) pour les lectures ; `apiLimiter` ignore les lectures `/api/cdn/*` (plus de double comptage). |
+
+### **Fonctionnalités Implémentées**
+✅ **Lectures CDN** : `/meta` et `/download` ne consomment plus le quota d'upload ni le quota /api global. Vérifié sur l'API locale via les en-têtes `RateLimit-*` (lecture → politique 1500, POST /upload → politique 30).
+
+### **Commit**
+```bash
+fix(cdn): ne plus compter les lectures dans le quota d'upload
+```
+**Date** : 29 Septembre 2026
+
+### **Prochaines Étapes**
+1. Quotas par IP : des utilisateurs derrière un même NAT partagent 1500 lectures / 15 min. Passer à une clé par utilisateur imposerait de monter le limiteur après `authMiddleware`.
+2. Côté frontend, chaque aperçu fait `/meta` + `/download` ; `/meta` pourrait être évité en réutilisant les champs E2EE déjà présents sur `msg.files`.
+
+---
+
+## 📅 **29 Septembre 2026 - Pièces jointes : un dossier par salon, un sous-dossier par jour**
+
+**Durée** : Courte  
+**Priorité** : ⭐⭐⭐⭐ (Haute)  
+**Complexité** : Moyenne  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Chaque message avec pièces jointes créait un nouveau dossier « #<salon> » dans le gestionnaire de fichiers. Attendu : un seul dossier par salon, et dedans un dossier par jour.
+
+### **Cause**
+`edit-message-files` (`src/websocket/routes/thread.ts`) cherchait un dossier nommé `thread.name` mais créait `'#' + thread.name` → jamais retrouvé. De toute façon `Folder.name` est `@encrypted` (non déterministe) : impossible de le chercher par `WHERE`, et un nom casse au renommage du salon.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/cdn/threadAttachmentFolder.ts` | `ensureThreadAttachmentsFolder(thread, orgId, ownerId, sentAt)` → id de `#<salon>/<AAAA-MM-JJ>` (jour à Paris). Dossier du salon mémorisé dans `Thread.attachmentsFolderId`, recréé s'il a été supprimé ; get-or-create sérialisé par salon (verrou en mémoire). Réparation au premier usage : adoption du plus ancien `#<salon>`, rangement par jour des pièces jointes (`messageId` non nul) des doublons, suppression des doublons vides. |
+| `src/cdn/threadAttachmentFolder.test.ts` | 7 tests d'intégration (base locale) : réutilisation, jours distincts, envois concurrents, renommage, dossier supprimé, fusion des doublons, doublon non vide conservé. |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `prisma/schema.prisma` | `Thread.attachmentsFolderId String?` (comme `Task.attachmentsFolderId`). |
+| `src/websocket/routes/thread.ts` | `edit-message-files` utilise `ensureThreadAttachmentsFolder` (−48 lignes de logique dupliquée). |
+
+### **Commit**
+```bash
+9e1ad68 fix(files): un dossier par salon et un sous-dossier par jour pour les pièces jointes
+```
+**Date** : 29 Septembre 2026
+
+### **Prochaines Étapes**
+1. **Déploiement** : `prisma db push` (nouvelle colonne `threads.attachmentsFolderId`) puis redémarrage de l'API — `bun --hot` ne recharge pas un client Prisma régénéré.
+2. Verrou en mémoire : suffisant pour une instance ; en multi-instances, deux premiers envois simultanés sur deux nœuds pourraient encore créer deux dossiers de jour.
+3. Les DM n'ont pas de rangement en dossier (pas d'espace de travail) — inchangé.
+4. Les doublons existants ne sont fusionnés qu'au prochain envoi de pièce jointe dans le salon concerné (réparation paresseuse).
+
+### **Suite : images restées à la racine**
+- Cause : l'API tournait depuis 09:14 avec l'ancien client Prisma (régénéré à 10:17) → `attachmentsFolderId` inconnu, exception dans `edit-message-files`. Les fichiers étaient liés au message mais sans dossier, et le message n'était pas diffusé.
+- `0404b9d fix(files): ne plus bloquer la diffusion d'un message si le rangement échoue` : le rangement est isolé dans son propre try/catch.
+- Les 8 images concernées ont été rangées à la main (script ponctuel via `ensureThreadAttachmentsFolder`) dans `#nnn/2026-09-29` ; les doublons `#nnn`, déjà vides, ont été supprimés par la réparation.
+- Constat : les 12 fichiers des anciens doublons `#nnn` n'existaient plus (ni en base, ni sur disque dans `data/`) — supprimés via l'interface (`DELETE /api/cdn/:id`), la réparation ne supprimant jamais de fichier.
+=======
+| `src/cdn/cdnRoutes.ts` | Ajout de `ONLYOFFICE_ALLOWED_EXTENSIONS` (`doc`, `docx`, `xls`, `xlsx`, `ppt`, `pptx`) et du helper `isOnlyOfficeEditable()`. La route `/onlyoffice-config` renvoie 400 pour toute autre extension, **après** la vérification de permission `WRITE` afin de ne rien révéler à un utilisateur non autorisé. L'extension est lue sur `metadata.originalName`, pas sur le `document.fileType` fourni par le client. |
+
+### **Fonctionnalités Implémentées**
+✅ **Périmètre OnlyOffice verrouillé côté serveur** : plus de session d'édition (donc plus d'écriture par callback) sur un `.txt`, `.csv`, `.md` ou un fichier de code.
+
+### **Commits**
+```bash
+cd9bf52 security(cdn): refuser les sessions OnlyOffice hors formats bureautiques
+```
+**Date** : 28 Septembre 2026
+
+### **Prochaines Étapes**
+1. `bun run type-check` remonte encore des erreurs préexistantes sur les services calendrier (client Prisma non régénéré sur les modèles `ExternalCalendarConnection` / `ExternalEventMapping`) — sans rapport avec cette session, mais à traiter.
+2. Aucun test automatisé sur `/onlyoffice-config` : le refus 400 hors bureautique et le 403 sans `WRITE` méritent un test d'intégration.
+

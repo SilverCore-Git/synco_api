@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '@/lib/prisma.js';
+import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 
 export const adminMiddleware = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -7,6 +8,14 @@ export const adminMiddleware = async (req: Request, res: Response, next: NextFun
 
     if (!userId) {
       res.status(401).json({ error: 'Non authentifié' });
+      return;
+    }
+
+    // L'administrateur principal est admin par définition, même sans ligne
+    // AdminGrant : c'est lui qui les crée, il ne peut pas dépendre d'elles
+    // pour entrer dans le panel.
+    if (userId === SUPER_ADMIN_ID) {
+      next();
       return;
     }
 

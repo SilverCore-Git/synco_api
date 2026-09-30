@@ -18,10 +18,16 @@ const SYNCO_MASTER_KEY = process.env.SYNCO_WEBHOOK_MASTER_KEY || '';
 // by design, so the fail-fast check below must not block it.
 const isDirectRun = import.meta.url === `file://${process.argv[1]}`;
 
-if (!isDirectRun && (!SYNCO_MASTER_KEY || SYNCO_MASTER_KEY.length < 44)) {
+// AES-256 exige exactement 32 octets. Contrôler le nombre de CARACTÈRES
+// base64 ne suffit pas : une clé de 48 octets passe le seuil de 44
+// caractères, puis fait lever `createCipheriv` au premier webhook E2EE créé
+// — une erreur 500 à l'exécution là où le démarrage aurait dû refuser.
+const masterKeyBytes = SYNCO_MASTER_KEY ? Buffer.from(SYNCO_MASTER_KEY, 'base64').length : 0;
+
+if (!isDirectRun && masterKeyBytes !== KEY_LENGTH) {
   throw new Error(
-    'SYNCO_WEBHOOK_MASTER_KEY must be set (min 44 base64 chars / 32 bytes) — ' +
-    'generate with: bun run src/utils/webhookCrypto.ts — see .env.example'
+    `SYNCO_WEBHOOK_MASTER_KEY must decode to exactly ${KEY_LENGTH} bytes ` +
+    `(got ${masterKeyBytes}) — generate with: bun run src/utils/webhookCrypto.ts — see .env.example`
   );
 }
 
@@ -115,6 +121,13 @@ export function deriveWebhookAESKeyFromECDH(
 /**
  * Chiffre une clé privée avec la clé maître Synco
  * Utilise AES-256-GCM
+ *
+ * Le tag d'authentification GCM est concaténé au chiffré sous la forme
+ * `<ciphertext>.<tag>` (le point n'appartient pas à l'alphabet base64), afin
+ * de tenir dans les deux colonnes existantes `privateKey` / `keyIv` — même
+ * convention que `googleCalendarCrypto.encryptOAuthSecret`. Sans lui,
+ * `decipher.final()` échoue systématiquement à la relecture : la clé privée
+ * était écrite en base sans jamais pouvoir être redéchiffrée.
  */
 export async function encryptPrivateKey(privateKey: string): Promise<{ encrypted: string; iv: string }> {
   if (!SYNCO_MASTER_KEY) {
@@ -130,9 +143,10 @@ export async function encryptPrivateKey(privateKey: string): Promise<{ encrypted
   
   let encrypted = cipher.update(privateKey, 'utf8', 'base64');
   encrypted += cipher.final('base64');
+  const tag = cipher.getAuthTag().toString('base64');
   
   return {
-    encrypted,
+    encrypted: `${encrypted}.${tag}`,
     iv: iv.toString('base64')
   };
 }
@@ -144,14 +158,28 @@ export async function decryptPrivateKey(encrypted: string, iv: string): Promise<
   if (!SYNCO_MASTER_KEY) {
     throw new Error('SYNCO_MASTER_KEY non configuré');
   }
-  
+
+  const [ciphertext, tag] = encrypted.split('.');
+
+  // Les clés écrites avant le correctif n'ont pas de tag : elles sont
+  // définitivement indéchiffrables (GCM refuse de produire un clair non
+  // authentifié). On le dit explicitement plutôt que de laisser remonter un
+  // « unable to authenticate data » indéchiffrable pour l'exploitant.
+  if (!ciphertext || !tag) {
+    throw new Error(
+      'Clé privée de webhook chiffrée sans tag GCM (antérieure au correctif) : ' +
+      'elle ne peut pas être récupérée, recréez le webhook E2EE.'
+    );
+  }
+
   const decipher = crypto.createDecipheriv(
     ALGORITHM,
     Buffer.from(SYNCO_MASTER_KEY, 'base64'),
     Buffer.from(iv, 'base64')
   );
+  decipher.setAuthTag(Buffer.from(tag, 'base64'));
   
-  let decrypted = decipher.update(encrypted, 'base64', 'utf8');
+  let decrypted = decipher.update(ciphertext, 'base64', 'utf8');
   decrypted += decipher.final('utf8');
   
   return decrypted;

@@ -157,11 +157,10 @@ export const InviteCheckResponseSchema = z.object({
 // User validators
 export const updateUserSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  // `email` retiré : Keycloak est la source de vérité et getUserProfile()
-  // réécrit la colonne à chaque appel — le champ était donc à la fois non
-  // vérifié (aucune preuve de possession) et non durable (audit P25). Le
-  // changement d'adresse passe par le parcours Keycloak, qui envoie un
-  // e-mail de confirmation.
+  // `email` reste hors de ce schéma : écrire la seule colonne locale ne
+  // "tiendrait" pas, getUserProfile() la réécrit depuis Keycloak à chaque
+  // appel (audit P25). Le changement passe par PATCH /me/email, qui écrit
+  // Keycloak puis la base — sans jamais sortir l'utilisateur de Synco.
   avatarUrl: z.string().optional(),
   job: z.string().optional().nullable(),
   description: z.string().optional().nullable(),
@@ -177,6 +176,14 @@ export const updateUserSchema = z.object({
 export const updateUserNameSchema = z.object({
   firstName: z.string().min(1).max(100),
   lastName: z.string().min(1).max(100),
+});
+
+// Changement d'adresse e-mail. Appliqué immédiatement par PATCH /me/email :
+// pas de double opt-in sur la nouvelle adresse, donc `emailVerified` retombe
+// à false côté Keycloak et l'ancienne adresse reçoit une alerte — c'est le
+// seul contrôle restant si une session est détournée.
+export const updateUserEmailSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(255),
 });
 
 export const changePasswordSchema = z.object({

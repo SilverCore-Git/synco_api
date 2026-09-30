@@ -1,8 +1,13 @@
 # 🔗 **Guide Utilisateur: Webhooks Synco**
 
-> **Version:** 1.0.0  
-> **Dernière mise à jour:** 26 Juin 2026  
+> **Version:** 1.1.0  
+> **Dernière mise à jour:** 27 Septembre 2026  
 > **Public cible:** Utilisateurs Synco souhaitant recevoir des notifications de services externes
+
+> ⚠️ **Le guide de référence côté produit est désormais le chapitre 8 du centre
+> d'aide** (`synco_app/doc/08-webhooks.md`), seul document exposé aux
+> utilisateurs et à Synco AI. Ce fichier-ci reste orienté API et lui est
+> subordonné : en cas de divergence, c'est le chapitre 8 qui fait foi.
 
 ---
 
@@ -83,23 +88,23 @@ Pour créer et gérer des webhooks, vous devez avoir au moins le rôle **Member*
 
 ## 🚀 **Création d'un Webhook**
 
-### **Via l'interface utilisateur (bientôt disponible)**
+### **Via l'interface utilisateur**
 
-1. Aller dans votre Workspace Synco
-2. Cliquer sur **Paramètres** → **Webhooks**
-3. Cliquer sur **Créer un nouveau webhook**
-4. Remplir les informations:
-   - **Nom**: Un nom pour identifier votre webhook (ex: "GitHub - Mon Dépôt")
-   - **Description**: Description optionnelle
-   - **Permissions**: Sélectionner les actions autorisées
-5. Cliquer sur **Créer**
-6. **Copier immédiatement** l'URL du webhook et le **secret** (ils ne seront plus affichés)
+1. Ouvrir **Paramètres de l'organisation → Webhooks** (tous les espaces) ou
+   **Paramètres d'un espace → onglet Webhooks**
+2. Cliquer sur **+**
+3. Renseigner la photo de profil, le nom affiché et le salon de destination
+4. Cliquer sur **Créer le webhook**
+5. **Copier immédiatement** l'adresse d'envoi et le secret (ils ne seront plus affichés en clair)
+
+Les permissions, la signature et le chiffrement se règlent ensuite dans la
+fiche du webhook. Voir le chapitre 8 du centre d'aide pour le détail.
 
 ### **Via l'API (pour les utilisateurs avancés)**
 
 ```bash
 curl -X POST \
-  https://api.synco.fr/api/workspaces/{workspaceId}/webhooks \
+  https://api.synco.fr/api/space/{spaceId}/webhooks \
   -H 'Authorization: Bearer YOUR_JWT_TOKEN' \
   -H 'Content-Type: application/json' \
   -d '{
@@ -156,8 +161,8 @@ Le secret est une chaîne de 36 caractères générée aléatoirement.
 | Header | Obligatoire | Description |
 |--------|-------------|-------------|
 | `Content-Type` | ✅ Oui | Doit être `application/json` |
-| `X-Synco-Signature` | ❌ Non | Signature HMAC (recommandé pour la sécurité) |
-| `X-Synco-Timestamp` | ❌ Non | Timestamp pour l'anti-replay (recommandé) |
+| `X-Synco-Signature` | ⚠️ Oui par défaut | Signature HMAC. Obligatoire tant que `requireSignature` est actif — c'est le cas de tout webhook créé depuis l'interface. |
+| `X-Synco-Timestamp` | ⚠️ Oui par défaut | Timestamp en millisecondes, anti-rejeu (fenêtre de 5 minutes). |
 
 ---
 
@@ -257,7 +262,9 @@ Synco **détecte automatiquement** les payloads GitHub et les convertit en embed
 
 ### **4. Avec signature HMAC (recommandé)**
 
-Pour une **sécurité optimale**, utilisez la signature HMAC.
+La signature HMAC est **exigée par défaut** : un webhook créé depuis
+l'interface refuse en 401 toute requête non signée. Elle ne peut être
+désactivée que depuis ses réglages avancés.
 
 **Étape 1: Générer la signature**
 
@@ -293,7 +300,7 @@ curl -X POST \
 **Requête:**
 ```bash
 curl -X GET \
-  https://api.synco.fr/api/workspaces/{workspaceId}/webhooks \
+  https://api.synco.fr/api/space/{spaceId}/webhooks \
   -H 'Authorization: Bearer YOUR_JWT_TOKEN'
 ```
 

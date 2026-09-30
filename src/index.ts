@@ -33,6 +33,7 @@ import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
 import webhookReceptionRouter from './routes/webhookReception.js';
+import { isWebhookReceptionPath } from './utils/webhookRouting.js';
 import webhooksRouter from './routes/webhooks.js';
 import notificationsRouter from './routes/notifications.js';
 import tasksRouter from './routes/tasks.js';
@@ -48,14 +49,17 @@ import externalCalendarConnectionsRouter from './routes/externalCalendarConnecti
 import googleCalendarIntegrationRouter from './routes/googleCalendarIntegration.js';
 import agendaFeedRouter from './routes/agendaFeed.js';
 import mentionsRouter from './routes/mentions.js';
+import activityReportsRouter from './routes/activityReports.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
 import './scripts/agendaReminders.js';
 import './scripts/googleCalendarSync.js';
 import './scripts/icsCalendarSync.js';
+import './scripts/activityReports.js';
 import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
+import banMiddleware from './middleware/banMiddleware.js';
 import { fileManager } from './cdn/FileManager.js';
 
 
@@ -161,9 +165,17 @@ app.use(cors({
 }));
 
 // Rate Limiting pour protéger contre les attaques par force brute et DoS
+// Lectures de fichiers (GET /cdn/meta, /cdn/download…) : l'aperçu en ligne
+// des médias joints aux messages en émet deux par pièce jointe dès
+// l'ouverture d'un fil. Elles ont leur propre quota ci-dessous et ne doivent
+// consommer ni le quota d'upload (30/15 min — une quinzaine d'images
+// suffisait à bloquer tout téléchargement), ni le quota /api global.
+const isCdnRead = (req: express.Request) => req.method === 'GET' || req.method === 'HEAD';
+
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300, // Limite raisonnable pour une utilisation normale
+  skip: (req) => isCdnRead(req) && req.path.startsWith('/cdn/'),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -171,8 +183,20 @@ const apiLimiter = rateLimit({
 
 const cdnLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 30, // Limite d'uploads par IP
+  max: 30, // Limite d'uploads / écritures par IP
+  skip: isCdnRead,
   message: { error: 'Too many uploads, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Chaque lecture reste authentifiée et soumise à canAccessStoredFile : ce
+// quota ne borne que le volume (bande passante) par IP.
+const cdnReadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 1500,
+  skip: (req) => !isCdnRead(req),
+  message: { error: 'Too many file requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -205,22 +229,19 @@ const aiLimiter = rateLimit({
 
 app.use('/api', apiLimiter);
 app.use('/api/users/me/password', passwordLimiter);
-app.use('/cdn', cdnLimiter);
-app.use('/api/cdn', cdnLimiter);
+app.use('/cdn', cdnLimiter, cdnReadLimiter);
+app.use('/api/cdn', cdnLimiter, cdnReadLimiter);
 
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-app.use('/cdn', authMiddleware, CDNRouter);
-app.use('/api/cdn', authMiddleware, CDNRouter);
+app.use('/cdn', authMiddleware, banMiddleware, CDNRouter);
+app.use('/api/cdn', authMiddleware, banMiddleware, CDNRouter);
 
 // Route de réception des webhooks (PUBLIQUE - avant authMiddleware et avant express.json)
 // Cette route doit être accessible sans authentification JWT
 // On la place AVANT express.json() car extractRawBody() a besoin du stream brut
 app.use('/api/webhooks', (req, res, next) => {
-  // Ignorer les requêtes de test pour les laisser passer vers webhooksRouter
-  if (req.path.endsWith('/test')) {
-    return next();
-  }
+  if (!isWebhookReceptionPath(req.path)) return next();
   webhookReceptionRouter(req, res, next);
 });
 
@@ -235,7 +256,7 @@ app.use('/api/integrations', agendaFeedRouter);
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
 app.use('/api/orgs/:orgId/ai', authMiddleware, aiLimiter);
-app.use('/api/orgs', authMiddleware, aiProxyRouter);
+app.use('/api/orgs', authMiddleware, banMiddleware, aiProxyRouter);
 app.use(express.json({ limit: '1mb' })); 
 
 // Health check
@@ -245,6 +266,14 @@ app.get('/health', (_req, res) => {
 
 // Auth middleware for all /api routes
 app.use('/api', authMiddleware);
+
+// Bannissement : monté immédiatement après l'authentification, donc AVANT
+// toute route métier, pour qu'un compte banni ne puisse contourner sa
+// sanction par aucun appel d'API (cf. middleware/banMiddleware.ts). Les
+// routes publiques montées plus haut (réception de webhooks, callbacks
+// Google, flux iCal) n'ont pas d'utilisateur authentifié et ne sont donc
+// pas concernées.
+app.use('/api', banMiddleware);
 
 // Routes de gestion des webhooks (PRIVÉES - après authMiddleware)
 // Ces routes nécessitent une authentification JWT valide
@@ -268,6 +297,7 @@ app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/tasks', tasksRouter);
 app.use('/api/mentions', mentionsRouter);
+app.use('/api/activity-reports', activityReportsRouter);
 app.use('/api/search-index', searchIndexRouter);
 app.use('/api/orgs', rolesRouter);
 app.use('/api/orgs', agendaRouter);
@@ -275,7 +305,7 @@ app.use('/api/orgs', calendarAccessRouter);
 app.use('/api/orgs', externalCalendarConnectionsRouter);
 
 // Routes Admin
-app.use('/api/admin', authMiddleware, adminMiddleware, adminRouter);
+app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
 
 // Error handling
 app.use(handleErrors);

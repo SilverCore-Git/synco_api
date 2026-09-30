@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   createWebhook,
   listWebhooks,
+  listOrgWebhooks,
   getWebhook,
   updateWebhook,
   deleteWebhook,
@@ -32,6 +33,13 @@ router.get(
   '/space/:spaceId/webhooks',
   authMiddleware,
   listWebhooks
+);
+
+// GET /api/orgs/:orgId/webhooks - Lister les webhooks de toute l'organisation
+router.get(
+  '/orgs/:orgId/webhooks',
+  authMiddleware,
+  listOrgWebhooks
 );
 
 // GET /api/webhooks/:webhookId - Obtenir un webhook spécifique
