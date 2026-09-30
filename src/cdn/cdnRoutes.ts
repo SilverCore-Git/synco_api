@@ -3,7 +3,8 @@ import express from 'express';
 import multer from 'multer';
 import * as fs from 'fs/promises';
 import { fileManager } from './FileManager.js';
-import { ensureTaskAttachmentsFolder } from './taskAttachmentFolder.js';
+import { resolveUploadTarget, detectSafeMimeType } from './uploadTarget.js';
+import { reserveStorage, ReleaseReservation } from './storageQuota.js';
 import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember } from '@/utils/access.js';
 import { fileURLToPath } from 'url';
@@ -102,151 +103,29 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
 
     const { orgId, workspaceId, messageId, dmMessageId, folderId, taskId, isE2EE, encryptedFileKey, keyVersion, iv } = req.body;
 
-    const perm = await getPermission(ownerId, { orgId, spaceId: workspaceId });
-    if (!perm) {
-        res.status(403).json({ error: "Unauthorized" });
-        return;
-    }
-
-    // La permission UPLOAD figurait au registre et dans l'UI de configuration
-    // des rôles, mais n'était évaluée nulle part sur cette route : un GUEST
-    // (UPLOAD: DENY) déposait des fichiers jusqu'au quota de l'organisation,
-    // et tout DENY explicite posé par un administrateur restait sans effet
-    // (audit P8).
-    if (!perm.permissions['UPLOAD']) {
-        res.status(403).json({ error: "Forbidden: permission UPLOAD requise" });
-        return;
-    }
+    let releaseReservation: ReleaseReservation | null = null;
 
     try {
+
+        const target = await resolveUploadTarget(ownerId, { orgId, workspaceId, messageId, dmMessageId, folderId, taskId });
+        if (!target.ok) {
+            res.status(target.status).json({ error: target.error });
+            return;
+        }
 
         if (!req.file) {
             res.status(400).json({ error: "Aucun fichier n'a été fourni." });
             return;
         }
 
-        const orgInfo = await prisma.organization.findUnique({
-            where: { id: orgId },
-            select: { features: true, maxStorage: true, name: true }
-        });
-
-        if (!orgInfo) {
-            res.status(404).json({ error: "Organisation introuvable." });
+        releaseReservation = await reserveStorage(orgId, target.maxStorage, BigInt(req.file.size));
+        if (!releaseReservation) {
+            res.status(403).json({ error: "Limite de stockage atteinte pour cette organisation." });
             return;
-        }
-
-        const features = (orgInfo.features as string[]) || [];
-        if (!features.includes('files')) {
-            res.status(403).json({ error: "Le module Fichiers n'est pas inclus dans l'abonnement de cette organisation." });
-            return;
-        }
-
-        if (orgInfo.maxStorage > 0n) {
-            const storageAgg = await prisma.storedFile.aggregate({
-                where: { orgId },
-                _sum: { size: true }
-            });
-            const currentStorage = storageAgg._sum.size || 0n;
-            const newSize = BigInt(req.file.size);
-
-            if ((currentStorage + newSize) > orgInfo.maxStorage) {
-                res.status(403).json({ error: "Limite de stockage atteinte pour cette organisation." });
-                return;
-            }
-        }
-
-        // Each destination container must be checked separately: the permission
-        // check above only bounds orgId/workspaceId, not the more specific
-        // container the file will actually appear in (see audit H8).
-        if (folderId) {
-            const folder = await prisma.folder.findFirst({
-                where: { id: folderId, orgId }, select: { id: true },
-            });
-            if (!folder) {
-                res.status(403).json({ error: 'Invalid folder' });
-                return;
-            }
-        }
-
-        if (messageId) {
-            // Restricted to the message's own author: an attachment is added
-            // to a message one writes oneself, never to someone else's.
-            const msg = await prisma.message.findFirst({
-                where: { id: messageId, senderId: ownerId }, select: { id: true },
-            });
-            if (!msg) {
-                res.status(403).json({ error: 'Invalid message' });
-                return;
-            }
-        }
-
-        if (dmMessageId) {
-            const dm = await prisma.dMMessage.findFirst({
-                where: { id: dmMessageId, senderId: ownerId }, select: { id: true },
-            });
-            if (!dm) {
-                res.status(403).json({ error: 'Invalid DM message' });
-                return;
-            }
-        }
-
-        let taskAttachmentFolderId: string | undefined;
-        if (taskId) {
-            // Attaching an image to a task only requires membership of the
-            // task's org/space (not authorship) — several collaborators can
-            // add context images to a shared task, unlike a chat message.
-            const task = await prisma.task.findFirst({
-                where: { id: taskId, organizationId: orgId },
-                select: { id: true, title: true, spaceId: true, organizationId: true, attachmentsFolderId: true },
-            });
-            if (!task) {
-                res.status(403).json({ error: 'Invalid task' });
-                return;
-            }
-            const taskPerm = await getPermission(ownerId, { orgId, spaceId: task.spaceId || undefined });
-            if (!taskPerm) {
-                res.status(403).json({ error: 'Invalid task' });
-                return;
-            }
-            // Route the attachment into <espace>/Tâches/<titre de la tâche>
-            // so it shows up in the file manager instead of being orphaned.
-            taskAttachmentFolderId = await ensureTaskAttachmentsFolder(task, ownerId);
         }
 
         const isE2EEUpload = isE2EE === 'true' || isE2EE === true;
-
-        let safeMimeType: string;
-        let forceDownload = false;
-
-        if (isE2EEUpload) {
-            // The bytes on disk are the client's ciphertext, not the original
-            // file — binary-signature sniffing (and the text-only allowlist
-            // below, which exists to catch spoofed SVG/HTML) is meaningless
-            // here and would misdetect virtually every E2EE upload as
-            // unrecognized. The forceDownload/inline-render risk the sniffing
-            // guards against doesn't apply either: served ciphertext is opaque
-            // random bytes, not attacker-controlled markup a browser could
-            // parse as SVG/HTML. Trust the client-declared type as-is.
-            safeMimeType = req.file.mimetype || 'application/octet-stream';
-        } else {
-            // Validate MIME type
-            const { fileTypeFromFile } = await import('file-type');
-            const typeInfo = await fileTypeFromFile(req.file.path);
-
-            // Structured text formats undetectable by binary signature: explicit
-            // allowlist rather than trusting the client-supplied Content-Type.
-            const TEXT_MIME_ALLOWLIST = new Set(['text/plain', 'text/csv', 'application/json', 'text/markdown', 'text/x-markdown']);
-            if (typeInfo) {
-                safeMimeType = typeInfo.mime;
-            } else if (TEXT_MIME_ALLOWLIST.has(req.file.mimetype)) {
-                safeMimeType = req.file.mimetype;
-            } else {
-                // Unrecognized by signature AND outside the allowlist (SVG, HTML
-                // included): store as generic octet-stream, never inline-renderable.
-                safeMimeType = 'application/octet-stream';
-                forceDownload = true;
-            }
-        }
+        const { mimeType: safeMimeType, forceDownload } = await detectSafeMimeType(req.file.path, req.file.mimetype, isE2EEUpload);
 
         const metadata = await fileManager.storeFile(
             req.file.path,
@@ -257,7 +136,7 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
                 orgId,
                 workspaceId,
                 messageId,
-                folderId: taskId ? taskAttachmentFolderId : folderId,
+                folderId: taskId ? target.taskAttachmentFolderId : folderId,
                 dmMessageId,
                 taskId,
                 isE2EE: isE2EEUpload,
@@ -281,6 +160,10 @@ router.post('/upload', upload.single('file'), async (req: Request, res: Response
         res.status(500).json({ error: "Internal error." });
     }
     finally {
+
+        // La ligne StoredFile existe (ou l'upload a échoué) : la réservation
+        // n'a plus lieu d'être, l'agrégat de reserveStorage compte le fichier.
+        releaseReservation?.();
 
         if (req.file && req.file.path) {
             try {
