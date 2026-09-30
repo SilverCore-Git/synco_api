@@ -21,6 +21,26 @@ const userRateLimits = new LRUCache<string, { count: number; resetTime: number }
     ttl: 1000 * 90,
 });
 
+// Deux quotas séparés plutôt qu'un compteur unique : avec un seul compteur à
+// 120/min, les indicateurs de frappe et les instantanés vocaux (un par salon
+// vocal à chaque ouverture d'org) suffisaient à l'épuiser, et le
+// dm:send-message suivant était jeté en silence — le message ne partait
+// jamais, sans aucune erreur côté client.
+// - 'light' : événements éphémères ou en lecture seule, dont la perte ne se
+//   voit pas (un indicateur de frappe manqué est remplacé par le suivant).
+// - 'default' : tout le reste, avec un quota large ; un refus est signalé
+//   via l'accusé de réception quand l'émetteur en attend un.
+const LIGHT_EVENTS = new Set([
+    'dm:typing',
+    'typing',
+    'presence:foreground',
+    'presence:background',
+    'voc:get-update',
+    'auth:refresh',
+]);
+const RATE_LIMITS = { light: 600, default: 300 } as const; // événements / minute / utilisateur
+const RATE_LIMIT_ERROR = "Trop de requêtes, réessayez dans quelques secondes.";
+
 
 // Use HTTPS only if explicitly enabled and SSL certificates are available
 // Uses the same configuration as the main API server
@@ -261,12 +281,13 @@ io.on("connection", (socket) => {
     });
 
     // Rate Limiting and Payload Size Validation (MED-02)
-    socket.use(([_event, ...args], next) => {
+    socket.use(([event, ...args], next) => {
         const now = Date.now();
+        const eventClass = LIGHT_EVENTS.has(event) ? 'light' : 'default';
         // Keyed by userId, shared across every connection of that user
         // (falls back to socket.id if somehow unauthenticated, which
         // shouldn't happen past io.use()).
-        const rateLimitKey = userId || socket.id;
+        const rateLimitKey = `${userId || socket.id}:${eventClass}`;
         let bucket = userRateLimits.get(rateLimitKey);
         if (!bucket || bucket.resetTime < now) {
             bucket = { count: 0, resetTime: now + 60000 }; // 1 minute window
@@ -274,7 +295,13 @@ io.on("connection", (socket) => {
         bucket.count++;
         userRateLimits.set(rateLimitKey, bucket);
 
-        if (bucket.count > 120) { // Max 120 events per minute per user, all connections combined
+        if (bucket.count > RATE_LIMITS[eventClass]) {
+            // Un refus passé à next() est simplement jeté par socket.io (pas
+            // de déconnexion, rien renvoyé au client) : sans cet accusé de
+            // réception explicite, un client qui attend une réponse (ex.
+            // dm:send-message) resterait bloqué indéfiniment.
+            const ack = args[args.length - 1];
+            if (typeof ack === 'function') ack({ error: RATE_LIMIT_ERROR });
             return next(new Error("Rate limit exceeded"));
         }
 
