@@ -1,4 +1,4 @@
-import type { calendar_v3 } from 'googleapis';
+import type { calendar_v3 } from '@googleapis/calendar';
 import type { ExternalCalendarConnection, CalendarEvent } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
