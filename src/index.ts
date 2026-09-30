@@ -160,7 +160,8 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  // Range : téléchargement des fichiers E2EE par morceaux en parallèle.
+  allowedHeaders: ['Content-Type', 'Authorization', 'Range'],
   optionsSuccessStatus: 200
 }));
 
