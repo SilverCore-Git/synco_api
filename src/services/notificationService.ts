@@ -7,17 +7,74 @@ import { prisma } from '../lib/prisma.js';
 import type { Notification } from '@prisma/client';
 
 /**
- * Seuls ces trois types déclenchent un e-mail : on est explicitement sollicité
- * (mention, invitation à un événement, tâche assignée). Tout le reste —
- * MESSAGE, CALL/MISSED_CALL, INVITATION, RSVP, accès calendrier... — reste en
- * push/in-app uniquement : un appel manqué n'a plus d'intérêt une fois l'e-mail
- * arrivé, et le volume noyait les notifications qui comptent.
+ * Types e-mailés en mode « mentions » (le défaut) : on est explicitement
+ * sollicité (mention, invitation à un événement, tâche assignée). En mode
+ * « all », tout le reste part aussi, sous le gabarit GENERIC.
  */
 const EMAILED_TYPES: Record<string, NotificationEmailKind> = {
   MENTION: 'MENTION',
   EVENT_INVITE: 'EVENT_INVITE',
   TASK_ASSIGNED: 'TASK_ASSIGNED',
 };
+
+/**
+ * Jamais e-mailés, même en mode « all » : un appel entrant n'a plus de sens
+ * une fois l'e-mail lu — l'appel manqué (MISSED_CALL), lui, part bien.
+ */
+const NEVER_EMAILED_TYPES = new Set(['CALL']);
+
+export type EmailMode = 'all' | 'mentions';
+
+export interface NotificationPrefs {
+  push: boolean;
+  email: boolean;
+  sound: boolean;
+  mentionsOnly: boolean;
+  emailMode: EmailMode;
+  mutedThreads: string[];
+  mutedSpaces: string[];
+}
+
+/** Lit `User.notificationPreferences` (JSON libre) avec les valeurs par défaut. */
+export function parseNotificationPrefs(raw: unknown): NotificationPrefs {
+  const p: any = raw && typeof raw === 'object' ? raw : {};
+  return {
+    push: p.push !== false,
+    email: p.email !== false,
+    sound: p.sound !== false,
+    mentionsOnly: p.mentionsOnly === true,
+    emailMode: p.emailMode === 'all' ? 'all' : 'mentions',
+    mutedThreads: Array.isArray(p.mutedThreads) ? p.mutedThreads.filter((x: unknown) => typeof x === 'string') : [],
+    mutedSpaces: Array.isArray(p.mutedSpaces) ? p.mutedSpaces.filter((x: unknown) => typeof x === 'string') : [],
+  };
+}
+
+export function isScopeMuted(prefs: NotificationPrefs, scope: { threadId?: string | null; spaceId?: string | null }): boolean {
+  return (!!scope.threadId && prefs.mutedThreads.includes(scope.threadId))
+    || (!!scope.spaceId && prefs.mutedSpaces.includes(scope.spaceId));
+}
+
+/**
+ * Retire des destinataires d'une notification MESSAGE ceux qui ont rendu
+ * muet le salon ou son espace. Ne s'applique qu'aux messages : une mention
+ * passe toujours (notifyMentionedUsers ne l'appelle pas), comme dans Slack
+ * ou Discord — rendre un salon muet, c'est ne plus suivre le bruit, pas
+ * rater qu'on vous interpelle.
+ */
+export async function filterUnmutedRecipients(
+  userIds: string[],
+  scope: { threadId?: string | null; spaceId?: string | null }
+): Promise<string[]> {
+  if (userIds.length === 0) return [];
+  const users = await prisma.user.findMany({
+    where: { id: { in: userIds } },
+    select: { id: true, notificationPreferences: true },
+  });
+  const muted = new Set(
+    users.filter(u => isScopeMuted(parseNotificationPrefs(u.notificationPreferences), scope)).map(u => u.id)
+  );
+  return userIds.filter(id => !muted.has(id));
+}
 
 function formatDateRange(startAt?: string, endAt?: string, allDay?: boolean, timezone?: string): string {
   if (!startAt) return '';
@@ -90,8 +147,7 @@ export async function sendEmailNotification(
   userId: string,
   notification: Notification
 ): Promise<boolean> {
-  const kind = EMAILED_TYPES[notification.type];
-  if (!kind) return false;
+  if (NEVER_EMAILED_TYPES.has(notification.type)) return false;
 
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -100,10 +156,14 @@ export async function sendEmailNotification(
 
   if (!user || !user.email) return false;
 
-  const prefs: any = user.notificationPreferences || { push: true, email: true, sound: true, mentionsOnly: false };
+  const prefs = parseNotificationPrefs(user.notificationPreferences);
 
-  if (prefs.email === false) return false;
-  if (prefs.mentionsOnly === true && kind !== 'MENTION') return false;
+  if (!prefs.email) return false;
+
+  const kind: NotificationEmailKind | undefined = EMAILED_TYPES[notification.type]
+    ?? (prefs.emailMode === 'all' ? 'GENERIC' : undefined);
+  if (!kind) return false;
+  if (prefs.mentionsOnly && kind !== 'MENTION') return false;
 
   const metadata = (notification.metadata as Record<string, any>) || {};
 
@@ -152,16 +212,16 @@ export async function sendPushNotification(
     select: { notificationPreferences: true }
   });
 
-  const prefs: any = user?.notificationPreferences || { push: true, email: true, sound: true, mentionsOnly: false };
+  const prefs = parseNotificationPrefs(user?.notificationPreferences);
 
-  if (prefs.push === false) {
+  if (!prefs.push) {
     return {
       fcm: { success: false, error: 'Push disabled by user preferences' },
       apns: { success: false, error: 'Push disabled by user preferences' }
     };
   }
 
-  if (prefs.mentionsOnly === true && notification.type !== 'MENTION') {
+  if (prefs.mentionsOnly && notification.type !== 'MENTION') {
     return {
       fcm: { success: false, error: 'Push disabled (mentions only)' },
       apns: { success: false, error: 'Push disabled (mentions only)' }
@@ -197,7 +257,7 @@ export async function sendPushNotification(
     body: pushBody,
     data: notification.data as Record<string, unknown>,
     badge: 1,
-    sound: prefs.sound !== false ? 'default' : undefined,
+    sound: prefs.sound ? 'default' : undefined,
     // Affiche l'avatar de l'expéditeur (ou ses initiales à défaut) sur la
     // notification desktop/web au lieu de l'icône générique de l'app — c'est
     // ce champ que le service worker (firebase-messaging-sw.js) lit pour le
@@ -212,7 +272,7 @@ export async function sendPushNotification(
     body: pushBody,
     data: notification.data as Record<string, unknown>,
     badge: 1,
-    sound: prefs.sound !== false ? 'default' : undefined,
+    sound: prefs.sound ? 'default' : undefined,
   });
 
   // Marquer la notification comme envoyée si au moins un service a réussi

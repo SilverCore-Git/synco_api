@@ -1,6 +1,7 @@
 /**
  * Gabarits des e-mails de notification ponctuelle (mention, invitation à un
- * événement, tâche assignée).
+ * événement, tâche assignée — et GENERIC pour tout le reste quand
+ * l'utilisateur a choisi de recevoir toutes ses notifications par e-mail).
  *
  * La coque — en-tête, pied, thème sombre, bouton, échappement — vit dans
  * emailLayout.ts et est partagée avec les rapports d'activité.
@@ -16,7 +17,7 @@ import {
 
 export { escapeHtml };
 
-export type NotificationEmailKind = 'MENTION' | 'EVENT_INVITE' | 'TASK_ASSIGNED';
+export type NotificationEmailKind = 'MENTION' | 'EVENT_INVITE' | 'TASK_ASSIGNED' | 'GENERIC';
 
 export interface NotificationEmailSender {
     name?: string | null;
@@ -83,6 +84,13 @@ const THEMES: Record<NotificationEmailKind, KindTheme> = {
                 : `${senderName} vous a assigné une tâche`;
         },
     },
+    // Titre de la notification tel quel (« Nouveau message dans … », « Appel
+    // manqué de … ») : chaque call site le formule déjà pour être lu seul.
+    GENERIC: {
+        eyebrow: 'Notification',
+        ctaText: 'Ouvrir dans Synco',
+        headline: (_senderName, _context, fallback) => fallback,
+    },
 };
 
 /** Objet de l'e-mail : distinct du titre de la carte, il doit rester court en boîte de réception. */
@@ -91,6 +99,7 @@ function buildSubject(input: NotificationEmailInput, senderName: string | null):
 
     if (input.kind === 'EVENT_INVITE') return `Invitation : ${what}`;
     if (input.kind === 'TASK_ASSIGNED') return `Nouvelle tâche : ${what}`;
+    if (input.kind === 'GENERIC') return input.title;
 
     const who = senderName ?? 'Quelqu’un';
     return input.context

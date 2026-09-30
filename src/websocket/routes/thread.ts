@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
 import { StoredFile } from "@/types/types.js";
 import { ensureThreadAttachmentsFolder } from "@/cdn/threadAttachmentFolder.js";
-import { createAndSendNotification } from "../../services/notificationService.js";
+import { createAndSendNotification, filterUnmutedRecipients } from "../../services/notificationService.js";
 import parsePrismaThread from "@/utils/parsePrismaThread.js";
 import { fileManager } from "@/cdn/FileManager.js";
 import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
@@ -471,7 +471,8 @@ export default (io: Server, socket: Socket) => {
             if (threadData && threadData.membersId.length > 0) {
                 const otherMembers = threadData.membersId.filter(id => id !== userId && !mentionedMemberIds.has(id));
 
-                Promise.all(otherMembers.map(async (memberId) => {
+                filterUnmutedRecipients(otherMembers, { threadId: payload.threadId, spaceId: threadData.workspaceId })
+                .then(recipients => Promise.all(recipients.map(async (memberId) => {
                     try {
                         // `/chat/thread/:threadId` n'a jamais été une route valide
                         // (les salons vivent sous `/:orgId/:spaceId/:threadId`, ou
@@ -507,7 +508,8 @@ export default (io: Server, socket: Socket) => {
                     } catch (err) {
                         console.error("[WS] Error sending notification to member", memberId, err);
                     }
-                }));
+                })))
+                .catch(err => console.error("[WS] Error filtering muted members", err));
             }
 
         } 

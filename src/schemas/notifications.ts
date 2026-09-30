@@ -33,3 +33,9 @@ export const UpdateNotificationSchema = z.object({
   isSent: z.boolean().optional(),
   metadata: z.record(z.string(), z.unknown()).optional()
 });
+
+export const SetMuteSchema = z.object({
+  kind: z.enum(['thread', 'space']),
+  id: z.string().min(1).max(64),
+  muted: z.boolean()
+});
