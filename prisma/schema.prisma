@@ -710,6 +710,12 @@ model StoredFile {
   @@index([orgId])
   @@index([messageId])
   @@index([taskId])
+  // Listing d'un espace (GET /spaces/:id/files : workspaceId + tri createdAt)
+  @@index([workspaceId, createdAt])
+  // Clés étrangères SetNull/Cascade : sans index, supprimer un dossier ou un
+  // message DM parcourt toute la table files.
+  @@index([folderId])
+  @@index([dmMessageId])
   @@map("files")
 }
 
