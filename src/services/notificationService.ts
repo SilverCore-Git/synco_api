@@ -25,18 +25,36 @@ const NEVER_EMAILED_TYPES = new Set(['CALL']);
 
 export type EmailMode = 'all' | 'mentions';
 
+/**
+ * Id du salon/espace → fin du mode muet (ISO), ou null pour « jusqu'à ce que
+ * je le réactive ». Les entrées échues sont ignorées à la lecture et purgées
+ * à la prochaine écriture (PUT /api/notifications/mutes).
+ */
+export type MuteMap = Record<string, string | null>;
+
 export interface NotificationPrefs {
   push: boolean;
   email: boolean;
   sound: boolean;
   mentionsOnly: boolean;
   emailMode: EmailMode;
-  mutedThreads: string[];
-  mutedSpaces: string[];
+  mutedThreads: MuteMap;
+  mutedSpaces: MuteMap;
+}
+
+/** Ne garde que les mutes encore actifs à `now`. */
+function parseMuteMap(raw: unknown, now: number): MuteMap {
+  const out: MuteMap = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [id, until] of Object.entries(raw as Record<string, unknown>)) {
+    if (until === null) out[id] = null;
+    else if (typeof until === 'string' && Date.parse(until) > now) out[id] = until;
+  }
+  return out;
 }
 
 /** Lit `User.notificationPreferences` (JSON libre) avec les valeurs par défaut. */
-export function parseNotificationPrefs(raw: unknown): NotificationPrefs {
+export function parseNotificationPrefs(raw: unknown, now: number = Date.now()): NotificationPrefs {
   const p: any = raw && typeof raw === 'object' ? raw : {};
   return {
     push: p.push !== false,
@@ -44,14 +62,14 @@ export function parseNotificationPrefs(raw: unknown): NotificationPrefs {
     sound: p.sound !== false,
     mentionsOnly: p.mentionsOnly === true,
     emailMode: p.emailMode === 'all' ? 'all' : 'mentions',
-    mutedThreads: Array.isArray(p.mutedThreads) ? p.mutedThreads.filter((x: unknown) => typeof x === 'string') : [],
-    mutedSpaces: Array.isArray(p.mutedSpaces) ? p.mutedSpaces.filter((x: unknown) => typeof x === 'string') : [],
+    mutedThreads: parseMuteMap(p.mutedThreads, now),
+    mutedSpaces: parseMuteMap(p.mutedSpaces, now),
   };
 }
 
 export function isScopeMuted(prefs: NotificationPrefs, scope: { threadId?: string | null; spaceId?: string | null }): boolean {
-  return (!!scope.threadId && prefs.mutedThreads.includes(scope.threadId))
-    || (!!scope.spaceId && prefs.mutedSpaces.includes(scope.spaceId));
+  return (!!scope.threadId && scope.threadId in prefs.mutedThreads)
+    || (!!scope.spaceId && scope.spaceId in prefs.mutedSpaces);
 }
 
 /**
