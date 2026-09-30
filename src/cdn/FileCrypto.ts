@@ -70,6 +70,8 @@ export interface EncryptionMetadata {
 export interface EncryptionResult {
     metadata: EncryptionMetadata;
     encryptedDataSize: number;
+    /** SHA-256 hex du clair, calculé pendant le chiffrement (évite une relecture). */
+    plaintextHash: string;
 }
 
 /**
@@ -174,6 +176,75 @@ export function generateKeyForEnv(): string {
 // Fonctions de Chiffrement/Déchiffrement
 // ============================================================================
 
+const HEADER_LENGTH = 1 + IV_LENGTH + AUTH_TAG_LENGTH + HMAC_LENGTH;
+
+interface EncryptedFileHeader {
+    version: number;
+    iv: Buffer;
+    authTag: Buffer;
+    hmac: Buffer;
+    dataOffset: number;
+    encryptedDataSize: number;
+}
+
+/**
+ * Lit uniquement l'en-tête [version][iv][authTag][hmac] d'un fichier chiffré,
+ * sans charger les données en mémoire.
+ */
+async function readEncryptedHeader(filePath: string): Promise<EncryptedFileHeader> {
+    const fd = await fs.promises.open(filePath, 'r');
+    try {
+        const { size } = await fd.stat();
+        if (size < HEADER_LENGTH) {
+            throw new CryptoError('File too small to be valid encrypted file');
+        }
+        const header = Buffer.alloc(HEADER_LENGTH);
+        await fd.read(header, 0, HEADER_LENGTH, 0);
+
+        let offset = 0;
+        const version = header.readUInt8(offset);
+        offset += 1;
+        if (version !== ENCRYPTION_VERSION) {
+            throw new CryptoError(`Unsupported encryption version: ${version}`);
+        }
+        const iv = header.subarray(offset, offset + IV_LENGTH);
+        offset += IV_LENGTH;
+        const authTag = header.subarray(offset, offset + AUTH_TAG_LENGTH);
+        offset += AUTH_TAG_LENGTH;
+        const hmac = header.subarray(offset, offset + HMAC_LENGTH);
+
+        return { version, iv, authTag, hmac, dataOffset: HEADER_LENGTH, encryptedDataSize: size - HEADER_LENGTH };
+    } finally {
+        await fd.close();
+    }
+}
+
+/**
+ * HMAC-SHA512(version || iv || authTag || données chiffrées), calculé en
+ * streaming : mémoire constante quelle que soit la taille du fichier (les
+ * versions précédentes chargeaient le fichier entier, parfois deux fois).
+ */
+async function computeFileHmac(
+    filePath: string,
+    hmacKey: Buffer,
+    header: Pick<EncryptedFileHeader, 'version' | 'iv' | 'authTag' | 'dataOffset'>
+): Promise<Buffer> {
+    const hmac = crypto.createHmac('sha512', hmacKey);
+    hmac.update(Buffer.from([header.version]));
+    hmac.update(header.iv);
+    hmac.update(header.authTag);
+    const stream = createReadStream(filePath, { start: header.dataOffset, highWaterMark: CHUNK_SIZE });
+    for await (const chunk of stream) {
+        hmac.update(chunk as Buffer);
+    }
+    return hmac.digest();
+}
+
+async function verifyHeaderHmac(filePath: string, hmacKey: Buffer, header: EncryptedFileHeader): Promise<boolean> {
+    const computed = await computeFileHmac(filePath, hmacKey, header);
+    return crypto.timingSafeEqual(header.hmac, computed);
+}
+
 /**
  * Chiffre un fichier avec AES-256-GCM + HMAC-SHA512
  * Format du fichier de sortie:
@@ -212,44 +283,43 @@ export async function encryptFile(
     writeStream.write(iv);
     writeStream.write(Buffer.alloc(AUTH_TAG_LENGTH + HMAC_LENGTH));
     
-    // Pipeline pour le chiffrement
-    const encryptedChunks: Buffer[] = [];
-    
+    // Pipeline pour le chiffrement (streaming, rien n'est gardé en mémoire).
+    // Le hash du clair est calculé au passage plutôt que par une relecture.
+    const plaintextHasher = crypto.createHash('sha256');
     await pipeline(
         readStream,
-        cipher,
         async function* (source: AsyncIterable<Buffer>) {
             for await (const chunk of source) {
-                encryptedChunks.push(Buffer.from(chunk));
+                plaintextHasher.update(chunk);
                 yield chunk;
             }
         },
+        cipher,
         writeStream
     );
     
     // Obtenir le tag d'authentification
     const authTag = cipher.getAuthTag();
     
-    // Calculer la taille des données chiffrées
-    const encryptedDataSize = encryptedChunks.reduce((sum, chunk) => sum + chunk.length, 0);
-    
-    // Lire le fichier chiffré pour calculer le HMAC
-    const fileData = await fs.promises.readFile(outputPath);
-    const dataForHmac = fileData.slice(1 + IV_LENGTH); // Skip version + iv
-    
-    // Calculer le HMAC
-    const hmac = crypto.createHmac('sha512', hmacKey);
-    hmac.update(Buffer.from([ENCRYPTION_VERSION]));
-    hmac.update(iv);
-    hmac.update(authTag);
-    hmac.update(dataForHmac.slice(AUTH_TAG_LENGTH + HMAC_LENGTH)); // Skip authTag and hmac placeholder
-    const hmacValue = hmac.digest();
+    // Le HMAC couvre authTag AVANT les données : il ne peut être calculé
+    // qu'une fois le tag connu, par une seconde lecture en streaming du
+    // fichier tout juste écrit (encore dans le cache disque).
+    const hmacValue = await computeFileHmac(outputPath, hmacKey, {
+        version: ENCRYPTION_VERSION,
+        iv,
+        authTag,
+        dataOffset: HEADER_LENGTH,
+    });
+    const encryptedDataSize = (await fs.promises.stat(outputPath)).size - HEADER_LENGTH;
     
     // Écrire le tag et le HMAC
     const fd = await fs.promises.open(outputPath, 'r+');
-    await fd.write(authTag, 0, authTag.length, 1 + IV_LENGTH);
-    await fd.write(hmacValue, 0, hmacValue.length, 1 + IV_LENGTH + AUTH_TAG_LENGTH);
-    await fd.close();
+    try {
+        await fd.write(authTag, 0, authTag.length, 1 + IV_LENGTH);
+        await fd.write(hmacValue, 0, hmacValue.length, 1 + IV_LENGTH + AUTH_TAG_LENGTH);
+    } finally {
+        await fd.close();
+    }
     
     const metadata: EncryptionMetadata = {
         version: ENCRYPTION_VERSION,
@@ -261,7 +331,7 @@ export async function encryptFile(
     
     console.log(`[FileCrypto] Fichier chiffré: ${outputPath} (${encryptedDataSize} octets)`);
     
-    return { metadata, encryptedDataSize };
+    return { metadata, encryptedDataSize, plaintextHash: plaintextHasher.digest('hex') };
 }
 
 /**
@@ -285,42 +355,10 @@ export async function decryptFile(
     // Dériver les clés
     const { encryptionKey, hmacKey } = deriveKeys(masterKey);
     
-    // Lire le fichier chiffré
-    const fileData = await fs.promises.readFile(inputPath);
+    const header = await readEncryptedHeader(inputPath);
+    const { iv, authTag, dataOffset: offset } = header;
     
-    if (fileData.length < 1 + IV_LENGTH + AUTH_TAG_LENGTH + HMAC_LENGTH) {
-        throw new CryptoError('File too small to be valid encrypted file');
-    }
-    
-    // Extraire les métadonnées
-    let offset = 0;
-    const version = fileData.readUInt8(offset);
-    offset += 1;
-    
-    if (version !== ENCRYPTION_VERSION) {
-        throw new CryptoError(`Unsupported encryption version: ${version}`);
-    }
-    
-    const iv = fileData.slice(offset, offset + IV_LENGTH);
-    offset += IV_LENGTH;
-    
-    const authTag = fileData.slice(offset, offset + AUTH_TAG_LENGTH);
-    offset += AUTH_TAG_LENGTH;
-    
-    const storedHmac = fileData.slice(offset, offset + HMAC_LENGTH);
-    offset += HMAC_LENGTH;
-    
-    const encryptedData = fileData.slice(offset);
-    
-    // Vérifier le HMAC
-    const hmac = crypto.createHmac('sha512', hmacKey);
-    hmac.update(Buffer.from([version]));
-    hmac.update(iv);
-    hmac.update(authTag);
-    hmac.update(encryptedData);
-    const computedHmac = hmac.digest();
-    
-    if (!crypto.timingSafeEqual(storedHmac, computedHmac)) {
+    if (!(await verifyHeaderHmac(inputPath, hmacKey, header))) {
         throw new IntegrityError('HMAC verification failed - file may have been tampered with');
     }
     
@@ -373,41 +411,11 @@ export async function createDecryptStream(
     // Dériver les clés
     const { encryptionKey, hmacKey } = deriveKeys(masterKey);
     
-    // Lire et valider l'en-tête
-    const fileData = await fs.promises.readFile(inputPath);
+    // Lire et valider l'en-tête, puis le HMAC en streaming
+    const header = await readEncryptedHeader(inputPath);
+    const { version, iv, authTag, hmac: storedHmac, dataOffset: offset } = header;
     
-    if (fileData.length < 1 + IV_LENGTH + AUTH_TAG_LENGTH + HMAC_LENGTH) {
-        throw new CryptoError('File too small to be valid encrypted file');
-    }
-    
-    let offset = 0;
-    const version = fileData.readUInt8(offset);
-    offset += 1;
-    
-    if (version !== ENCRYPTION_VERSION) {
-        throw new CryptoError(`Unsupported encryption version: ${version}`);
-    }
-    
-    const iv = fileData.slice(offset, offset + IV_LENGTH);
-    offset += IV_LENGTH;
-    
-    const authTag = fileData.slice(offset, offset + AUTH_TAG_LENGTH);
-    offset += AUTH_TAG_LENGTH;
-    
-    const storedHmac = fileData.slice(offset, offset + HMAC_LENGTH);
-    offset += HMAC_LENGTH;
-    
-    const encryptedData = fileData.slice(offset);
-    
-    // Vérifier le HMAC
-    const hmac = crypto.createHmac('sha512', hmacKey);
-    hmac.update(Buffer.from([version]));
-    hmac.update(iv);
-    hmac.update(authTag);
-    hmac.update(encryptedData);
-    const computedHmac = hmac.digest();
-    
-    if (!crypto.timingSafeEqual(storedHmac, computedHmac)) {
+    if (!(await verifyHeaderHmac(inputPath, hmacKey, header))) {
         throw new IntegrityError('HMAC verification failed - file may have been tampered with');
     }
     
@@ -432,7 +440,7 @@ export async function createDecryptStream(
         iv,
         authTag,
         hmac: storedHmac,
-        encryptedDataSize: encryptedData.length
+        encryptedDataSize: header.encryptedDataSize
     };
     
     return {
@@ -459,41 +467,8 @@ export async function verifyFileIntegrity(
 ): Promise<boolean> {
     try {
         const { hmacKey } = deriveKeys(masterKey);
-        
-        const fileData = await fs.promises.readFile(filePath);
-        
-        if (fileData.length < 1 + IV_LENGTH + AUTH_TAG_LENGTH + HMAC_LENGTH) {
-            return false;
-        }
-        
-        let offset = 0;
-        const version = fileData.readUInt8(offset);
-        offset += 1;
-        
-        if (version !== ENCRYPTION_VERSION) {
-            return false;
-        }
-        
-        const iv = fileData.slice(offset, offset + IV_LENGTH);
-        offset += IV_LENGTH;
-        
-        const authTag = fileData.slice(offset, offset + AUTH_TAG_LENGTH);
-        offset += AUTH_TAG_LENGTH;
-        
-        const storedHmac = fileData.slice(offset, offset + HMAC_LENGTH);
-        offset += HMAC_LENGTH;
-        
-        const encryptedData = fileData.slice(offset);
-        
-        // Vérifier le HMAC
-        const hmac = crypto.createHmac('sha512', hmacKey);
-        hmac.update(Buffer.from([version]));
-        hmac.update(iv);
-        hmac.update(authTag);
-        hmac.update(encryptedData);
-        const computedHmac = hmac.digest();
-        
-        return crypto.timingSafeEqual(storedHmac, computedHmac);
+        const header = await readEncryptedHeader(filePath);
+        return await verifyHeaderHmac(filePath, hmacKey, header);
         
     } catch {
         return false;
