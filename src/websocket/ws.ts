@@ -129,7 +129,10 @@ io.use((socket: any, next: any) => {
 
     verifyToken(token).then(async ({ sub, exp }) => {
         try {
-            const dbUser = await prisma.user.findUnique({ where: { id: sub } });
+            // select explicite : sans lui, chaque connexion déchiffrait tous les
+            // champs @encrypted de l'utilisateur (clé privée chiffrée, sel du
+            // PIN...) pour n'en utiliser aucun.
+            const dbUser = await prisma.user.findUnique({ where: { id: sub }, select: { id: true, bannedAt: true } });
             if (!dbUser) {
                 console.error("[WS] User not found:", sub);
                 return next(new Error("Unauthorized: User not found in database"));

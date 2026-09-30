@@ -709,6 +709,9 @@ model StoredFile {
   @@index([ownerId])
   @@index([orgId])
   @@index([messageId])
+  // Chargé à chaque historique de DM (include/select `files`) : sans index,
+  // chaque chargement parcourait toute la table.
+  @@index([dmMessageId])
   @@index([taskId])
   @@map("files")
 }
