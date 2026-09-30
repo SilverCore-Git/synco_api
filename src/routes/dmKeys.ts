@@ -47,6 +47,8 @@ router.get('/:peerId/key', async (req: Request, res: Response): Promise<void> =>
 });
 
 // POST /api/dm/:peerId/key - Create version 1 of the DMConversationKey (both wrapped copies)
+class KeyAlreadyExistsError extends Error {}
+
 router.post('/:peerId/key', express.json(), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
@@ -65,13 +67,31 @@ router.post('/:peerId/key', express.json(), async (req: Request, res: Response):
 
     const [userOneId, userTwoId] = sortedPair(userId, peerId);
 
-    await prisma.dMConversationKey.createMany({
-      data: [
-        { userOneId, userTwoId, ownerId: userId, version: 1, encryptedKey: encryptedKeyForMe },
-        { userOneId, userTwoId, ownerId: peerId, version: 1, encryptedKey: encryptedKeyForPeer }
-      ],
-      skipDuplicates: true
-    });
+    // Les deux participants peuvent créer la clé en même temps (pièces
+    // jointes envoyées simultanément). Avec skipDuplicates, les deux
+    // recevaient 201 et chiffraient chacun avec leur propre clé : le premier
+    // arrivé l'emporte, l'autre reçoit 409 et relit la clé persistée.
+    try {
+      await prisma.$transaction(async (tx) => {
+        const existing = await tx.dMConversationKey.findFirst({
+          where: { userOneId, userTwoId, version: 1 },
+          select: { id: true },
+        });
+        if (existing) throw new KeyAlreadyExistsError();
+        await tx.dMConversationKey.createMany({
+          data: [
+            { userOneId, userTwoId, ownerId: userId, version: 1, encryptedKey: encryptedKeyForMe },
+            { userOneId, userTwoId, ownerId: peerId, version: 1, encryptedKey: encryptedKeyForPeer }
+          ],
+        });
+      }, { isolationLevel: 'Serializable' });
+    } catch (e: any) {
+      if (e instanceof KeyAlreadyExistsError || e?.code === 'P2034' || e?.code === 'P2002') {
+        res.status(409).json({ error: 'Key already exists' });
+        return;
+      }
+      throw e;
+    }
 
     res.status(201).json({ success: true, version: 1 });
   } catch (error) {

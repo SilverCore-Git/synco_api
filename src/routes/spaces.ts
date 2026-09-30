@@ -84,6 +84,8 @@ router.get('/:spaceId/members-keys', async (req: Request, res: Response): Promis
 });
 
 // POST /api/spaces/:spaceId/key - Distribute a new WorkspaceKey version
+class KeyAlreadyExistsError extends Error {}
+
 router.post('/:spaceId/key', express.json(), async (req: Request, res: Response): Promise<void> => {
   try {
     const spaceId = String(req.params.spaceId);
@@ -108,10 +110,28 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
       encryptedKey: k.encryptedKey
     }));
 
-    await prisma.workspaceKey.createMany({
-      data: createData,
-      skipDuplicates: true
-    });
+    // Deux clients peuvent générer la clé d'une même version en parallèle
+    // (plusieurs uploads, onglets ou admins). Avec skipDuplicates, chacun
+    // recevait 201 et chiffrait avec SA clé alors qu'une autre avait été
+    // persistée — voire des membres différents recevaient des clés
+    // différentes pour la même version. Le premier arrivé l'emporte, les
+    // autres reçoivent 409 et relisent la clé persistée.
+    try {
+      await prisma.$transaction(async (tx) => {
+        const existing = await tx.workspaceKey.findFirst({
+          where: { workspaceId: spaceId, version },
+          select: { id: true },
+        });
+        if (existing) throw new KeyAlreadyExistsError();
+        await tx.workspaceKey.createMany({ data: createData });
+      }, { isolationLevel: 'Serializable' });
+    } catch (e: any) {
+      if (e instanceof KeyAlreadyExistsError || e?.code === 'P2034' || e?.code === 'P2002') {
+        res.status(409).json({ error: 'Key already exists for this version' });
+        return;
+      }
+      throw e;
+    }
 
     res.status(201).json({ success: true, version });
   } catch (error) {
