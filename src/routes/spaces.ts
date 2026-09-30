@@ -847,6 +847,85 @@ router.get('/:spaceId/keys', async (req: Request, res: Response): Promise<void> 
   }
 });
 
+// POST /api/spaces/:spaceId/leave - Current user leaves the workspace
+// PATCH /:spaceId/members est réservé au propriétaire : un simple membre qui
+// voulait partir s'y faisait refuser (403) et restait membre en base.
+router.post('/:spaceId/leave', async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user!.sub;
+    const spaceId = String(req.params.spaceId);
+
+    const workspace = await prisma.workSpace.findFirst({ where: { id: spaceId } });
+    if (!workspace || !workspace.membersId.includes(userId))
+    {
+      res.status(404).json({ error: 'WorkSpace not found' });
+      return;
+    }
+
+    // Le propriétaire garde un accès total via ownerId (cf. resolvePermission) :
+    // le laisser "partir" ne lui retirerait rien et orphelinerait l'espace.
+    if (workspace.ownerId === userId)
+    {
+      res.status(403).json({ error: "Le propriétaire ne peut pas quitter son espace, il doit le supprimer." });
+      return;
+    }
+
+    const membersId = workspace.membersId.filter(id => id !== userId);
+
+    // Pas d'opérateur "retirer d'un tableau" côté Prisma : on relit les lignes
+    // qui contiennent l'utilisateur et on réécrit leur membersId filtré.
+    const [categories, threads] = await Promise.all([
+      prisma.category.findMany({
+        where: { workspaceId: spaceId, membersId: { has: userId } },
+        select: { id: true, membersId: true }
+      }),
+      prisma.thread.findMany({
+        where: { workspaceId: spaceId, membersId: { has: userId } },
+        select: { id: true, membersId: true }
+      })
+    ]);
+
+    await prisma.$transaction([
+      prisma.workSpace.update({
+        where: { id: spaceId },
+        data: { membersId }
+      }),
+      ...categories.map(c => prisma.category.update({
+        where: { id: c.id },
+        data: { membersId: c.membersId.filter(id => id !== userId) }
+      })),
+      ...threads.map(t => prisma.thread.update({
+        where: { id: t.id },
+        data: { membersId: t.membersId.filter(id => id !== userId) }
+      })),
+      prisma.threadKey.deleteMany({
+        where: { userId, thread: { workspaceId: spaceId } }
+      }),
+      prisma.workspaceKey.deleteMany({
+        where: { userId, workspaceId: spaceId }
+      })
+    ]);
+
+    // Sortir toutes les sessions de l'utilisateur de la room du space, puis
+    // prévenir toute l'org (même room que space:update, cf. websocket/routes/space.ts).
+    io.in(`user:${userId}`).socketsLeave(`space:${spaceId}`);
+    io.to(`org:${workspace.orgId}`).emit('space:updated', {
+      orgId: workspace.orgId,
+      spaceId,
+      data: { name: workspace.name, logo: workspace.logo, members: membersId }
+    });
+
+    res.status(200).json({ success: true, membersId });
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
 // PATCH /api/spaces/:spaceId/members - Update workspace members
 router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<void> => {
 

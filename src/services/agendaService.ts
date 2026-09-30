@@ -95,7 +95,7 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             // select connectionId seul : un NATIF mirroré vers Google porte
             // aussi une ligne ici (voir pushEventChangeToConnections), d'où le
             // garde `source !== 'NATIVE'` plus bas avant de l'exposer.
-            externalMappings: { select: { connectionId: true } }
+            externalMappings: { select: { connectionId: true, connection: { select: { color: true } } } }
         }
     });
 
@@ -104,7 +104,7 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
     const rootIds = roots.map(r => r.id);
     const allExceptions = await prisma.calendarEvent.findMany({
         where: { recurrenceParentId: { in: rootIds } },
-        include: { externalMappings: { select: { connectionId: true } } }
+        include: { externalMappings: { select: { connectionId: true, connection: { select: { color: true } } } } }
     });
 
     const exceptionsByParent = new Map<string, typeof allExceptions>();
@@ -113,6 +113,14 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
         list.push(exc);
         exceptionsByParent.set(exc.recurrenceParentId as string, list);
     }
+
+    // Un event importé d'un calendrier externe prend la couleur choisie pour
+    // ce calendrier (ExternalCalendarConnection.color) — résolue à la lecture,
+    // pas recopiée à l'import, pour qu'un changement de couleur du calendrier
+    // s'applique aussitôt à tous ses events. Repli sur la couleur propre de
+    // l'event si le calendrier n'en a pas.
+    const colorOf = (ev: { source: string; color: string | null; externalMappings: { connection: { color: string | null } }[] }) =>
+        ev.source !== 'NATIVE' ? (ev.externalMappings[0]?.connection.color ?? ev.color) : ev.color;
 
     const results: OccurrenceInstance[] = [];
     for (const root of roots) {
@@ -125,7 +133,7 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             startAt: root.startAt,
             endAt: root.endAt,
             allDay: root.allDay,
-            color: root.color,
+            color: colorOf(root),
             creatorId: root.creatorId,
             recurrenceRule: root.recurrenceRule as RecurrenceRule | null,
             attendees: rootAttendees,
@@ -141,7 +149,7 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             startAt: exc.startAt,
             endAt: exc.endAt,
             allDay: exc.allDay,
-            color: exc.color,
+            color: colorOf(exc),
             creatorId: exc.creatorId,
             originalStartAt: exc.originalStartAt as Date,
             isCancelled: exc.isCancelled,
