@@ -175,17 +175,51 @@ const isCdnRead = (req: express.Request) => req.method === 'GET' || req.method =
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300, // Limite raisonnable pour une utilisation normale
-  skip: (req) => isCdnRead(req) && req.path.startsWith('/cdn/'),
+  // Le CDN a ses propres quotas (lectures, écritures, parts d'upload).
+  skip: (req) => req.path.startsWith('/cdn/'),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
+// Écritures CDN par IP, AVANT authentification : ne borne que le volume
+// brut (y compris les requêtes au token invalide). Chaque part d'un upload
+// par morceaux est une requête : l'ancienne limite (30 / 15 min) interdisait
+// tout envoi de plus de 30 parts, et derrière un NAT tout un bureau
+// partageait ce quota. Les limites fines sont par utilisateur, ci-dessous.
 const cdnLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 30, // Limite d'uploads / écritures par IP
+  max: 20000,
   skip: isCdnRead,
   message: { error: 'Too many uploads, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Écritures CDN par utilisateur authentifié (monté après authMiddleware).
+// Les parts d'un upload par morceaux ont leur propre quota : elles sont
+// déjà bornées par la session (taille déclarée, quota de stockage réservé,
+// nombre de sessions par utilisateur).
+const isUploadPart = (req: express.Request) => req.method === 'PUT' && /^\/uploads\/[^/]+\/parts\/\d+$/.test(req.path);
+
+const cdnUserWriteLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  skip: (req) => isCdnRead(req) || isUploadPart(req),
+  message: { error: 'Trop d\'envois, réessayez plus tard.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// 10 Go en parts de 4 Mo ≈ 2 560 requêtes : large marge pour plusieurs
+// gros fichiers et les renvois de parts en échec.
+const cdnUserPartLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10000,
+  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  skip: (req) => !isUploadPart(req),
+  message: { error: 'Trop d\'envois, réessayez plus tard.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -234,8 +268,8 @@ app.use('/api/cdn', cdnLimiter, cdnReadLimiter);
 
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-app.use('/cdn', authMiddleware, banMiddleware, CDNRouter);
-app.use('/api/cdn', authMiddleware, banMiddleware, CDNRouter);
+app.use('/cdn', authMiddleware, banMiddleware, cdnUserWriteLimiter, cdnUserPartLimiter, CDNRouter);
+app.use('/api/cdn', authMiddleware, banMiddleware, cdnUserWriteLimiter, cdnUserPartLimiter, CDNRouter);
 
 // Route de réception des webhooks (PUBLIQUE - avant authMiddleware et avant express.json)
 // Cette route doit être accessible sans authentification JWT

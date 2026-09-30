@@ -5,6 +5,7 @@ import * as fs from 'fs/promises';
 import { fileManager } from './FileManager.js';
 import { resolveUploadTarget, detectSafeMimeType } from './uploadTarget.js';
 import { reserveStorage, ReleaseReservation } from './storageQuota.js';
+import uploadSessionRoutes from './uploadSessionRoutes.js';
 import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember } from '@/utils/access.js';
 import { fileURLToPath } from 'url';
@@ -95,6 +96,9 @@ const upload = multer({
 });
 
 const router = Router();
+
+// Upload par morceaux (reprenable, parts envoyées en parallèle).
+router.use('/uploads', uploadSessionRoutes);
 
 
 router.post('/upload', upload.single('file'), async (req: Request, res: Response): Promise<void> => {
