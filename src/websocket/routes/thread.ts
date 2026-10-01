@@ -69,7 +69,7 @@ const messageHistoryInclude = {
 // gardent messageHistoryInclude.
 const messageHistoryIncludeLite = {
     sender: { select: userSelectMinimal },
-    files: { select: { id: true, originalName: true, mimeType: true, size: true } },
+    files: { select: { id: true, originalName: true, mimeType: true, size: true, workspaceId: true } },
     reactions: {
         select: {
             emoji: true,

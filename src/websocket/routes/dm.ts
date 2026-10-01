@@ -80,7 +80,7 @@ const dmHistorySelect = {
     },
     // hash / encryptedFileKey / iv ne servent qu'au téléchargement, qui passe
     // par /api/cdn/meta — inutile de les déchiffrer pour chaque message.
-    files: { select: { id: true, originalName: true, mimeType: true, size: true } },
+    files: { select: { id: true, originalName: true, mimeType: true, size: true, workspaceId: true } },
     reactions: { select: { emoji: true, userId: true } },
 } as const;
 
