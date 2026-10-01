@@ -90,12 +90,12 @@ router.post('/:peerId/key', express.json(), async (req: Request, res: Response):
               select: { id: true },
             });
             if (existing) throw new KeyAlreadyExistsError();
-            await tx.dMConversationKey.createMany({
-              data: [
-                { userOneId, userTwoId, ownerId: userId, version: 1, encryptedKey: encryptedKeyForMe },
-                { userOneId, userTwoId, ownerId: peerId, version: 1, encryptedKey: encryptedKeyForPeer }
-              ],
-            });
+            const data = [{ userOneId, userTwoId, ownerId: userId, version: 1, encryptedKey: encryptedKeyForMe }];
+            // MP à soi-même : une seule copie, sinon les deux lignes violent l'unicité (P2002 → 409 à chaque envoi).
+            if (peerId !== userId) {
+              data.push({ userOneId, userTwoId, ownerId: peerId, version: 1, encryptedKey: encryptedKeyForPeer });
+            }
+            await tx.dMConversationKey.createMany({ data });
           }, { isolationLevel: 'Serializable' });
           break;
         } catch (e: any) {
