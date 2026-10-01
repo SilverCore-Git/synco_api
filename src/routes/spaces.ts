@@ -1,4 +1,5 @@
 import express, { Router, Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
 import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
@@ -175,6 +176,15 @@ router.get('/:spaceId/members-keys', async (req: Request, res: Response): Promis
 // POST /api/spaces/:spaceId/key - Distribute a new WorkspaceKey version
 class KeyAlreadyExistsError extends Error {}
 
+const MAX_KEY_WRITE_ATTEMPTS = 5;
+
+// cf. isSerializationFailure dans src/cdn/storageQuota.ts : P2034 signifie
+// que PostgreSQL a détecté un conflit de sérialisation entre deux
+// transactions concurrentes, pas que l'autre a forcément persisté sa clé —
+// il faut rejouer la transaction, pas la traiter comme KeyAlreadyExistsError.
+const isSerializationFailure = (error: unknown) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034';
+
 router.post('/:spaceId/key', express.json(), async (req: Request, res: Response): Promise<void> => {
   try {
     const spaceId = String(req.params.spaceId);
@@ -212,16 +222,27 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
     // différentes pour la même version. Le premier arrivé l'emporte, les
     // autres reçoivent 409 et relisent la clé persistée.
     try {
-      await prisma.$transaction(async (tx) => {
-        const existing = await tx.workspaceKey.findFirst({
-          where: { workspaceId: spaceId, version },
-          select: { id: true },
-        });
-        if (existing) throw new KeyAlreadyExistsError();
-        await tx.workspaceKey.createMany({ data: createData });
-      }, { isolationLevel: 'Serializable' });
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await prisma.$transaction(async (tx) => {
+            const existing = await tx.workspaceKey.findFirst({
+              where: { workspaceId: spaceId, version },
+              select: { id: true },
+            });
+            if (existing) throw new KeyAlreadyExistsError();
+            await tx.workspaceKey.createMany({ data: createData });
+          }, { isolationLevel: 'Serializable' });
+          break;
+        } catch (e: any) {
+          if (isSerializationFailure(e) && attempt < MAX_KEY_WRITE_ATTEMPTS) {
+            await new Promise((resolve) => setTimeout(resolve, 10 + Math.random() * 40 * attempt));
+            continue;
+          }
+          throw e;
+        }
+      }
     } catch (e: any) {
-      if (e instanceof KeyAlreadyExistsError || e?.code === 'P2034' || e?.code === 'P2002') {
+      if (e instanceof KeyAlreadyExistsError || e?.code === 'P2002') {
         res.status(409).json({ error: 'Key already exists for this version' });
         return;
       }
