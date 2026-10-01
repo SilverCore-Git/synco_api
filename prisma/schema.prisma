@@ -33,6 +33,7 @@ model User {
   receivedMessages   DMMessage[]         @relation("ReceivedMessages")
   dmMessageReactions DMMessageReaction[]
   orgMembers         OrgMember[]
+  cdnTransfers       CdnTransfer[]
   files              StoredFile[]
   webhooks           Webhook[]
 
@@ -154,20 +155,21 @@ model Organization {
   updatedAt DateTime @updatedAt
 
   // Relations
-  homeCategories       Category[]            @relation("OrganizationHomeCategories")
-  homeThreads          Thread[]              @relation("OrganizationHomeThreads")
-  workspaces           WorkSpace[]
-  members              OrgMember[]
-  invites              OrgInvite[]
-  files                StoredFile[]
-  folders              Folder[]
-  tasks                Task[]
-  todoLists            TodoList[]
-  tags                 Tag[]
-  aiChatSessions       AiChatSession[]
-  orgKeys              OrgKey[]
-  aiSessionKeys        AiSessionKey[]
-  roles                Role[]
+  homeCategories              Category[]                   @relation("OrganizationHomeCategories")
+  homeThreads                 Thread[]                     @relation("OrganizationHomeThreads")
+  workspaces                  WorkSpace[]
+  members                     OrgMember[]
+  invites                     OrgInvite[]
+  cdnTransfers                CdnTransfer[]
+  files                       StoredFile[]
+  folders                     Folder[]
+  tasks                       Task[]
+  todoLists                   TodoList[]
+  tags                        Tag[]
+  aiChatSessions              AiChatSession[]
+  orgKeys                     OrgKey[]
+  aiSessionKeys               AiSessionKey[]
+  roles                       Role[]
   calendarEvents              CalendarEvent[]
   calendarAccessGrants        CalendarAccessGrant[]
   externalCalendarConnections ExternalCalendarConnection[]
@@ -653,29 +655,23 @@ model DMMessageReaction {
 }
 
 model StoredFile {
-  id            String  @id @default(cuid())
-  originalName  String /// @encrypted
-  encoding      String? // ex: 7bit, utf8
-  mimeType      String // ex: application/pdf
-  size          BigInt // Taille en octets (BigInt pour les fichiers > 2GB)
-  // Set when the MIME type couldn't be verified by binary signature and
-  // isn't on the plain-text allowlist (e.g. SVG, HTML) — forces
-  // Content-Disposition: attachment on download regardless of ?inline=true,
-  // since such a file could smuggle a stored XSS if rendered inline (L5).
-  forceDownload Boolean @default(false)
+  id           String @id @default(uuid())
+  originalName String /// @encrypted
+  mimeType     String // déclaré par le client : le contenu est chiffré, jamais inspecté
+  size         BigInt // Taille stockée (chiffré), en octets
 
-  // Sécurité & Intégrité
+  // Contenu sur disque : <FM_DATA_DIR>/<blobId>.enc, écrit par synco_cdn.
+  // Distinct de l'id : une modification de contenu écrit un nouveau blob
+  // puis bascule blobId, sans changer l'identité du fichier (liens, tâches).
+  blobId String @unique
+
+  // Chiffrement de bout en bout (format v2 par morceaux, cf.
+  // synco_app/src/assets/utils/chunkedCryptoCore.ts). Le serveur ne voit
+  // jamais le clair : tout fichier est E2EE.
   hash             String /// @encrypted
-  isEncrypted      Boolean @default(true) // SSE (Legacy) ou E2EE
-  isE2EE           Boolean @default(false)
-  encryptedFileKey String? @db.Text /// @encrypted
-  keyVersion       Int?    @default(1)
-  iv               String? /// @encrypted // IV for file decryption
-
-  // OnlyOffice — document key issued when an editing session is opened via
-  // /cdn/onlyoffice-config, compared against the callback's `body.key` to
-  // stop a signed config token from being replayed against another file.
-  onlyOfficeKey String?
+  encryptedFileKey String @db.Text /// @encrypted
+  keyVersion       Int
+  iv               String /// @encrypted
 
   ownerId String
   owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
@@ -713,7 +709,71 @@ model StoredFile {
   // chaque chargement parcourait toute la table.
   @@index([dmMessageId])
   @@index([taskId])
+  // Listing d'un espace (GET /spaces/:id/files : workspaceId + tri createdAt)
+  @@index([workspaceId, createdAt])
+  // Clé étrangère SetNull : sans index, supprimer un dossier parcourt
+  // toute la table files.
+  @@index([folderId])
   @@map("files")
+}
+
+// Envoi en cours vers synco_cdn. Le ticket signé porte `id` (tid) et
+// `blobId` (fid) ; le CDN rappelle /internal/cdn/uploads/:tid/complete une
+// fois le fichier écrit, et la ligne StoredFile n'est créée (ou mise à jour)
+// qu'à ce moment, après revérification des droits.
+//
+// Tant qu'il est OPEN, un transfert compte dans le quota de l'organisation
+// (cf. src/cdn/storageQuota.ts) : la réservation survit aux redémarrages et
+// tient avec plusieurs processus API.
+model CdnTransfer {
+  id     String @id // tid
+  blobId String @unique // fid : nom du blob sur disque
+
+  // Création : id du StoredFile à créer (fixé dès l'ouverture, ce qui rend
+  // la finalisation idempotente). Remplacement de contenu : id du fichier
+  // existant, dont blobId basculera vers ce transfert.
+  fileId  String
+  replace Boolean @default(false)
+
+  ownerId      String
+  owner        User         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  orgId        String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  size     BigInt // taille exacte du chiffré, compte dans le quota
+  partSize Int
+
+  // Destination, rejouée par resolveUploadTarget à la finalisation
+  workspaceId String?
+  folderId    String?
+  messageId   String?
+  dmMessageId String?
+  taskId      String?
+
+  // Métadonnées E2EE recopiées dans StoredFile
+  originalName     String /// @encrypted
+  mimeType         String
+  encryptedFileKey String @db.Text /// @encrypted
+  keyVersion       Int
+  iv               String /// @encrypted
+
+  status      CdnTransferStatus @default(OPEN)
+  expiresAt   DateTime // expiration du ticket courant (renouvelable)
+  completedAt DateTime?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([orgId, status])
+  @@index([ownerId, status])
+  @@index([status, expiresAt])
+  @@index([fileId])
+  @@map("cdn_transfers")
+}
+
+enum CdnTransferStatus {
+  OPEN
+  COMPLETED
+  ABORTED
 }
 
 model Folder {
@@ -765,8 +825,8 @@ model Webhook {
   avatarUrl       String? @db.Text /// @encrypted
 
   // Sécurité
-  token  String @unique // Token dans l'URL
-  secret String @db.Text // Secret pour HMAC
+  token            String  @unique // Token dans l'URL
+  secret           String  @db.Text // Secret pour HMAC
   // Signature HMAC obligatoire. Défaut `false` en base pour ne pas casser les
   // intégrations existantes ; les NOUVEAUX webhooks sont créés à `true` par
   // le contrôleur (audit P17).
@@ -1269,7 +1329,7 @@ model CalendarEvent {
   // EXTERNAL_ICS = matérialisé suite au pull d'un flux ICS (URL ou fichier
   // uploadé) — lecture seule côté Synco, jamais repoussé nulle part (un
   // fichier/flux ICS statique n'a rien à recevoir en retour).
-  source          CalendarEventSource    @default(NATIVE)
+  source           CalendarEventSource    @default(NATIVE)
   externalMappings ExternalEventMapping[]
 
   createdAt DateTime @default(now())
@@ -1501,7 +1561,7 @@ model ExternalCalendarConnection {
   // même : le contenu de la notification n'est de toute façon jamais lu, elle
   // ne fait que déclencher un re-fetch authentifié (voir googleCalendarSync.ts).
   // Nul pour ICS_URL/ICS_FILE : aucun webhook fournisseur à vérifier.
-  webhookToken String?
+  webhookToken    String?
 
   // URL du flux ICS (ICS_URL uniquement) — traitée comme un secret : certains
   // fournisseurs (Google "adresse secrète au format iCal"...) encodent un
@@ -1543,8 +1603,8 @@ model ExternalEventMapping {
   externalEventId String
   externalEtag    String?
 
-  lastPushedAt DateTime?
-  lastPulledAt DateTime?
+  lastPushedAt          DateTime?
+  lastPulledAt          DateTime?
   // Dernier "modifié le" connu côté fournisseur, pour trancher un conflit
   // (l'event a changé des deux côtés entre deux syncs) par la modification la
   // plus récente plutôt qu'un écrasement silencieux.
@@ -1635,10 +1695,10 @@ enum ActivityReportSectionType {
 }
 
 model ActivityReport {
-  id     String  @id @default(cuid())
-  userId String
-  user   User    @relation("UserActivityReports", fields: [userId], references: [id], onDelete: Cascade)
-  name   String /// @encrypted
+  id      String  @id @default(cuid())
+  userId  String
+  user    User    @relation("UserActivityReports", fields: [userId], references: [id], onDelete: Cascade)
+  name    String /// @encrypted
   enabled Boolean @default(true)
 
   // Portée : une organisation, ou un espace précis dans celle-ci (spaceId nul
@@ -1650,20 +1710,20 @@ model ActivityReport {
   spaceId        String?
   space          WorkSpace?   @relation(fields: [spaceId], references: [id], onDelete: Cascade)
 
-  rhythm ActivityReportRhythm @default(DAILY)
+  rhythm            ActivityReportRhythm @default(DAILY)
   /// Minutes depuis minuit, dans `timezone`. Plusieurs valeurs = plusieurs
   /// envois par jour (ex. [510, 1080] pour 8h30 et 18h).
-  sendTimes Int[] @default([510])
+  sendTimes         Int[]                @default([510])
   /// 1 = lundi ... 7 = dimanche (ISO-8601). Vide = tous les jours.
-  activeWeekdays Int[] @default([])
+  activeWeekdays    Int[]                @default([])
   /// HOURLY seulement : intervalle entre deux envois.
-  intervalHours Int?
+  intervalHours     Int?
   /// HOURLY seulement : bornes de la plage d'envoi, en minutes depuis minuit.
   activeFromMinute  Int?
   activeUntilMinute Int?
   /// MONTHLY seulement : quantième, ou -1 pour « dernier jour du mois ».
-  dayOfMonth Int?
-  timezone   String @default("Europe/Paris")
+  dayOfMonth        Int?
+  timezone          String               @default("Europe/Paris")
 
   startsAt DateTime?
   endsAt   DateTime?
@@ -1672,15 +1732,15 @@ model ActivityReport {
   /// Plafond de rattrapage : borne la fenêtre après un arrêt prolongé.
   windowCapDays Int                      @default(7)
   /// Sans ça, un rapport horaire enverrait 24 e-mails vides par jour.
-  sendIfEmpty Boolean @default(false)
-  minItems    Int     @default(1)
-  introText   String? @db.Text /// @encrypted
+  sendIfEmpty   Boolean                  @default(false)
+  minItems      Int                      @default(1)
+  introText     String?                  @db.Text /// @encrypted
 
   /// Instant du prochain envoi dû. Le poller le réserve par updateMany
   /// conditionné sur cette valeur : sans ça, deux instances d'API enverraient
   /// chaque rapport deux fois (les crons tournent dans le process API).
-  nextRunAt DateTime?
-  lastRunAt DateTime?
+  nextRunAt  DateTime?
+  lastRunAt  DateTime?
   /// Borne basse de la prochaine fenêtre en mode WATERMARK.
   lastSentAt DateTime?
 

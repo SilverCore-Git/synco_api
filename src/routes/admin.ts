@@ -4,6 +4,7 @@ import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
 import { disconnectBannedUser } from '@/websocket/ws.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
+import { revokeUserTickets } from '@/cdn/cdnClient.js';
 
 const router = Router();
 
@@ -229,6 +230,7 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
 
         // Delete from DB
         await prisma.user.delete({ where: { id: userId } });
+        void revokeUserTickets(userId);
 
         // Remove any admin grant they held
         await prisma.adminGrant.deleteMany({ where: { userId } });
@@ -301,6 +303,9 @@ router.post('/users/:id/ban', async (req: Request, res: Response): Promise<void>
         // le bannissement doit déjà être opposable à la prochaine requête HTTP
         // au moment où le client apprend qu'il est banni.
         invalidateBanState(userId);
+        // Tickets du CDN déjà émis (envois, téléchargements) : refusés dès
+        // maintenant plutôt qu'à leur expiration.
+        void revokeUserTickets(userId);
         await disconnectBannedUser(userId, bannedAt, user.bannedReason).catch(err =>
             console.error('[ADMIN] Déconnexion temps réel du compte banni impossible:', err)
         );

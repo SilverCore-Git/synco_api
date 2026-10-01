@@ -15,6 +15,7 @@ import helmet from 'helmet';
 import cors from 'cors';
 import morgan from 'morgan';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './middleware/cdnRateLimits.js';
 
 import { handleErrors } from './middleware/auth.js';
 
@@ -61,6 +62,9 @@ import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
 import banMiddleware from './middleware/banMiddleware.js';
 import { fileManager } from './cdn/FileManager.js';
+import { cdnConfig } from './cdn/cdnConfig.js';
+import { startCdnCallbackServer } from './cdn/cdnInternalServer.js';
+import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
 
 
 const app = express();
@@ -73,6 +77,10 @@ const app = express();
 if (process.env.TRUST_PROXY_HOPS) {
   app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS));
 }
+
+// Tous les fichiers passent par synco_cdn : configuration incomplète =
+// démarrage refusé (cf. src/cdn/cdnConfig.ts et .env.example).
+cdnConfig();
 
 const PORT = Number(process.env.PORT) || 3000;
 const USE_HTTPS = process.env.API_USE_HTTPS !== 'false';
@@ -121,18 +129,17 @@ if (USE_HTTPS) {
 }
 
 // Middleware
-// Le format 'dev' loggue l'URL complète, query string incluse — or certaines
-// routes (ex. /cdn/download/:id) acceptent un token JWT en query string (cf.
-// authMiddleware.ts). On redéfinit le token `:url` pour ne jamais logger la
-// query string, quelle que soit la route (cf. audit MED-C).
+// Le format 'dev' loggue l'URL complète, query string incluse. On redéfinit
+// le token `:url` pour ne jamais logger la query string, quelle que soit la
+// route (secrets de liens, cf. audit MED-C).
 morgan.token('url', (req: express.Request) => (req.originalUrl ?? req.url ?? '').split('?')[0]);
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
   // COOP/COEP restent désactivés délibérément : cette API sert des ressources
-  // (fichiers CDN, éditeur OnlyOffice, appels LiveKit) intégrées cross-origin
-  // par synco_app et par le Document Server OnlyOffice, qui n'envoient pas les
-  // en-têtes CORP nécessaires pour survivre à un COEP strict (cf. audit HIGH-C).
+  // (appels LiveKit) intégrées cross-origin par synco_app, qui n'envoient pas
+  // les en-têtes CORP nécessaires pour survivre à un COEP strict (cf. audit
+  // HIGH-C).
   crossOriginOpenerPolicy: false,
   crossOriginEmbedderPolicy: false,
   // API JSON pure : aucune page HTML n'est censée être servie ni chargée dans
@@ -165,41 +172,20 @@ app.use(cors({
 }));
 
 // Rate Limiting pour protéger contre les attaques par force brute et DoS
-// Lectures de fichiers (GET /cdn/meta, /cdn/download…) : l'aperçu en ligne
-// des médias joints aux messages en émet deux par pièce jointe dès
-// l'ouverture d'un fil. Elles ont leur propre quota ci-dessous et ne doivent
-// consommer ni le quota d'upload (30/15 min — une quinzaine d'images
-// suffisait à bloquer tout téléchargement), ni le quota /api global.
-const isCdnRead = (req: express.Request) => req.method === 'GET' || req.method === 'HEAD';
-
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300, // Limite raisonnable pour une utilisation normale
-  skip: (req) => isCdnRead(req) && req.path.startsWith('/cdn/'),
+  // Le CDN a ses propres quotas (cf. middleware/cdnRateLimits.ts).
+  skip: (req) => req.path.startsWith('/cdn/'),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
-const cdnLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 30, // Limite d'uploads / écritures par IP
-  skip: isCdnRead,
-  message: { error: 'Too many uploads, please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-// Chaque lecture reste authentifiée et soumise à canAccessStoredFile : ce
-// quota ne borne que le volume (bande passante) par IP.
-const cdnReadLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 1500,
-  skip: (req) => !isCdnRead(req),
-  message: { error: 'Too many file requests, please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+// CDN : échecs d'authentification par IP avant authMiddleware, puis quotas
+// par utilisateur (ouvertures comptées, morceaux seulement plafonnés).
+const cdnAuthFailureLimiter = createCdnAuthFailureLimiter();
+const cdnUserLimiters = createCdnUserLimiters();
 
 // Brute-force du mot de passe courant : la route délègue la vérification à
 // Keycloak (grant ROPC), et le quota /api global (300/15 min) est un quota de
@@ -229,13 +215,11 @@ const aiLimiter = rateLimit({
 
 app.use('/api', apiLimiter);
 app.use('/api/users/me/password', passwordLimiter);
-app.use('/cdn', cdnLimiter, cdnReadLimiter);
-app.use('/api/cdn', cdnLimiter, cdnReadLimiter);
+app.use('/api/cdn', cdnAuthFailureLimiter);
 
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-app.use('/cdn', authMiddleware, banMiddleware, CDNRouter);
-app.use('/api/cdn', authMiddleware, banMiddleware, CDNRouter);
+app.use('/api/cdn', authMiddleware, banMiddleware, ...cdnUserLimiters, CDNRouter);
 
 // Route de réception des webhooks (PUBLIQUE - avant authMiddleware et avant express.json)
 // Cette route doit être accessible sans authentification JWT
@@ -313,8 +297,14 @@ app.use(handleErrors);
 // Start server
 server.listen(PORT, process.env.HOST, async () => {
   try {
-    // Initialisation de votre gestionnaire de fichiers
     await fileManager.init();
+    // Rappels de synco_cdn (fin d'envoi, abandon), sur leur propre port.
+    // Sans eux, aucun envoi ne peut aboutir : échec fatal.
+    await startCdnCallbackServer().catch((error) => {
+      console.error('❌ Écouteur des rappels du CDN (CDN_CALLBACK_LISTEN) :', error);
+      process.exit(1);
+    });
+    startCdnMaintenance();
 
     // Migration automatique : créer les rôles système pour les orgs existantes
     const { migrateExistingOrgs } = await import('./services/roleService.js');

@@ -10,6 +10,7 @@ import { io } from '../websocket/ws.js';
 import { safeEquals } from '@/utils/safeCompare.js';
 import { syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
+import { revokeUserTickets } from '@/cdn/cdnClient.js';
 
 // Le super-admin ne doit jamais pouvoir se retrouver sans compte exploitable
 // sur la plateforme — même mécanisme de protection que sur /api/admin (cf. src/routes/admin.ts).
@@ -921,6 +922,8 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
     // n'entame pas la suppression des données locales.
     const kcAdminClient = await getAdminClient();
     await kcAdminClient.users.del({ id: userId });
+
+    void revokeUserTickets(userId);
 
     try {
       await prisma.user.delete({ where: { id: userId } });

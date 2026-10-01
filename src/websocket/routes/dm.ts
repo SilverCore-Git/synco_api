@@ -422,7 +422,7 @@ export default (io: Server, socket: Socket) => {
         return 0;
     });
 
-    // Lie des fichiers déjà uploadés (cf. /api/cdn/upload, context.dmMessageId)
+    // Lie des fichiers déjà uploadés (cf. /api/cdn/transfers/uploads, dmMessageId)
     // à un DMMessage existant — équivalent de edit-message-files pour les
     // threads (thread.ts), sans la logique de rangement par dossier qui ne
     // s'applique pas à une conversation privée.
