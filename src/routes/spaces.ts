@@ -38,13 +38,102 @@ router.get('/:spaceId/key', async (req: Request, res: Response): Promise<void> =
     });
 
     if (!key) {
-      res.status(404).json({ error: 'Key not found' });
+      // keyExists : la clé de l'espace existe mais n'a pas encore été
+      // partagée avec ce membre (ajouté après sa création). Le client ne
+      // doit surtout pas en générer une nouvelle : il attend qu'un membre
+      // qui la détient la lui partage (cf. /key/share).
+      const existing = await prisma.workspaceKey.findFirst({ where: { workspaceId: spaceId }, select: { id: true } });
+      res.status(404).json({ error: 'Key not found', keyExists: !!existing });
       return;
     }
 
     res.json(key);
   } catch (error) {
     console.error("GET Workspace Key Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+/**
+ * Clé d'espace la plus récente détenue par l'appelant, et membres de
+ * l'espace qui ne l'ont pas. Partage réservé à qui détient déjà la clé :
+ * l'API ne peut pas la produire, elle ne fait que relayer des copies
+ * scellées par la clé publique de chaque destinataire.
+ */
+async function sharingContext(spaceId: string, userId: string) {
+  const [mine, workspace] = await Promise.all([
+    prisma.workspaceKey.findFirst({ where: { workspaceId: spaceId, userId }, orderBy: { version: 'desc' }, select: { version: true } }),
+    prisma.workSpace.findUnique({ where: { id: spaceId }, select: { membersId: true } }),
+  ]);
+  if (!mine || !workspace || !workspace.membersId.includes(userId)) return null;
+  return { version: mine.version, membersId: workspace.membersId };
+}
+
+// GET /api/spaces/:spaceId/key/missing - Membres sans la clé courante (pour un détenteur)
+router.get('/:spaceId/key/missing', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const spaceId = String(req.params.spaceId);
+    const context = await sharingContext(spaceId, req.user!.sub);
+    if (!context) {
+      res.status(403).json({ error: 'Seul un membre qui détient la clé peut la partager.' });
+      return;
+    }
+
+    const holders = await prisma.workspaceKey.findMany({
+      where: { workspaceId: spaceId, version: context.version },
+      select: { userId: true },
+    });
+    const held = new Set(holders.map((h) => h.userId));
+    const members = await prisma.user.findMany({
+      where: { id: { in: context.membersId.filter((id) => !held.has(id)) }, publicKey: { not: null } },
+      select: { id: true, publicKey: true },
+    });
+
+    res.json({ version: context.version, members });
+  } catch (error) {
+    console.error("GET Workspace Key missing Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+const shareKeySchema = z.object({
+  version: z.number().int().positive(),
+  keys: z.array(z.object({
+    userId: z.string().min(1).max(64),
+    encryptedKey: z.string().min(1).max(4096),
+  })).min(1).max(500),
+}).strict();
+
+// POST /api/spaces/:spaceId/key/share - Copies de la clé pour des membres qui ne l'ont pas
+router.post('/:spaceId/key/share', express.json(), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const spaceId = String(req.params.spaceId);
+    const parsed = shareKeySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
+
+    const context = await sharingContext(spaceId, req.user!.sub);
+    if (!context || context.version !== parsed.data.version) {
+      res.status(403).json({ error: 'Seul un membre qui détient cette version de la clé peut la partager.' });
+      return;
+    }
+    if (parsed.data.keys.some((k) => !context.membersId.includes(k.userId))) {
+      res.status(400).json({ error: 'Destinataire hors de l\'espace.' });
+      return;
+    }
+
+    // skipDuplicates : une copie existante n'est jamais remplacée (deux
+    // détenteurs peuvent partager en même temps, le premier l'emporte).
+    const { count } = await prisma.workspaceKey.createMany({
+      data: parsed.data.keys.map((k) => ({ workspaceId: spaceId, userId: k.userId, version: parsed.data.version, encryptedKey: k.encryptedKey })),
+      skipDuplicates: true,
+    });
+
+    res.status(201).json({ shared: count });
+  } catch (error) {
+    console.error("POST Workspace Key share Error:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
