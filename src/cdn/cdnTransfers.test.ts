@@ -39,6 +39,9 @@ fakeCdn.use((req: Request, res: Response) => {
 const fakeCdnServer: Server = await new Promise((resolve) => { const s = fakeCdn.listen(0, () => resolve(s)); });
 const portOf = (server: Server) => { const a = server.address(); return typeof a === 'object' && a ? a.port : 0; };
 
+// Les *_FILE d'un .env de développement primeraient sur les valeurs de test.
+delete process.env.CDN_INTERNAL_SECRET_FILE;
+delete process.env.CDN_TICKET_PRIVATE_KEY_FILE;
 Object.assign(process.env, {
     FM_DATA_DIR: storageDir,
     CDN_URL: 'https://cdn.test',
@@ -265,6 +268,25 @@ describe('envoi d\'un nouveau fichier', () => {
         expect((await call(OWNER, `/api/cdn/${open.fileId}`, { method: 'DELETE' })).status).toBe(200);
         expect(await prisma.storedFile.findUnique({ where: { id: open.fileId } })).toBeNull();
         expect(await exists(path.join(storageDir, `${blobId}.enc`))).toBe(false);
+    });
+});
+
+describe('salon d\'organisation (hors espace)', () => {
+    test('les métadonnées indiquent le salon, dont la clé emballe la DEK', async () => {
+        const category = await prisma.category.create({ data: { name: 'Cat', index: 0, ownerId: OWNER, organizationId: ORG, membersId: [OWNER] } });
+        const thread = await prisma.thread.create({ data: { name: 'Général', type: 'text', index: 0, categoryId: category.id, ownerId: OWNER, organizationId: ORG, membersId: [OWNER] } });
+        const message = await prisma.message.create({ data: { threadId: thread.id, senderId: OWNER, content: 'x', nonce: 'n' } });
+
+        const open = await (await openUpload(OWNER, { workspaceId: undefined, messageId: message.id })).json() as any;
+        const done = await (await cdnFinishes(open, decodeTicket(open.ticket))).json() as any;
+        const meta = await (await call(OWNER, `/api/cdn/meta/${done.id}`)).json() as any;
+        expect(meta.threadId).toBe(thread.id);
+        expect(meta.workspaceId).toBeNull();
+
+        await prisma.storedFile.deleteMany({ where: { messageId: message.id } });
+        await prisma.message.delete({ where: { id: message.id } });
+        await prisma.thread.delete({ where: { id: thread.id } });
+        await prisma.category.delete({ where: { id: category.id } });
     });
 });
 
