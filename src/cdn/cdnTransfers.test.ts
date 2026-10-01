@@ -247,6 +247,19 @@ describe('envoi d\'un nouveau fichier', () => {
         expect(res.status).toBe(403);
     });
 
+    test('déplacement vers le dossier d\'une autre organisation : refusé', async () => {
+        const foreign = await prisma.folder.create({ data: { name: 'Ailleurs', orgId: SMALL_ORG, ownerId: OWNER } });
+        const res = await call(OWNER, `/api/cdn/meta/${open.fileId}`, {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ update: { folderId: foreign.id } }),
+        });
+        expect(res.status).toBe(403);
+        await prisma.folder.delete({ where: { id: foreign.id } });
+        const renamed = await call(OWNER, `/api/cdn/meta/${open.fileId}`, {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ update: { originalName: 'final.pdf' } }),
+        });
+        expect(renamed.status).toBe(200);
+    });
+
     test('suppression : ligne et blob', async () => {
         const blobId = (await prisma.storedFile.findUniqueOrThrow({ where: { id: open.fileId } })).blobId;
         expect((await call(OWNER, `/api/cdn/${open.fileId}`, { method: 'DELETE' })).status).toBe(200);

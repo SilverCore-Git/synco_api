@@ -92,6 +92,16 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
             return;
         }
 
+        // Le dossier de destination doit appartenir à la même organisation :
+        // sinon le fichier apparaîtrait dans le listing d'une autre.
+        if (parsed.data.folderId) {
+            const folder = await prisma.folder.findFirst({ where: { id: parsed.data.folderId, orgId: file.orgId }, select: { id: true } });
+            if (!folder) {
+                res.status(403).json({ error: 'Invalid folder' });
+                return;
+            }
+        }
+
         const responseMeta = toFileResponse(await fileManager.updateMetadata(id, parsed.data));
         res.status(200).json(responseMeta);
         io.to(`org:${file.orgId}`).emit('file-updated', { file: responseMeta });
