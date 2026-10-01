@@ -96,9 +96,10 @@ const getUser = async (userId: string) => {
 
     try {
         const user = await getUserProfile(userId);
+        // Pas d'e-mail : cet objet est diffusé à tout le salon avec chaque
+        // nouveau message (new-message), et aucun client ne s'en sert.
         const userData = {
             id: user.id,
-            email: user.email,
             name: user.name,
             avatarUrl: user.avatarUrl,
         };
@@ -111,6 +112,24 @@ const getUser = async (userId: string) => {
     }
 
 };
+
+// Permissions de gestion d'un salon (thread:update / thread:delete). L'orgId
+// vient du client : sans vérifier que le salon lui appartient réellement,
+// n'importe quel propriétaire de SA propre organisation (tout compte peut en
+// créer une) obtenait toutes les permissions et pouvait supprimer, renommer
+// ou verrouiller un salon de n'importe quelle autre organisation dont il
+// connaissait l'id. Les permissions sont résolues sur l'espace du salon
+// (surcharges de rôles comprises).
+async function getThreadManagePermission(userId: string, threadId: string, orgId: string) {
+    const target = await prisma.thread.findUnique({
+        where: { id: threadId },
+        select: { organizationId: true, workspaceId: true, workspace: { select: { orgId: true } } },
+    });
+    const realOrgId = target?.organizationId ?? target?.workspace?.orgId;
+    if (!target || !realOrgId || realOrgId !== orgId) return null;
+
+    return getPermission(userId, target.workspaceId ? { orgId: realOrgId, spaceId: target.workspaceId } : { orgId: realOrgId });
+}
 
 export default (io: Server, socket: Socket) => {
 
@@ -402,17 +421,23 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const perms = await getPermission(userId, { threadId: payload.threadId });
-
-            if (!perms) {
-                if (callback) callback({ error: "Interdit" });
-                return socket.emit("error", "Interdit.");
-            }
-
-            const thread = await prisma.thread.findUnique({ where: { id: payload.threadId } });
-            if (!thread || (thread.isPrivate && !thread.membersId.includes(userId))) {
+            // Même règle que la lecture (join-thread) : getPermission({ threadId })
+            // n'évaluait que l'organisation, si bien que tout membre de l'org
+            // pouvait écrire dans les salons d'espaces auxquels il n'a aucun lien.
+            const access = await requireThreadAccess(userId, payload.threadId);
+            if (!access.ok) {
                 if (callback) callback({ error: "Accès refusé" });
-                return socket.emit("error", "Accès refusé au salon privé.");
+                return socket.emit("error", "Accès refusé au salon.");
+            }
+            const perms = access.perm;
+
+            const thread = await prisma.thread.findUnique({
+                where: { id: payload.threadId },
+                select: { isReadOnly: true, ownerId: true, writersId: true }
+            });
+            if (!thread) {
+                if (callback) callback({ error: "Accès refusé" });
+                return socket.emit("error", "Accès refusé au salon.");
             }
 
             if (thread.isReadOnly) {
@@ -741,7 +766,7 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const perms = await getPermission(userId, { threadId: threadId, orgId });
+            const perms = await getThreadManagePermission(userId, threadId, orgId);
             if (!perms || (perms.role !== 'OWNER' && !perms.permissions['FOLDER_DELETE'])) {
                 return socket.emit("error", "Interdit.");
             }
@@ -778,7 +803,7 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const perms = await getPermission(userId, { threadId: threadId, orgId });
+            const perms = await getThreadManagePermission(userId, threadId, orgId);
             if (!perms || (perms.role !== 'OWNER' && !perms.permissions['FOLDER_MANAGE'])) {
                 return socket.emit("error", "Interdit.");
             }
@@ -814,6 +839,10 @@ export default (io: Server, socket: Socket) => {
     });
 
     socket.on("typing", ({ threadId, isTyping }: { threadId: string, isTyping: boolean }) => {
+        // Seulement depuis le salon où join-thread a fait entrer ce socket
+        // (accès vérifié) — sinon n'importe qui pouvait signaler une frappe
+        // dans n'importe quel salon.
+        if (!socket.rooms.has(`thread:${threadId}`)) return;
         socket.to(`thread:${threadId}`).emit("user-typing", {
             userId: socket.data.userId,
             isTyping
