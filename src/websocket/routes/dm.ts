@@ -42,6 +42,57 @@ const dmMessageInclude = {
     }
 } as const;
 
+// Historique "allégé", envoyé aux clients qui passent par l'accusé de
+// réception de join-dm (et `lite: true` sur load-more-dm). Un DM n'implique
+// que deux utilisateurs, que le client a déjà dans openedOrg.members : ni
+// sender/recipient (avec leur publicKey JWK, répétés à chaque message), ni les
+// utilisateurs des réactions ne sont utiles — il les retrouve par id. Chaque
+// champ omis est aussi un déchiffrement prisma-field-encryption de moins.
+// Les anciens clients (qui écoutent dm:history) gardent dmMessageInclude.
+const dmHistorySelect = {
+    id: true,
+    senderId: true,
+    recipientId: true,
+    replyToId: true,
+    isE2EE: true,
+    content: true,
+    nonce: true,
+    encryptedAesKey: true,
+    selfEncryptedAesKey: true,
+    type: true,
+    voiceInviteThreadId: true,
+    voiceInviteOrgId: true,
+    voiceInviteSpaceId: true,
+    voiceInviteThreadName: true,
+    edited: true,
+    createdAt: true,
+    replyMessage: {
+        select: {
+            id: true,
+            senderId: true,
+            isE2EE: true,
+            content: true,
+            nonce: true,
+            encryptedAesKey: true,
+            selfEncryptedAesKey: true,
+            type: true,
+        }
+    },
+    // hash / encryptedFileKey / iv ne servent qu'au téléchargement, qui passe
+    // par /api/cdn/meta — inutile de les déchiffrer pour chaque message.
+    files: { select: { id: true, originalName: true, mimeType: true, size: true, isE2EE: true } },
+    reactions: { select: { emoji: true, userId: true } },
+} as const;
+
+function dmConversationWhere(userId: string, otherUserId: string) {
+    return {
+        OR: [
+            { senderId: userId, recipientId: otherUserId },
+            { senderId: otherUserId, recipientId: userId }
+        ]
+    };
+}
+
 // Short-TTL cache to avoid re-running the membership check on every
 // join-dm / dm:send-message — org membership changes are rare, and the
 // underlying query was showing up as the main cause of slow DM loads.
@@ -90,52 +141,106 @@ export async function sharesOrgWith(userId: string, otherUserId: string): Promis
     return shared;
 }
 
+// Variante quand le client indique l'organisation où il regarde la
+// conversation : une seule requête sur l'index unique (organizationId,
+// userId) au lieu des deux requêtes enchaînées de sharesOrgWith. Un résultat
+// négatif n'est pas mis en cache : les deux utilisateurs peuvent encore
+// partager une AUTRE organisation.
+async function sharesGivenOrg(orgId: string, userId: string, otherUserId: string): Promise<boolean> {
+    const cacheKey = sharesOrgCacheKey(userId, otherUserId);
+    if (sharesOrgCache.get(cacheKey) === true) return true;
+
+    const participants = [...new Set([userId, otherUserId])];
+    const count = await prisma.orgMember.count({
+        where: { organizationId: orgId, userId: { in: participants } },
+    });
+
+    if (count === participants.length) {
+        sharesOrgCache.set(cacheKey, true);
+        return true;
+    }
+    return false;
+}
+
 export default (io: Server, socket: Socket) => {
 
-    socket.on("join-dm", async ({ recipientId, limit = 40 }: { recipientId: string; limit?: number }) => {
+    // Deux modes :
+    // - avec accusé de réception (clients à jour) : l'historique allégé
+    //   (dmHistorySelect) revient dans l'ack, qui le lie sans ambiguïté à SA
+    //   requête ; le client y ajoute joinId pour écarter une réponse périmée.
+    // - sans (anciens clients) : émission dm:history avec dmMessageInclude,
+    //   comme avant.
+    socket.on("join-dm", async (
+        { recipientId, orgId, joinId, limit = 40 }: { recipientId: string; orgId?: string; joinId?: number; limit?: number },
+        ack?: (res: any) => void
+    ) => {
 
         const userId = socket.data.userId;
         const safeLimit = Math.min(limit, 100);
+        const reply = typeof ack === 'function';
+        const fail = (message: string) => reply ? ack!({ error: message, joinId }) : socket.emit("error", message);
 
-        if (!(await sharesOrgWith(userId, recipientId))) {
-            return socket.emit("error", "Impossible d'accéder à cette conversation.");
-        }
-
-        const dmRoomId = `dm:${[userId, recipientId].sort().join('_')}`;
-
-        socket.rooms.forEach((room: string) => {
-            if (room.startsWith("dm:")) socket.leave(room);
-        });
-
-        socket.join(dmRoomId);
+        // Un nouveau join-dm de ce socket annule le précédent : deux join
+        // lancés coup sur coup peuvent se terminer dans le désordre, et
+        // l'ancien rejoignait alors son salon (et renvoyait son historique)
+        // APRÈS le nouveau.
+        const seq = socket.data.dmJoinSeq = (socket.data.dmJoinSeq ?? 0) + 1;
 
         try {
 
-            const lastMessages = await prisma.dMMessage.findMany({
-                where: {
-                    OR: [
-                        { senderId: userId, recipientId: recipientId },
-                        { senderId: recipientId, recipientId: userId }
-                    ]
-                },
-                take: safeLimit + 1,
-                orderBy: { createdAt: 'desc' },
-                include: dmMessageInclude
+            // Contrôle d'accès et lecture de l'historique en parallèle : rien
+            // n'est envoyé ni rejoint tant que le contrôle n'a pas abouti.
+            const [allowed, lastMessages] = await Promise.all([
+                (orgId ? sharesGivenOrg(orgId, userId, recipientId) : Promise.resolve(false))
+                    .then(ok => ok || sharesOrgWith(userId, recipientId)),
+                reply
+                    ? prisma.dMMessage.findMany({
+                        where: dmConversationWhere(userId, recipientId),
+                        take: safeLimit + 1,
+                        orderBy: { createdAt: 'desc' },
+                        select: dmHistorySelect
+                    })
+                    : prisma.dMMessage.findMany({
+                        where: dmConversationWhere(userId, recipientId),
+                        take: safeLimit + 1,
+                        orderBy: { createdAt: 'desc' },
+                        include: dmMessageInclude
+                    }),
+            ]);
+
+            if (seq !== socket.data.dmJoinSeq) {
+                if (reply) ack!({ stale: true, joinId });
+                return 0;
+            }
+
+            if (!allowed) {
+                fail("Impossible d'accéder à cette conversation.");
+                return 0;
+            }
+
+            const dmRoomId = `dm:${[userId, recipientId].sort().join('_')}`;
+            socket.rooms.forEach((room: string) => {
+                if (room.startsWith("dm:") && room !== dmRoomId) socket.leave(room);
             });
+            socket.join(dmRoomId);
 
             const hasMore = lastMessages.length > safeLimit;
             const messagesToSend = hasMore ? lastMessages.slice(0, -1) : lastMessages;
 
-            socket.emit("dm:history", {
+            const payload = {
                 recipientId: recipientId,
                 messages: messagesToSend.reverse(),
-                hasMore
-            });
+                hasMore,
+                joinId,
+            };
+
+            if (reply) ack!(payload);
+            else socket.emit("dm:history", payload);
 
         }
         catch (error) {
             console.error("Erreur History DM:", error);
-            socket.emit("error", "Impossible de charger l'historique.");
+            fail("Impossible de charger l'historique.");
         }
 
         return 0;
@@ -143,14 +248,16 @@ export default (io: Server, socket: Socket) => {
     });
 
     // Load more DM messages with pagination
-    socket.on("load-more-dm", async ({ recipientId, before, limit = 20 }: { recipientId: string; before: string; limit?: number }) => {
+    socket.on("load-more-dm", async ({ recipientId, before, limit = 20, lite = false }: { recipientId: string; before: string; limit?: number; lite?: boolean }) => {
         const userId = socket.data.userId;
         const safeLimit = Math.min(limit, 100);
 
         try {
-            // Find the reference message to get its createdAt for proper pagination
+            // Simple contrôle d'existence du curseur : select id seul, sinon
+            // tous les champs chiffrés du message étaient déchiffrés pour rien.
             const refMessage = await prisma.dMMessage.findUnique({
-                where: { id: before }
+                where: { id: before },
+                select: { id: true }
             });
 
             if (!refMessage) {
@@ -158,19 +265,18 @@ export default (io: Server, socket: Socket) => {
                 return;
             }
 
-            const moreMessages = await prisma.dMMessage.findMany({
-                where: {
-                    OR: [
-                        { senderId: userId, recipientId: recipientId },
-                        { senderId: recipientId, recipientId: userId }
-                    ]
-                },
+            const page = {
+                where: dmConversationWhere(userId, recipientId),
                 take: safeLimit + 1, // Take one extra to check if there are more
                 skip: 1, // Skip the cursor itself — without this the reference message duplicates
                 cursor: { id: before },
-                orderBy: { createdAt: 'desc' },
-                include: dmMessageInclude
-            });
+                orderBy: { createdAt: 'desc' as const },
+            };
+
+            // `lite` : même historique allégé que join-dm (cf. dmHistorySelect).
+            const moreMessages = lite
+                ? await prisma.dMMessage.findMany({ ...page, select: dmHistorySelect })
+                : await prisma.dMMessage.findMany({ ...page, include: dmMessageInclude });
 
             // hasMore is true if we got more messages than the limit (meaning there are more to load)
             const hasMore = moreMessages.length > safeLimit;
