@@ -49,6 +49,15 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
             }
         }
 
+        // Pièce jointe d'un salon hors espace (salon d'organisation) : sa DEK
+        // est emballée par la clé du salon, que le client doit pouvoir
+        // retrouver.
+        let threadId: string | undefined;
+        if (!file.workspaceId && file.messageId) {
+            const message = await prisma.message.findUnique({ where: { id: file.messageId }, select: { threadId: true } });
+            threadId = message?.threadId ?? undefined;
+        }
+
         // Ticket de téléchargement (15 min) lié à la taille et à la date de
         // modification du blob : si le contenu est remplacé entre-temps, le
         // CDN répond 409 et le client redemande ces métadonnées.
@@ -61,7 +70,7 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
             console.error(`[CDNRoutes] blob absent du disque pour le fichier ${file.id}`);
         }
 
-        res.status(200).json({ ...toFileResponse(file), dmPeerId, download });
+        res.status(200).json({ ...toFileResponse(file), dmPeerId, threadId, download });
     } catch (error) {
         if (!(error instanceof FileNotFoundError)) console.error('[CDNRoutes] meta :', error);
         res.status(404).json({ error: 'Métadonnées introuvables.' });
