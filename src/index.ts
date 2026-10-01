@@ -9,6 +9,14 @@ import https from "https";
 import http from "http";
 import path from "path";
 import fs from "fs";
+import { fileURLToPath } from "url";
+
+// `__dirname` n'existe pas en ESM et Bun le fige à la valeur résolue au
+// moment du build (bun build --format=esm) plutôt qu'à l'exécution — un
+// dist construit sur une machine et déployé sur une autre pointe alors vers
+// un chemin qui n'existe pas sur le serveur. `import.meta.url`, lui, reste
+// dynamique au runtime même une fois bundlé (cf. incident ENOENT certs/).
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import express from 'express';
 import 'dotenv/config';
 import helmet from 'helmet';
@@ -117,12 +125,17 @@ if (process.env.NODE_ENV === 'production') {
 // Create HTTP or HTTPS server based on configuration
 let server;
 if (USE_HTTPS) {
-  const sslOptions = {
-    key: fs.readFileSync(path.join(__dirname, '../certs/server.key')),
-    cert: fs.readFileSync(path.join(__dirname, '../certs/server.crt'))
-  };
-  server = https.createServer(sslOptions, app);
-  console.log('[API] Using HTTPS server');
+  try {
+    const sslOptions = {
+      key: fs.readFileSync(path.join(__dirname, '../certs/server.key')),
+      cert: fs.readFileSync(path.join(__dirname, '../certs/server.crt'))
+    };
+    server = https.createServer(sslOptions, app);
+    console.log('[API] Using HTTPS server');
+  } catch (error) {
+    console.log('[API] SSL certificates not found, using HTTP server');
+    server = http.createServer(app);
+  }
 } else {
   server = http.createServer(app);
   console.log('[API] Using HTTP server');

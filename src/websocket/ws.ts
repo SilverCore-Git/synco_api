@@ -3,6 +3,7 @@ import { createServer } from 'http';
 import https from 'https';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import routes from "./routes/index.js";
 import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
@@ -41,6 +42,11 @@ const LIGHT_EVENTS = new Set([
 const RATE_LIMITS = { light: 600, default: 300 } as const; // événements / minute / utilisateur
 const RATE_LIMIT_ERROR = "Trop de requêtes, réessayez dans quelques secondes.";
 
+
+// `__dirname` n'existe pas en ESM et Bun le fige à la valeur résolue au
+// moment du build plutôt qu'à l'exécution (cf. src/index.ts) — on reconstruit
+// via `import.meta.url`, qui reste dynamique même une fois bundlé.
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Use HTTPS only if explicitly enabled and SSL certificates are available
 // Uses the same configuration as the main API server
