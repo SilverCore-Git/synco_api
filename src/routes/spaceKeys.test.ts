@@ -59,6 +59,22 @@ afterAll(async () => {
     await prisma.$disconnect();
 });
 
+describe('première clé d\'un espace', () => {
+    test('un simple membre peut l\'amorcer (version 1), pas un non-membre ; jamais de remplacement', async () => {
+        const fresh = `${RUN}-fresh`;
+        await prisma.workSpace.create({ data: { id: fresh, orgId: ORG, ownerId: OWNER, name: 'Neuf', membersId: [OWNER, LATE] } });
+        const keys = [{ userId: LATE, encryptedKey: 'a' }, { userId: OWNER, encryptedKey: 'b' }];
+
+        expect((await post(OUTSIDER, `/${fresh}/key`, { keys, version: 1 })).status).toBe(403);
+        expect((await post(LATE, `/${fresh}/key`, { keys, version: 1 })).status).toBe(201);
+        expect((await post(LATE, `/${fresh}/key`, { keys, version: 1 })).status).toBe(409);
+        expect((await post(LATE, `/${fresh}/key`, { keys, version: 2 })).status).toBe(403);
+
+        await prisma.workspaceKey.deleteMany({ where: { workspaceId: fresh } });
+        await prisma.workSpace.delete({ where: { id: fresh } });
+    });
+});
+
 describe('clé d\'espace non partagée', () => {
     test('GET /key : 404 avec keyExists, pour que le client n\'en génère pas une nouvelle', async () => {
         const res = await call(LATE, `/${SPACE}/key`);

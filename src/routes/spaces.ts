@@ -182,7 +182,13 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
     const { keys, version } = req.body; // keys is an array of { userId, encryptedKey }
 
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || !perm.permissions['SPACE_MANAGE']) {
+    // Première clé d'un espace (version 1) : tout membre peut l'amorcer, au
+    // premier fichier envoyé — sans quoi un simple membre ne pourrait rien
+    // déposer dans un espace neuf (tout fichier est chiffré de bout en
+    // bout). Les versions suivantes (rotation) restent réservées aux
+    // administrateurs. Une clé déjà existante n'est jamais remplacée (409).
+    const bootstrap = version === 1 && !!perm && await isSpaceMember(userId, spaceId, perm);
+    if (!perm || (!bootstrap && !perm.permissions['SPACE_MANAGE'])) {
       res.status(403).json({ error: 'Unauthorized. Only admins can distribute keys.' });
       return;
     }
