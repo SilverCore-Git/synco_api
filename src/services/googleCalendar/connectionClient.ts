@@ -1,11 +1,12 @@
-import { google, calendar_v3 } from 'googleapis';
+import { calendar, calendar_v3 } from '@googleapis/calendar';
+import type { OAuth2Client } from 'google-auth-library';
 import type { ExternalCalendarConnection } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
 import { decryptOAuthSecret, encryptOAuthSecret } from '@/utils/googleCalendarCrypto.js';
 import { newOAuth2Client } from './oauthClient.js';
 
 export interface GoogleClient {
-    auth: InstanceType<typeof google.auth.OAuth2>;
+    auth: OAuth2Client;
     calendar: calendar_v3.Calendar;
 }
 
@@ -72,7 +73,7 @@ export async function getGoogleClientForConnection(rawConnection: ExternalCalend
         prisma.externalCalendarConnection.update({ where: { id: connection.id }, data }).catch(() => {});
     });
 
-    return { auth: client, calendar: google.calendar({ version: 'v3', auth: client }) };
+    return { auth: client, calendar: calendar({ version: 'v3', auth: client }) };
 }
 
 // Le refresh token a été rejeté (révoqué côté Google, ou compte supprimé) —

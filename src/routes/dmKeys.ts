@@ -1,4 +1,5 @@
 import express, { Router, Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
 import { sharesOrgWith } from '@/websocket/routes/dm.js';
 
@@ -47,6 +48,17 @@ router.get('/:peerId/key', async (req: Request, res: Response): Promise<void> =>
 });
 
 // POST /api/dm/:peerId/key - Create version 1 of the DMConversationKey (both wrapped copies)
+class KeyAlreadyExistsError extends Error {}
+
+const MAX_ATTEMPTS = 5;
+
+// cf. isSerializationFailure dans src/cdn/storageQuota.ts : P2034 signifie
+// que PostgreSQL a détecté un conflit de sérialisation entre deux
+// transactions concurrentes, pas que l'autre a forcément persisté sa clé —
+// il faut rejouer la transaction, pas la traiter comme KeyAlreadyExistsError.
+const isSerializationFailure = (error: unknown) =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034';
+
 router.post('/:peerId/key', express.json(), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
@@ -65,13 +77,42 @@ router.post('/:peerId/key', express.json(), async (req: Request, res: Response):
 
     const [userOneId, userTwoId] = sortedPair(userId, peerId);
 
-    await prisma.dMConversationKey.createMany({
-      data: [
-        { userOneId, userTwoId, ownerId: userId, version: 1, encryptedKey: encryptedKeyForMe },
-        { userOneId, userTwoId, ownerId: peerId, version: 1, encryptedKey: encryptedKeyForPeer }
-      ],
-      skipDuplicates: true
-    });
+    // Les deux participants peuvent créer la clé en même temps (pièces
+    // jointes envoyées simultanément). Avec skipDuplicates, les deux
+    // recevaient 201 et chiffraient chacun avec leur propre clé : le premier
+    // arrivé l'emporte, l'autre reçoit 409 et relit la clé persistée.
+    try {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await prisma.$transaction(async (tx) => {
+            const existing = await tx.dMConversationKey.findFirst({
+              where: { userOneId, userTwoId, version: 1 },
+              select: { id: true },
+            });
+            if (existing) throw new KeyAlreadyExistsError();
+            const data = [{ userOneId, userTwoId, ownerId: userId, version: 1, encryptedKey: encryptedKeyForMe }];
+            // MP à soi-même : une seule copie, sinon les deux lignes violent l'unicité (P2002 → 409 à chaque envoi).
+            if (peerId !== userId) {
+              data.push({ userOneId, userTwoId, ownerId: peerId, version: 1, encryptedKey: encryptedKeyForPeer });
+            }
+            await tx.dMConversationKey.createMany({ data });
+          }, { isolationLevel: 'Serializable' });
+          break;
+        } catch (e: any) {
+          if (isSerializationFailure(e) && attempt < MAX_ATTEMPTS) {
+            await new Promise((resolve) => setTimeout(resolve, 10 + Math.random() * 40 * attempt));
+            continue;
+          }
+          throw e;
+        }
+      }
+    } catch (e: any) {
+      if (e instanceof KeyAlreadyExistsError || e?.code === 'P2002') {
+        res.status(409).json({ error: 'Key already exists' });
+        return;
+      }
+      throw e;
+    }
 
     res.status(201).json({ success: true, version: 1 });
   } catch (error) {

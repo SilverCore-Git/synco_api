@@ -13,7 +13,15 @@ const KEY_LENGTH = 32;
 
 const MASTER_KEY = process.env.SYNCO_GOOGLE_OAUTH_MASTER_KEY || '';
 
-const isDirectRun = import.meta.url === `file://${process.argv[1]}`;
+// `import.meta.url === file://${process.argv[1]}` breaks once this file is
+// bundled with the rest of the app (bun build): every module then shares
+// the single bundle's import.meta.url, so the comparison is always true in
+// production — it both reprints a throwaway key on every boot AND silently
+// disables the fail-fast below for a missing/invalid real key. Comparing
+// against this file's own name survives bundling: only `bun run
+// src/utils/googleCalendarCrypto.ts` (never the bundled dist/index.js)
+// matches it. (cf. src/utils/webhookCrypto.ts, same bug)
+const isDirectRun = process.argv[1]?.endsWith('googleCalendarCrypto.ts') ?? false;
 
 if (!isDirectRun && (!MASTER_KEY || MASTER_KEY.length < 44)) {
     throw new Error(
@@ -70,6 +78,6 @@ export async function main() {
     console.log(generateMasterKey());
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isDirectRun) {
     main().catch(console.error);
 }

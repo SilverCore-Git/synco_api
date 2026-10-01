@@ -10,7 +10,10 @@ if (!connectionString) {
 }
 
 const pool = new pg.Pool({ connectionString });
-const adapter = new PrismaPg(pool);
+// pg ignore le paramètre `?schema=` de l'URL (propre à Prisma) : il est
+// transmis à l'adaptateur, qui qualifie les tables avec ce schéma.
+const schema = new URL(connectionString).searchParams.get('schema') || undefined;
+const adapter = new PrismaPg(pool, schema ? { schema } : undefined);
 
 const globalClient = new PrismaClient({ adapter });
 

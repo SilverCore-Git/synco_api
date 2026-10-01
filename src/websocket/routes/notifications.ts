@@ -21,10 +21,19 @@ const MarkAllReadSchema = z.object({});
 
 const GetUnreadCountSchema = z.object({});
 
+// Les clients émettent le plus souvent sans accusé de réception
+// (useNotification.ts : socket.emit('notification:mark-read', {...})) :
+// callback est alors undefined et l'appeler faisait planter le handler après
+// l'écriture en base — puis de nouveau dans le catch (rejet non géré).
+type Ack = (response: unknown) => void;
+const toAck = (callback: unknown): Ack =>
+  typeof callback === 'function' ? (callback as Ack) : () => {};
+
 export default (io: Server, socket: Socket) => {
 
     // Événement: Envoyer une notification
-    socket.on('notification:send', async (payload: any, callback: any) => {
+    socket.on('notification:send', async (payload: any, rawCallback: unknown) => {
+      const callback = toAck(rawCallback);
       try {
         // Valider le payload
         const validated = SendNotificationSchema.parse(payload);
@@ -117,7 +126,8 @@ export default (io: Server, socket: Socket) => {
     });
 
     // Événement: Marquer une notification comme lue
-    socket.on('notification:mark-read', async (payload: any, callback: any) => {
+    socket.on('notification:mark-read', async (payload: any, rawCallback: unknown) => {
+      const callback = toAck(rawCallback);
       try {
         const validated = MarkReadSchema.parse(payload);
 
@@ -170,9 +180,10 @@ export default (io: Server, socket: Socket) => {
     });
 
     // Événement: Marquer toutes les notifications comme lues
-    socket.on('notification:mark-all-read', async (payload: any, callback: any) => {
+    socket.on('notification:mark-all-read', async (payload: any, rawCallback: unknown) => {
+      const callback = toAck(rawCallback);
       try {
-        MarkAllReadSchema.parse(payload);
+        MarkAllReadSchema.parse(payload ?? {});
 
         if (!socket.data.userId) {
           throw new Error('Unauthorized');
@@ -304,9 +315,10 @@ export default (io: Server, socket: Socket) => {
     });
 
     // Événement: Obtenir le nombre de notifications non lues
-    socket.on('notification:get-unread-count', async (payload: any, callback: any) => {
+    socket.on('notification:get-unread-count', async (payload: any, rawCallback: unknown) => {
+      const callback = toAck(rawCallback);
       try {
-        GetUnreadCountSchema.parse(payload);
+        GetUnreadCountSchema.parse(payload ?? {});
 
         if (!socket.data.userId) {
           throw new Error('Unauthorized');

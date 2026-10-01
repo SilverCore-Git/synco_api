@@ -1,0 +1,401 @@
+import { randomUUID } from 'crypto';
+import { Prisma, type CdnTransfer, type StoredFile } from '@prisma/client';
+import { prisma } from '@/lib/prisma.js';
+import { io } from '@/websocket/ws.js';
+import { cdnConfig } from './cdnConfig.js';
+import { abortCdnUpload } from './cdnClient.js';
+import { isValidGeometry, partCount, signUploadTicket, UPLOAD_TICKET_TTL_SECS } from './cdnTickets.js';
+import { canWriteStoredFile } from './fileAccess.js';
+import { fileManager, toFileResponse } from './FileManager.js';
+import { openTransferWithQuota } from './storageQuota.js';
+import { resolveUploadTarget, type UploadTargetInput } from './uploadTarget.js';
+
+/**
+ * Transferts vers synco_cdn.
+ *
+ *   1. Ouverture (client → API) : droits, quota, CdnTransfer OPEN, ticket.
+ *   2. Envoi des parts (client → CDN, sans l'API).
+ *   3. Finalisation (CDN → API, /internal/cdn/uploads/:tid/complete) :
+ *      droits rejoués, StoredFile créé (ou blob remplacé), COMPLETED.
+ *
+ * Deux sortes de transferts :
+ *   - création : un nouveau fichier, dont l'id est fixé dès l'ouverture ;
+ *   - remplacement : nouveau contenu d'un fichier existant (édition). Le
+ *     nouveau blob est écrit à côté de l'ancien, puis blobId bascule.
+ */
+
+/** Un transfert OPEN expiré n'est abandonné qu'après ce délai : le CDN
+ *  garde ses sessions 1 h de plus que le ticket, et rappelle l'API jusqu'à
+ *  une réponse définitive (panne de l'API pendant la finalisation). */
+export const OPEN_TRANSFER_GRACE_MS = 3 * 60 * 60 * 1000;
+
+const MAX_CHUNK_SIZE = 64 * 1024 * 1024;
+const GCM_TAG_LENGTH = 16;
+
+export class TransferError extends Error {
+    constructor(public status: number, message: string) {
+        super(message);
+        this.name = 'TransferError';
+    }
+}
+
+/**
+ * Format E2EE v2 (synco_app/src/assets/utils/chunkedCryptoCore.ts) :
+ * iv = "v2:<chunkSize>:<préfixe de nonce de 8 octets en base64>". Chaque
+ * morceau chiffré fait chunkSize + 16 octets (le dernier est plus court).
+ */
+export function parseV2Iv(iv: string): { chunkSize: number } | null {
+    const match = /^v2:(\d{1,9}):[A-Za-z0-9+/]{11}=$/.exec(iv);
+    if (!match) return null;
+    const chunkSize = Number(match[1]);
+    return chunkSize > 0 && chunkSize <= MAX_CHUNK_SIZE ? { chunkSize } : null;
+}
+
+/**
+ * Cohérence entre la géométrie déclarée et le format v2 : chaque part
+ * contient un nombre entier de morceaux chiffrés, et la taille est celle
+ * d'un chiffré possible (au moins un tag par morceau).
+ */
+export function isConsistentV2(size: number, partSize: number, chunkSize: number): boolean {
+    const encryptedChunk = chunkSize + GCM_TAG_LENGTH;
+    const chunks = Math.max(1, Math.ceil(size / encryptedChunk));
+    return partSize % encryptedChunk === 0 && size >= chunks * GCM_TAG_LENGTH;
+}
+
+const SAFE_MIME = /^[\w.+-]{1,127}\/[\w.+-]{1,127}$/;
+export const sanitizeMimeType = (mimeType: string | undefined) =>
+    mimeType && SAFE_MIME.test(mimeType) ? mimeType.toLowerCase() : 'application/octet-stream';
+
+export interface E2eeContent {
+    size: number;
+    partSize: number;
+    mimeType?: string;
+    encryptedFileKey: string;
+    keyVersion: number;
+    iv: string;
+}
+
+export interface CreateTransferInput extends E2eeContent, UploadTargetInput {
+    orgId: string;
+    fileName: string;
+}
+
+export interface TransferTicket {
+    tid: string;
+    fileId: string;
+    cdnUrl: string;
+    ticket: string;
+    expiresAt: number;
+    size: number;
+    partSize: number;
+    partCount: number;
+}
+
+function validateContent(content: E2eeContent): void {
+    const v2 = parseV2Iv(content.iv);
+    if (!v2) {
+        throw new TransferError(400, 'Format de chiffrement non pris en charge (v2 attendu).');
+    }
+    if (!isValidGeometry(content.size, content.partSize, cdnConfig().maxFileBytes)) {
+        throw new TransferError(400, 'Taille de fichier ou de part hors limites.');
+    }
+    if (!isConsistentV2(content.size, content.partSize, v2.chunkSize)) {
+        throw new TransferError(400, 'Taille de part incohérente avec le format de chiffrement.');
+    }
+}
+
+function ticketFor(transfer: CdnTransfer): TransferTicket {
+    const size = Number(transfer.size);
+    const { ticket, expiresAt } = signUploadTicket({
+        tid: transfer.id, fid: transfer.blobId, sub: transfer.ownerId, size, partSize: transfer.partSize,
+    });
+    return {
+        tid: transfer.id,
+        fileId: transfer.fileId,
+        cdnUrl: cdnConfig().publicUrl,
+        ticket,
+        expiresAt,
+        size,
+        partSize: transfer.partSize,
+        partCount: partCount(size, transfer.partSize),
+    };
+}
+
+async function open(
+    ownerId: string,
+    maxStorage: bigint,
+    data: Omit<Prisma.CdnTransferUncheckedCreateInput, 'id' | 'blobId' | 'ownerId' | 'expiresAt'>,
+): Promise<TransferTicket> {
+    const result = await openTransferWithQuota({
+        ...data,
+        id: randomUUID(),
+        blobId: randomUUID(),
+        ownerId,
+        expiresAt: new Date(Date.now() + UPLOAD_TICKET_TTL_SECS * 1000),
+    }, maxStorage);
+    if (!result.ok) {
+        throw result.reason === 'quota'
+            ? new TransferError(403, 'Limite de stockage atteinte pour cette organisation.')
+            : new TransferError(429, 'Trop d\'envois simultanés, patientez.');
+    }
+    return ticketFor(result.transfer);
+}
+
+/** Ouvre l'envoi d'un nouveau fichier. */
+export async function openCreateTransfer(ownerId: string, input: CreateTransferInput): Promise<TransferTicket> {
+    validateContent(input);
+    const target = await resolveUploadTarget(ownerId, input);
+    if (!target.ok) throw new TransferError(target.status, target.error);
+
+    return open(ownerId, target.maxStorage, {
+        fileId: randomUUID(),
+        replace: false,
+        orgId: input.orgId,
+        size: BigInt(input.size),
+        partSize: input.partSize,
+        workspaceId: input.workspaceId ?? null,
+        // Pièce jointe de tâche : rangée dans <espace>/Tâches/<titre>.
+        folderId: input.taskId ? target.taskAttachmentFolderId ?? null : input.folderId ?? null,
+        messageId: input.messageId ?? null,
+        dmMessageId: input.dmMessageId ?? null,
+        taskId: input.taskId ?? null,
+        originalName: input.fileName,
+        mimeType: sanitizeMimeType(input.mimeType),
+        encryptedFileKey: input.encryptedFileKey,
+        keyVersion: input.keyVersion,
+        iv: input.iv,
+    });
+}
+
+/** Ouvre l'envoi d'un nouveau contenu pour un fichier existant (édition). */
+export async function openReplaceTransfer(ownerId: string, fileId: string, input: E2eeContent): Promise<TransferTicket> {
+    validateContent(input);
+    const file = await prisma.storedFile.findUnique({ where: { id: fileId } });
+    if (!file) throw new TransferError(404, 'Fichier introuvable');
+
+    const rights = await checkReplaceRights(ownerId, file);
+    if (!rights.ok) throw new TransferError(rights.status, rights.error);
+
+    return open(ownerId, rights.maxStorage, {
+        fileId,
+        replace: true,
+        orgId: file.orgId,
+        size: BigInt(input.size),
+        partSize: input.partSize,
+        workspaceId: file.workspaceId,
+        originalName: file.originalName,
+        mimeType: input.mimeType ? sanitizeMimeType(input.mimeType) : file.mimeType,
+        encryptedFileKey: input.encryptedFileKey,
+        keyVersion: input.keyVersion,
+        iv: input.iv,
+    });
+}
+
+type Rights = { ok: true; maxStorage: bigint; folderId?: string | null } | { ok: false; status: number; error: string };
+
+async function checkReplaceRights(userId: string, file: StoredFile): Promise<Rights> {
+    if (!(await canWriteStoredFile(userId, file))) {
+        return { ok: false, status: 403, error: 'Interdit : vous n\'avez pas la permission d\'éditer ce fichier' };
+    }
+    const target = await resolveUploadTarget(userId, { orgId: file.orgId, workspaceId: file.workspaceId ?? undefined });
+    return target.ok ? { ok: true, maxStorage: target.maxStorage } : target;
+}
+
+/** Droits rejoués pour un transfert en cours (renouvellement, finalisation). */
+async function checkTransferRights(transfer: CdnTransfer): Promise<Rights> {
+    if (transfer.replace) {
+        const file = await prisma.storedFile.findUnique({ where: { id: transfer.fileId } });
+        if (!file) return { ok: false, status: 409, error: 'Le fichier a été supprimé pendant l\'envoi.' };
+        return checkReplaceRights(transfer.ownerId, file);
+    }
+    const target = await resolveUploadTarget(transfer.ownerId, {
+        orgId: transfer.orgId,
+        workspaceId: transfer.workspaceId ?? undefined,
+        messageId: transfer.messageId ?? undefined,
+        dmMessageId: transfer.dmMessageId ?? undefined,
+        // Pièce jointe de tâche : le dossier a été choisi à l'ouverture.
+        folderId: transfer.taskId ? undefined : transfer.folderId ?? undefined,
+        taskId: transfer.taskId ?? undefined,
+    });
+    if (!target.ok) return target;
+    return { ok: true, maxStorage: target.maxStorage, folderId: transfer.taskId ? target.taskAttachmentFolderId ?? null : transfer.folderId };
+}
+
+/** Marque un transfert ouvert comme abandonné (quota libéré). */
+async function markAborted(tid: string): Promise<boolean> {
+    const { count } = await prisma.cdnTransfer.updateMany({ where: { id: tid, status: 'OPEN' }, data: { status: 'ABORTED' } });
+    return count > 0;
+}
+
+/**
+ * Nouveau ticket pour un envoi long. Les droits sont revérifiés : retirés
+ * entre-temps, le transfert est annulé ici et côté CDN.
+ */
+export async function renewTransfer(userId: string, tid: string): Promise<TransferTicket> {
+    const transfer = await prisma.cdnTransfer.findUnique({ where: { id: tid } });
+    if (!transfer || transfer.ownerId !== userId) throw new TransferError(404, 'Envoi introuvable');
+    if (transfer.status !== 'OPEN') throw new TransferError(409, 'Envoi terminé ou annulé');
+
+    const rights = await checkTransferRights(transfer);
+    if (!rights.ok) {
+        await markAborted(tid);
+        void abortCdnUpload(tid);
+        throw new TransferError(rights.status === 409 ? 409 : 403, rights.error);
+    }
+
+    const renewed = await prisma.cdnTransfer.update({
+        where: { id: tid },
+        data: { expiresAt: new Date(Date.now() + UPLOAD_TICKET_TTL_SECS * 1000) },
+    });
+    return ticketFor(renewed);
+}
+
+/** Annulation demandée par le client depuis l'API. */
+export async function cancelTransfer(userId: string, tid: string): Promise<void> {
+    const transfer = await prisma.cdnTransfer.findUnique({ where: { id: tid }, select: { ownerId: true } });
+    if (!transfer || transfer.ownerId !== userId) throw new TransferError(404, 'Envoi introuvable');
+    if (await markAborted(tid)) void abortCdnUpload(tid);
+}
+
+// ---------------------------------------------------------------------------
+// Rappels du CDN
+// ---------------------------------------------------------------------------
+
+export interface CompleteBody {
+    tid: string;
+    fid: string;
+    size: number;
+    hash: string;
+}
+
+export type CallbackResult = { status: number; body: unknown };
+
+const conflict = (error: string): CallbackResult => ({ status: 409, body: { error } });
+
+/**
+ * Le CDN a écrit le blob en entier : enregistrement du fichier. Idempotent
+ * sur tid (le CDN rappelle jusqu'à une réponse définitive). Un 4xx fait
+ * supprimer le blob par le CDN ; une exception (5xx) le fait réessayer.
+ */
+export async function completeTransfer(tid: string, body: CompleteBody): Promise<CallbackResult> {
+    const transfer = await prisma.cdnTransfer.findUnique({ where: { id: tid } });
+    if (!transfer) return conflict('transfer_unknown');
+
+    if (transfer.status === 'COMPLETED') {
+        const file = await prisma.storedFile.findUnique({ where: { id: transfer.fileId } });
+        return file ? { status: 200, body: toFileResponse(file) } : conflict('file_deleted');
+    }
+    if (transfer.status === 'ABORTED') return conflict('transfer_aborted');
+
+    if (body.fid !== transfer.blobId || BigInt(body.size) !== transfer.size) {
+        await markAborted(tid);
+        return conflict('transfer_mismatch');
+    }
+
+    const rights = await checkTransferRights(transfer);
+    if (!rights.ok) {
+        await markAborted(tid);
+        return conflict('forbidden');
+    }
+
+    if (transfer.replace) return completeReplace(transfer, body.hash);
+
+    let file: StoredFile;
+    try {
+        file = await prisma.$transaction(async (tx) => {
+            const { count } = await tx.cdnTransfer.updateMany({
+                where: { id: tid, status: 'OPEN' },
+                data: { status: 'COMPLETED', completedAt: new Date() },
+            });
+            if (count === 0) throw new TransferError(409, 'concurrent');
+            return tx.storedFile.create({
+                data: {
+                    id: transfer.fileId,
+                    blobId: transfer.blobId,
+                    originalName: transfer.originalName,
+                    mimeType: transfer.mimeType,
+                    size: transfer.size,
+                    hash: body.hash,
+                    encryptedFileKey: transfer.encryptedFileKey,
+                    keyVersion: transfer.keyVersion,
+                    iv: transfer.iv,
+                    ownerId: transfer.ownerId,
+                    orgId: transfer.orgId,
+                    workspaceId: transfer.workspaceId,
+                    folderId: rights.folderId ?? null,
+                    messageId: transfer.messageId,
+                    dmMessageId: transfer.dmMessageId,
+                    taskId: transfer.taskId,
+                },
+            });
+        });
+    } catch (error) {
+        // Finalisation concurrente (le CDN a rappelé deux fois) : la première
+        // a gagné, on renvoie son résultat.
+        if (error instanceof TransferError || isUniqueViolation(error)) return completeTransfer(tid, body);
+        throw error;
+    }
+
+    const response = toFileResponse(file);
+    io.to(`org:${file.orgId}`).emit('file-added', { file: response });
+    return { status: 201, body: response };
+}
+
+const isUniqueViolation = (error: unknown) =>
+    error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+
+async function completeReplace(transfer: CdnTransfer, hash: string): Promise<CallbackResult> {
+    // Bascule conditionnelle sur l'ancien blob : deux éditions finalisées en
+    // même temps s'appliquent l'une après l'autre, chacune supprimant le
+    // blob qu'elle remplace.
+    for (;;) {
+        const current = await prisma.storedFile.findUnique({ where: { id: transfer.fileId }, select: { blobId: true } });
+        if (!current) {
+            await markAborted(transfer.id);
+            return conflict('file_deleted');
+        }
+        const file = await prisma.$transaction(async (tx) => {
+            const { count } = await tx.cdnTransfer.updateMany({
+                where: { id: transfer.id, status: 'OPEN' },
+                data: { status: 'COMPLETED', completedAt: new Date() },
+            });
+            if (count === 0) return 'done' as const;
+            const swapped = await tx.storedFile.updateMany({
+                where: { id: transfer.fileId, blobId: current.blobId },
+                data: {
+                    blobId: transfer.blobId,
+                    size: transfer.size,
+                    hash,
+                    mimeType: transfer.mimeType,
+                    encryptedFileKey: transfer.encryptedFileKey,
+                    keyVersion: transfer.keyVersion,
+                    iv: transfer.iv,
+                },
+            });
+            // Annule le passage à COMPLETED : on relit et on recommence.
+            if (swapped.count === 0) throw new RetrySwap();
+            return tx.storedFile.findUniqueOrThrow({ where: { id: transfer.fileId } });
+        }).catch((error) => {
+            if (error instanceof RetrySwap) return 'retry' as const;
+            throw error;
+        });
+
+        if (file === 'retry') continue;
+        if (file === 'done') return completeTransfer(transfer.id, { tid: transfer.id, fid: transfer.blobId, size: Number(transfer.size), hash });
+
+        await fileManager.deleteBlob(current.blobId);
+        const response = toFileResponse(file);
+        io.to(`org:${file.orgId}`).emit('file-updated', { file: response });
+        return { status: 200, body: response };
+    }
+}
+
+class RetrySwap extends Error {}
+
+/** Le client a abandonné, ou la session a expiré côté CDN. */
+export async function abortFromCdn(tid: string): Promise<boolean> {
+    const transfer = await prisma.cdnTransfer.findUnique({ where: { id: tid }, select: { id: true } });
+    if (!transfer) return false;
+    await markAborted(tid);
+    return true;
+}

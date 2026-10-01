@@ -10,8 +10,19 @@ import {
   RegisterTokenSchema,
   ListTokensSchema,
   ListNotificationsSchema,
-  CreateNotificationSchema
+  CreateNotificationSchema,
+  SetMuteSchema
 } from '../schemas/notifications.js';
+import { parseNotificationPrefs } from '../services/notificationService.js';
+
+// Garde-fou contre un JSON de préférences qui gonflerait sans fin.
+const MAX_MUTED_PER_KIND = 500;
+
+const MUTE_DURATIONS_MS: Record<string, number> = {
+  '8h': 8 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+};
 
 const router = express.Router();
 
@@ -115,6 +126,65 @@ router.delete('/tokens/:id', authMiddleware, validateTokenOwnership, async (req:
 // ============================================
 // Notification Routes
 // ============================================
+
+// PUT /api/notifications/mutes
+// Rend muet (ou réactive) un salon ou un espace pour l'utilisateur courant,
+// pendant 8 h, 7 j, 30 j ou jusqu'à réactivation.
+// Route dédiée plutôt que PATCH /users/me : on ajoute/retire un seul id à
+// partir de l'état en base, sans que le client ait à renvoyer toute la liste
+// (qu'un autre appareil a pu modifier entre-temps).
+router.put('/mutes', authMiddleware, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { kind, id, muted, duration } = SetMuteSchema.parse(req.body);
+    const userId = req.user!.sub;
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { notificationPreferences: true }
+    });
+    if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const raw = typeof user.notificationPreferences === 'object' && user.notificationPreferences
+      ? user.notificationPreferences as Record<string, unknown>
+      : {};
+    const now = Date.now();
+    const prefs = parseNotificationPrefs(raw, now);
+    const key = kind === 'thread' ? 'mutedThreads' : 'mutedSpaces';
+    // parseNotificationPrefs a déjà écarté les mutes échus : les réécrire
+    // tels quels les purge au passage.
+    const current = { ...prefs[key] };
+    delete current[id];
+
+    if (muted) {
+      if (Object.keys(current).length >= MAX_MUTED_PER_KIND) {
+        res.status(400).json({ error: 'Too many muted items' });
+        return;
+      }
+      const ms = duration ? MUTE_DURATIONS_MS[duration] : undefined;
+      current[id] = ms ? new Date(now + ms).toISOString() : null;
+    }
+
+    const next = { ...raw, [key]: current };
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: { notificationPreferences: next },
+      select: { notificationPreferences: true }
+    });
+
+    res.json({ notificationPreferences: updated.notificationPreferences });
+  } catch (error: any) {
+    if (error.name === 'ZodError') {
+      res.status(400).json({ error: (error as any).errors });
+      return;
+    }
+    console.error('Error updating mutes:', error);
+    res.status(500).json({ error: 'Failed to update mutes' });
+  }
+});
 
 // GET /api/notifications
 router.get('/', authMiddleware, async (req: Request, res: Response): Promise<void> => {

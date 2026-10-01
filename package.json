@@ -24,6 +24,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@googleapis/calendar": "20.0.0",
     "@keycloak/keycloak-admin-client": "^26.6.2",
     "@prisma/adapter-pg": "^7.4.0",
     "@prisma/client": "^6.19.3",
@@ -38,7 +39,6 @@
     "file-type": "^22.0.1",
     "firebase-admin": "^14.1.0",
     "google-auth-library": "11.0.0",
-    "googleapis": "178.1.1",
     "helmet": "^8.1.0",
     "ical-generator": "11.1.1",
     "jsonwebtoken": "^9.0.3",
