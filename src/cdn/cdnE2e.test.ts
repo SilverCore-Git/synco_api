@@ -35,6 +35,9 @@ const SECRET_HEX = crypto.randomBytes(32).toString('hex');
 const [publicPort, internalPort, callbackPort] = await Promise.all([freePort(), freePort(), freePort()]);
 const CDN = `http://127.0.0.1:${publicPort}`;
 
+// Les *_FILE d'un .env de développement primeraient sur les valeurs de test.
+delete process.env.CDN_INTERNAL_SECRET_FILE;
+delete process.env.CDN_TICKET_PRIVATE_KEY_FILE;
 Object.assign(process.env, {
     FM_DATA_DIR: storageDir,
     CDN_URL: CDN,
