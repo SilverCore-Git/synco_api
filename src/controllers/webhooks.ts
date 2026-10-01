@@ -20,7 +20,7 @@ import {
   isSyncoPayload
 } from '@/utils/webhookMappers.js';
 import { logWebhookMessage } from '@/middleware/webhookLogger.js';
-import { createAndSendNotification } from '@/services/notificationService.js';
+import { createAndSendNotification, filterUnmutedRecipients } from '@/services/notificationService.js';
 import type { Response } from 'express';
 import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
 import crypto from 'crypto';
@@ -1157,7 +1157,12 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
 
         const senderName = finalPayload.username || webhook.name;
 
-        await Promise.all(targetThread.membersId.map(async (memberId) => {
+        const recipients = await filterUnmutedRecipients(targetThread.membersId, {
+          threadId: targetThreadId,
+          spaceId: webhook.workspaceId
+        });
+
+        await Promise.all(recipients.map(async (memberId) => {
           try {
             const notification = await createAndSendNotification({
               userId: memberId,

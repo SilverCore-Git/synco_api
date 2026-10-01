@@ -4,11 +4,12 @@ import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
 import { StoredFile } from "@/types/types.js";
 import { ensureThreadAttachmentsFolder } from "@/cdn/threadAttachmentFolder.js";
-import { createAndSendNotification } from "../../services/notificationService.js";
+import { createAndSendNotification, filterUnmutedRecipients } from "../../services/notificationService.js";
 import parsePrismaThread from "@/utils/parsePrismaThread.js";
 import { fileManager } from "@/cdn/FileManager.js";
 import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
+import { requireThreadAccess } from "@/utils/access.js";
 
 import { LRUCache } from 'lru-cache';
 
@@ -53,6 +54,37 @@ const messageHistoryInclude = {
     }
 } as const;
 
+// Historique "allégé" pour les clients qui passent par l'accusé de réception
+// de join-thread (et `lite: true` sur load-more). Par rapport à
+// messageHistoryInclude :
+// - pas de transferMessage : le transfert de message est une fonctionnalité
+//   en attente, aucun écran ne l'affiche encore ; il était pourtant chargé
+//   (avec auteur, réactions et auteurs des réactions) puis déchiffré deux fois.
+//   À rajouter ici, en version minimale, quand le transfert sera livré.
+// - pas de réactions sur le message cité : jamais affichées ;
+// - fichiers limités aux champs affichés : hash / encryptedFileKey / iv ne
+//   servent qu'au téléchargement, qui passe par /api/cdn/meta.
+// Chaque relation retirée est une requête et des déchiffrements
+// prisma-field-encryption de moins. Les anciens clients (thread-history)
+// gardent messageHistoryInclude.
+const messageHistoryIncludeLite = {
+    sender: { select: userSelectMinimal },
+    files: { select: { id: true, originalName: true, mimeType: true, size: true, workspaceId: true } },
+    reactions: {
+        select: {
+            emoji: true,
+            user: { select: userSelectMinimal }
+        }
+    },
+    replyMessage: {
+        include: {
+            sender: { select: userSelectMinimal },
+        }
+    },
+} as const;
+
+const HISTORY_PAGE_SIZE = 20;
+
 const globalUserCache = new LRUCache<string, any>({
     max: 1000,
     ttl: 1000 * 60 * 5, // 5 minutes
@@ -64,9 +96,10 @@ const getUser = async (userId: string) => {
 
     try {
         const user = await getUserProfile(userId);
+        // Pas d'e-mail : cet objet est diffusé à tout le salon avec chaque
+        // nouveau message (new-message), et aucun client ne s'en sert.
         const userData = {
             id: user.id,
-            email: user.email,
             name: user.name,
             avatarUrl: user.avatarUrl,
         };
@@ -79,6 +112,24 @@ const getUser = async (userId: string) => {
     }
 
 };
+
+// Permissions de gestion d'un salon (thread:update / thread:delete). L'orgId
+// vient du client : sans vérifier que le salon lui appartient réellement,
+// n'importe quel propriétaire de SA propre organisation (tout compte peut en
+// créer une) obtenait toutes les permissions et pouvait supprimer, renommer
+// ou verrouiller un salon de n'importe quelle autre organisation dont il
+// connaissait l'id. Les permissions sont résolues sur l'espace du salon
+// (surcharges de rôles comprises).
+async function getThreadManagePermission(userId: string, threadId: string, orgId: string) {
+    const target = await prisma.thread.findUnique({
+        where: { id: threadId },
+        select: { organizationId: true, workspaceId: true, workspace: { select: { orgId: true } } },
+    });
+    const realOrgId = target?.organizationId ?? target?.workspace?.orgId;
+    if (!target || !realOrgId || realOrgId !== orgId) return null;
+
+    return getPermission(userId, target.workspaceId ? { orgId: realOrgId, spaceId: target.workspaceId } : { orgId: realOrgId });
+}
 
 export default (io: Server, socket: Socket) => {
 
@@ -219,72 +270,105 @@ export default (io: Server, socket: Socket) => {
         }
     });
 
-    socket.on("join-thread", async ({ threadId }: { threadId: string }) => {
+    // Deux modes :
+    // - avec accusé de réception (clients à jour) : l'historique allégé
+    //   (messageHistoryIncludeLite) revient dans l'ack, qui le lie sans
+    //   ambiguïté à SA requête ; le client y ajoute joinId pour écarter une
+    //   réponse périmée.
+    // - sans (anciens clients) : émission thread-history avec
+    //   messageHistoryInclude, comme avant.
+    socket.on("join-thread", async (
+        { threadId, joinId }: { threadId: string; joinId?: number },
+        ack?: (res: any) => void
+    ) => {
+
+        const userId = socket.data.userId;
+        if (!userId) return;
+
+        const reply = typeof ack === 'function';
+        const fail = (message: string) => reply ? ack!({ error: message, joinId }) : socket.emit("error", message);
+
+        // Un nouveau join-thread de ce socket annule le précédent : deux join
+        // lancés coup sur coup peuvent se terminer dans le désordre, et
+        // l'ancien rejoignait alors son salon (et renvoyait son historique)
+        // APRÈS le nouveau.
+        const seq = socket.data.threadJoinSeq = (socket.data.threadJoinSeq ?? 0) + 1;
 
         try {
 
-            const userId = socket.data.userId;
-            if (!userId) return;
+            // Contrôle d'accès et lecture de l'historique en parallèle : rien
+            // n'est envoyé ni rejoint tant que le contrôle n'a pas abouti.
+            const [access, messages] = await Promise.all([
+                requireThreadAccess(userId, threadId),
+                reply
+                    ? prisma.message.findMany({
+                        where: { threadId },
+                        take: HISTORY_PAGE_SIZE,
+                        orderBy: { createdAt: "desc" },
+                        include: messageHistoryIncludeLite
+                    })
+                    : prisma.message.findMany({
+                        where: { threadId },
+                        take: HISTORY_PAGE_SIZE,
+                        orderBy: { createdAt: "desc" },
+                        include: messageHistoryInclude
+                    }),
+            ]);
 
-            const perm = await getPermission(userId, { threadId });
-            if (!perm) {
-                console.warn(`[WS] join-thread denied: user ${userId} has no access to thread ${threadId}`);
-                socket.emit("error", "Accès refusé au salon.");
+            if (seq !== socket.data.threadJoinSeq) {
+                if (reply) ack!({ stale: true, joinId });
                 return;
             }
 
-            const thread = await prisma.thread.findUnique({
-                where: { id: threadId },
-                select: { isPrivate: true, membersId: true }
-            });
-            if (!thread || (thread.isPrivate && !thread.membersId.includes(userId))) {
-                socket.emit("error", "Accès refusé au salon privé.");
+            if (!access.ok) {
+                console.warn(`[WS] join-thread denied: user ${userId} on thread ${threadId} (${access.error})`);
+                fail("Accès refusé au salon.");
                 return;
             }
 
-            socket.join(`thread:${threadId}`);
-
-            const messages = await prisma.message.findMany({
-                where: { threadId: threadId },
-                take: 20,
-                orderBy: { createdAt: "desc" },
-                include: messageHistoryInclude
+            // Un seul salon à la fois : sans ça, le socket restait dans tous
+            // les salons visités et recevait leurs messages, éditions,
+            // suppressions et réactions jusqu'à la fermeture de la vue.
+            const room = `thread:${threadId}`;
+            socket.rooms.forEach((r: string) => {
+                if (r.startsWith("thread:") && r !== room) socket.leave(r);
             });
+            socket.join(room);
 
-            socket.emit("thread-history", { threadId, messages });
+            const payload = { threadId, messages, hasMore: messages.length >= HISTORY_PAGE_SIZE, joinId };
+            if (reply) ack!(payload);
+            else socket.emit("thread-history", payload);
 
         } catch (error) {
             console.error("Erreur dans join-thread:", error);
+            fail("Impossible de charger l'historique.");
         }
     });
 
-    socket.on("load-more", async ({ threadId, before }: { threadId: string, before: string }) => {
+    socket.on("load-more", async ({ threadId, before, lite = false }: { threadId: string, before: string, lite?: boolean }) => {
 
         try {
             const userId = socket.data.userId;
             if (!userId) return;
 
-            const perm = await getPermission(userId, { threadId });
-            if (!perm) {
-                console.warn(`[WS] load-more denied: user ${userId} has no access to thread ${threadId}`);
+            const access = await requireThreadAccess(userId, threadId);
+            if (!access.ok) {
+                console.warn(`[WS] load-more denied: user ${userId} on thread ${threadId} (${access.error})`);
                 socket.emit("error", "Accès refusé au salon.");
                 return;
             }
 
-            const thread = await prisma.thread.findUnique({ where: { id: threadId } });
-            if (!thread || (thread.isPrivate && !thread.membersId.includes(userId))) {
-                socket.emit("error", "Accès refusé au salon privé.");
-                return;
-            }
-
-            const messages = await prisma.message.findMany({
+            const page = {
                 where: { threadId },
-                take: 20,
+                take: HISTORY_PAGE_SIZE,
                 skip: 1,
                 cursor: { id: before },
-                orderBy: { createdAt: 'desc' },
-                include: messageHistoryInclude
-            });
+                orderBy: { createdAt: 'desc' as const },
+            };
+
+            const messages = lite
+                ? await prisma.message.findMany({ ...page, include: messageHistoryIncludeLite })
+                : await prisma.message.findMany({ ...page, include: messageHistoryInclude });
 
             socket.emit("more-messages", messages.reverse());
             
@@ -337,17 +421,23 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const perms = await getPermission(userId, { threadId: payload.threadId });
-
-            if (!perms) {
-                if (callback) callback({ error: "Interdit" });
-                return socket.emit("error", "Interdit.");
-            }
-
-            const thread = await prisma.thread.findUnique({ where: { id: payload.threadId } });
-            if (!thread || (thread.isPrivate && !thread.membersId.includes(userId))) {
+            // Même règle que la lecture (join-thread) : getPermission({ threadId })
+            // n'évaluait que l'organisation, si bien que tout membre de l'org
+            // pouvait écrire dans les salons d'espaces auxquels il n'a aucun lien.
+            const access = await requireThreadAccess(userId, payload.threadId);
+            if (!access.ok) {
                 if (callback) callback({ error: "Accès refusé" });
-                return socket.emit("error", "Accès refusé au salon privé.");
+                return socket.emit("error", "Accès refusé au salon.");
+            }
+            const perms = access.perm;
+
+            const thread = await prisma.thread.findUnique({
+                where: { id: payload.threadId },
+                select: { isReadOnly: true, ownerId: true, writersId: true }
+            });
+            if (!thread) {
+                if (callback) callback({ error: "Accès refusé" });
+                return socket.emit("error", "Accès refusé au salon.");
             }
 
             if (thread.isReadOnly) {
@@ -471,7 +561,8 @@ export default (io: Server, socket: Socket) => {
             if (threadData && threadData.membersId.length > 0) {
                 const otherMembers = threadData.membersId.filter(id => id !== userId && !mentionedMemberIds.has(id));
 
-                Promise.all(otherMembers.map(async (memberId) => {
+                filterUnmutedRecipients(otherMembers, { threadId: payload.threadId, spaceId: threadData.workspaceId })
+                .then(recipients => Promise.all(recipients.map(async (memberId) => {
                     try {
                         // `/chat/thread/:threadId` n'a jamais été une route valide
                         // (les salons vivent sous `/:orgId/:spaceId/:threadId`, ou
@@ -507,7 +598,8 @@ export default (io: Server, socket: Socket) => {
                     } catch (err) {
                         console.error("[WS] Error sending notification to member", memberId, err);
                     }
-                }));
+                })))
+                .catch(err => console.error("[WS] Error filtering muted members", err));
             }
 
         } 
@@ -674,7 +766,7 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const perms = await getPermission(userId, { threadId: threadId, orgId });
+            const perms = await getThreadManagePermission(userId, threadId, orgId);
             if (!perms || (perms.role !== 'OWNER' && !perms.permissions['FOLDER_DELETE'])) {
                 return socket.emit("error", "Interdit.");
             }
@@ -711,7 +803,7 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const perms = await getPermission(userId, { threadId: threadId, orgId });
+            const perms = await getThreadManagePermission(userId, threadId, orgId);
             if (!perms || (perms.role !== 'OWNER' && !perms.permissions['FOLDER_MANAGE'])) {
                 return socket.emit("error", "Interdit.");
             }
@@ -747,6 +839,10 @@ export default (io: Server, socket: Socket) => {
     });
 
     socket.on("typing", ({ threadId, isTyping }: { threadId: string, isTyping: boolean }) => {
+        // Seulement depuis le salon où join-thread a fait entrer ce socket
+        // (accès vérifié) — sinon n'importe qui pouvait signaler une frappe
+        // dans n'importe quel salon.
+        if (!socket.rooms.has(`thread:${threadId}`)) return;
         socket.to(`thread:${threadId}`).emit("user-typing", {
             userId: socket.data.userId,
             isTyping

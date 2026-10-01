@@ -44,24 +44,54 @@ export async function requireSpaceAccess(userId: string, spaceId: string): Promi
 }
 
 /**
- * Accès à un salon : membre de l'organisation ET, si le salon est privé,
- * membre explicite du salon.
+ * Accès à un salon : membre de l'organisation, et
+ * - salon privé : membre explicite du salon ;
+ * - salon d'un espace : membre de l'espace OU membre explicite du salon.
+ * Le propriétaire de l'organisation conserve un accès transverse.
  *
- * C'est la règle qu'appliquait déjà le handler WebSocket `join-thread`, et que
- * les voies REST contournaient (audits P4, P5, P6).
+ * L'appartenance à l'espace manquait : `getPermission(userId, { threadId })`
+ * ne transmettait ni l'espace ni ses surcharges de rôles au calcul, si bien
+ * que tout membre de l'organisation recevait l'historique (auteurs, dates,
+ * réactions, noms de fichiers) des salons d'espaces auxquels il n'avait
+ * aucun lien.
+ * Les permissions sont désormais résolues sur l'espace du salon (surcharges
+ * de rôles comprises), comme le fait requireSpaceAccess.
  */
 export async function requireThreadAccess(userId: string, threadId: string): Promise<AccessResult> {
-  const perm = await getPermission(userId, { threadId });
-  if (!perm) return { ok: false, status: 403, error: 'Unauthorized' };
-
+  // Une seule lecture du salon (privé, membres, espace et son org) : elle
+  // fournit aussi l'orgId, que getPermission devait sinon résoudre par une
+  // requête de plus.
   const thread = await prisma.thread.findUnique({
     where: { id: threadId },
-    select: { isPrivate: true, membersId: true },
+    select: {
+      isPrivate: true,
+      membersId: true,
+      organizationId: true,
+      workspaceId: true,
+      workspace: { select: { orgId: true, membersId: true } },
+    },
   });
-  if (!thread) return { ok: false, status: 404, error: 'Thread not found' };
+  // 403 plutôt que 404 : ne pas confirmer l'existence d'un salon à un tiers.
+  const orgId = thread?.organizationId ?? thread?.workspace?.orgId;
+  if (!thread || !orgId) return { ok: false, status: 403, error: 'Unauthorized' };
 
-  if (thread.isPrivate && !thread.membersId.includes(userId) && !perm.isOwner) {
+  const perm = await getPermission(
+    userId,
+    thread.workspaceId ? { orgId, spaceId: thread.workspaceId } : { orgId }
+  );
+  if (!perm) return { ok: false, status: 403, error: 'Unauthorized' };
+  if (perm.isOwner) return { ok: true, perm };
+
+  // Membre explicite du salon : c'est à lui que la clé E2EE du salon est
+  // distribuée — il y a accès même sans être membre de l'espace.
+  const isThreadMember = thread.membersId.includes(userId);
+
+  if (thread.isPrivate && !isThreadMember) {
     return { ok: false, status: 403, error: 'Accès refusé à ce salon privé' };
+  }
+
+  if (thread.workspaceId && !isThreadMember && !thread.workspace?.membersId.includes(userId)) {
+    return { ok: false, status: 403, error: "Unauthorized: vous n'êtes pas membre de cet espace" };
   }
 
   return { ok: true, perm };

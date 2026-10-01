@@ -1,4 +1,4 @@
-import type { calendar_v3 } from 'googleapis';
+import type { calendar_v3 } from '@googleapis/calendar';
 import { mapSyncoRecurrenceToGoogle } from '../agenda/googleRRuleMapper.js';
 import type { RecurrenceRule } from '../agenda/recurrence.js';
 

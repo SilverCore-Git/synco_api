@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
-import { google } from 'googleapis';
-import { CodeChallengeMethod } from 'google-auth-library';
+import { CodeChallengeMethod, OAuth2Client } from 'google-auth-library';
 import { prisma } from '@/lib/prisma.js';
 import { encryptOAuthSecret, generateWebhookToken } from '@/utils/googleCalendarCrypto.js';
 import { ok, fail, type ServiceResult } from '@/services/ai/serviceResult.js';
@@ -36,7 +35,7 @@ function assertConfigured(): void {
 
 export function newOAuth2Client() {
     assertConfigured();
-    return new google.auth.OAuth2(CLIENT_ID, CLIENT_SECRET, `${API_PUBLIC_URL}${GOOGLE_OAUTH_REDIRECT_PATH}`);
+    return new OAuth2Client(CLIENT_ID, CLIENT_SECRET, `${API_PUBLIC_URL}${GOOGLE_OAUTH_REDIRECT_PATH}`);
 }
 
 export async function buildAuthUrl(userId: string, orgId: string): Promise<string> {
@@ -101,8 +100,9 @@ export async function handleOAuthCallback(code: string, stateId: string): Promis
     client.setCredentials(tokens);
     let email: string | null | undefined;
     try {
-        const oauth2 = google.oauth2({ version: 'v2', auth: client });
-        const profile = await oauth2.userinfo.get();
+        // Appel direct à l'endpoint userinfo (celui qu'utilisait
+        // google.oauth2('v2')) : évite d'embarquer tout `googleapis`.
+        const profile = await client.request<{ email?: string | null }>({ url: 'https://www.googleapis.com/oauth2/v2/userinfo' });
         email = profile.data.email;
     } catch {
         return fail(502, "Impossible de récupérer l'adresse du compte Google connecté.");
@@ -161,7 +161,7 @@ export async function handleOAuthCallback(code: string, stateId: string): Promis
     return ok({ orgId: state.organizationId, connectionId: connection.id });
 }
 
-export async function revokeConnection(client: InstanceType<typeof google.auth.OAuth2>, refreshToken: string): Promise<void> {
+export async function revokeConnection(client: OAuth2Client, refreshToken: string): Promise<void> {
     try {
         await client.revokeToken(refreshToken);
     } catch {

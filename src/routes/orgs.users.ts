@@ -8,6 +8,7 @@ import { io } from '@/websocket/ws.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 import { resolveRoleEffectivePermissions } from '@/services/roleService.js';
 import { PERMISSION_KEYS } from '@/config/permissions.config.js';
+import { revokeUserTickets } from '@/cdn/cdnClient.js';
 
 
 const router = Router();
@@ -119,6 +120,10 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
     // it was derived from, or it keeps auto-joining the org's WebSocket
     // room on reconnect (see audit L4).
     await prisma.orgKey.deleteMany({ where: { userId: targetMember.userId, orgId } });
+    // Ses tickets du CDN (téléchargements en cours, envois) cessent de
+    // valoir tout de suite ; ceux de ses autres organisations sont
+    // simplement redemandés par son client.
+    void revokeUserTickets(targetMember.userId);
 
     io.to(`org:${orgId}`).emit('member:kicked', { orgId, memberId: kickedId });
 
