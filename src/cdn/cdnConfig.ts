@@ -126,3 +126,9 @@ export function cdnConfig(): CdnConfig {
     cached ??= loadCdnConfig();
     return cached;
 }
+
+/** Relit l'environnement (tests : tous les fichiers partagent un processus). */
+export function reloadCdnConfig(): CdnConfig {
+    cached = loadCdnConfig();
+    return cached;
+}

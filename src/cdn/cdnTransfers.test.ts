@@ -49,6 +49,7 @@ Object.assign(process.env, {
     CDN_MAX_FILE_BYTES: String(1024 ** 3),
 });
 
+(await import('./cdnConfig.js')).reloadCdnConfig();
 const { prisma } = await import('@/lib/prisma.js');
 const { default: cdnRouter } = await import('./cdnRoutes.js');
 const { createCdnCallbackApp } = await import('./cdnInternalServer.js');
@@ -164,7 +165,7 @@ describe('envoi d\'un nouveau fichier', () => {
     test('ouverture : ticket signé, géométrie du CDN, quota réservé', async () => {
         const res = await openUpload(OWNER);
         expect(res.status).toBe(201);
-        open = await res.json();
+        open = await res.json() as any;
         claims = decodeTicket(open.ticket);
 
         expect(open.cdnUrl).toBe('https://cdn.test');
@@ -188,7 +189,7 @@ describe('envoi d\'un nouveau fichier', () => {
     test('finalisation : StoredFile créé avec l\'id annoncé, événement émis', async () => {
         const res = await cdnFinishes(open, claims);
         expect(res.status).toBe(201);
-        const meta = await res.json();
+        const meta = await res.json() as any;
         expect(meta).toMatchObject({
             id: open.fileId, blobId: claims.fid, size: open.size, mimeType: 'application/pdf',
             originalName: 'rapport.pdf', iv: IV, encryptedFileKey: 'wrapped-key', workspaceId: SPACE,
@@ -200,14 +201,14 @@ describe('envoi d\'un nouveau fichier', () => {
     test('rappel rejoué (réponse perdue) : même fichier, pas de doublon', async () => {
         const res = await cdnFinishes(open, claims);
         expect(res.status).toBe(200);
-        expect((await res.json()).id).toBe(open.fileId);
+        expect((await res.json() as any).id).toBe(open.fileId);
         expect(await prisma.storedFile.count({ where: { blobId: claims.fid } })).toBe(1);
     });
 
     test('métadonnées : ticket de téléchargement lié à la taille et au mtime du blob', async () => {
         const res = await call(OWNER, `/api/cdn/meta/${open.fileId}`);
         expect(res.status).toBe(200);
-        const meta = await res.json();
+        const meta = await res.json() as any;
         expect(meta.download.url).toBe(`https://cdn.test/v1/files/${claims.fid}`);
         const down = decodeTicket(meta.download.ticket);
         const stats = await fs.stat(path.join(storageDir, `${claims.fid}.enc`), { bigint: true });
@@ -224,7 +225,7 @@ describe('envoi d\'un nouveau fichier', () => {
             size: encryptedSize(10_000), partSize: PART, encryptedFileKey: 'wrapped-key-2', keyVersion: 2, iv: IV,
         });
         expect(res.status).toBe(201);
-        const replace = await res.json();
+        const replace = await res.json() as any;
         const replaceClaims = decodeTicket(replace.ticket);
         expect(replace.fileId).toBe(open.fileId);
 
@@ -311,7 +312,7 @@ describe('quota', () => {
         const already = await prisma.cdnTransfer.count({ where: { ownerId: MEMBER, status: 'OPEN' } });
         const statuses: number[] = [];
         for (let i = already; i <= MAX_OPEN_TRANSFERS_PER_USER; i++) statuses.push((await openUpload(MEMBER)).status);
-        expect(statuses.at(-1)).toBe(429);
+        expect(statuses[statuses.length - 1]).toBe(429);
         expect(statuses.slice(0, -1).every((s) => s === 201)).toBe(true);
         await prisma.cdnTransfer.updateMany({ where: { ownerId: MEMBER }, data: { status: 'ABORTED' } });
     });
@@ -319,7 +320,7 @@ describe('quota', () => {
 
 describe('cohérence des rappels', () => {
     test('taille différente de celle du ticket : 409 et transfert annulé', async () => {
-        const open = await (await openUpload(OWNER)).json();
+        const open = await (await openUpload(OWNER)).json() as any;
         const claims = decodeTicket(open.ticket);
         const res = await callback(`/internal/cdn/uploads/${open.tid}/complete`, {
             tid: open.tid, fid: claims.fid, size: open.size + 1, hash: `sha256p:${'ab'.repeat(32)}`,
@@ -347,17 +348,17 @@ describe('cohérence des rappels', () => {
 
 describe('renouvellement', () => {
     test('le propriétaire obtient un nouveau ticket pour le même transfert', async () => {
-        const open = await (await openUpload(MEMBER)).json();
+        const open = await (await openUpload(MEMBER)).json() as any;
         const res = await call(MEMBER, `/api/cdn/transfers/uploads/${open.tid}/renew`, { method: 'POST' });
         expect(res.status).toBe(200);
-        const renewed = await res.json();
+        const renewed = await res.json() as any;
         expect(renewed.tid).toBe(open.tid);
         expect(decodeTicket(renewed.ticket)).toMatchObject({ tid: open.tid, fid: decodeTicket(open.ticket).fid });
         expect((await call(OWNER, `/api/cdn/transfers/uploads/${open.tid}/renew`, { method: 'POST' })).status).toBe(404);
     });
 
     test('droits retirés pendant l\'envoi : 403, annulation ici et côté CDN', async () => {
-        const open = await (await openUpload(MEMBER)).json();
+        const open = await (await openUpload(MEMBER)).json() as any;
         // Module Fichiers retiré de l'abonnement (les permissions de rôle,
         // elles, sont en cache 30 s : un vrai renouvellement arrive bien après).
         await prisma.organization.update({ where: { id: ORG }, data: { features: [] } });
@@ -384,15 +385,15 @@ describe('appels vers le CDN', () => {
 
 describe('entretien', () => {
     test('transferts ouverts expirés depuis longtemps : abandonnés', async () => {
-        const open = await (await openUpload(OWNER)).json();
+        const open = await (await openUpload(OWNER)).json() as any;
         expect(await expireTransfers(Date.now() + 5 * 60 * 60 * 1000)).toBeGreaterThan(0);
         expect((await prisma.cdnTransfer.findUniqueOrThrow({ where: { id: open.tid } })).status).toBe('ABORTED');
     });
 
     test('blobs orphelins anciens supprimés, blobs référencés ou récents conservés', async () => {
-        const open = await (await openUpload(OWNER)).json();
+        const open = await (await openUpload(OWNER)).json() as any;
         const claims = decodeTicket(open.ticket);
-        const done = await (await cdnFinishes(open, claims)).json();
+        const done = await (await cdnFinishes(open, claims)).json() as any;
 
         const orphan = path.join(storageDir, `${crypto.randomUUID()}.enc`);
         const recent = path.join(storageDir, `${crypto.randomUUID()}.enc`);
