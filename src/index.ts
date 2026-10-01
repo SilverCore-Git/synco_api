@@ -62,6 +62,9 @@ import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
 import banMiddleware from './middleware/banMiddleware.js';
 import { fileManager } from './cdn/FileManager.js';
+import { cdnConfig } from './cdn/cdnConfig.js';
+import { startCdnCallbackServer } from './cdn/cdnInternalServer.js';
+import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
 
 
 const app = express();
@@ -74,6 +77,10 @@ const app = express();
 if (process.env.TRUST_PROXY_HOPS) {
   app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS));
 }
+
+// Tous les fichiers passent par synco_cdn : configuration incomplète =
+// démarrage refusé (cf. src/cdn/cdnConfig.ts et .env.example).
+cdnConfig();
 
 const PORT = Number(process.env.PORT) || 3000;
 const USE_HTTPS = process.env.API_USE_HTTPS !== 'false';
@@ -122,18 +129,17 @@ if (USE_HTTPS) {
 }
 
 // Middleware
-// Le format 'dev' loggue l'URL complète, query string incluse — or certaines
-// routes (ex. /cdn/download/:id) acceptent un token JWT en query string (cf.
-// authMiddleware.ts). On redéfinit le token `:url` pour ne jamais logger la
-// query string, quelle que soit la route (cf. audit MED-C).
+// Le format 'dev' loggue l'URL complète, query string incluse. On redéfinit
+// le token `:url` pour ne jamais logger la query string, quelle que soit la
+// route (secrets de liens, cf. audit MED-C).
 morgan.token('url', (req: express.Request) => (req.originalUrl ?? req.url ?? '').split('?')[0]);
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
   // COOP/COEP restent désactivés délibérément : cette API sert des ressources
-  // (fichiers CDN, éditeur OnlyOffice, appels LiveKit) intégrées cross-origin
-  // par synco_app et par le Document Server OnlyOffice, qui n'envoient pas les
-  // en-têtes CORP nécessaires pour survivre à un COEP strict (cf. audit HIGH-C).
+  // (appels LiveKit) intégrées cross-origin par synco_app, qui n'envoient pas
+  // les en-têtes CORP nécessaires pour survivre à un COEP strict (cf. audit
+  // HIGH-C).
   crossOriginOpenerPolicy: false,
   crossOriginEmbedderPolicy: false,
   // API JSON pure : aucune page HTML n'est censée être servie ni chargée dans
@@ -161,8 +167,7 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  // Range : téléchargement des fichiers E2EE par morceaux en parallèle.
-  allowedHeaders: ['Content-Type', 'Authorization', 'Range'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
   optionsSuccessStatus: 200
 }));
 
@@ -210,12 +215,10 @@ const aiLimiter = rateLimit({
 
 app.use('/api', apiLimiter);
 app.use('/api/users/me/password', passwordLimiter);
-app.use('/cdn', cdnAuthFailureLimiter);
 app.use('/api/cdn', cdnAuthFailureLimiter);
 
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-app.use('/cdn', authMiddleware, banMiddleware, ...cdnUserLimiters, CDNRouter);
 app.use('/api/cdn', authMiddleware, banMiddleware, ...cdnUserLimiters, CDNRouter);
 
 // Route de réception des webhooks (PUBLIQUE - avant authMiddleware et avant express.json)
@@ -294,8 +297,14 @@ app.use(handleErrors);
 // Start server
 server.listen(PORT, process.env.HOST, async () => {
   try {
-    // Initialisation de votre gestionnaire de fichiers
     await fileManager.init();
+    // Rappels de synco_cdn (fin d'envoi, abandon), sur leur propre port.
+    // Sans eux, aucun envoi ne peut aboutir : échec fatal.
+    await startCdnCallbackServer().catch((error) => {
+      console.error('❌ Écouteur des rappels du CDN (CDN_CALLBACK_LISTEN) :', error);
+      process.exit(1);
+    });
+    startCdnMaintenance();
 
     // Migration automatique : créer les rôles système pour les orgs existantes
     const { migrateExistingOrgs } = await import('./services/roleService.js');

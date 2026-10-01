@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createPrivateKey, createPublicKey, verify } from 'crypto';
-import vectors from './testdata/cdn-ticket-vectors.json';
+import vectors from './testdata/cdn-ticket-vectors.json' with { type: 'json' };
 import { isValidGeometry, MAX_PARTS, MIN_PART_SIZE, signClaims, type DownloadClaims, type UploadClaims } from './cdnTickets.js';
 
 /**

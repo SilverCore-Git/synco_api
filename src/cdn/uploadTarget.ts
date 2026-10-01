@@ -3,9 +3,9 @@ import getPermission from '@/utils/getPermission.js';
 import { ensureTaskAttachmentsFolder } from './taskAttachmentFolder.js';
 
 /**
- * Contrôles communs à tout dépôt de fichier (POST /upload en une requête,
- * POST /uploads pour l'upload par morceaux) : les deux chemins doivent
- * appliquer exactement les mêmes règles d'accès.
+ * Contrôles communs à tout dépôt de fichier : appliqués à l'ouverture d'un
+ * transfert CDN, à son renouvellement, puis rejoués à la finalisation (les
+ * droits ont pu changer pendant un long envoi).
  */
 
 export interface UploadTargetInput {
@@ -107,41 +107,4 @@ export async function resolveUploadTarget(ownerId: string, input: UploadTargetIn
     }
 
     return { ok: true, maxStorage: orgInfo.maxStorage, taskAttachmentFolderId };
-}
-
-/**
- * Type MIME à enregistrer pour un fichier non-E2EE, déterminé par signature
- * binaire plutôt que d'après le Content-Type déclaré par le client.
- *
- * Pour un fichier E2EE, les octets sont le chiffré du client : la détection
- * par signature n'a pas de sens (et la liste blanche texte, qui sert à
- * attraper les SVG/HTML déguisés, classerait tout en inconnu). Le risque
- * d'affichage inline qu'elle protège ne s'applique pas non plus : le chiffré
- * servi est opaque, pas du balisage interprétable par le navigateur.
- */
-export async function detectSafeMimeType(
-    filePath: string,
-    declaredMimeType: string | undefined,
-    isE2EE: boolean
-): Promise<{ mimeType: string; forceDownload: boolean }> {
-
-    if (isE2EE) {
-        return { mimeType: declaredMimeType || 'application/octet-stream', forceDownload: false };
-    }
-
-    const { fileTypeFromFile } = await import('file-type');
-    const typeInfo = await fileTypeFromFile(filePath);
-
-    // Structured text formats undetectable by binary signature: explicit
-    // allowlist rather than trusting the client-supplied Content-Type.
-    const TEXT_MIME_ALLOWLIST = new Set(['text/plain', 'text/csv', 'application/json', 'text/markdown', 'text/x-markdown']);
-    if (typeInfo) {
-        return { mimeType: typeInfo.mime, forceDownload: false };
-    }
-    if (declaredMimeType && TEXT_MIME_ALLOWLIST.has(declaredMimeType)) {
-        return { mimeType: declaredMimeType, forceDownload: false };
-    }
-    // Unrecognized by signature AND outside the allowlist (SVG, HTML
-    // included): store as generic octet-stream, never inline-renderable.
-    return { mimeType: 'application/octet-stream', forceDownload: true };
 }

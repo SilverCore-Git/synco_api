@@ -278,10 +278,8 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
       return;
     }
 
-    // Delete the file
-    await prisma.storedFile.delete({
-      where: { id: fileId }
-    });
+    // Ligne et blob sur disque
+    await fileManager.deleteFile(fileId);
 
     res.status(204).send();
 

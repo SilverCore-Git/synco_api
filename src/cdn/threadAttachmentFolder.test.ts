@@ -15,7 +15,7 @@ const createThread = async (name: string) =>
 
 const createFile = async (folderId: string | null, createdAt: Date, messageId?: string) =>
     (await prisma.storedFile.create({
-        data: { originalName: 'f.png', mimeType: 'image/png', size: 1n, hash: 'h', ownerId: USER, orgId: ORG, workspaceId: SPACE, folderId, createdAt, messageId },
+        data: { originalName: 'f.png', mimeType: 'image/png', size: 1n, hash: 'h', blobId: crypto.randomUUID(), encryptedFileKey: 'k', keyVersion: 1, iv: 'v2:65536:AAAAAAAAAAA=', ownerId: USER, orgId: ORG, workspaceId: SPACE, folderId, createdAt, messageId },
     })).id;
 
 const rootFolders = () => prisma.folder.findMany({ where: { orgId: ORG, parentId: null }, select: { id: true, name: true } });

@@ -1,65 +1,77 @@
+import { Prisma, type CdnTransfer } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
 
 /**
- * Réservation de quota de stockage par organisation.
+ * Quota de stockage par organisation, tenu en base.
  *
- * Le contrôle précédent (SUM(size) puis écriture) laissait passer deux
- * uploads concurrents qui, chacun sous la limite, la dépassaient ensemble.
- * Ici, le calcul et la réservation se font sous un verrou par organisation,
- * et les octets réservés par les uploads en cours comptent comme utilisés
- * jusqu'à ce que leur ligne StoredFile existe (release()).
+ *   utilisé = Σ StoredFile.size + Σ CdnTransfer.size (transferts OPEN)
  *
- * État en mémoire : valable pour un seul processus API. Un déploiement
- * multi-processus devra déplacer `reserved` dans un stockage partagé.
+ * Un transfert ouvert réserve sa taille dès l'ouverture, avant tout octet
+ * reçu par le CDN. Le contrôle et la création du transfert se font dans une
+ * transaction Serializable : deux ouvertures simultanées qui, chacune sous
+ * la limite, la dépasseraient ensemble sont détectées par PostgreSQL (échec
+ * de sérialisation, P2034) et la perdante est rejouée. Valable après un
+ * redémarrage et avec plusieurs processus API.
  */
 
-const reserved = new Map<string, bigint>();
-const locks = new Map<string, Promise<unknown>>();
+/** Transferts ouverts (non expirés) par utilisateur. */
+export const MAX_OPEN_TRANSFERS_PER_USER = 16;
 
-function withOrgLock<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
-    const previous = locks.get(orgId) ?? Promise.resolve();
-    const run = previous.catch(() => {}).then(fn);
-    const tail = run.catch(() => {});
-    locks.set(orgId, tail);
-    tail.then(() => {
-        if (locks.get(orgId) === tail) locks.delete(orgId);
-    });
-    return run;
-}
+const MAX_ATTEMPTS = 5;
 
-export type ReleaseReservation = () => void;
+export type OpenTransferResult =
+    | { ok: true; transfer: CdnTransfer }
+    | { ok: false; reason: 'quota' | 'too_many' };
+
+const isSerializationFailure = (error: unknown) =>
+    error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034';
 
 /**
- * Réserve `bytes` octets pour l'organisation. Renvoie une fonction de
- * libération (idempotente), ou null si le quota serait dépassé.
- * maxStorage <= 0 signifie « illimité ».
+ * Crée le transfert si l'organisation a la place. maxStorage <= 0 signifie
+ * « illimité ».
  */
-export function reserveStorage(orgId: string, maxStorage: bigint, bytes: bigint): Promise<ReleaseReservation | null> {
-    if (maxStorage <= 0n) {
-        return Promise.resolve(() => {});
-    }
+export async function openTransferWithQuota(
+    data: Prisma.CdnTransferUncheckedCreateInput,
+    maxStorage: bigint,
+): Promise<OpenTransferResult> {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await prisma.$transaction(async (tx) => {
+                const open = await tx.cdnTransfer.count({
+                    where: { ownerId: data.ownerId, status: 'OPEN', expiresAt: { gt: new Date() } },
+                });
+                if (open >= MAX_OPEN_TRANSFERS_PER_USER) {
+                    return { ok: false, reason: 'too_many' } as const;
+                }
 
-    return withOrgLock(orgId, async () => {
-        const agg = await prisma.storedFile.aggregate({
-            where: { orgId },
-            _sum: { size: true },
-        });
-        const pending = reserved.get(orgId) ?? 0n;
-        const used = (agg._sum.size ?? 0n) + pending;
+                if (maxStorage > 0n) {
+                    const [files, transfers] = await Promise.all([
+                        tx.storedFile.aggregate({ where: { orgId: data.orgId }, _sum: { size: true } }),
+                        tx.cdnTransfer.aggregate({ where: { orgId: data.orgId, status: 'OPEN' }, _sum: { size: true } }),
+                    ]);
+                    const used = (files._sum.size ?? 0n) + (transfers._sum.size ?? 0n);
+                    if (used + BigInt(data.size) > maxStorage) {
+                        return { ok: false, reason: 'quota' } as const;
+                    }
+                }
 
-        if (used + bytes > maxStorage) {
-            return null;
+                const transfer = await tx.cdnTransfer.create({ data });
+                return { ok: true, transfer } as const;
+            }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        } catch (error) {
+            if (!isSerializationFailure(error) || attempt >= MAX_ATTEMPTS) throw error;
+            // Rejouée après un court délai aléatoire, pour désynchroniser les
+            // transactions concurrentes.
+            await new Promise((resolve) => setTimeout(resolve, 10 + Math.random() * 40 * attempt));
         }
+    }
+}
 
-        reserved.set(orgId, pending + bytes);
-
-        let released = false;
-        return () => {
-            if (released) return;
-            released = true;
-            const remaining = (reserved.get(orgId) ?? 0n) - bytes;
-            if (remaining > 0n) reserved.set(orgId, remaining);
-            else reserved.delete(orgId);
-        };
-    });
+/** Espace utilisé par une organisation (fichiers + transferts en cours). */
+export async function storageUsed(orgId: string): Promise<bigint> {
+    const [files, transfers] = await Promise.all([
+        prisma.storedFile.aggregate({ where: { orgId }, _sum: { size: true } }),
+        prisma.cdnTransfer.aggregate({ where: { orgId, status: 'OPEN' }, _sum: { size: true } }),
+    ]);
+    return (files._sum.size ?? 0n) + (transfers._sum.size ?? 0n);
 }

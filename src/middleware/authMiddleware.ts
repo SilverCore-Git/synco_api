@@ -44,31 +44,12 @@ const isValidJwtPayload = (decoded: unknown): decoded is KeycloakJwtPayload => {
 };
 
 
-const ONLYOFFICE_CALLBACK_PATH = /^\/onlyoffice-callback\/[^/]+$/;
-
-// Le token en query string n'est accepté que pour les routes qui ne peuvent pas
-// poser de header (ex. `<img src>`/`<a href>` pointant vers un fichier CDN).
-// Partout ailleurs le token en clair dans l'URL finit dans les logs d'accès et
-// les historiques de proxy/navigateur (cf. audit MED-C).
-const QUERY_TOKEN_ALLOWED_PATH = /^\/download\//;
-
+// Jamais de token en query string : il finirait dans les logs d'accès et les
+// historiques de proxy/navigateur (cf. audit MED-C). Les contenus de
+// fichiers, seule raison d'être de cette exception, passent désormais par
+// synco_cdn avec un ticket.
 const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
-    // Les callbacks d'OnlyOffice utilisent leur propre signature JWT (via synco_secret_key), on skip Keycloak
-    if (ONLYOFFICE_CALLBACK_PATH.test(req.path)) {
-        return next();
-    }
-
-    let authHeader = req.headers?.authorization;
-    if (QUERY_TOKEN_ALLOWED_PATH.test(req.path)) {
-        if (req.query.kc_token) {
-            authHeader = Array.isArray(req.query.kc_token) ? req.query.kc_token[0] as string : req.query.kc_token as string;
-        } else if (req.query.token) {
-            const t = Array.isArray(req.query.token) ? req.query.token[0] as string : req.query.token as string;
-            if (t.startsWith('Bearer ')) {
-                authHeader = t;
-            }
-        }
-    }
+    const authHeader = req.headers?.authorization;
 
     if (!authHeader?.startsWith('Bearer ')) {
         return res.status(401).json({ error: 'Missing or invalid authorization header. Token must be provided in the Authorization header as Bearer <token>.' });

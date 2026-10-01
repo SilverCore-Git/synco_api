@@ -5,7 +5,7 @@ import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './cdnRateLim
 
 // Même ordre de montage que index.ts, quotas réduits pour les tests :
 // limiteur d'échecs d'auth par IP -> authentification -> quotas par utilisateur.
-const LIMITS = { authFailuresPerIp: 3, writesPerUser: 3, readsPerUser: 3, chunksPerUser: 6 };
+const LIMITS = { authFailuresPerIp: 3, writesPerUser: 3, readsPerUser: 3 };
 
 let server: Server;
 let baseUrl = '';
@@ -42,26 +42,22 @@ const statuses = async (n: number, make: () => Promise<globalThis.Response>) => 
     return out;
 };
 
-describe('écritures : les ouvertures sont comptées, pas les morceaux', () => {
+describe('écritures : les ouvertures sont comptées, pas leurs suites', () => {
 
-    test('ouvertures de session limitées par utilisateur', async () => {
-        expect(await statuses(4, () => req('w1', 'POST', '/uploads'))).toEqual([200, 200, 200, 429]);
+    test('ouvertures d\'envoi limitées par utilisateur', async () => {
+        expect(await statuses(4, () => req('w1', 'POST', '/transfers/uploads'))).toEqual([200, 200, 200, 429]);
     });
 
-    test('parts, état, finalisation et abandon ne consomment pas le quota d\'écriture', async () => {
-        expect(await statuses(2, () => req('w2', 'POST', '/uploads'))).toEqual([200, 200]);
-        expect(await statuses(5, () => req('w2', 'PUT', '/uploads/abc/parts/0'))).toEqual([200, 200, 200, 200, 200]);
-        expect((await req('w2', 'GET', '/uploads/abc')).status).toBe(200);
-        expect((await req('w2', 'POST', '/uploads/abc/complete')).status).toBe(200);
-        expect((await req('w2', 'DELETE', '/uploads/abc')).status).toBe(200);
+    test('renouvellement et abandon ne consomment pas le quota d\'écriture', async () => {
+        expect(await statuses(2, () => req('w2', 'POST', '/transfers/uploads'))).toEqual([200, 200]);
+        expect(await statuses(5, () => req('w2', 'POST', '/transfers/uploads/abc/renew'))).toEqual([200, 200, 200, 200, 200]);
+        expect((await req('w2', 'DELETE', '/transfers/uploads/abc')).status).toBe(200);
         // Il reste exactement une ouverture.
-        expect(await statuses(2, () => req('w2', 'POST', '/uploads'))).toEqual([200, 429]);
+        expect(await statuses(2, () => req('w2', 'POST', '/transfers/uploads'))).toEqual([200, 429]);
     });
 
-    test('les morceaux ont seulement un plafond de sécurité', async () => {
-        const codes = await statuses(7, () => req('w3', 'PUT', '/uploads/abc/parts/1'));
-        expect(codes.slice(0, 6).every((c) => c === 200)).toBe(true);
-        expect(codes[6]).toBe(429);
+    test('remplacer le contenu est une ouverture comptée', async () => {
+        expect(await statuses(4, () => req('w3', 'POST', '/transfers/uploads/replace/f'))).toEqual([200, 200, 200, 429]);
     });
 
     test('supprimer un fichier reste une écriture comptée', async () => {
@@ -69,28 +65,18 @@ describe('écritures : les ouvertures sont comptées, pas les morceaux', () => {
     });
 });
 
-describe('lectures : les plages de téléchargement ne consomment pas le quota de lecture', () => {
+describe('lectures', () => {
 
-    test('lectures simples limitées par utilisateur', async () => {
+    test('lectures de métadonnées limitées par utilisateur', async () => {
         expect(await statuses(4, () => req('r1', 'GET', '/meta/x'))).toEqual([200, 200, 200, 429]);
-    });
-
-    test('GET /download avec Range compté comme morceau', async () => {
-        const ranged = await statuses(5, () => req('r2', 'GET', '/download/x', { Range: 'bytes=0-9' }));
-        expect(ranged.every((c) => c === 200)).toBe(true);
-        expect(await statuses(3, () => req('r2', 'GET', '/meta/x'))).toEqual([200, 200, 200]);
-    });
-
-    test('un en-tête Range sur une autre route ne contourne pas le quota', async () => {
-        expect(await statuses(4, () => req('r3', 'GET', '/meta/x', { Range: 'bytes=0-9' }))).toEqual([200, 200, 200, 429]);
     });
 });
 
 describe('par utilisateur, pas par IP', () => {
 
     test('un utilisateur à son quota ne bloque pas les autres (même IP)', async () => {
-        expect(await statuses(4, () => req('nat-a', 'POST', '/uploads'))).toEqual([200, 200, 200, 429]);
-        expect((await req('nat-b', 'POST', '/uploads')).status).toBe(200);
+        expect(await statuses(4, () => req('nat-a', 'POST', '/transfers/uploads'))).toEqual([200, 200, 200, 429]);
+        expect((await req('nat-b', 'POST', '/transfers/uploads')).status).toBe(200);
     });
 });
 
