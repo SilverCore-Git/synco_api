@@ -57,6 +57,7 @@ import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
 import webhookReceptionRouter from './routes/webhookReception.js';
+import { redactWebhookPath } from './middleware/webhookAuth.js';
 import { isWebhookReceptionPath } from './utils/webhookRouting.js';
 import webhooksRouter from './routes/webhooks.js';
 import notificationsRouter from './routes/notifications.js';
@@ -159,8 +160,10 @@ if (USE_HTTPS) {
 // Middleware
 // Le format 'dev' loggue l'URL complète, query string incluse. On redéfinit
 // le token `:url` pour ne jamais logger la query string, quelle que soit la
-// route (secrets de liens, cf. audit MED-C).
-morgan.token('url', (req: express.Request) => (req.originalUrl ?? req.url ?? '').split('?')[0]);
+// route (secrets de liens, cf. audit MED-C), ni le token d'un webhook dans
+// le chemin lui-même — seul segment de `req.originalUrl` qui porte un secret
+// hors query string (audit QI15).
+morgan.token('url', (req: express.Request) => redactWebhookPath((req.originalUrl ?? req.url ?? '').split('?')[0]));
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },

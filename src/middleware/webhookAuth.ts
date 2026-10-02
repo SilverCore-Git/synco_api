@@ -9,6 +9,18 @@ function getClientIp(req: Request): string {
   return Array.isArray(ip) ? ip[0] : (ip || '');
 }
 
+/**
+ * Retire le segment token de l'URL d'un webhook (`/api/webhooks/<id>/<token>`
+ * ou `…/<token>/github`) avant toute journalisation. Le token y suffit à
+ * publier dans un salon quand `requireSignature` est désactivé (cas obligé
+ * des intégrations GitHub) : jamais en clair dans un journal ou la table
+ * d'audit (audit QI15, régression partielle de P22 qui n'avait traité que
+ * les écritures `create`/`regenerate_token`, pas `call`).
+ */
+export function redactWebhookPath(url: string): string {
+  return url.split('?')[0].replace(/^(\/api\/webhooks\/[^/]+\/)[^/]+/, '$1[redacted]');
+}
+
 // ============================================
 // Middleware d'authentification des webhooks
 // ============================================
@@ -47,7 +59,7 @@ export async function webhookAuth(req: Request, res: Response, next: NextFunctio
       // à porter (la ligne était créée avec `webhookId: ''`), et cette écriture
       // était le levier de croissance non bornée de WebhookAuditLog depuis un
       // segment d'URL contrôlé par l'appelant (audit P13, correctif M7).
-      console.warn(`[WebhookAuth] Unknown webhookId from ${getClientIp(req)} on ${req.originalUrl}`);
+      console.warn(`[WebhookAuth] Unknown webhookId from ${getClientIp(req)} on ${redactWebhookPath(req.originalUrl)}`);
       return res.status(404).json({
         success: false,
         error: 'Not found',
@@ -189,7 +201,7 @@ async function logWebhookRequest(
         metadata: {
           status,
           message,
-          endpoint: req.originalUrl,
+          endpoint: redactWebhookPath(req.originalUrl),
           hasSignature: !!req.get('X-Synco-Signature'),
           hasTimestamp: !!req.get('X-Synco-Timestamp')
         },
