@@ -15,9 +15,27 @@ const router = Router();
 
 const FRONTEND_URL = process.env.FRONTEND_URL || '';
 
+// Pas de `cookie-parser` ailleurs dans le projet pour une seule valeur à
+// lire ; `req.headers.cookie` suffit. Nom et valeur d'un cookie sont tous
+// deux des `token` RFC 6265 (pas de `;` ni `=`), un split simple suffit.
+function readCookie(req: Request, name: string): string | undefined {
+    const header = req.headers.cookie;
+    if (!header) return undefined;
+    for (const part of header.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx === -1) continue;
+        if (part.slice(0, idx).trim() === name) return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+    return undefined;
+}
+
+const GCAL_COOKIE_OPTS = { path: '/api/integrations/google-calendar' } as const;
+
 // GET /api/integrations/google-calendar/oauth-callback
 router.get('/google-calendar/oauth-callback', async (req: Request, res: Response) => {
     const { code, state, error } = req.query as { code?: string; state?: string; error?: string };
+    const nonce = readCookie(req, 'gcal_oauth');
+    res.clearCookie('gcal_oauth', GCAL_COOKIE_OPTS);
 
     if (error || !code || !state) {
         res.redirect(`${FRONTEND_URL}/agenda?googleCalendarError=${encodeURIComponent(error || 'missing_code')}`);
@@ -25,7 +43,7 @@ router.get('/google-calendar/oauth-callback', async (req: Request, res: Response
     }
 
     try {
-        const result = await handleOAuthCallback(code, state);
+        const result = await handleOAuthCallback(code, state, nonce);
         if (!result.ok) {
             res.redirect(`${FRONTEND_URL}/agenda?googleCalendarError=${encodeURIComponent(result.error)}`);
             return;

@@ -1490,6 +1490,14 @@ model ExternalCalendarOAuthState {
   provider       ExternalCalendarProvider @default(GOOGLE)
   codeVerifier   String
 
+  // sha256 d'un nonce posé dans un cookie httpOnly sur le navigateur qui a
+  // démarré le flux (buildAuthUrl) et revérifié au callback : sans ce lien,
+  // `state` n'authentifiait que l'UTILISATEUR Synco ayant démarré le flux,
+  // pas le NAVIGATEUR qui le termine — quiconque ouvrait l'URL de
+  // consentement générée pour quelqu'un d'autre liait son propre compte
+  // Google au compte Synco de la victime (audit QI6).
+  nonceHash String
+
   createdAt DateTime @default(now())
   expiresAt DateTime
 
