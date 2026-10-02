@@ -43,7 +43,6 @@ import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './middleware
 import { handleErrors } from './middleware/auth.js';
 
 import orgsRouter from './routes/orgs.js';
-import aiRouter from './routes/ai.js';
 import aiProxyRouter from './routes/aiProxy.js';
 import orgsUsersRouter from './routes/orgs.users.js';
 import spacesRouter from './routes/spaces.js';
@@ -297,7 +296,6 @@ app.use('/api', webhooksRouter);
 app.use('/api/orgs/:orgId/ai/sessions', aiSessionsRouter);
 app.use('/api/orgs/:orgId/ai/key', aiSessionKeyRouter);
 app.use('/api/orgs/:orgId/ai', aiChatRouter);
-app.use('/api/orgs', aiRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);
