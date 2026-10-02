@@ -233,7 +233,9 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
       const message = await prisma.message.findUnique({
         where: { id: messageId },
-        include: { sender: true },
+        // `sender` n'est jamais lu ci-dessous (seul `senderId`/`isWebhook`
+        // comptent) : pas de raison de déchiffrer la ligne User (audit QA1).
+        select: { id: true, senderId: true, isWebhook: true },
       });
 
       if (!message) {

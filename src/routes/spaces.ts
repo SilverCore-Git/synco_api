@@ -7,6 +7,7 @@ import { WorkSpace } from '@/types/types.js';
 import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember } from '@/utils/access.js';
+import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import { z } from 'zod';
 import { fileManager } from '@/cdn/FileManager.js';
@@ -452,11 +453,18 @@ router.get('/:spaceId/files/:fileId/messages', checkFilesEnabled, async (req: Re
     const threadMessages = await prisma.message.findMany({
       where: {
         files: { some: { id: fileId } },
-        thread: { workspaceId: spaceId }
+        thread: {
+          workspaceId: spaceId,
+          // Règle P6 : un salon privé n'est lisible que par ses membres —
+          // l'appartenance à l'espace seule ne le prouve pas (audit QA1).
+          ...(perm.isOwner ? {} : { OR: [{ isPrivate: false }, { membersId: { has: userId } }] }),
+        },
       },
       include: {
-        sender: true,
-        thread: true,
+        // Liste blanche obligatoire : `sender: true` renvoyait
+        // encryptedPrivateKey, keyIv et pinSalt déchiffrés (audit QA1).
+        sender: { select: PUBLIC_USER_SELECT },
+        thread: { select: { id: true, name: true, isPrivate: true, workspaceId: true } },
         reactions: {
           include: {
             user: {
@@ -482,8 +490,8 @@ router.get('/:spaceId/files/:fileId/messages', checkFilesEnabled, async (req: Re
         ]
       },
       include: {
-        sender: true,
-        recipient: true,
+        sender: { select: PUBLIC_USER_SELECT },
+        recipient: { select: PUBLIC_USER_SELECT },
         reactions: {
           include: {
             user: {
