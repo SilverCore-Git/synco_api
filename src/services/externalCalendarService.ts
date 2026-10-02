@@ -28,6 +28,22 @@ export interface ConnectionSummary {
     createdAt: Date;
 }
 
+// Aucune limite n'existait sur le nombre de connexions ICS par utilisateur
+// (l'unicité ne porte que sur l'URL, contournable en variant la chaîne de
+// requête) : chacune est resynchronisée toutes les heures (icsCalendarSync.ts),
+// donc leur nombre dimensionne directement la charge du cycle (audit QI9).
+const MAX_ICS_CONNECTIONS_PER_USER = 10;
+
+async function assertUnderIcsConnectionLimit(userId: string, orgId: string): Promise<ServiceResult<never> | null> {
+    const count = await prisma.externalCalendarConnection.count({
+        where: { userId, organizationId: orgId, provider: { in: ['ICS_URL', 'ICS_FILE'] }, status: { not: 'REVOKED' } },
+    });
+    if (count >= MAX_ICS_CONNECTIONS_PER_USER) {
+        return fail(403, `Limite de ${MAX_ICS_CONNECTIONS_PER_USER} calendriers ICS atteinte pour cette organisation.`);
+    }
+    return null;
+}
+
 function toSummary(c: ExternalCalendarConnection): ConnectionSummary {
     return {
         id: c.id,
@@ -137,6 +153,9 @@ export async function addIcsUrlConnection(userId: string, orgId: string, url: st
     const membership = await getPermission(userId, { orgId });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
 
+    const limitExceeded = await assertUnderIcsConnectionLimit(userId, orgId);
+    if (limitExceeded) return limitExceeded;
+
     const fetchResult = await fetchIcsText(url);
     if (!fetchResult.ok || fetchResult.text === undefined) {
         return fail(400, fetchResult.error || 'Impossible de récupérer ce lien de calendrier.');
@@ -242,6 +261,9 @@ export async function updateIcsUrlConnection(userId: string, orgId: string, conn
 export async function addIcsFileConnection(userId: string, orgId: string, fileText: string, label: string | null, color: string | null): Promise<ServiceResult<ConnectionSummary>> {
     const membership = await getPermission(userId, { orgId });
     if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+
+    const limitExceeded = await assertUnderIcsConnectionLimit(userId, orgId);
+    if (limitExceeded) return limitExceeded;
 
     try {
         parseIcs(fileText);
