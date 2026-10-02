@@ -166,6 +166,14 @@ router.patch('/users/:id', async (req: Request, res: Response): Promise<void> =>
     const id = String(req.params.id);
     const { maxOrgs, orgMaxUsers, orgMaxStorage } = req.body;
 
+    // Même politique que le bannissement/la suppression : un admin ne modifie
+    // pas les quotas d'un autre admin, seul l'administrateur principal le
+    // peut. Il reste libre de modifier les siens (audit QA7).
+    if (req.user?.sub !== SUPER_ADMIN_ID && id !== req.user?.sub && await isAdminUser(id)) {
+      res.status(403).json({ error: "Seul l'administrateur principal peut modifier un autre administrateur." });
+      return;
+    }
+
     if (maxOrgs !== undefined && isNaN(Number(maxOrgs))) {
       res.status(400).json({ error: 'maxOrgs doit être un nombre valide' });
       return;
@@ -210,6 +218,16 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
         const userId = String(req.params.id);
         if (userId === SUPER_ADMIN_ID) {
             res.status(400).json({ error: 'Impossible de supprimer le super-admin.' });
+            return;
+        }
+
+        // Supprimer un compte est strictement plus grave que le bannir (c'est
+        // irréversible) : même garde que checkBanTarget, sans quoi un admin
+        // pouvait supprimer un autre admin — exactement ce que le
+        // bannissement interdit explicitement (audit QA7).
+        const refusal = await checkBanTarget(req.user?.sub, userId);
+        if (refusal) {
+            res.status(403).json({ error: refusal.replace('bannir', 'supprimer') });
             return;
         }
 
