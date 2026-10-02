@@ -79,7 +79,12 @@ model User {
   // Quotas & Pricing
   maxOrgs       Int    @default(1) // Nombre max d'organisations qu'il peut créer (tout le monde peut en créer une par défaut)
   orgMaxUsers   Int    @default(1) // Nombre max d'utilisateurs par défaut pour les orgs créées
-  orgMaxStorage BigInt @default(0) // 0 Go par défaut pour les orgs créées
+  // 1 Gio par défaut : `storageQuota.ts` traite `maxStorage <= 0` comme
+  // « illimité » (réglage admin explicite), donc hériter de 0 ici
+  // désactivait entièrement le quota de toute organisation auto-créée par
+  // un compte ordinaire — n'importe qui pouvait préallouer jusqu'à 160 Gio
+  // de disque CDN partagé sans envoyer un seul octet (audit QI2).
+  orgMaxStorage BigInt @default(1073741824)
 
   // Bannissement plateforme (panel admin). `bannedAt` non nul = compte banni :
   // toute requête API/WS est refusée (cf. middleware/banMiddleware.ts) et
