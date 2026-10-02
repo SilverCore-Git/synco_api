@@ -10,6 +10,43 @@ import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
 
 const router = Router();
 
+// Vue filtrée d'une organisation pour un membre donné : les salons privés et
+// les espaces ne sont inclus que si l'appelant en est membre. GET /:orgId
+// l'appliquait déjà ; les routes de mise à jour (PATCH /:orgId, /stats,
+// /config) renvoyaient homeThreads/workspaces non filtrés — audit QA18.
+const orgViewInclude = (userId: string) => ({
+  homeCategories: {
+    orderBy: { index: 'asc' as const },
+  },
+  homeThreads: {
+    where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
+    orderBy: { index: 'asc' as const },
+  },
+  members: {
+    include: {
+      user: true,
+      memberRoles: { include: { role: true } },
+    },
+  },
+  workspaces: {
+    where: { membersId: { has: userId } },
+    include: {
+      categories: {
+        orderBy: { index: 'asc' as const },
+        include: {
+          threads: {
+            where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
+            orderBy: { index: 'asc' as const },
+          },
+        },
+      },
+      threads: {
+        where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
+        orderBy: { index: 'asc' as const },
+      },
+    },
+  },
+});
 
 // GET /api/orgs/:orgId - Get organization
 router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
@@ -28,55 +65,8 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
     const kcAdminClient = await getAdminClient();
 
     const org = await prisma.organization.findUnique({
-
       where: { id: orgId },
-
-      include: {
-
-        homeCategories: { 
-          orderBy: { index: 'asc' }, 
-        },
-
-        homeThreads: { 
-          where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
-          orderBy: { index: 'asc' }, 
-        },
-
-        members: { 
-          include: { 
-            user: true,
-            memberRoles: {
-              include: { role: true }
-            }
-          } 
-        },
-
-        workspaces: {
-
-          where: { membersId: { has: userId } },
-          include: {
-
-            categories: { 
-              orderBy: { index: 'asc' },
-              include: { 
-                threads: { 
-                  where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
-                  orderBy: { index: 'asc' }
-                }
-              },
-            },
-
-            threads: { 
-              where: { OR: [ { isPrivate: false }, { membersId: { has: userId } } ] },
-              orderBy: { index: 'asc' }
-            }
-
-          }
-
-        }
-
-      }
-
+      include: orgViewInclude(userId),
     });
 
     if (!org) 
@@ -279,30 +269,11 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
           ...(activeModules && { activeModules }),
           ...(aiApiKeyToSave !== undefined && { aiApiKey: aiApiKeyToSave }),
         },
-        include: {
-          homeCategories: {
-            orderBy: { index: 'asc' }
-          },
-          homeThreads: {
-            orderBy: { index: 'asc' }
-          },
-          members: {
-            include: {
-              user: true
-            }
-          },
-          workspaces: {
-            include: {
-              categories: { 
-                orderBy: { index: 'asc' },
-                include: { 
-                  threads: { orderBy: { index: 'asc' } } 
-                }
-              },
-              threads: { orderBy: { index: 'asc' } }
-            }
-          }
-        }
+        // Même vue filtrée que GET /:orgId : sans elle, homeThreads et
+        // workspaces revenaient en entier (salons privés, espaces dont
+        // l'appelant n'est pas membre) à tout porteur de ORG_GENERAL/OWNER
+        // qui n'y a par ailleurs aucun accès (audit QA18).
+        include: orgViewInclude(userId),
       });
 
       res.json(parsePrismaOrg(org));
@@ -343,14 +314,7 @@ router.patch('/:orgId/stats', validateRequest(validators.updateOrgStatsSchema), 
           ...(memberCount !== undefined && { memberCount }),
           ...(onlineCount !== undefined && { onlineCount }),
         },
-        include: {
-          homeCategories: {
-            orderBy: { index: 'asc' },
-          },
-          homeThreads: {
-            orderBy: { index: 'asc' },
-          },
-        },
+        include: orgViewInclude(userId),
       });
 
       res.json(parsePrismaOrg(org));
@@ -400,14 +364,7 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
           ...(maxUsersPerSpace !== undefined && { maxUsersPerSpace }),
           ...(maxTotalUsers !== undefined && { maxTotalUsers }),
         },
-        include: {
-          homeCategories: {
-            orderBy: { index: 'asc' },
-          },
-          homeThreads: {
-            orderBy: { index: 'asc' },
-          },
-        },
+        include: orgViewInclude(userId),
       });
 
       res.json(parsePrismaOrg(org));
