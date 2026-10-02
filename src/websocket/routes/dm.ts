@@ -6,6 +6,7 @@ import { LRUCache } from 'lru-cache';
 import { createAndSendNotification } from "../../services/notificationService.js";
 import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
+import { requireThreadAccess } from "@/utils/access.js";
 
 // Reusable select fragments — only fetch fields needed for display
 // Avoids prisma-field-encryption decrypting heavy fields (encryptedPrivateKey, keyIv, pinSalt, etc.)
@@ -487,6 +488,15 @@ export default (io: Server, socket: Socket) => {
             });
 
             if (!thread || thread.type !== 'vocal') {
+                return socket.emit("error", "Ce salon vocal est introuvable.");
+            }
+
+            // L'appartenance à l'organisation (vérifiée plus bas) ne suffit
+            // pas : un membre quelconque pouvait envoyer une invitation vers
+            // n'importe quel salon vocal privé de l'org dont il connaît
+            // l'id, révélant son nom via voiceInviteThreadName (audit QW12).
+            const access = await requireThreadAccess(userId, validated.threadId);
+            if (!access.ok) {
                 return socket.emit("error", "Ce salon vocal est introuvable.");
             }
 
