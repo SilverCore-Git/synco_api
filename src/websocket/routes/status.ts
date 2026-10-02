@@ -9,8 +9,15 @@ export default (io: Server, socket: Socket) => {
     // change is now reflected to every org the user belongs to, not just
     // the one currently open in the UI. Kept in the payload for backward
     // compatibility with the existing client emit.
-    socket.on('update-status', async ({ status }: { orgId?: string, status: UserStatus }) => {
-        await presence.setManualStatus(io, socket, status);
+    const VALID_STATUSES = new Set<UserStatus>(['online', 'dnd', 'idle', 'offline']);
+    socket.on('update-status', async (payload: { status?: unknown }) => {
+        const status = payload?.status;
+        // `UserStatus` n'est qu'un type TypeScript : sans ce contrôle
+        // d'exécution, n'importe quelle valeur JSON (chaîne longue, objet
+        // ~500 Ko) était écrite dans User.data puis diffusée à toutes les
+        // organisations de l'utilisateur (audit QW11).
+        if (typeof status !== 'string' || !VALID_STATUSES.has(status as UserStatus)) return;
+        await presence.setManualStatus(io, socket, status as UserStatus);
     });
 
 };
