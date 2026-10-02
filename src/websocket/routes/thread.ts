@@ -200,21 +200,42 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on("request-thread-keys", async ({ threadId, publicKey }: { threadId: string, publicKey: string }) => {
+    socket.on("request-thread-keys", async (payload: { threadId?: unknown }) => {
         try {
             const userId = socket.data.userId;
             if (!userId) return;
+            const threadId = typeof payload?.threadId === 'string' ? payload.threadId : null;
+            if (!threadId) return;
 
-            const thread = await prisma.thread.findUnique({ where: { id: threadId } });
-            if (!thread) return;
+            // Sans contrôle d'accès, ceci diffusait dans la room d'une
+            // organisation/d'un espace tiers (`socket.to()` n'exige pas que
+            // l'émetteur y soit), et amplifiait : chaque destinataire
+            // exécute en retour get-thread-access + un déchiffrement RSA
+            // (audit QW9). Seul un membre ayant déjà une raison de redemander
+            // sa clé (needsReadd) a besoin de cet événement.
+            const access = await requireThreadAccess(userId, threadId);
+            if (!access.ok) return;
 
-            const room = thread.workspaceId ? `space:${thread.workspaceId}` : `org:${thread.organizationId}`;
-
-            socket.to(room).emit("key-requested", {
-                threadId,
-                requesterId: userId,
-                publicKey
+            const already = await prisma.threadKey.findUnique({
+                where: { threadId_userId: { threadId, userId } },
+                select: { id: true },
             });
+            if (already) return;
+
+            // La clé publique diffusée est celle enregistrée côté serveur,
+            // jamais celle fournie par le client dans le payload.
+            const me = await prisma.user.findUnique({ where: { id: userId }, select: { publicKey: true } });
+            if (!me?.publicKey) return;
+
+            const holders = await prisma.threadKey.findMany({ where: { threadId }, select: { userId: true } });
+
+            for (const holder of holders) {
+                io.to(`user:${holder.userId}`).emit("key-requested", {
+                    threadId,
+                    requesterId: userId,
+                    publicKey: me.publicKey,
+                });
+            }
         } catch (e) {
             console.error("Erreur request-thread-keys", e);
         }
