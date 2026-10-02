@@ -348,6 +348,13 @@ export default (io: Server, socket: Socket) => {
                 return;
             }
 
+            // Parité avec GET /api/messages/message/:id (audit QW10) :
+            // l'accès au salon ne suffit pas, encore faut-il READ.
+            if (!access.perm.permissions['READ']) {
+                fail("Vous n'avez pas la permission de lire ce salon.");
+                return;
+            }
+
             // Un seul salon à la fois : sans ça, le socket restait dans tous
             // les salons visités et recevait leurs messages, éditions,
             // suppressions et réactions jusqu'à la fermeture de la vue.
@@ -377,6 +384,10 @@ export default (io: Server, socket: Socket) => {
             if (!access.ok) {
                 console.warn(`[WS] load-more denied: user ${userId} on thread ${threadId} (${access.error})`);
                 socket.emit("error", "Accès refusé au salon.");
+                return;
+            }
+            if (!access.perm.permissions['READ']) {
+                socket.emit("error", "Vous n'avez pas la permission de lire ce salon.");
                 return;
             }
 
@@ -470,6 +481,30 @@ export default (io: Server, socket: Socket) => {
                 if (!canWrite) {
                     if (callback) callback({ error: "Ce salon est en lecture seule" });
                     return socket.emit("error", "Ce salon est en lecture seule.");
+                }
+            }
+
+            // POST /api/messages refuse l'envoi sans WRITE ; ce chemin (le
+            // seul réellement utilisé par synco_app) ne regardait que
+            // isReadOnly — un rôle/une surcharge d'espace qui retire WRITE
+            // n'avait donc aucun effet (audit QW10).
+            if (!perms.permissions['WRITE']) {
+                if (callback) callback({ error: "Vous n'avez pas la permission d'écrire ici." });
+                return socket.emit("error", "Vous n'avez pas la permission d'écrire ici.");
+            }
+
+            if (payload.replyToId) {
+                // Le message cité doit appartenir à CE salon : sans ce
+                // contrôle, connaître l'id (cuid) d'un message d'un salon
+                // privé tiers suffisait à en obtenir le contenu complet via
+                // l'accusé de réception puis l'historique (audit QW10).
+                const replied = await prisma.message.findFirst({
+                    where: { id: payload.replyToId, threadId: payload.threadId },
+                    select: { id: true },
+                });
+                if (!replied) {
+                    if (callback) callback({ error: "Message cité introuvable." });
+                    return socket.emit("error", "Message cité introuvable.");
                 }
             }
 

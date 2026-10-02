@@ -321,6 +321,22 @@ export default (io: Server, socket: Socket) => {
                 return socket.emit("error", "Impossible d'envoyer un message à cet utilisateur.");
             }
 
+            if (validated.replyToId) {
+                // Le message cité doit appartenir à CETTE conversation : sans
+                // ce contrôle, un replyToId visant le DM de deux tiers
+                // revenait avec son contenu complet (content/encryptedAesKey/
+                // selfEncryptedAesKey) dans l'accusé de réception puis
+                // l'historique de l'attaquant (audit QW10).
+                const replied = await prisma.dMMessage.findFirst({
+                    where: { id: validated.replyToId, ...dmConversationWhere(userId, validated.recipientId) },
+                    select: { id: true },
+                });
+                if (!replied) {
+                    if (callback) callback({ error: "Message cité introuvable." });
+                    return socket.emit("error", "Message cité introuvable.");
+                }
+            }
+
             const dmRoomId = `dm:${[userId, validated.recipientId].sort().join('_')}`;
 
             const newMessage = await prisma.dMMessage.create({
