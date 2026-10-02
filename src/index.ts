@@ -5,6 +5,21 @@
   return Number.isSafeInteger(num) ? num : this.toString();
 };
 
+// Filet de sécurité global : un handler Socket.IO async qui lève sort de
+// tout try/catch de l'appelant (Socket.IO ignore la valeur de retour d'un
+// handler), et Bun — comme Node ≥ 15 — arrête le processus entier sur un
+// rejet non géré. REST, WebSocket et PeerJS partagent ce même processus : un
+// seul paquet malformé suffisait à tout arrêter (audit QW1). Journaliser
+// plutôt que planter est le choix correct ici : un handler qui lève a déjà
+// échoué sans effet de bord persistant (la mutation, elle, est dans la
+// transaction/l'await qui a levé).
+process.on('unhandledRejection', (reason) => {
+  console.error('[process] unhandledRejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[process] uncaughtException:', err);
+});
+
 import https from "https";
 import http from "http";
 import path from "path";
