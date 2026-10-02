@@ -14,41 +14,48 @@ const ALLOWED_AI_HOSTS = new Set([
     'api.cohere.ai',
 ]);
 
+// Plages IPv4 privées/réservées. `net.BlockList` (natif Node/Bun, aucune
+// dépendance) plutôt qu'un paquet comme `ip-address` : `bun audit` le
+// signale vulnérable (GHSA-22jq-vg5j-6vgg, GHSA-rpw4-54j3-4h4q,
+// GHSA-2vr4-cq9g-pvrc) précisément sur ce type de classification.
+const BLOCKED_IPV4: ReadonlyArray<readonly [string, number]> = [
+    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+    ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+    ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
+];
+// IPv6, dont les plages qui manquaient : NAT64 (64:ff9b::/96, une passerelle
+// NAT64 traduit 64:ff9b::a9fe:a9fe vers 169.254.169.254), 6to4 (2002::/16,
+// encapsule une IPv4 arbitraire dans les 32 bits suivants), IPv4-compatible
+// obsolète (::/96, ex. ::127.0.0.1), et fe80::/10 en entier — seul le
+// préfixe textuel `fe80:` était testé, ratant fe81:…febf: (audit QI14).
+// `::ffff:0:0/96` (le préfixe IPv4-mappé dans son ensemble) est
+// délibérément absent d'ici : l'ajouter comme sous-réseau IPv6 bloque TOUTE
+// adresse IPv4 via `BLOCKED.check(ip, 'ipv4')` (comportement cross-family de
+// net.BlockList — constaté en testant 8.8.8.8). Le cas IPv4-mappé est traité
+// explicitement plus bas en reclassant sous les règles IPv4.
+const BLOCKED_IPV6: ReadonlyArray<readonly [string, number]> = [
+    ['::', 128], ['::1', 128], ['::', 96], ['64:ff9b::', 96],
+    ['64:ff9b:1::', 48], ['100::', 64], ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
+];
+
+const BLOCKED = new net.BlockList();
+for (const [addr, prefix] of BLOCKED_IPV4) BLOCKED.addSubnet(addr, prefix, 'ipv4');
+for (const [addr, prefix] of BLOCKED_IPV6) BLOCKED.addSubnet(addr, prefix, 'ipv6');
+
 /**
  * Checks if an IP address is in a private/reserved range.
  * Blocks: loopback, link-local, private RFC1918, metadata endpoints.
  */
-function isPrivateIp(ip: string): boolean {
-    // IPv4 checks
-    if (net.isIPv4(ip)) {
-        const parts = ip.split('.').map(Number);
-        const [a, b] = parts;
-
-        if (a === 127) return true;                           // Loopback
-        if (a === 10) return true;                            // 10.0.0.0/8
-        if (a === 172 && b >= 16 && b <= 31) return true;    // 172.16.0.0/12
-        if (a === 192 && b === 168) return true;              // 192.168.0.0/16
-        if (a === 169 && b === 254) return true;              // Link-local / AWS metadata
-        if (a === 0) return true;                             // 0.0.0.0/8
-        if (a === 100 && b >= 64 && b <= 127) return true;    // CGNAT 100.64.0.0/10
-        if (a >= 224) return true;                            // Multicast + reserved 224.0.0.0/4+
-        if (ip === '255.255.255.255') return true;            // Broadcast
-    }
-
-    // IPv6 checks
+export function isPrivateIp(ip: string): boolean {
+    if (net.isIPv4(ip)) return BLOCKED.check(ip, 'ipv4');
     if (net.isIPv6(ip)) {
-        const normalized = ip.toLowerCase();
-        if (normalized === '::1') return true;                // Loopback
-        if (normalized.startsWith('fe80:')) return true;      // Link-local
-        if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // Unique local
-        if (normalized === '::') return true;                 // Unspecified
-        // IPv4-mapped IPv6 — extract and re-check against the IPv4 rules above.
-        const mapped = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-        if (mapped && isPrivateIp(mapped[1])) return true;
-        if (normalized.startsWith('2001:db8:')) return true;  // Documentation range
+        // IPv4-mapped IPv6 (::ffff:a.b.c.d) : reclasser sous les règles IPv4,
+        // sinon un hôte qui ne résout qu'en IPv4-mappé contourne BLOCKED_IPV4.
+        const mapped = ip.toLowerCase().match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+        if (mapped) return BLOCKED.check(mapped[1], 'ipv4');
+        return BLOCKED.check(ip, 'ipv6');
     }
-
-    return false;
+    return true; // forme inattendue : fail-closed
 }
 
 /**
