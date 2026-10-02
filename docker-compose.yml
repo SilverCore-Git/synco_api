@@ -5,26 +5,16 @@ services:
     image: postgres:15-alpine
     container_name: synco_postgres
     environment:
-      POSTGRES_USER: user
-      POSTGRES_PASSWORD: password
-      POSTGRES_DB: silverteams
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in your environment}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your environment}
+      POSTGRES_DB: ${POSTGRES_DB:-silverteams}
     ports:
-      - "5432:5432"
+      # Publié uniquement sur loopback : un poste de dev en réseau local
+      # (ex. 192.168.1.x) exposait sinon la base, identifiants par défaut
+      # compris, à tout le LAN (audit QI12).
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-    restart: unless-stopped
-
-  onlyoffice:
-    image: onlyoffice/documentserver:latest
-    container_name: synco_onlyoffice
-    ports:
-      - "8080:80"
-    environment:
-      - JWT_SECRET=${ONLYOFFICE_JWT_SECRET:?Set ONLYOFFICE_JWT_SECRET in your environment}
-      - JWT_HEADER=Authorization
-      - NODE_TLS_REJECT_UNAUTHORIZED=0
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     restart: unless-stopped
 
 volumes:
