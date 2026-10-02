@@ -96,6 +96,7 @@ const getUser = async (userId: string) => {
 
     try {
         const user = await getUserProfile(userId);
+        if (!user) return { id: userId, name: "Utilisateur inconnu", avatarUrl: "" };
         // Pas d'e-mail : cet objet est diffusé à tout le salon avec chaque
         // nouveau message (new-message), et aucun client ne s'en sert.
         const userData = {

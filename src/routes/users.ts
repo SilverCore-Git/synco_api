@@ -11,10 +11,9 @@ import { safeEquals } from '@/utils/safeCompare.js';
 import { syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
-
-// Le super-admin ne doit jamais pouvoir se retrouver sans compte exploitable
-// sur la plateforme — même mécanisme de protection que sur /api/admin (cf. src/routes/admin.ts).
-const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
+// Source unique : une seconde déclaration locale portait le même repli codé
+// en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
+import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 
 const router = Router();
 
@@ -793,9 +792,12 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
     // périmée portant déjà cette valeur suffirait à faire échouer l'écriture ;
     // le prochain getUserProfile() réaligne de toute façon depuis Keycloak.
     try {
+      // `pseudo` n'est jamais réécrit avec l'e-mail ici : getUserProfile()
+      // applique déjà la même règle (username == email => pseudo non exposé),
+      // l'écrire directement en base la contournerait (audit QA16).
       await prisma.user.update({
         where: { id: userId },
-        data: { email, ...(usernameFollowsEmail && { pseudo: email }) },
+        data: { email },
       });
     } catch (dbError) {
       console.error(`[users/me/email] Email changé côté Keycloak pour ${userId} mais échec de la mise à jour locale:`, dbError);
