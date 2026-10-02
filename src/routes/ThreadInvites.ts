@@ -237,10 +237,21 @@ router.post('/invites/:code/join', async (req: Request, res: Response) => {
             return res.status(410).json({ error: "Ce lien a atteint sa limite d'utilisations." });
         }
 
-        await prisma.threadInvite.update({
-            where: { code },
-            data: { uses: { increment: 1 } }
+        // Décompte atomique : la vérification ci-dessus et l'incrémentation
+        // étaient deux opérations séparées, si bien que des acceptations
+        // concurrentes passaient toutes la vérification puis dépassaient
+        // maxUses ensemble (même classe que QA17 sur les invitations d'org).
+        const consumed = await prisma.threadInvite.updateMany({
+            where: {
+                code,
+                expiresAt: { gt: new Date() },
+                OR: [{ maxUses: null }, { uses: { lt: invite.maxUses ?? 0 } }],
+            },
+            data: { uses: { increment: 1 } },
         });
+        if (consumed.count === 0) {
+            return res.status(410).json({ error: "Ce lien a atteint sa limite d'utilisations." });
+        }
 
         const userProfile = await getUserProfile(userId);
         if (!userProfile) return res.status(404).json({ error: 'Profil utilisateur introuvable.' });

@@ -143,8 +143,11 @@ export const updateUserPublicKeySchema = z.object({
 // invit link
 export const CreateInviteSchema = z.object({
   organizationId: z.string(), // .cuid({ message: "ID d'organisation invalide" })
-  maxUses: z.number().int().positive().optional().nullable(),
-  expiresInHours: z.number().positive().optional(),
+  maxUses: z.number().int().positive().max(10_000).optional().nullable(),
+  // Même plafond que les ThreadInvite (audit L7) : 30 jours. Un lien
+  // d'organisation à cent ans (876000 h, accepté avant) donne un accès de
+  // membre à part entière, bien plus large (audit QA17).
+  expiresInHours: z.number().positive().max(24 * 30).default(24 * 7),
 });
 
 export const InviteCheckResponseSchema = z.object({
