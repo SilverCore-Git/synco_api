@@ -102,7 +102,8 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
                 assignee: { select: { id: true, name: true, avatarUrl: true } },
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 tasks: {
-                    where: { archived: false },
+                    // Défense en profondeur, même raison que listMyTasks (audit QA15).
+                    where: { archived: false, organizationId: orgId },
                     include: {
                         assignees: { select: { id: true, name: true, avatarUrl: true } },
                         creator: { select: { id: true, name: true, avatarUrl: true } },

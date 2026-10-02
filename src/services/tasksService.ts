@@ -275,6 +275,17 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
     const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
     const validTagIds = tagIds ? await filterOrgTagIds(orgId, tagIds) : undefined;
 
+    if (taskData.todoListId) {
+        // La liste cible doit appartenir à la même organisation (et au même
+        // espace) que la tâche — comme assigneeIds/tagIds ci-dessus, sinon
+        // une tâche peut être rattachée à la liste d'un autre tenant (audit QA15).
+        const list = await prisma.todoList.findFirst({
+            where: { id: taskData.todoListId, organizationId: orgId, spaceId: existingTask.spaceId },
+            select: { id: true },
+        });
+        if (!list) return fail(400, 'Liste invalide pour cette tâche.');
+    }
+
     const task = await prisma.task.update({
         where: { id: taskId },
         data: {
@@ -426,7 +437,11 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
             creator: { select: userSelect },
             space: { select: { id: true, name: true } },
             tasks: {
-                where: { archived: false },
+                // Défense en profondeur : une tâche ne devrait jamais pointer
+                // vers une liste d'une autre org (cf. le contrôle d'écriture
+                // ajouté dans updateTask), mais le vérifier ici aussi coûte
+                // une colonne indexée et ferme la classe pour de bon (audit QA15).
+                where: { archived: false, organizationId: orgId },
                 include: {
                     assignees: { select: userSelect },
                     creator: { select: userSelect },
