@@ -84,6 +84,7 @@ router.post('/:orgId/agenda/access/invite', checkAgendaEnabled, async (req: Requ
 // PATCH /:orgId/agenda/access/:grantId/respond
 router.patch('/:orgId/agenda/access/:grantId/respond', checkAgendaEnabled, async (req: Request, res: Response) => {
     try {
+        const orgId = String(req.params.orgId);
         const grantId = String(req.params.grantId);
         const userId = req.user!.sub;
         const parsed = respondSchema.safeParse(req.body);
@@ -92,7 +93,7 @@ router.patch('/:orgId/agenda/access/:grantId/respond', checkAgendaEnabled, async
             return;
         }
 
-        const result = await respondToGrant(userId, grantId, parsed.data.action, parsed.data.level);
+        const result = await respondToGrant(userId, orgId, grantId, parsed.data.action, parsed.data.level);
         handleResult(res, result, 200, (grant) => ({ grant }));
     } catch (error) {
         console.error('[PATCH /agenda/access/:grantId/respond]', error);
