@@ -136,92 +136,12 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
 
 });
 
-// /api/orgs/users/:orgId/invite/:userId invite a user
-router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promise<void> => {
-
-  try {
-
-    const senderUserId = req.user!.sub;
-    const orgId = String(req.params.orgId);
-    const userId = String(req.params.userId);
-
-    const inviterUserId = (await prisma.user.findUnique({
-      where: { id: senderUserId }, 
-      select: { 
-        orgMembers: {
-          where: { organizationId: orgId },
-          select: { userId: true }
-        }
-      } 
-    }))!.orgMembers[0].userId;
-
-    const perm = await getPermission(inviterUserId, { orgId });
-
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
-    {
-      res.status(403).json({ error: 'Unauthorized: you do not have permission to invite users' });
-      return;
-    }
-
-    const orgInfo = await prisma.organization.findUnique({
-      where: { id: orgId },
-      include: {
-        _count: { select: { members: true } }
-      }
-    });
-
-    if (!orgInfo) {
-      res.status(404).json({ error: "Organisation introuvable." });
-      return;
-    }
-
-    if (orgInfo.maxUsers > 0 && orgInfo._count.members >= orgInfo.maxUsers) {
-      res.status(403).json({ error: "La limite de membres de cette organisation a été atteinte." });
-      return;
-    }
-
-    const existingMember = await prisma.orgMember.findFirst({
-      where: {
-        organizationId: orgId,
-        userId
-      }
-    });
-
-    if (existingMember) 
-    {
-      res.status(409).json({ 
-        error: "Cet utilisateur est déjà membre de l'organisation." 
-      });
-      return;
-    }
-
-    await prisma.$transaction([
-      prisma.orgMember.create({
-        data: {
-          organizationId: orgId,
-          userId: userId,
-          role: 'MEMBER'
-        }
-      }),
-      prisma.thread.updateMany({
-        where: { organizationId: orgId, workspaceId: null, isPrivate: false },
-        data: { membersId: { push: userId } }
-      }),
-      prisma.category.updateMany({
-        where: { organizationId: orgId, workspaceId: null },
-        data: { membersId: { push: userId } }
-      })
-    ]);
-
-    res.status(204).json({ success: true });
-
-  } 
-  catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Internal Server Error' });
-  }
-
-})
+// POST /:orgId/invite/:userId a été retiré (audit QA11) : il ajoutait
+// directement n'importe quel utilisateur à l'organisation, sans invitation à
+// accepter ni consentement, contournant les trois barrières « relation
+// préalable » du projet (M11 — DM, N3 — notifications/assignations,
+// HIGH-B — profil public). Aucun appelant côté synco_app ; le seul chemin
+// d'adhésion reste inviteLink/accept, qui exige une action de la cible.
 
 
 // /api/orgs/users/inviteLink/create create an invite link
@@ -439,20 +359,32 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const existingMember = await prisma.orgMember.findFirst({
-      where: {
-        organizationId: invite.organizationId,
-        userId: user.id
-      }
-    });
+    // Le contrôle ci-dessus (invite.uses >= invite.maxUses) est suivi d'une
+    // incrémentation séparée : deux acceptations concurrentes passent toutes
+    // les deux la lecture avant que l'une ou l'autre n'écrive, et dépassent
+    // maxUses (audit QA17). Le décompte doit être une unique opération
+    // atomique côté base — `updateMany` avec la condition dans le `where`,
+    // revérifiée sous verrou de ligne pour chaque requête concurrente — puis
+    // l'adhésion n'est créée que si ce décompte a réussi, dans la même
+    // transaction pour pouvoir annuler l'un si l'autre échoue.
+    const result = await prisma.$transaction(async (tx) => {
+      const consumed = await tx.orgInvite.updateMany({
+        where: {
+          code,
+          expiresAt: { gt: new Date() },
+          OR: [{ maxUses: null }, { uses: { lt: invite.maxUses ?? 0 } }],
+        },
+        data: { uses: { increment: 1 } },
+      });
+      if (consumed.count === 0) return { ok: false as const, reason: 'exhausted' as const };
 
-    if (existingMember) {
-      res.status(409).json({ error: 'Already a member' });
-      return;
-    }
+      const existingMember = await tx.orgMember.findFirst({
+        where: { organizationId: invite.organizationId, userId: user.id },
+        select: { id: true },
+      });
+      if (existingMember) return { ok: false as const, reason: 'already_member' as const };
 
-    const [member, _resInvite, _updateThreads, _updateCategories] = await prisma.$transaction([
-      prisma.orgMember.create({
+      const member = await tx.orgMember.create({
         data: {
           organizationId: invite.organizationId,
           userId: user.id,
@@ -467,22 +399,30 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
           // GET /api/orgs/:orgId, qui le projette déjà pour l'annuaire.
           user: { select: { ...PUBLIC_USER_SELECT, email: true, updatedAt: true, data: true } }
         }
-      }),
-      prisma.orgInvite.update({
-        where: { code },
-        data: { uses: { increment: 1 } }
-      }),
-      prisma.thread.updateMany({
+      });
+
+      await tx.thread.updateMany({
         where: { organizationId: invite.organizationId, workspaceId: null, isPrivate: false },
         data: { membersId: { push: user.id } }
-      }),
-      prisma.category.updateMany({
+      });
+      await tx.category.updateMany({
         where: { organizationId: invite.organizationId, workspaceId: null },
         data: { membersId: { push: user.id } }
-      })
-    ]);
+      });
 
-    io.to(`org:${invite.organizationId}`).emit('member:new', { member });
+      return { ok: true as const, member };
+    });
+
+    if (!result.ok) {
+      if (result.reason === 'exhausted') {
+        res.status(410).json({ error: 'Invite max uses reached' });
+      } else {
+        res.status(409).json({ error: 'Already a member' });
+      }
+      return;
+    }
+
+    io.to(`org:${invite.organizationId}`).emit('member:new', { member: result.member });
     res.status(200).json({ success: true, organizationId: invite.organizationId });
 
   }
