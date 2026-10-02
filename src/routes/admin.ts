@@ -185,7 +185,13 @@ router.patch('/users/:id', async (req: Request, res: Response): Promise<void> =>
         ...(maxOrgs !== undefined && { maxOrgs: Number(maxOrgs) }),
         ...(orgMaxUsers !== undefined && { orgMaxUsers: Number(orgMaxUsers) }),
         ...(orgMaxStorage !== undefined && { orgMaxStorage: BigInt(Math.floor(Number(orgMaxStorage))) })
-      }
+      },
+      // Projection explicite : jamais encryptedPrivateKey / keyIv / pinSalt
+      // dans une réponse, même au panel admin (audit QA4).
+      select: {
+        id: true, name: true, email: true, maxOrgs: true,
+        orgMaxUsers: true, orgMaxStorage: true, bannedAt: true, bannedReason: true,
+      },
     });
 
     res.json({
@@ -484,7 +490,13 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
         ...(maxUsers !== undefined && { maxUsers: Number(maxUsers) }),
         ...(maxStorage !== undefined && { maxStorage: BigInt(Math.floor(Number(maxStorage))) }),
         ...(features !== undefined && { features, activeModules })
-      }
+      },
+      // aiApiKey est un secret du client (facturé sur son compte fournisseur) :
+      // jamais renvoyé, même au panel admin (audit QA4).
+      select: {
+        id: true, name: true, logo: true, ownerId: true,
+        maxUsers: true, maxStorage: true, features: true, activeModules: true, memberCount: true,
+      },
     });
 
     res.json({
