@@ -121,7 +121,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
     try {
 
       const orgId = String(req.params.orgId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = req.body;
       const userId = req.user!.sub;
 
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -193,9 +193,16 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
           isPrivate: isPrivate || false,
           writersId: writersId || [],
           e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
+            // FC4 §2 : creatorId est toujours l'appelant authentifié, jamais
+            // une valeur du corps de la requête — commitment/signature sont
+            // partagés par tout le lot (une seule ThreadKey, un scellé par
+            // destinataire).
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
-              encryptedKey: k.encryptedKey
+              encryptedKey: k.encryptedKey,
+              creatorId: userId,
+              commitment: commitment ?? null,
+              signature: signature ?? null,
             }))
           } : undefined
         },
@@ -228,7 +235,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
   try {
 
       const spaceId = String(req.params.spaceId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = req.body;
       const userId = req.user!.sub;
 
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
@@ -309,7 +316,10 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
-              encryptedKey: k.encryptedKey
+              encryptedKey: k.encryptedKey,
+              creatorId: userId,
+              commitment: commitment ?? null,
+              signature: signature ?? null,
             }))
           } : undefined
         },
