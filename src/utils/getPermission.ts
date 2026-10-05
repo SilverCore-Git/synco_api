@@ -70,9 +70,18 @@ async function getPermission(
         return null;
     }
 
+    // Un salon d'espace est soumis aux surcharges de son espace : sans ce
+    // report, getPermission({ threadId }) les ignorait et un DENY posé sur
+    // l'espace restait sans effet sur ses salons (audit QA13).
+    let spaceId = target.spaceId;
+    if (!spaceId && target.threadId && !target.fileId && !target.folderId) {
+        const t = await prisma.thread.findUnique({ where: { id: target.threadId }, select: { workspaceId: true } });
+        spaceId = t?.workspaceId ?? undefined;
+    }
+
     const permissionTarget: PermissionTarget = {
         orgId,
-        spaceId: target.spaceId,
+        spaceId,
         folderId: target.folderId,
         fileId: target.fileId
     };

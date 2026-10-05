@@ -130,7 +130,11 @@ async function getThreadManagePermission(userId: string, threadId: string, orgId
     const realOrgId = target?.organizationId ?? target?.workspace?.orgId;
     if (!target || !realOrgId || realOrgId !== orgId) return null;
 
-    return getPermission(userId, target.workspaceId ? { orgId: realOrgId, spaceId: target.workspaceId } : { orgId: realOrgId });
+    // Accès réel au salon (privé, espace) en plus des droits : un porteur de
+    // FOLDER_MANAGE / FOLDER_DELETE gérait un salon privé sans en être membre
+    // (audit QA13). requireThreadAccess résout déjà les surcharges d'espace.
+    const access = await requireThreadAccess(userId, threadId);
+    return access.ok ? access.perm : null;
 }
 
 export default (io: Server, socket: Socket) => {

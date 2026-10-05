@@ -6,20 +6,27 @@ import type { Category } from '@/types/types.js';
 import parsePrismaCategory from '@/utils/parsePrismaCategory.js';
 import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember, requireSpaceAccess } from '@/utils/access.js';
+import { fileManager } from '@/cdn/FileManager.js';
 
 const router = Router();
 
 /**
- * Resolves a category's real orgId regardless of its attachment
- * (organization home or workspace).
+ * Droits sur une catégorie : résolus sur son espace (surcharges comprises) et
+ * réservés aux membres de cet espace — ils étaient résolus sur la seule org,
+ * si bien qu'un DENY posé sur l'espace restait sans effet (audit QA13).
  */
-async function resolveCategoryOrgId(catId: string): Promise<string | null> {
+async function resolveCategoryPermission(userId: string, catId: string) {
   const cat = await prisma.category.findUnique({
     where: { id: catId },
-    select: { organizationId: true, workspace: { select: { orgId: true } } },
+    select: { organizationId: true, workspaceId: true, workspace: { select: { orgId: true } } },
   });
-  if (!cat) return null;
-  return cat.organizationId ?? cat.workspace?.orgId ?? null;
+  const orgId = cat?.organizationId ?? cat?.workspace?.orgId;
+  if (!cat || !orgId) return { cat: null, perm: null };
+  if (cat.workspaceId) {
+    const access = await requireSpaceAccess(userId, cat.workspaceId);
+    return { cat, perm: access.ok ? access.perm : null };
+  }
+  return { cat, perm: await getPermission(userId, { orgId }) };
 }
 
 // GET /api/categories/org/:orgId - Get categories in organization home
@@ -192,13 +199,12 @@ router.patch('/:catId', validateRequest(validators.updateCategorySchema), async 
       const { name, index } = req.body;
       const userId = req.user!.sub;
 
-      const orgId = await resolveCategoryOrgId(catId);
-      if (!orgId) {
+      const { cat, perm } = await resolveCategoryPermission(userId, catId);
+      if (!cat) {
         res.status(404).json({ error: 'Category not found' });
         return;
       }
 
-      const perm = await getPermission(userId, { orgId });
       if (!perm || !perm.permissions['FOLDER_MANAGE']) {
         res.status(403).json({ error: 'Forbidden' });
         return;
@@ -234,16 +240,34 @@ router.delete('/:catId', async (req: Request, res: Response): Promise<void> => {
     const catId = String(req.params.catId);
     const userId = req.user!.sub;
 
-    const orgId = await resolveCategoryOrgId(catId);
-    if (!orgId) {
+    const { cat, perm } = await resolveCategoryPermission(userId, catId);
+    if (!cat) {
       res.status(404).json({ error: 'Category not found' });
       return;
     }
 
-    const perm = await getPermission(userId, { orgId });
     if (!perm || !perm.permissions['FOLDER_DELETE']) {
       res.status(403).json({ error: 'Forbidden' });
       return;
+    }
+
+    // La suppression part en cascade sur les salons : pas question d'effacer
+    // un salon privé auquel on n'a pas accès (audit QA13).
+    const threads = await prisma.thread.findMany({ where: { categoryId: catId }, select: { isPrivate: true, membersId: true } });
+    if (!perm.isOwner && threads.some(t => t.isPrivate && !t.membersId.includes(userId))) {
+      res.status(403).json({ error: 'Cette catégorie contient un salon privé auquel vous n\'avez pas accès' });
+      return;
+    }
+
+    // La cascade Thread -> Message -> StoredFile supprime les lignes, jamais
+    // les blobs chiffrés sur disque : on les efface d'abord, comme
+    // DELETE /threads/:id.
+    const attachments = await prisma.storedFile.findMany({
+      where: { message: { thread: { categoryId: catId } } },
+      select: { id: true },
+    });
+    for (const file of attachments) {
+      await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /categories] Failed to delete attachment file', file.id, err));
     }
 
     await prisma.category.delete({

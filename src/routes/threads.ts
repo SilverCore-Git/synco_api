@@ -360,8 +360,16 @@ router.patch(
         return;
       }
 
-      const perm = await getPermission(userId, { threadId });
-      if (!perm || (!perm.isOwner && !perm.permissions['FOLDER_MANAGE'])) {
+      // Accès réel au salon (privé, espace) avant toute gestion : un porteur
+      // de FOLDER_MANAGE renommait un salon privé dont il n'était pas membre
+      // et en recevait la liste des membres (audit QA13).
+      const access = await requireThreadAccess(userId, threadId);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error });
+        return;
+      }
+      const perm = access.perm;
+      if (!perm.isOwner && !perm.permissions['FOLDER_MANAGE']) {
         res.status(403).json({ error: 'Forbidden: You do not have permission to update this thread' });
         return;
       }
@@ -442,8 +450,14 @@ router.delete('/:threadId', async (req: Request, res: Response): Promise<void> =
       return;
     }
 
-    const perm = await getPermission(userId, { threadId });
-    if (!perm || (!perm.isOwner && !perm.permissions['FOLDER_DELETE'])) {
+    // Accès réel au salon + surcharges de son espace (audit QA13).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const perm = access.perm;
+    if (!perm.isOwner && !perm.permissions['FOLDER_DELETE']) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this thread' });
       return;
     }
