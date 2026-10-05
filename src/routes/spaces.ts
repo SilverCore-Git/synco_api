@@ -734,7 +734,7 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
 });
 
 // PATCH /api/spaces/:spaceId/folders/:folderId - Update folder
-router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
+router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, validateRequest(validators.updateFolderSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
 
@@ -742,17 +742,15 @@ router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Reque
     const folderId = String(req.params.folderId);
     const userId = req.user!.sub;
     
-    const { name, color, orgId } = req.body;
+    const { name, color } = req.body;
 
-    if (!name || !color) 
-    {
-      res.status(400).json({ error: 'Folder name and color required' });
-      return;
-    }
+    // Résolu sur le dossier : son créateur garde la main, et les surcharges
+    // de dossier comptent.
+    const perm = await getPermission(userId, { spaceId, folderId });
 
-    const perm = await getPermission(userId, { spaceId, orgId });
-
-    if (!perm)
+    // FOLDER_MANAGE et appartenance à l'espace : être membre de l'org
+    // suffisait (audit QA12).
+    if (!perm || !perm.permissions['FOLDER_MANAGE'] || !(await isSpaceMember(userId, spaceId, perm)))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -797,7 +795,8 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || !perm.permissions['FOLDER_DELETE'])
+    // Membre de l'espace, pas seulement de l'org (audit QA12).
+    if (!perm || !perm.permissions['FOLDER_DELETE'] || !(await isSpaceMember(userId, spaceId, perm)))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;

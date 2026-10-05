@@ -5,7 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
-import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
+import { isSpaceMember, requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
 
@@ -241,6 +241,12 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
       const perm = await getPermission(userId, { spaceId });
       if (!perm || !perm.permissions['FOLDER_CREATE']) {
         res.status(403).json({ error: 'Forbidden: you cannot create threads in this space' });
+        return;
+      }
+      // FOLDER_CREATE est accordé à MEMBER par défaut : sans ce contrôle, tout
+      // membre de l'org créait des salons dans un espace restreint (audit QA12).
+      if (!(await isSpaceMember(userId, spaceId, perm))) {
+        res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
         return;
       }
 

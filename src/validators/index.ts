@@ -76,6 +76,16 @@ export const createFolderSchema = z.object({
   orgId: z.string().min(1),
 });
 
+// Renommage / recoloration d'un dossier : `color` n'était jamais validé
+// (audit QA12).
+export const updateFolderSchema = z.object({
+  name: z.string().min(1).max(255).regex(/^[^<>:"/\\|?*]+$/, "Nom de dossier invalide"),
+  // Nom de couleur (palette de EditFolder.vue) ou hex : jamais une chaîne
+  // libre interpolée dans une classe CSS côté client.
+  color: z.string().regex(/^(?:[a-z]{1,16}|#[0-9a-fA-F]{6})$/),
+  orgId: z.string().min(1).optional(),
+});
+
 export const moveFileSchema = z.object({
   // Lu par le handler mais absent du schéma jusqu'ici (audit P23).
   fileId: z.string().min(1),

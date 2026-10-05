@@ -5,7 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import type { Category } from '@/types/types.js';
 import parsePrismaCategory from '@/utils/parsePrismaCategory.js';
 import getPermission from '@/utils/getPermission.js';
-import { requireSpaceAccess } from '@/utils/access.js';
+import { isSpaceMember, requireSpaceAccess } from '@/utils/access.js';
 
 const router = Router();
 
@@ -153,7 +153,8 @@ router.post('/space/:spaceId', validateRequest(validators.createCategorySchema),
       }
 
       const perm = await getPermission(userId, { spaceId });
-      if (!perm || !perm.permissions['FOLDER_CREATE']) {
+      // Membre de l'espace, pas seulement de l'org (audit QA12).
+      if (!perm || !perm.permissions['FOLDER_CREATE'] || !(await isSpaceMember(userId, spaceId, perm))) {
         res.status(403).json({ error: 'Forbidden' });
         return;
       }
