@@ -170,8 +170,14 @@ export const updateUserPublicKeySchema = z.object({
 // contrôle d'immutabilité ici (contrairement à migratePinV3Schema) — la
 // confiance sur cette clé est portée côté client par keyTrust.ts (TOFU),
 // qui alerte sur tout changement ; le serveur n'est pas la source d'autorité.
+// encryptedSignPrivateKey/signKeyIv sont optionnels : fournis à la création
+// (initE2EE/resetE2EE) et lors de la migration d'un compte existant, mais
+// PATCH /me/signKey seul (rotation, cas déjà couvert) n'a besoin que de la
+// clé publique.
 export const updateUserSignKeySchema = z.object({
   publicSignKey: z.string().min(1).max(2000),
+  encryptedSignPrivateKey: z.string().min(1).max(2000).optional(),
+  signKeyIv: z.string().min(1).max(200).optional(),
 }).strict();
 
 

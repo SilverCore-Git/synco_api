@@ -99,6 +99,8 @@ export interface User {
   encryptedPrivateKey?: string; // Base64
   keyIv?: string;           // Base64
   pinSalt?: string;           // String aléatoire
+  encryptedSignPrivateKey?: string; // Base64, FC4 §2
+  signKeyIv?: string;                // Base64, FC4 §2
 
   data?: {
     status?: UserStatus;

@@ -587,11 +587,15 @@ router.patch('/me/signKey', validateRequest(validators.updateUserSignKeySchema),
   try {
 
     const userId = req.user!.sub;
-    const { publicSignKey } = req.body;
+    const { publicSignKey, encryptedSignPrivateKey, signKeyIv } = req.body;
 
     await prisma.user.update({
       where: { id: userId },
-      data: { publicSignKey },
+      data: {
+        publicSignKey,
+        ...(encryptedSignPrivateKey !== undefined ? { encryptedSignPrivateKey } : {}),
+        ...(signKeyIv !== undefined ? { signKeyIv } : {}),
+      },
     });
 
     res.status(200).json({ publicSignKey });

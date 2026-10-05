@@ -35,7 +35,13 @@ model User {
   // TOFU de keyTrust.ts côté client, mais qui accepte sans preuve la toute
   // première clé vue). Nullable : comptes existants migrés au prochain
   // déverrouillage (synco_app crypto.ts generateSigningKeypairForMigration).
-  publicSignKey String? @db.Text /// @encrypted
+  publicSignKey           String? @db.Text /// @encrypted
+  // Clé privée de signature, wrappée côté client sous le même master key que
+  // encryptedPrivateKey (même PIN) — stockée ici pour la même raison que
+  // encryptedPrivateKey : un second appareil/navigateur doit pouvoir la
+  // déchiffrer avec le même PIN, pas seulement celui qui l'a générée.
+  encryptedSignPrivateKey String? @db.Text /// @encrypted
+  signKeyIv               String? /// @encrypted
 
   messages           Message[]
   messageReactions   MessageReaction[]
