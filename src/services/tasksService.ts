@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma.js';
+import { getMemberRank } from './roleService.js';
 import getPermission from '@/utils/getPermission.js';
 import { filterOrgMemberIds } from '@/utils/orgMembership.js';
 import { io } from '@/websocket/ws.js';
@@ -87,23 +88,7 @@ export async function filterOrgTagIds(orgId: string, tagIds: string[]): Promise<
 
 /** Position hiérarchique maximale d'un utilisateur dans l'org (owner = 9999, sinon max des rôles). */
 export async function getUserMaxRolePosition(orgId: string, userId: string): Promise<number> {
-    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } });
-    if (org?.ownerId === userId) return 9999;
-
-    const member = await prisma.orgMember.findFirst({
-        where: { organizationId: orgId, userId },
-        include: {
-            memberRoles: {
-                include: { role: { select: { position: true } } }
-            }
-        }
-    });
-    if (!member) return -1;
-    if (member.memberRoles.length === 0) {
-        const sysRole = await prisma.role.findFirst({ where: { orgId, name: 'MEMBER', isSystem: true } });
-        return sysRole ? sysRole.position : 10;
-    }
-    return Math.max(...member.memberRoles.map(mr => mr.role.position));
+    return getMemberRank(orgId, userId);
 }
 
 /** Même règle que la branche "edit" de updateTask — réutilisée par les routes de liaison de fichiers (unlink). */

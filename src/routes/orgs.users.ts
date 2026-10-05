@@ -1,12 +1,12 @@
 import { prisma } from '@/lib/prisma.js';
-import getPermission from '@/utils/getPermission.js';
+import getPermission, { invalidateUserPermissions } from '@/utils/getPermission.js';
 import { Router, Request, Response } from 'express';
 import { validateRequest } from '@/middleware/validation.js';
 import { CreateInviteSchema } from '@/validators/index.js';
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
-import { resolveRoleEffectivePermissions } from '@/services/roleService.js';
+import { resolveRoleEffectivePermissions, canActOnMember, getMemberRank } from '@/services/roleService.js';
 import { PERMISSION_KEYS } from '@/config/permissions.config.js';
 import { revokeOrgMembership } from '@/services/membershipRevocation.js';
 
@@ -107,6 +107,14 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
     if (targetMember.role === 'OWNER') 
     {
       res.status(403).json({ error: "Impossible d'expulser le propriétaire de l'organisation." });
+      return;
+    }
+
+    // Hiérarchie : un délégué n'expulse que des membres strictement en
+    // dessous de lui — un « modérateur » expulsait les administrateurs
+    // (audit QA6).
+    if (!perm.isOwner && !(await canActOnMember(userId, orgId, targetMember.userId))) {
+      res.status(403).json({ error: "Vous ne pouvez pas expulser un membre de rang égal ou supérieur au vôtre." });
       return;
     }
 
@@ -495,7 +503,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
       where: { id: memberId },
       // Seuls `role` et `organizationId` sont lus ici : pas de raison de
       // charger la ligne User complète (défense en profondeur, cf. P1/P2).
-      select: { id: true, role: true, organizationId: true }
+      select: { id: true, role: true, organizationId: true, userId: true, memberRoles: { select: { roleId: true, role: { select: { position: true } } } } }
     });
 
     if (!targetMember || targetMember.organizationId !== orgId) {
@@ -529,6 +537,28 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
           });
           return;
         }
+      }
+    }
+
+    // Hiérarchie (audit QA6) : un délégué n'agit que sur un membre
+    // strictement en dessous de lui, et ne retire ni n'ajoute un rôle de rang
+    // égal ou supérieur au sien — le remplacement en bloc destituait
+    // librement les administrateurs.
+    if (!perm.isOwner) {
+      const actorRank = await getMemberRank(orgId, userId);
+      if (!(await canActOnMember(userId, orgId, targetMember.userId))) {
+        res.status(403).json({ error: 'Vous ne pouvez pas modifier les rôles d\'un membre de rang égal ou supérieur au vôtre' });
+        return;
+      }
+      const removedPositions = targetMember.memberRoles
+        .filter(mr => !roleIds.includes(mr.roleId))
+        .map(mr => mr.role.position);
+      const addedPositions = newRoles
+        .filter(r => !targetMember.memberRoles.some(mr => mr.roleId === r.id))
+        .map(r => r.position);
+      if ([...removedPositions, ...addedPositions].some(p => p >= actorRank)) {
+        res.status(403).json({ error: 'Vous ne pouvez pas retirer ni ajouter un rôle de rang égal ou supérieur au vôtre' });
+        return;
       }
     }
 
@@ -584,6 +614,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
       }
     });
 
+    invalidateUserPermissions(targetMember.userId);
     io.to(`org:${orgId}`).emit('roles:updated');
 
     res.status(200).json({ success: true });
