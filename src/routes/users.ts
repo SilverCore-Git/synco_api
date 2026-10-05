@@ -14,6 +14,7 @@ import { revokeUserTickets } from '@/cdn/cdnClient.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
 import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
+import { signPeerTicket } from '@/utils/peerTicket.js';
 
 const router = Router();
 
@@ -64,6 +65,12 @@ router.get('/me/organizations', async (req: Request, res: Response): Promise<voi
 });
 
 // GET /api/users/me - Get or Create current user profile
+// GET /api/users/me/peer-ticket — ticket d'enregistrement PeerJS lié au
+// compte (synco_app audit FC6 §4, cf. utils/peerTicket.ts).
+router.get('/me/peer-ticket', (req: Request, res: Response): void => {
+  res.json({ ticket: signPeerTicket(req.user!.sub) });
+});
+
 router.get('/me', async (req: Request, res: Response): Promise<void> => {
 
   try {
