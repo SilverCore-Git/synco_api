@@ -1182,26 +1182,18 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
         data: { membersId }
       }),
 
-      ...submittedKeys.flatMap((threadKeys) =>
-        threadKeys.keys.map((k) =>
-          prisma.threadKey.upsert({
-            where: {
-              threadId_userId: {
-                threadId: threadKeys.threadId,
-                userId: k.userId
-              }
-            },
-            update: {
-              encryptedKey: k.encryptedKey
-            },
-            create: {
-              userId: k.userId,
-              encryptedKey: k.encryptedKey,
-              threadId: threadKeys.threadId
-            }
-          })
-        )
-      )
+      // Création uniquement : une copie existante n'est jamais remplacée
+      // (audit QW5, même règle que /key/share et distribute-thread-keys).
+      prisma.threadKey.createMany({
+        data: submittedKeys.flatMap((threadKeys) =>
+          threadKeys.keys.map((k) => ({
+            userId: k.userId,
+            encryptedKey: k.encryptedKey,
+            threadId: threadKeys.threadId
+          }))
+        ),
+        skipDuplicates: true
+      })
     ];
 
     await prisma.$transaction(operations);

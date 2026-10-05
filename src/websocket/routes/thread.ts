@@ -272,14 +272,17 @@ export default (io: Server, socket: Socket) => {
                 return;
             }
 
-            // Upsert the thread key for the target user
-            await prisma.threadKey.upsert({
-                where: {
-                    threadId_userId: { threadId, userId: targetUserId }
-                },
-                update: { encryptedKey },
-                create: { threadId, userId: targetUserId, encryptedKey }
+            // Redistribution = combler un manque (needsReadd), jamais
+            // remplacer : l'upsert laissait tout membre écraser la clé d'un
+            // autre, propriétaire compris — DoS ou substitution de clé que le
+            // client adoptait sans question (audit QW5, classe C7). Même règle
+            // que POST /spaces/:id/key/share.
+            if (typeof encryptedKey !== 'string' || encryptedKey.length === 0 || encryptedKey.length > 4096) return;
+            const created = await prisma.threadKey.createMany({
+                data: [{ threadId, userId: targetUserId, encryptedKey }],
+                skipDuplicates: true,
             });
+            if (created.count === 0) return;
 
             // Notify the target user so they can retry joining
             io.to(`user:${targetUserId}`).emit("keys-distributed", { threadId });
