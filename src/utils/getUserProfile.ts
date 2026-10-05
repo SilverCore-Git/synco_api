@@ -62,6 +62,7 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
       avatarUrl: user.avatarUrl || undefined,
       data: { ...user.data as Object, username },
       publicKey: user.publicKey?.trim() || undefined,
+      publicSignKey: user.publicSignKey?.trim() || undefined, // FC4 §2
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
 
