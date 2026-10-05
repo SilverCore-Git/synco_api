@@ -187,7 +187,13 @@ export default (io: Server, socket: Socket) => {
                 }
             }
 
-            callback({ encryptedKey: userThreadKey.encryptedKey });
+            callback({
+                encryptedKey: userThreadKey.encryptedKey,
+                // FC4 §2
+                creatorId: userThreadKey.creatorId,
+                commitment: userThreadKey.commitment,
+                signature: userThreadKey.signature,
+            });
 
         } catch (error) {
             console.error("Erreur dans get-thread-access:", error);
@@ -237,7 +243,7 @@ export default (io: Server, socket: Socket) => {
         }
     });
 
-    socket.on("distribute-thread-keys", async ({ threadId, targetUserId, encryptedKey }: { threadId: string, targetUserId: string, encryptedKey: string }) => {
+    socket.on("distribute-thread-keys", async ({ threadId, targetUserId, encryptedKey, commitment, signature }: { threadId: string, targetUserId: string, encryptedKey: string, commitment?: string, signature?: string }) => {
         try {
             const userId = socket.data.userId;
             if (!userId) return;
@@ -278,8 +284,15 @@ export default (io: Server, socket: Socket) => {
             // client adoptait sans question (audit QW5, classe C7). Même règle
             // que POST /spaces/:id/key/share.
             if (typeof encryptedKey !== 'string' || encryptedKey.length === 0 || encryptedKey.length > 4096) return;
+            // FC4 §2 : enveloppe optionnelle (absente si le distributeur n'est
+            // pas encore migré), bornée si présente.
+            if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
+                || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) return;
             const created = await prisma.threadKey.createMany({
-                data: [{ threadId, userId: targetUserId, encryptedKey }],
+                data: [{
+                    threadId, userId: targetUserId, encryptedKey,
+                    creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
+                }],
                 skipDuplicates: true,
             });
             if (created.count === 0) return;
