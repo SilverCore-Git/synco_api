@@ -113,3 +113,19 @@ export async function isSpaceMember(
   });
   return !!space;
 }
+
+/**
+ * Portée d'une tâche : appartenance à l'org ET, pour une tâche d'espace, à
+ * l'espace. getPermission seul ne prouve que l'org : tout membre lisait et
+ * créait des tâches dans les espaces restreints (audit QA8, classe P7).
+ */
+export async function canAccessTaskScope(
+  userId: string,
+  orgId: string,
+  spaceId?: string | null
+): Promise<PermissionResult | null> {
+  const perm = await getPermission(userId, { orgId, spaceId: spaceId || undefined });
+  if (!perm) return null;
+  if (spaceId && !(await isSpaceMember(userId, spaceId, perm))) return null;
+  return perm;
+}

@@ -5,7 +5,7 @@ import { filterOrgMemberIds } from '@/utils/orgMembership.js';
 import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
 import { emitFolderDeleted } from '@/cdn/fileEvents.js';
-import { isSpaceMember } from '@/utils/access.js';
+import { canAccessTaskScope } from '@/utils/access.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import { validateReferences, replaceReferences, notifyMentionedUsers, type RawReference } from './referencesService.js';
@@ -94,17 +94,7 @@ export async function getUserMaxRolePosition(orgId: string, userId: string): Pro
 }
 
 /** Même règle que la branche "edit" de updateTask — réutilisée par les routes de liaison de fichiers (unlink). */
-/**
- * Appartenance à l'org ET, pour une tâche d'espace, à l'espace. getPermission
- * seul ne prouve que l'org : tout membre lisait et créait des tâches dans les
- * espaces restreints (audit QA8, classe P7).
- */
-export async function canAccessTaskScope(userId: string, orgId: string, spaceId?: string | null) {
-    const perm = await getPermission(userId, { orgId, spaceId: spaceId || undefined });
-    if (!perm) return null;
-    if (spaceId && !(await isSpaceMember(userId, spaceId, perm))) return null;
-    return perm;
-}
+export { canAccessTaskScope };
 
 /**
  * Diffusion d'un événement de tâche : room de l'espace pour une tâche

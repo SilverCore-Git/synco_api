@@ -1,5 +1,7 @@
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
+import { canAccessTaskScope, requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
+import { canAccessStoredFile } from '@/cdn/fileAccess.js';
 import { io } from '@/websocket/ws.js';
 import { createAndSendNotification } from './notificationService.js';
 import type { ReferenceTargetType } from '@prisma/client';
@@ -53,26 +55,25 @@ export async function validateReferences(
                 });
                 const threadOrgId = thread?.organizationId ?? thread?.workspace?.orgId;
                 if (!thread || threadOrgId !== scope.orgId) return null;
-                const perm = await getPermission(senderId, { threadId: ref.id });
-                return perm ? ref : null;
+                // Accès réel au salon (privé, espace), pas seulement à l'org
+                // (audit QA9).
+                return (await requireThreadAccess(senderId, ref.id)).ok ? ref : null;
             }
             case 'task': {
                 const task = await prisma.task.findUnique({
                     where: { id: ref.id },
-                    select: { organizationId: true },
+                    select: { organizationId: true, spaceId: true },
                 });
                 if (!task || task.organizationId !== scope.orgId) return null;
-                const perm = await getPermission(senderId, { taskId: ref.id });
-                return perm ? ref : null;
+                return (await canAccessTaskScope(senderId, scope.orgId, task.spaceId)) ? ref : null;
             }
             case 'file': {
                 const file = await prisma.storedFile.findUnique({
                     where: { id: ref.id },
-                    select: { orgId: true },
+                    select: { id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true },
                 });
                 if (!file || file.orgId !== scope.orgId) return null;
-                const perm = await getPermission(senderId, { fileId: ref.id });
-                return perm ? ref : null;
+                return (await canAccessStoredFile(senderId, file, 'READ')) ? ref : null;
             }
             case 'role': {
                 // Un rôle n'est pas une ressource privée avec sa propre ACL
@@ -182,9 +183,13 @@ export async function notifyMentionedUsers(args: NotifyMentionsArgs): Promise<vo
         if (args.scope.dmParticipantIds) {
             hasAccess = args.scope.dmParticipantIds.includes(userId);
         } else if (args.scope.threadId) {
-            hasAccess = (await getPermission(userId, { threadId: args.scope.threadId })) !== null;
+            // Un @rôle dans un salon privé notifiait tous les porteurs du rôle
+            // avec le nom du salon (audit QA9).
+            hasAccess = (await requireThreadAccess(userId, args.scope.threadId)).ok;
+        } else if (args.scope.spaceId) {
+            hasAccess = (await requireSpaceAccess(userId, args.scope.spaceId)).ok;
         } else {
-            hasAccess = (await getPermission(userId, { orgId: args.scope.orgId, spaceId: args.scope.spaceId })) !== null;
+            hasAccess = (await getPermission(userId, { orgId: args.scope.orgId })) !== null;
         }
         if (!hasAccess) return;
 
