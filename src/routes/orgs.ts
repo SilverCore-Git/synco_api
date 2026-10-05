@@ -226,7 +226,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         return;
       }
 
-      if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_GENERAL']))
+      if (!perm || (!perm.isOwner && !perm.permissions['ORG_GENERAL']))
       {
         res.status(403).json({ error: 'Unauthorized' });
         return;
@@ -239,7 +239,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         // l'assistant Synco IA ») mais n'était évaluée nulle part : la config
         // IA — clé API comprise — était modifiable avec ORG_GENERAL seul.
         // Même classe que P8 (VIEW / SHARE / UPLOAD jamais évaluées).
-        if (perm.role !== 'OWNER' && !perm.permissions['ORG_AI']) {
+        if (!perm.isOwner && !perm.permissions['ORG_AI']) {
           res.status(403).json({ error: 'Forbidden: permission ORG_AI requise pour configurer Synco IA' });
           return;
         }
@@ -303,7 +303,7 @@ router.patch('/:orgId/stats', validateRequest(validators.updateOrgStatsSchema), 
       }
 
       const perm = await getPermission(userId, { orgId });
-      if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_GENERAL'])) {
+      if (!perm || (!perm.isOwner && !perm.permissions['ORG_GENERAL'])) {
         res.status(403).json({ error: 'Unauthorized' });
         return;
       }
@@ -349,7 +349,7 @@ router.patch('/:orgId/config', validateRequest(validators.updateOrgConfigSchema)
       }
 
       const perm = await getPermission(userId, { orgId });
-      if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_STORAGE'])) {
+      if (!perm || (!perm.isOwner && !perm.permissions['ORG_STORAGE'])) {
         res.status(403).json({ error: 'Unauthorized' });
         return;
       }
@@ -387,7 +387,7 @@ router.get('/:orgId/files', async (req: Request, res: Response): Promise<void> =
 
     const perm = await getPermission(userId, { orgId });
 
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_STORAGE'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_STORAGE'])) {
       res.status(403).json({ error: 'Unauthorized: only admins can view all files' });
       return;
     }
@@ -418,7 +418,9 @@ router.delete('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
     const perm = await getPermission(userId, { orgId });
 
-    if (!perm || perm.role !== 'OWNER')
+    // Seul le propriétaire réel (Organization.ownerId) supprime l'org : un
+    // porteur du rôle OWNER n'est pas un co-propriétaire (audit QA20).
+    if (!perm || !perm.isOwner)
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;

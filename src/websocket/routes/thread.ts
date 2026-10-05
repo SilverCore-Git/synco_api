@@ -467,7 +467,7 @@ export default (io: Server, socket: Socket) => {
             if (thread.isReadOnly) {
                 const canWrite = thread.ownerId === userId ||
                                  thread.writersId.includes(userId) ||
-                                 perms.role === 'OWNER' ||
+                                 perms.isOwner ||
                                  perms.permissions['FOLDER_MANAGE'];
                 if (!canWrite) {
                     if (callback) callback({ error: "Ce salon est en lecture seule" });
@@ -818,7 +818,7 @@ export default (io: Server, socket: Socket) => {
         try {
 
             const perms = await getThreadManagePermission(userId, threadId, orgId);
-            if (!perms || (perms.role !== 'OWNER' && !perms.permissions['FOLDER_DELETE'])) {
+            if (!perms || (!perms.isOwner && !perms.permissions['FOLDER_DELETE'])) {
                 return socket.emit("error", "Interdit.");
             }
 
@@ -855,7 +855,7 @@ export default (io: Server, socket: Socket) => {
         try {
 
             const perms = await getThreadManagePermission(userId, threadId, orgId);
-            if (!perms || (perms.role !== 'OWNER' && !perms.permissions['FOLDER_MANAGE'])) {
+            if (!perms || (!perms.isOwner && !perms.permissions['FOLDER_MANAGE'])) {
                 return socket.emit("error", "Interdit.");
             }
 

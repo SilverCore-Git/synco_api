@@ -65,7 +65,7 @@ export interface UpdateSpaceMetaInput {
 
 export async function updateSpaceMeta(userId: string, spaceId: string, input: UpdateSpaceMetaInput): Promise<ServiceResult<any>> {
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['SPACE_MANAGE'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['SPACE_MANAGE'])) {
         return fail(403, 'Forbidden: you do not have permission to update this workspace');
     }
 

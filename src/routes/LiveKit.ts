@@ -132,7 +132,7 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
         }
 
         const perm = await getPermission(userId, { threadId });
-        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['VOICE_DISCONNECT'])) {
+        if (!perm || (!perm.isOwner && !perm.permissions['VOICE_DISCONNECT'])) {
             return res.status(403).json({ error: "Forbidden: You do not have permission to kick this participant" });
         }
 
@@ -169,7 +169,7 @@ router.post('/rooms/:threadId/participants/:identity/mute', async (req: Request,
         }
 
         const perm = await getPermission(userId, { threadId });
-        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['VOICE_MUTE_OTHERS'])) {
+        if (!perm || (!perm.isOwner && !perm.permissions['VOICE_MUTE_OTHERS'])) {
             return res.status(403).json({ error: "Forbidden: You do not have permission to mute this participant" });
         }
 

@@ -77,14 +77,8 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
     const orgId = String(req.params.orgId);
     const kickedId = String(req.params.kickedId);
 
-    if (userId === kickedId) 
-    {
-      res.status(400).json({ error: "Vous ne pouvez pas vous expulser vous-même." });
-      return;
-    }
-
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: "Interdit. Vous n'avez pas la permission d'expulser un membre." });
       return;
@@ -104,7 +98,19 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       return;
     }
 
-    if (targetMember.role === 'OWNER') 
+    // kickedId est un OrgMember.id, pas un sub : la comparaison avec userId
+    // ne se déclenchait jamais (audit QA20).
+    if (targetMember.userId === userId)
+    {
+      res.status(400).json({ error: "Vous ne pouvez pas vous expulser vous-même." });
+      return;
+    }
+
+    // Propriétaire réel (Organization.ownerId), pas le champ legacy role
+    // (audit QA20). Les porteurs du rôle OWNER sont protégés par la
+    // hiérarchie ci-dessous.
+    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } });
+    if (org?.ownerId === targetMember.userId)
     {
       res.status(403).json({ error: "Impossible d'expulser le propriétaire de l'organisation." });
       return;
@@ -169,7 +175,7 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
 
     const perm = await getPermission(user.orgMembers[0].userId, { orgId: organizationId });
 
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -281,7 +287,7 @@ router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<
       return;
     }
 
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS'])) 
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS'])) 
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -457,7 +463,7 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
     }
     const perm = await getPermission(user.orgMembers[0].userId, { orgId });
 
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -494,7 +500,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
     }
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Unauthorized: you do not have permission to manage roles' });
       return;
     }
@@ -568,10 +574,12 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
     });
 
     // Si le membre cible est le propriétaire actuel
-    const isTargetOwner = targetMember.role === 'OWNER';
+    // Propriétaire réel, pas le champ legacy role (audit QA20).
+    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } });
+    const isTargetOwner = org?.ownerId === targetMember.userId;
     
     if (isTargetOwner) {
-      if (perm.role !== 'OWNER') {
+      if (!perm.isOwner) {
         res.status(403).json({ error: 'Seul le propriétaire peut modifier ses propres rôles' });
         return;
       }
@@ -583,7 +591,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
     } else {
       // Si on essaie d'assigner le rôle OWNER à quelqu'un d'autre
       const assignsOwner = newRoles.some(r => r.name === 'OWNER');
-      if (assignsOwner && perm.role !== 'OWNER') {
+      if (assignsOwner && !perm.isOwner) {
         res.status(403).json({ error: 'Seul le propriétaire peut assigner le rôle OWNER' });
         return;
       }

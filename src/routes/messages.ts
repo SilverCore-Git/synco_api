@@ -127,7 +127,10 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
             canWrite = true;
         } else {
             const perm = await getPermission(senderId, { threadId });
-            if (perm && (perm.role === 'ADMIN' || perm.role === 'OWNER')) {
+            // Même règle que le chemin WebSocket : `role === 'ADMIN'` n'était
+            // jamais écrit dans OrgMember.role, les administrateurs étaient
+            // refusés (audit QA20).
+            if (perm && (perm.isOwner || perm.permissions['FOLDER_MANAGE'])) {
                 canWrite = true;
             }
         }

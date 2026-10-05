@@ -1280,7 +1280,7 @@ router.delete('/:spaceId', async (req: Request, res: Response): Promise<void> =>
 
     // Vérifier les permissions de l'utilisateur
     const perm = await getPermission(userId, { spaceId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['SPACE_DELETE'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['SPACE_DELETE'])) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this workspace' });
       return;
     }
