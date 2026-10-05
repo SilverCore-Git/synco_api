@@ -233,6 +233,17 @@ export const toolRegistry: ToolSpec[] = [
         mutating: false,
         interactive: true,
     },
+    {
+        name: 'ask_question',
+        description: "Poser une question à l'utilisateur quand une information manque ou qu'un choix doit être tranché avant de continuer. Préfère cet outil à une supposition : la conversation s'interrompt jusqu'à la réponse. Propose 'options' pour des choix courts (boutons de réponse rapide) ; l'utilisateur peut toujours répondre en texte libre à la place.",
+        parameters: z.object({
+            question: z.string().min(1),
+            options: z.array(z.string().min(1)).max(6).optional(),
+        }),
+        category: 'client',
+        mutating: false,
+        interactive: true,
+    },
 ];
 
 export function getToolSpec(name: string): ToolSpec | undefined {
