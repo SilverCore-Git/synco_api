@@ -76,10 +76,16 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
     try {
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
-        const { encryptedKey, version, targetUserId } = req.body;
+        const { encryptedKey, version, targetUserId, commitment, signature } = req.body;
 
         // Borné : un scellé RSA-OAEP d'une clé AES tient largement en 4 Ko.
         if (!encryptedKey || typeof encryptedKey !== 'string' || encryptedKey.length > 4096) {
+            res.status(400).json({ error: 'Invalid payload' });
+            return;
+        }
+        // FC4 §2 : enveloppe optionnelle, bornée si présente.
+        if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
+            || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
             res.status(400).json({ error: 'Invalid payload' });
             return;
         }
@@ -117,7 +123,10 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
         // (audit QW6, même classe que QW5 / C7). Le client ne crée sa propre
         // clé qu'après un 404 (bootstrap).
         const created = await prisma.aiSessionKey.createMany({
-            data: [{ orgId, userId: recipientId, version: keyVersion, encryptedKey }],
+            data: [{
+                orgId, userId: recipientId, version: keyVersion, encryptedKey,
+                creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
+            }],
             skipDuplicates: true,
         });
         if (created.count === 0) {
