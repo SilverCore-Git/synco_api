@@ -8,6 +8,7 @@ import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember, requireSpaceAccess } from '@/utils/access.js';
 import { revokeSpaceMembership } from '@/services/membershipRevocation.js';
+import { emitFileDeleted, emitFolderEvent, emitFolderDeleted } from '@/cdn/fileEvents.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import { z } from 'zod';
@@ -412,7 +413,7 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
     res.status(204).send();
 
     if (file) {
-      io.to(`org:${file.orgId}`).emit('file-deleted', { fileId, workspaceId: spaceId });
+      emitFileDeleted(fileId, spaceId);
     }
 
   } 
@@ -593,7 +594,8 @@ router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validato
 
     const updatedFileFormatted = { ...updatedFile, size: typeof updatedFile.size === 'bigint' ? Number(updatedFile.size) : updatedFile.size };
     res.json(updatedFileFormatted);
-    io.to(`org:${updatedFile.orgId}`).emit('file-moved', { file: updatedFileFormatted });
+    // Room de l'espace, pas de l'org (audit QI10).
+    io.to(`space:${spaceId}`).emit('file-moved', { file: updatedFileFormatted });
 
   } 
   catch (error) 
@@ -662,7 +664,7 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
     });
 
     res.json(updatedFolder);
-    io.to(`org:${updatedFolder.orgId}`).emit('folder-moved', { folder: updatedFolder });
+    io.to(`space:${spaceId}`).emit('folder-moved', { folder: updatedFolder });
 
   } catch (error) {
     res.status(500).json({ error: 'Internal Server Error' });
@@ -724,7 +726,7 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
     });
 
     res.status(201).json(newFolder);
-    io.to(`org:${newFolder.orgId}`).emit('folder-added', { folder: newFolder });
+    emitFolderEvent('folder-added', newFolder);
 
   } catch (error) {
     console.error("Erreur création dossier:", error);
@@ -776,7 +778,7 @@ router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, validateRequest(v
     });
 
     res.status(201).json(newFolder);
-    io.to(`org:${newFolder.orgId}`).emit('folder-updated', { folder: newFolder });
+    emitFolderEvent('folder-updated', newFolder);
 
   } catch (error) {
     console.error("Erreur création dossier:", error);
@@ -834,14 +836,8 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
 
     res.status(204).send();
 
-    const folder = await prisma.folder.findUnique({ where: { id: folderId } });
-    if (folder) {
-      io.to(`org:${folder.orgId}`).emit('folder-deleted', { folderId, workspaceId: spaceId });
-    } else {
-      // Find orgId from space since folder is deleted
-      const space = await prisma.workSpace.findFirst({ where: { id: spaceId } });
-      if (space) io.to(`org:${space.orgId}`).emit('folder-deleted', { folderId, workspaceId: spaceId });
-    }
+    // Room de l'espace, pas de l'org (audit QI10).
+    emitFolderDeleted(folderId, spaceId);
 
   } catch (error) {
     console.error("Delete Folder Error:", error);

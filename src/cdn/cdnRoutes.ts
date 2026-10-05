@@ -2,11 +2,11 @@ import { Router, Request, Response } from 'express';
 import express from 'express';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma.js';
-import { io } from '@/websocket/ws.js';
 import { cdnConfig } from './cdnConfig.js';
 import { signDownloadTicket } from './cdnTickets.js';
 import cdnTransferRoutes from './cdnTransferRoutes.js';
 import { canAccessStoredFile } from './fileAccess.js';
+import { emitFileEvent, emitFileDeleted } from './fileEvents.js';
 import { fileManager, FileNotFoundError, toFileResponse } from './FileManager.js';
 
 /**
@@ -104,16 +104,21 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
         // Le dossier de destination doit appartenir à la même organisation :
         // sinon le fichier apparaîtrait dans le listing d'une autre.
         if (parsed.data.folderId) {
-            const folder = await prisma.folder.findFirst({ where: { id: parsed.data.folderId, orgId: file.orgId }, select: { id: true } });
+            // Et au même espace que le fichier (P18 / audit QI7) : sinon il
+            // apparaissait dans l'arborescence d'un espace confidentiel.
+            const folder = await prisma.folder.findFirst({
+                where: { id: parsed.data.folderId, orgId: file.orgId, workspaceId: file.workspaceId ?? null },
+                select: { id: true },
+            });
             if (!folder) {
                 res.status(403).json({ error: 'Invalid folder' });
                 return;
             }
         }
 
-        const responseMeta = toFileResponse(await fileManager.updateMetadata(id, parsed.data));
-        res.status(200).json(responseMeta);
-        io.to(`org:${file.orgId}`).emit('file-updated', { file: responseMeta });
+        const updated = await fileManager.updateMetadata(id, parsed.data);
+        res.status(200).json(toFileResponse(updated));
+        emitFileEvent('file-updated', updated);
     } catch (error) {
         if (!(error instanceof FileNotFoundError)) console.error('[CDNRoutes] patch meta :', error);
         res.status(404).json({ error: "Métadonnées introuvables." });
@@ -132,7 +137,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
 
         await fileManager.deleteFile(fileId);
         res.status(200).json({ message: `Fichier ${fileId} supprimé avec succès.` });
-        io.to(`org:${file.orgId}`).emit('file-deleted', { fileId, workspaceId: file.workspaceId });
+        emitFileDeleted(fileId, file.workspaceId);
     } catch (error) {
         if (error instanceof FileNotFoundError) {
             res.status(404).json({ error: "File not found" });

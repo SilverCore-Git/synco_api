@@ -4,6 +4,7 @@ import getPermission from '@/utils/getPermission.js';
 import { filterOrgMemberIds } from '@/utils/orgMembership.js';
 import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
+import { emitFolderDeleted } from '@/cdn/fileEvents.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import { validateReferences, replaceReferences, notifyMentionedUsers, type RawReference } from './referencesService.js';
@@ -364,9 +365,7 @@ export async function deleteTask(userId: string, orgId: string, taskId: string):
         .filter((id): id is string => !!id);
     for (const folderId of affectedFolderIds) {
         await prisma.folder.delete({ where: { id: folderId } }).catch(() => {});
-        if (existingTask.spaceId) {
-            io.to(`org:${orgId}`).emit('folder-deleted', { folderId, workspaceId: existingTask.spaceId });
-        }
+        emitFolderDeleted(folderId, existingTask.spaceId);
     }
 
     io.to(`org:${orgId}`).emit('todo-deleted', { taskId });
