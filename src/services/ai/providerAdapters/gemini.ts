@@ -1,5 +1,5 @@
 import type { StoredMessage } from '../types.js';
-import type { CreateCompletionParams, NormalizedEvent, ProviderAdapter } from './types.js';
+import type { CreateCompletionParams, NormalizedEvent, ProviderAdapter, UsageInfo } from './types.js';
 
 function toGeminiContents(messages: StoredMessage[]): any[] {
     // Gemini's functionResponse.name must match the ORIGINAL tool name, not our internal call id —
@@ -81,6 +81,7 @@ export function createGeminiAdapter(): ProviderAdapter {
             let toolCallName: string | null = null;
             let toolCallArgs: any = null;
             let sawFunctionCall = false;
+            let usage: UsageInfo | null = null;
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -103,10 +104,25 @@ export function createGeminiAdapter(): ProviderAdapter {
                         continue;
                     }
 
+                    // usageMetadata est un frère de candidates, cumulatif à chaque chunk : le
+                    // dernier reçu avant la fin du flux est le bon.
+                    if (json.usageMetadata) {
+                        usage = {
+                            promptTokens: json.usageMetadata.promptTokenCount,
+                            completionTokens: json.usageMetadata.candidatesTokenCount,
+                            totalTokens: json.usageMetadata.totalTokenCount,
+                            reasoningTokens: json.usageMetadata.thoughtsTokenCount,
+                        };
+                    }
+
                     const parts = json.candidates?.[0]?.content?.parts || [];
                     for (const part of parts) {
                         if (typeof part.text === 'string' && part.text.length > 0) {
-                            yield { type: 'text', delta: part.text };
+                            // Présent seulement quand generationConfig.thinkingConfig.includeThoughts
+                            // est demandé (Phase 4) — inerte sinon, part.thought reste undefined.
+                            yield part.thought === true
+                                ? { type: 'thinking', delta: part.text }
+                                : { type: 'text', delta: part.text };
                         }
                         if (part.functionCall && !sawFunctionCall) {
                             sawFunctionCall = true;
@@ -116,6 +132,8 @@ export function createGeminiAdapter(): ProviderAdapter {
                     }
                 }
             }
+
+            if (usage) yield { type: 'usage', ...usage };
 
             if (sawFunctionCall && toolCallName) {
                 yield { type: 'tool_call', id: `call_${Date.now()}`, name: toolCallName, argsJson: JSON.stringify(toolCallArgs) };

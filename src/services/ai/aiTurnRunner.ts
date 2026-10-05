@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { toolRegistry, getToolSpec } from './toolRegistry.js';
 import { getAgentSystemPrompt } from '@/utils/aiPrompt.js';
-import type { ProviderAdapter } from './providerAdapters/types.js';
+import type { ProviderAdapter, UsageInfo } from './providerAdapters/types.js';
 import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
 
 function newId(prefix: string) {
@@ -48,6 +48,8 @@ export interface TurnPersistence {
 async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages: StoredMessage[]): AsyncGenerator<WireEvent> {
     while (true) {
         let textBuffer = '';
+        let thinkingBuffer = '';
+        let turnUsage: UsageInfo | undefined;
         let pendingCall: { id: string; name: string; argsJson: string } | null = null;
         let finishReason = 'stop';
 
@@ -62,6 +64,17 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
                 if (ev.type === 'text') {
                     textBuffer += ev.delta;
                     yield { type: 'text', delta: ev.delta };
+                } else if (ev.type === 'thinking') {
+                    thinkingBuffer += ev.delta;
+                    yield { type: 'thinking', delta: ev.delta };
+                } else if (ev.type === 'usage') {
+                    turnUsage = {
+                        promptTokens: ev.promptTokens,
+                        completionTokens: ev.completionTokens,
+                        totalTokens: ev.totalTokens,
+                        reasoningTokens: ev.reasoningTokens,
+                    };
+                    yield { type: 'usage', ...turnUsage };
                 } else if (ev.type === 'tool_call') {
                     pendingCall = ev;
                 } else if (ev.type === 'done') {
@@ -78,6 +91,8 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
                 id: newId('msg'),
                 role: 'assistant',
                 content: textBuffer,
+                thinking: thinkingBuffer || undefined,
+                usage: turnUsage,
                 createdAt: new Date().toISOString(),
             };
             await persistence.persist({ appendMessages: [assistantMsg], status: 'idle', pendingToolCall: null });
@@ -92,6 +107,8 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             id: newId('msg'),
             role: 'assistant',
             content: textBuffer || null,
+            thinking: thinkingBuffer || undefined,
+            usage: turnUsage,
             toolCalls: [{
                 id: pendingCall.id,
                 name: pendingCall.name,
