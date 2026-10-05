@@ -1,5 +1,5 @@
 import getPermission from "@/utils/getPermission.js";
-import { requireThreadAccess } from "@/utils/access.js";
+import { requireSpaceAccess, requireThreadAccess } from "@/utils/access.js";
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma.js";
 import { Category } from "@/types/types.js";
@@ -27,12 +27,17 @@ const MAX_VOICE_PARTICIPANTS = 100;
 export default (io: Server, socket: Socket) => {
 
 
-    socket.on('join-space', async ({ orgId, spaceId }: { orgId: string, spaceId: string }) => {
+    socket.on('join-space', async (payload: { orgId?: unknown, spaceId?: unknown }) => {
 
         const userId = socket.data.userId;
-        const perm = await getPermission(userId, { orgId, spaceId });
-        
-        if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
+        const spaceId = typeof payload?.spaceId === 'string' ? payload.spaceId : null;
+        if (!spaceId) return;
+
+        // Même règle que l'auto-join de connexion (ws.ts) et que les routes
+        // REST depuis P7 : membre de l'org ET de l'espace. getPermission seul
+        // laissait tout membre de l'org écouter n'importe quel espace (audit QW2).
+        const access = await requireSpaceAccess(userId, spaceId);
+        if (!access.ok) return socket.emit('error', 'Accès refusé à cet espace.');
 
         socket.join(`space:${spaceId}`);
 
@@ -47,9 +52,12 @@ export default (io: Server, socket: Socket) => {
     ) => {
 
         const userId = socket.data.userId;
-        const perm = await getPermission(userId, { orgId, spaceId });
+        // Dans un espace : membre de l'espace, pas seulement de l'org (audit QW2).
+        const allowed = spaceId
+            ? (await requireSpaceAccess(userId, spaceId)).ok
+            : !!(await getPermission(userId, { orgId }));
 
-        if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
+        if (!allowed) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
         if (!category.threads || !Array.isArray(category.threads)) return;
 
@@ -113,9 +121,12 @@ export default (io: Server, socket: Socket) => {
         { orgId: string, spaceId: string, categories: Category[] }
     ) => {
         const userId = socket.data.userId;
-        const perm = await getPermission(userId, { orgId, spaceId });
+        // Dans un espace : membre de l'espace, pas seulement de l'org (audit QW2).
+        const allowed = spaceId
+            ? (await requireSpaceAccess(userId, spaceId)).ok
+            : !!(await getPermission(userId, { orgId }));
 
-        if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
+        if (!allowed) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
         if (!categories || !Array.isArray(categories)) return;
 
@@ -228,9 +239,12 @@ export default (io: Server, socket: Socket) => {
     socket.on('space:update', async ({ orgId, spaceId, data }: { orgId: string, spaceId: string, data: { logo: string, name: string, members: string[] } }) => {
 
         const userId = socket.data.userId;
-        const perm = await getPermission(userId, { orgId, spaceId });
-        
-        if (!perm) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
+        if (typeof spaceId !== 'string') return;
+        // Membre de l'espace, et l'espace appartient à l'org dont on diffuse
+        // la room (audit QW2).
+        const access = await requireSpaceAccess(userId, spaceId);
+        const space = access.ok ? await prisma.workSpace.findUnique({ where: { id: spaceId }, select: { orgId: true } }) : null;
+        if (!space || space.orgId !== orgId) return socket.emit('error', 'Accès refusé à cette organisation ou espace.');
 
         // Diffusé sur la room de l'org (pas `space:${spaceId}`) : un membre
         // qu'on vient d'ajouter n'a encore jamais rejoint la room de ce space
