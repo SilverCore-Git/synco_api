@@ -237,6 +237,18 @@ router.post('/invites/:code/join', async (req: Request, res: Response) => {
             return res.status(410).json({ error: "Ce lien a atteint sa limite d'utilisations." });
         }
 
+        // Salon chiffré de bout en bout : un invité sans copie de la clé ne
+        // pourrait ni entendre les membres ni être entendu d'eux (l'E2EE
+        // LiveKit est désormais réellement activé, synco_app audit FC3). On
+        // refuse clairement, avant de consommer l'invitation.
+        const [ownKey, keyCount] = await Promise.all([
+            prisma.threadKey.findUnique({ where: { threadId_userId: { threadId: invite.thread.id, userId } }, select: { id: true } }),
+            prisma.threadKey.count({ where: { threadId: invite.thread.id } }),
+        ]);
+        if (!ownKey && keyCount > 0) {
+            return res.status(409).json({ error: "Ce salon vocal est chiffré de bout en bout : il n'accepte pas d'invités externes." });
+        }
+
         // Décompte atomique : la vérification ci-dessus et l'incrémentation
         // étaient deux opérations séparées, si bien que des acceptations
         // concurrentes passaient toutes la vérification puis dépassaient
@@ -290,7 +302,8 @@ router.post('/invites/:code/join', async (req: Request, res: Response) => {
             token,
             threadId: invite.thread.id,
             orgId: org?.id,
-            e2eeKey: threadKey?.encryptedKey ?? null
+            e2eeKey: threadKey?.encryptedKey ?? null,
+            e2eeRequired: keyCount > 0,
         });
 
     } catch (error) {

@@ -95,11 +95,16 @@ router.post('/token', async (req: Request, res: Response) => {
         const threadKey = await prisma.threadKey.findUnique({
             where: { threadId_userId: { threadId, userId } }
         });
+        // Le salon a une clé (chez au moins un membre) : l'appel est chiffré
+        // de bout en bout, et un client sans copie ne doit pas rejoindre en
+        // clair (synco_app audit FC3, échec fermé).
+        const e2eeRequired = !!threadKey || (await prisma.threadKey.count({ where: { threadId } })) > 0;
 
         return res.json({
             url: `${wsProtocol}://${LIVEKIT_HOST}`,
             token,
-            e2eeKey: threadKey?.encryptedKey ?? null
+            e2eeKey: threadKey?.encryptedKey ?? null,
+            e2eeRequired,
         });
 
     } 
