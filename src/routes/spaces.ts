@@ -108,6 +108,9 @@ const shareKeySchema = z.object({
     userId: z.string().min(1).max(64),
     encryptedKey: z.string().min(1).max(4096),
   })).min(1).max(500),
+  // FC4 §2 : une seule clé, une seule signature pour tout le lot partagé.
+  commitment: z.string().max(200).optional(),
+  signature: z.string().max(200).optional(),
 }).strict();
 
 // POST /api/spaces/:spaceId/key/share - Copies de la clé pour des membres qui ne l'ont pas
@@ -133,7 +136,15 @@ router.post('/:spaceId/key/share', express.json(), async (req: Request, res: Res
     // skipDuplicates : une copie existante n'est jamais remplacée (deux
     // détenteurs peuvent partager en même temps, le premier l'emporte).
     const { count } = await prisma.workspaceKey.createMany({
-      data: parsed.data.keys.map((k) => ({ workspaceId: spaceId, userId: k.userId, version: parsed.data.version, encryptedKey: k.encryptedKey })),
+      data: parsed.data.keys.map((k) => ({
+        workspaceId: spaceId,
+        userId: k.userId,
+        version: parsed.data.version,
+        encryptedKey: k.encryptedKey,
+        creatorId: req.user!.sub,
+        commitment: parsed.data.commitment ?? null,
+        signature: parsed.data.signature ?? null,
+      })),
       skipDuplicates: true,
     });
 
@@ -194,7 +205,7 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
   try {
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
-    const { keys, version } = req.body; // keys is an array of { userId, encryptedKey }
+    const { keys, version, commitment, signature } = req.body; // keys is an array of { userId, encryptedKey }
 
     const perm = await getPermission(userId, { spaceId });
     // Première clé d'un espace (version 1) : tout membre peut l'amorcer, au
@@ -212,12 +223,22 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
       res.status(400).json({ error: 'Invalid payload' });
       return;
     }
+    // FC4 §2 : enveloppe optionnelle (absente pour un compte pas encore
+    // migré), mais bornée si présente.
+    if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
+      || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+      res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
 
     const createData = keys.map((k: any) => ({
       workspaceId: spaceId,
       userId: k.userId,
       version: version,
-      encryptedKey: k.encryptedKey
+      encryptedKey: k.encryptedKey,
+      creatorId: userId,
+      commitment: commitment ?? null,
+      signature: signature ?? null,
     }));
 
     // Deux clients peuvent générer la clé d'une même version en parallèle
@@ -1104,7 +1125,10 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
         keys: z.array(z.object({
           userId: z.string(),
           encryptedKey: z.string()
-        }))
+        })),
+        // FC4 §2 : une ThreadKey par entrée, donc une enveloppe par entrée.
+        commitment: z.string().max(200).optional(),
+        signature: z.string().max(200).optional(),
       })).optional()
     });
 
@@ -1189,7 +1213,10 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
           threadKeys.keys.map((k) => ({
             userId: k.userId,
             encryptedKey: k.encryptedKey,
-            threadId: threadKeys.threadId
+            threadId: threadKeys.threadId,
+            creatorId: userId,
+            commitment: threadKeys.commitment ?? null,
+            signature: threadKeys.signature ?? null,
           }))
         ),
         skipDuplicates: true

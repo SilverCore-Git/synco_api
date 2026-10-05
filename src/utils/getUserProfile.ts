@@ -62,12 +62,17 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
       avatarUrl: user.avatarUrl || undefined,
       data: { ...user.data as Object, username },
       publicKey: user.publicKey?.trim() || undefined,
+      publicSignKey: user.publicSignKey?.trim() || undefined, // FC4 §2
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
 
       keyIv: p?.withE2EE ? user?.keyIv?.trim() || undefined : undefined,
       pinSalt: p?.withE2EE ? user?.pinSalt?.trim() || undefined : undefined,
       encryptedPrivateKey: p?.withE2EE ? user?.encryptedPrivateKey?.trim() || undefined : undefined,
+      // FC4 §2 : même statut que les trois champs ci-dessus — jamais servis
+      // à quelqu'un d'autre que leur propriétaire.
+      signKeyIv: p?.withE2EE ? user?.signKeyIv?.trim() || undefined : undefined,
+      encryptedSignPrivateKey: p?.withE2EE ? user?.encryptedSignPrivateKey?.trim() || undefined : undefined,
 
       job: user.job || undefined,
       description: user.description || undefined,

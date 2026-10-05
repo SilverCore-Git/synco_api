@@ -577,6 +577,36 @@ router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySche
 
 
 
+// PATCH /api/users/me/signKey - Update current user's identity signing key (FC4 §2).
+// Pas de restriction d'immutabilité : à la différence du PIN, la confiance
+// sur cette clé est portée côté client par keyTrust.ts (TOFU + alerte sur
+// changement), pas par le serveur — qui n'est jamais en position de la
+// valider de toute façon.
+router.patch('/me/signKey', validateRequest(validators.updateUserSignKeySchema), async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user!.sub;
+    const { publicSignKey, encryptedSignPrivateKey, signKeyIv } = req.body;
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        publicSignKey,
+        ...(encryptedSignPrivateKey !== undefined ? { encryptedSignPrivateKey } : {}),
+        ...(signKeyIv !== undefined ? { signKeyIv } : {}),
+      },
+    });
+
+    res.status(200).json({ publicSignKey });
+
+  } catch (error) {
+    console.error('Erreur dans /me/signKey:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
 // PATCH /api/users/me - Update current user
 router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Request, res: Response): Promise<void> => {
     

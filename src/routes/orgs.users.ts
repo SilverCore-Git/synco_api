@@ -52,6 +52,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
         job: true,
         description: true,
         publicKey: true,
+        publicSignKey: true, // FC4 §2 : requis pour vérifier les enveloppes de clé signées par ce membre
         data: true,
         createdAt: true,
       },

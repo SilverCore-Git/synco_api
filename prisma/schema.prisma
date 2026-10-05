@@ -27,6 +27,22 @@ model User {
   keyIv               String? /// @encrypted  // Base64
   pinSalt             String? /// @encrypted  // String aléatoire
 
+  // Clé publique ECDSA P-256 (JWK) d'identité de signature — distincte de la
+  // paire RSA-OAEP ci-dessus, qui ne sert qu'au chiffrement. Audit FC4 §2 :
+  // authentifie qui a réellement créé/distribué une copie de clé symétrique
+  // (ThreadKey/WorkspaceKey/DMConversationKey/AiSessionKey ci-dessous), pas
+  // seulement "scellée pour la bonne clé publique" (ce que garantit déjà le
+  // TOFU de keyTrust.ts côté client, mais qui accepte sans preuve la toute
+  // première clé vue). Nullable : comptes existants migrés au prochain
+  // déverrouillage (synco_app crypto.ts generateSigningKeypairForMigration).
+  publicSignKey           String? @db.Text /// @encrypted
+  // Clé privée de signature, wrappée côté client sous le même master key que
+  // encryptedPrivateKey (même PIN) — stockée ici pour la même raison que
+  // encryptedPrivateKey : un second appareil/navigateur doit pouvoir la
+  // déchiffrer avec le même PIN, pas seulement celui qui l'a générée.
+  encryptedSignPrivateKey String? @db.Text /// @encrypted
+  signKeyIv               String? /// @encrypted
+
   messages           Message[]
   messageReactions   MessageReaction[]
   sentMessages       DMMessage[]         @relation("SentMessages")
@@ -484,6 +500,17 @@ model ThreadKey {
   userId       String
   encryptedKey String @db.Text /// @encrypted
 
+  // FC4 §2 : qui a réellement créé/scellé cette copie, et la preuve
+  // cryptographique (signature ECDSA de creatorId sur ctx|version|commitment,
+  // vérifiée côté client contre la clé de signature épinglée de creatorId).
+  // Ni commitment ni signature ne révèlent la clé symétrique elle-même — pas
+  // besoin du chiffrement de champ appliqué à encryptedKey. Nullables : une
+  // enveloppe non signée (compte pas encore migré) reste acceptée en TOFU
+  // pur côté client, comme avant cet audit.
+  creatorId  String?
+  commitment String? @db.Text
+  signature  String? @db.Text
+
   // Relations
   thread Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
@@ -511,6 +538,11 @@ model WorkspaceKey {
   version      Int    @default(1)
   encryptedKey String @db.Text /// @encrypted
 
+  // FC4 §2 — voir ThreadKey.
+  creatorId  String?
+  commitment String? @db.Text
+  signature  String? @db.Text
+
   workspace WorkSpace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -533,6 +565,11 @@ model DMConversationKey {
   version      Int      @default(1)
   encryptedKey String   @db.Text /// @encrypted
   createdAt    DateTime @default(now())
+
+  // FC4 §2 — voir ThreadKey.
+  creatorId  String?
+  commitment String? @db.Text
+  signature  String? @db.Text
 
   @@unique([userOneId, userTwoId, ownerId, version])
   @@index([userOneId, userTwoId])
@@ -1265,6 +1302,11 @@ model AiSessionKey {
   userId       String
   version      Int    @default(1)
   encryptedKey String @db.Text /// @encrypted
+
+  // FC4 §2 — voir ThreadKey.
+  creatorId  String?
+  commitment String? @db.Text
+  signature  String? @db.Text
 
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)

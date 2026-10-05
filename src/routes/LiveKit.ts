@@ -105,6 +105,12 @@ router.post('/token', async (req: Request, res: Response) => {
             token,
             e2eeKey: threadKey?.encryptedKey ?? null,
             e2eeRequired,
+            // FC4 §2 : même enveloppe que get-thread-access, pour que
+            // useLiveKit.ts puisse vérifier l'origine de la clé de salon
+            // avant de l'utiliser comme clé média.
+            creatorId: threadKey?.creatorId ?? null,
+            commitment: threadKey?.commitment ?? null,
+            signature: threadKey?.signature ?? null,
         });
 
     } 
