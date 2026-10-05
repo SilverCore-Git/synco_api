@@ -41,7 +41,7 @@ function getAdapterForProvider(provider: string): ProviderAdapter | null {
 
 type OrgAiConfigResult =
     | { error: string; status: number }
-    | { aiConfig: { provider: string; modelId: string; endpointUrl?: string }; apiKey: string };
+    | { aiConfig: { provider: string; modelId: string; endpointUrl?: string; reasoningEffort?: 'low' | 'medium' | 'high' }; apiKey: string };
 
 async function loadOrgAiConfig(orgId: string): Promise<OrgAiConfigResult> {
     const org = await prisma.organization.findUnique({
@@ -123,6 +123,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
         const ctx: TurnContext = {
             orgId, userId, sessionId: session.id,
             apiKey: config.apiKey, modelId: config.aiConfig.modelId, adapter,
+            reasoningEffort: config.aiConfig.reasoningEffort,
         };
 
         writeSseHeaders(res);
@@ -172,6 +173,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
         const ctx: TurnContext = {
             orgId, userId, sessionId: session.id,
             apiKey: config.apiKey, modelId: config.aiConfig.modelId, adapter,
+            reasoningEffort: config.aiConfig.reasoningEffort,
         };
 
         writeSseHeaders(res);

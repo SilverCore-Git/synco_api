@@ -29,6 +29,7 @@ export interface TurnContext {
     apiKey: string;
     modelId: string;
     adapter: ProviderAdapter;
+    reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
 export interface TurnPersistence {
@@ -57,7 +58,7 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             for await (const ev of ctx.adapter.createCompletion({
                 apiKey: ctx.apiKey,
                 modelId: ctx.modelId,
-                systemPrompt: getAgentSystemPrompt(),
+                systemPrompt: getAgentSystemPrompt(ctx.reasoningEffort),
                 messages,
                 tools: toolManifest,
             })) {

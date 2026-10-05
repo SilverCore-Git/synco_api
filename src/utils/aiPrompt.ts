@@ -179,18 +179,39 @@ export const getToolsSystemPrompt = () => {
     }).join('\n');
 };
 
+export type ReasoningEffort = 'low' | 'medium' | 'high';
+
+/**
+ * Consigne de raisonnement ajoutée au prompt système selon le niveau d'effort choisi dans les
+ * réglages IA de l'org. Appliquée à TOUS les fournisseurs, y compris ceux qui ont un vrai paramètre
+ * natif (reasoning_effort OpenAI, thinkingConfig Gemini) : une consigne en plus d'un paramètre natif
+ * ne contredit rien, et c'est le seul levier pour les fournisseurs qui n'en ont pas (Mistral, local,
+ * gateway/Ollama). "high" demande explicitement des balises <think> : c'est ce qui permet au
+ * ThinkTagSplitter (cf. providerAdapters/thinkTagSplitter.ts) d'avoir réellement quelque chose à
+ * extraire pour un modèle qui n'expose pas son raisonnement via un champ d'API dédié.
+ */
+function reasoningEffortInstruction(effort?: ReasoningEffort): string {
+    if (effort === 'low') {
+        return "\n\n[EFFORT DE RAISONNEMENT: BAS]\nRéponds directement et de façon concise, sans détailler d'étapes de raisonnement intermédiaires. Priorise la rapidité sur l'exhaustivité.";
+    }
+    if (effort === 'high') {
+        return "\n\n[EFFORT DE RAISONNEMENT: HAUT]\nAvant de répondre, réfléchis explicitement étape par étape à l'intérieur de balises <think>...</think> (envisage plusieurs angles, vérifie tes hypothèses), puis referme la balise et donne ta réponse finale après. Prends le temps nécessaire pour une réponse aussi pertinente que possible.";
+    }
+    return '';
+}
+
 /**
  * Prompt système du nouvel agent à vrais tools (function-calling natif du provider).
  * Contrairement à getSystemPrompt() ci-dessous (ancien format texte <tool_call>), les tools sont
  * décrits au provider via son API native — ce prompt n'a donc plus besoin d'expliquer un format.
  */
-export const getAgentSystemPrompt = () => `Tu es Synco AI, un assistant IA français, sécurisé et souverain, intégré à l'outil collaboratif Synco.
+export const getAgentSystemPrompt = (reasoningEffort?: ReasoningEffort) => `Tu es Synco AI, un assistant IA français, sécurisé et souverain, intégré à l'outil collaboratif Synco.
 Tes réponses doivent être concises, utiles, et toujours en français.
 Tu as accès à des outils réels pour agir sur l'organisation (créer une tâche, un espace, etc.) et pour consulter des informations. Utilise-les quand c'est pertinent, sans demander la permission avant de les appeler : l'utilisateur validera lui-même les actions qui le nécessitent.
 Si une information te manque pour utiliser un outil correctement, demande-la à l'utilisateur plutôt que d'inventer une valeur.
 
 [REFERENCES CLIQUABLES]
-Tu peux renvoyer vers un élément de Synco en écrivant un jeton de référence dans ta réponse : <file:ID_DU_FICHIER> pour un fichier, <task:ID_DE_LA_TACHE> pour une tâche. L'interface les remplace par une carte cliquable. Après avoir créé un fichier avec create_file, cite-le systématiquement ainsi en utilisant l'identifiant renvoyé par l'outil.`;
+Tu peux renvoyer vers un élément de Synco en écrivant un jeton de référence dans ta réponse : <file:ID_DU_FICHIER> pour un fichier, <task:ID_DE_LA_TACHE> pour une tâche. L'interface les remplace par une carte cliquable. Après avoir créé un fichier avec create_file, cite-le systématiquement ainsi en utilisant l'identifiant renvoyé par l'outil.${reasoningEffortInstruction(reasoningEffort)}`;
 
 export const getSystemPrompt = () => `Tu es Synco AI, un assistant IA français, sécurisé et souverain. Tes réponses doivent être concises, utiles, et toujours en français.
 Tu as accès à plusieurs outils pour interagir avec le système.
