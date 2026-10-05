@@ -5,13 +5,14 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import { checkTodoEnabled } from '../middleware/todoModule.js';
 import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
-import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, canEditTodoList, notifyTaskAssignment } from '../services/tasksService.js';
+import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, canEditTodoList, notifyTaskAssignment, canAccessTaskScope, emitTaskEvent } from '../services/tasksService.js';
 import { referencesSidecarSchema } from '../validators/index.js';
 
 const router = Router();
 router.use(authMiddleware);
 
 import getPermission from '../utils/getPermission.js';
+import { canAccessStoredFile } from '@/cdn/fileAccess.js';
 import { filterOrgMemberIds } from '../utils/orgMembership.js';
 
 const tagSelect = { id: true, name: true, color: true, creatorId: true } as const;
@@ -90,8 +91,9 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
         const { orgId, spaceId } = req.params;
         const userId = req.user!.sub;
 
-        const perm = await getPermission(userId, { orgId, spaceId });
-        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+        // Membre de l'espace, pas seulement de l'org (audit QA8).
+        const perm = await canAccessTaskScope(userId, orgId, spaceId);
+        if (!perm) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
         const lists = await prisma.todoList.findMany({
             where: {
@@ -185,8 +187,8 @@ router.get('/:orgId/spaces/:spaceId/archived', checkTodoEnabled, async (req: Req
         const { orgId, spaceId } = req.params;
         const userId = req.user!.sub;
 
-        const perm = await getPermission(userId, { orgId, spaceId });
-        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+        const perm = await canAccessTaskScope(userId, orgId, spaceId);
+        if (!perm) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
         const archivedTasks = await prisma.task.findMany({
             where: {
@@ -286,8 +288,8 @@ router.post('/:orgId/lists', checkTodoEnabled, async (req: Request | any, res: R
         const userId = req.user!.sub;
         const validated = createListSchema.parse(req.body);
 
-        const perm = await getPermission(userId, { orgId, spaceId: validated.spaceId || undefined });
-        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+        const perm = await canAccessTaskScope(userId, orgId, validated.spaceId);
+        if (!perm) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
         const validAssigneeIds = validated.assigneeId ? await filterOrgMemberIds(orgId, [validated.assigneeId]) : [];
         const assigneeId = validAssigneeIds[0] ?? null;
@@ -346,6 +348,7 @@ router.put('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | any,
 
         const existingList = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
         if (!existingList) return res.status(404).json({ error: 'List not found' });
+        if (!(await canAccessTaskScope(userId, orgId, existingList.spaceId))) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
         if (!(await canEditTodoList(userId, orgId, existingList, 'update'))) {
             return res.status(403).json({ error: "Vous n'avez pas la permission de modifier cette liste." });
@@ -376,6 +379,7 @@ router.delete('/:orgId/lists/:listId', checkTodoEnabled, async (req: Request | a
 
         const existingList = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
         if (!existingList) return res.status(404).json({ error: 'List not found' });
+        if (!(await canAccessTaskScope(userId, orgId, existingList.spaceId))) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
         if (!(await canEditTodoList(userId, orgId, existingList, 'delete'))) {
             return res.status(403).json({ error: "Vous n'avez pas la permission de supprimer cette liste." });
@@ -395,11 +399,13 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         const userId = req.user!.sub;
         const validated = createTaskSchema.parse(req.body);
 
-        const membership = await getPermission(userId, { orgId, spaceId: validated.spaceId || undefined });
-        if (!membership) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+        const membership = await canAccessTaskScope(userId, orgId, validated.spaceId);
+        if (!membership) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
         const list = await prisma.todoList.findFirst({ where: { id: listId, organizationId: orgId } });
         if (!list) return res.status(404).json({ error: 'List not found' });
+        // La liste peut appartenir à un autre espace que celui déclaré.
+        if (!(await canAccessTaskScope(userId, orgId, list.spaceId))) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
         const { assigneeIds, tagIds, parentTaskId, ...taskData } = validated;
 
@@ -451,8 +457,7 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
             await notifyTaskAssignment(task, validAssigneeIds, userId);
         }
 
-        // Broadcast to org
-        io.to(`org:${orgId}`).emit('todo-added', { task });
+        emitTaskEvent('todo-added', task, { task });
 
         res.status(201).json(task);
     } catch (error) {
@@ -647,8 +652,15 @@ router.post('/:orgId/tasks/:taskId/files/:fileId', checkTodoEnabled, async (req:
         // Lier un fichier ne demande qu'un accès en lecture à la tâche et au
         // fichier — contrairement à unlink (voir DELETE ci-dessous), qui
         // suit la même règle que la modification de la tâche.
-        const perm = await getPermission(userId, { orgId, spaceId: task.spaceId || undefined, fileId });
-        if (!perm) return res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+        // Accès à l'espace de la tâche ET au fichier lui-même : lier une
+        // pièce jointe de DM ou un fichier d'un autre espace l'exposait à
+        // tous les lecteurs de la tâche (audits QA8 / QI5).
+        if (!(await canAccessTaskScope(userId, orgId, task.spaceId))) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
+        const scope = await prisma.storedFile.findUnique({
+            where: { id: fileId },
+            select: { id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true },
+        });
+        if (!scope || !(await canAccessStoredFile(userId, scope, 'READ'))) return res.status(403).json({ error: 'Accès refusé à ce fichier.' });
 
         const link = await prisma.taskFileLink.upsert({
             where: { taskId_fileId: { taskId, fileId } },
@@ -671,6 +683,7 @@ router.delete('/:orgId/tasks/:taskId/files/:fileId', checkTodoEnabled, async (re
 
         const task = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
         if (!task) return res.status(404).json({ error: 'Task not found' });
+        if (!(await canAccessTaskScope(userId, orgId, task.spaceId))) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
         if (!(await canEditTask(userId, orgId, task))) {
             return res.status(403).json({ error: "Vous n'avez pas la permission de modifier cette tâche." });

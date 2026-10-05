@@ -12,6 +12,7 @@
  */
 
 import getPermission from '@/utils/getPermission.js';
+import { isSpaceMember } from '@/utils/access.js';
 
 /**
  * Décide une fois par espace plutôt qu'une fois par élément : une liste de
@@ -34,7 +35,10 @@ export class SpaceAccessGate {
             ...(spaceId ? { spaceId } : {}),
         });
 
-        const allowed = permission !== null;
+        // Membre de l'espace, pas seulement de l'org : un rapport « anyone »
+        // envoyait par e-mail les tâches de tous les espaces (audit QA8).
+        const allowed = permission !== null
+            && (!spaceId || await isSpaceMember(this.userId, spaceId, permission));
         this.cache.set(key, allowed);
         return allowed;
     }

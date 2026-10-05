@@ -5,6 +5,7 @@ import { filterOrgMemberIds } from '@/utils/orgMembership.js';
 import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
 import { emitFolderDeleted } from '@/cdn/fileEvents.js';
+import { isSpaceMember } from '@/utils/access.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import { validateReferences, replaceReferences, notifyMentionedUsers, type RawReference } from './referencesService.js';
@@ -93,6 +94,36 @@ export async function getUserMaxRolePosition(orgId: string, userId: string): Pro
 }
 
 /** Même règle que la branche "edit" de updateTask — réutilisée par les routes de liaison de fichiers (unlink). */
+/**
+ * Appartenance à l'org ET, pour une tâche d'espace, à l'espace. getPermission
+ * seul ne prouve que l'org : tout membre lisait et créait des tâches dans les
+ * espaces restreints (audit QA8, classe P7).
+ */
+export async function canAccessTaskScope(userId: string, orgId: string, spaceId?: string | null) {
+    const perm = await getPermission(userId, { orgId, spaceId: spaceId || undefined });
+    if (!perm) return null;
+    if (spaceId && !(await isSpaceMember(userId, spaceId, perm))) return null;
+    return perm;
+}
+
+/**
+ * Diffusion d'un événement de tâche : room de l'espace pour une tâche
+ * d'espace, sinon les seuls créateur et assignés. Tout partait sur la room de
+ * l'org, titre, description et assignés compris (audit QA8).
+ */
+export function emitTaskEvent(
+    event: 'todo-added' | 'todo-updated' | 'todo-deleted',
+    task: { spaceId?: string | null; creatorId: string; assignees?: { id: string }[] },
+    payload: Record<string, unknown>,
+): void {
+    if (task.spaceId) {
+        io.to(`space:${task.spaceId}`).emit(event, payload);
+        return;
+    }
+    const rooms = [...new Set([task.creatorId, ...(task.assignees ?? []).map(a => a.id)])].map(id => `user:${id}`);
+    io.to(rooms).emit(event, payload);
+}
+
 export async function canEditTask(userId: string, orgId: string, task: { creatorId: string }): Promise<boolean> {
     if (task.creatorId === userId) return true;
     const perm = await getPermission(userId, { orgId });
@@ -139,8 +170,8 @@ export interface CreateTaskInput {
 export async function createTask(userId: string, orgId: string, input: CreateTaskInput): Promise<ServiceResult<any>> {
     const { assigneeIds, tagIds, parentTaskId, references, ...taskData } = input;
 
-    const membership = await getPermission(userId, { orgId, spaceId: input.spaceId || undefined });
-    if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+    const membership = await canAccessTaskScope(userId, orgId, input.spaceId);
+    if (!membership) return fail(403, "Vous n'avez pas accès à cet espace.");
 
     if (parentTaskId) {
         const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
@@ -200,7 +231,7 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
         }
     }
 
-    io.to(`org:${orgId}`).emit('todo-added', { task });
+    emitTaskEvent('todo-added', task, { task });
 
     return ok(task);
 }
@@ -223,6 +254,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         include: { assignees: { select: { id: true } } }
     });
     if (!existingTask) return fail(404, 'Task not found');
+    if (!(await canAccessTaskScope(userId, orgId, existingTask.spaceId))) return fail(403, "Vous n'avez pas accès à cet espace.");
 
     const isCreator = existingTask.creatorId === userId;
     const perm = await getPermission(userId, { orgId });
@@ -291,7 +323,8 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         }
     });
 
-    io.to(`org:${orgId}`).emit('todo-updated', { task });
+    // Les anciens assignés d'une tâche hors espace apprennent aussi le changement.
+    emitTaskEvent('todo-updated', { ...task, assignees: [...task.assignees, ...existingTask.assignees] }, { task });
 
     if (validAssigneeIds) {
         const previousAssigneeIds = new Set(existingTask.assignees.map(a => a.id));
@@ -322,8 +355,12 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
 }
 
 export async function deleteTask(userId: string, orgId: string, taskId: string): Promise<ServiceResult<{ taskId: string }>> {
-    const existingTask = await prisma.task.findFirst({ where: { id: taskId, organizationId: orgId } });
+    const existingTask = await prisma.task.findFirst({
+        where: { id: taskId, organizationId: orgId },
+        include: { assignees: { select: { id: true } } },
+    });
     if (!existingTask) return fail(404, 'Task not found');
+    if (!(await canAccessTaskScope(userId, orgId, existingTask.spaceId))) return fail(403, "Vous n'avez pas accès à cet espace.");
 
     const isCreator = existingTask.creatorId === userId;
     const perm = await getPermission(userId, { orgId });
@@ -368,9 +405,9 @@ export async function deleteTask(userId: string, orgId: string, taskId: string):
         emitFolderDeleted(folderId, existingTask.spaceId);
     }
 
-    io.to(`org:${orgId}`).emit('todo-deleted', { taskId });
+    emitTaskEvent('todo-deleted', existingTask, { taskId });
     for (const subtask of subtasks) {
-        io.to(`org:${orgId}`).emit('todo-deleted', { taskId: subtask.id });
+        emitTaskEvent('todo-deleted', existingTask, { taskId: subtask.id });
     }
 
     return ok({ taskId });
@@ -396,8 +433,8 @@ export async function getTask(userId: string, orgId: string, taskId: string): Pr
 
     if (!task) return fail(404, 'Task not found');
 
-    const membership = await getPermission(userId, { orgId, spaceId: task.spaceId || undefined });
-    if (!membership) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+    const membership = await canAccessTaskScope(userId, orgId, task.spaceId);
+    if (!membership) return fail(403, "Vous n'avez pas accès à cet espace.");
 
     return ok({
         ...task,
