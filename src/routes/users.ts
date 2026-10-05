@@ -235,6 +235,34 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
 // une fois toute requête 401/403 en renvoyant le même body — un 401 ici
 // ferait donc compter une seule mauvaise saisie comme deux tentatives
 // serveur sans que le frontend ne voie la première réponse.
+// POST /api/users/me/pin/migrate — compte au PIN legacy migré vers v3 au
+// déverrouillage suivant (synco_app audit FC2) : ces comptes n'étaient
+// jamais migrés et restaient sur PBKDF2 100 000 testable hors ligne. Réservé
+// aux comptes legacy (ni v2 ni v3) ; la clé publique reste inchangée.
+router.post('/me/pin/migrate', validateRequest(validators.migratePinV3Schema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const { pinSalt, iv, encryptedPrivateKey, verifier, wrapSecret } = req.body;
+
+    const current = await prisma.user.findUnique({ where: { id: userId }, select: { pinSalt: true } });
+    if (!current?.pinSalt || current.pinSalt.startsWith('v2:') || current.pinSalt.startsWith('v3:')) {
+      res.status(409).json({ error: 'Ce compte ne relève pas du schéma de PIN legacy.' });
+      return;
+    }
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: { pinSalt, keyIv: iv, encryptedPrivateKey },
+    });
+    await syncPinSecret(userId, pinSalt, verifier, wrapSecret);
+
+    res.status(200).json({ message: 'PIN migré' });
+  } catch (error) {
+    console.error('Erreur dans /me/pin/migrate:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 router.post('/me/pin/unlock', validateRequest(validators.pinUnlockSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
