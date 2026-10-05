@@ -33,7 +33,12 @@ export const toolRegistry: ToolSpec[] = [
         description: "Créer un nouvel espace de travail dans l'organisation courante.",
         parameters: z.object({
             name: z.string().min(1).max(255),
-            logo: z.string().optional(),
+            logo: z.string().optional().describe(
+                "Soit le nom d'une icône Bootstrap Icons (ex: bi-folder, bi-star, bi-rocket) en solution rapide, "
+                + "soit l'identifiant temporaire renvoyé par l'outil 'request_image_upload' (ex: 'img_12345') si "
+                + "l'utilisateur veut une image personnalisée pour ce logo — dans ce cas, appelle "
+                + "'request_image_upload' AVANT 'create_space' et réutilise l'identifiant obtenu ici."
+            ),
         }),
         category: 'server',
         mutating: true,
@@ -183,7 +188,10 @@ export const toolRegistry: ToolSpec[] = [
         parameters: z.object({
             spaceId: z.string(),
             name: z.string().optional(),
-            logo: z.string().optional(),
+            logo: z.string().optional().describe(
+                "Soit le nom d'une icône Bootstrap Icons (ex: bi-folder, bi-star), soit l'identifiant temporaire "
+                + "renvoyé par 'request_image_upload' si l'utilisateur veut une image personnalisée."
+            ),
         }),
         category: 'server',
         mutating: true,
@@ -225,9 +233,15 @@ export const toolRegistry: ToolSpec[] = [
     },
     {
         name: 'request_image_upload',
-        description: "Demande à l'utilisateur de sélectionner et recadrer une image (ex: pour le logo d'un espace).",
+        description: "Demande à l'utilisateur de sélectionner et recadrer une image (ex: pour le logo d'un espace). "
+            + "Met l'IA en pause et affiche une interface de recadrage. Une fois l'image validée, l'outil retourne "
+            + "un identifiant temporaire (ex: 'img_12345') à réutiliser ensuite dans le champ 'logo' de "
+            + "'create_space' ou 'update_space'. Préfère cet outil à un simple choix d'icône dès que l'utilisateur "
+            + "mentionne vouloir une image, un logo personnalisé, ou un upload.",
         parameters: z.object({
-            prompt: z.string().min(1),
+            prompt: z.string().min(1).describe(
+                "Le message à afficher à l'utilisateur (ex: 'Dépose le logo pour l'espace Marketing')."
+            ),
         }),
         category: 'client',
         mutating: false,
@@ -235,10 +249,16 @@ export const toolRegistry: ToolSpec[] = [
     },
     {
         name: 'ask_question',
-        description: "Poser une question à l'utilisateur quand une information manque ou qu'un choix doit être tranché avant de continuer. Préfère cet outil à une supposition : la conversation s'interrompt jusqu'à la réponse. Propose 'options' pour des choix courts (boutons de réponse rapide) ; l'utilisateur peut toujours répondre en texte libre à la place.",
+        description: "Poser une question à l'utilisateur quand une information manque ou qu'un choix doit être tranché avant de continuer. "
+            + "Appelle CET OUTIL plutôt que de poser la question dans ta réponse en texte libre : c'est ce qui affiche l'interface "
+            + "de question dédiée et met la conversation en pause jusqu'à la réponse (une question en texte libre n'interrompt rien et "
+            + "l'IA repart sans attendre). Propose 'options' pour des choix courts (boutons de réponse rapide) ; l'utilisateur peut "
+            + "toujours répondre en texte libre à la place.",
         parameters: z.object({
-            question: z.string().min(1),
-            options: z.array(z.string().min(1)).max(6).optional(),
+            question: z.string().min(1).describe("La question posée à l'utilisateur."),
+            options: z.array(z.string().min(1)).max(6).optional().describe(
+                "Optionnel. Jusqu'à 6 choix courts proposés comme boutons de réponse rapide."
+            ),
         }),
         category: 'client',
         mutating: false,
