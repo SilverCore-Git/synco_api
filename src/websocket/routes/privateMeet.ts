@@ -13,9 +13,13 @@ const pendingKey = (callerId: string, recipientId: string) => `${callerId}:${rec
 
 export default (io: Server, socket: Socket) => {
 
-    socket.on('privateMeet:call', async ({ recipientId }: { recipientId: string }) => {
+    socket.on('privateMeet:call', async ({ recipientId, meetSecret }: { recipientId: string, meetSecret?: unknown }) => {
 
         const userId = socket.data.userId;
+        // Secret de session choisi par l'appelant, relayé tel quel au seul
+        // destinataire : il authentifie le handshake P2P (synco_app audit
+        // FC6). Base64 de 32 octets, rien d'autre.
+        const secret = typeof meetSecret === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(meetSecret) ? meetSecret : undefined;
 
         // Only ring a user with whom the caller shares at least one
         // organization — otherwise anyone can make any other user's client
@@ -34,6 +38,7 @@ export default (io: Server, socket: Socket) => {
         console.log(`[WS] privateMeet:call from ${userId} to ${recipientId}`);
         socket.to(`user:${recipientId}`).emit('privateMeet:incomingCall', {
             callerId: userId,
+            meetSecret: secret,
         });
 
         return 0;
