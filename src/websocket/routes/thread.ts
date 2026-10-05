@@ -144,21 +144,12 @@ export default (io: Server, socket: Socket) => {
                 return callback({ error: "Non autorisé. Session manquante." });
             }
 
-            const thread = await prisma.thread.findUnique({
-                where: { id: threadId },
-                select: { workspaceId: true }
-            });
-
-            if (!thread) {
-                return callback({ error: "Salon introuvable." });
-            }
-
-            if (thread.workspaceId) 
-            {
-                const perm = await getPermission(userId, { spaceId: thread.workspaceId });
-                if (!perm) {
-                    return callback({ error: "Accès refusé à cet espace." });
-                }
+            // Contrôle complet (org, espace, salon privé) : seul l'accès à
+            // l'org de l'espace était vérifié, et rien pour un salon d'accueil
+            // — un membre retiré ou expulsé relisait sa clé (audit QW3).
+            const access = await requireThreadAccess(userId, threadId);
+            if (!access.ok) {
+                return callback({ error: "Accès refusé au salon." });
             }
 
             const cleanUserId = userId.trim();
@@ -679,6 +670,9 @@ export default (io: Server, socket: Socket) => {
             const message = await prisma.message.findUnique({ where: { id } });
             if (!message) return socket.emit("error", "Message non trouvé.");
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+            // Un ex-membre réécrivait encore ses anciens messages (audit QA2).
+            const editAccess = await requireThreadAccess(userId, message.threadId);
+            if (!editAccess.ok) return socket.emit("error", "Interdit.");
 
             const updatedMessage = await prisma.message.update({
                 where: { id },

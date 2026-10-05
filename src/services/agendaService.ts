@@ -43,8 +43,11 @@ async function findAcceptedGrant(orgId: string, ownerUserId: string, granteeUser
 async function assertCanView(userId: string, orgId: string, ownerUserId: string): Promise<ServiceResult<never> | null> {
     if (userId === ownerUserId) return null;
 
+    // Un grant ne vaut que tant que le demandeur est membre de l'org : il
+    // survivait à l'expulsion (audit QA2).
     const perm = await getPermission(userId, { orgId });
-    if (perm?.isOwner) return null;
+    if (!perm) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+    if (perm.isOwner) return null;
 
     const grant = await findAcceptedGrant(orgId, ownerUserId, userId);
     if (grant) return null; // READ ou WRITE suffisent pour consulter
@@ -56,7 +59,8 @@ async function assertCanWrite(userId: string, orgId: string, ownerUserId: string
     if (userId === ownerUserId) return null;
 
     const perm = await getPermission(userId, { orgId });
-    if (perm?.isOwner) return null;
+    if (!perm) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+    if (perm.isOwner) return null;
 
     const grant = await findAcceptedGrant(orgId, ownerUserId, userId);
     if (grant?.level === 'WRITE') return null;

@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import type { Category } from '@/types/types.js';
 import parsePrismaCategory from '@/utils/parsePrismaCategory.js';
 import getPermission from '@/utils/getPermission.js';
+import { requireSpaceAccess } from '@/utils/access.js';
 
 const router = Router();
 
@@ -60,8 +61,8 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
-    const perm = await getPermission(userId, { spaceId });
-    if (!perm) {
+    const access = await requireSpaceAccess(userId, spaceId);
+    if (!access.ok) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }

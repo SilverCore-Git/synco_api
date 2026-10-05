@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma.js';
-import { requireThreadAccess } from '@/utils/access.js';
+import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 
 const router = Router();
 
@@ -27,17 +27,10 @@ router.get('/workspace/:workspaceId', async (req: Request, res: Response) => {
       return;
     }
 
-    // Vérifier que l'utilisateur a accès au workspace
-    const workspace = await prisma.workSpace.findFirst({
-      where: {
-        id: workspaceId,
-        membersId: {
-          has: userId
-        }
-      }
-    });
-
-    if (!workspace) {
+    // Membre de l'org ET de l'espace : membersId seul laissait un membre
+    // expulsé lire les index créés après son départ (audit QA2).
+    const access = await requireSpaceAccess(userId, workspaceId);
+    if (!access.ok) {
       res.status(403).json({ error: 'Forbidden or Workspace not found' });
       return;
     }
@@ -132,17 +125,8 @@ router.post('/', async (req: Request, res: Response) => {
     const { workspaceId, threadId, type, resourceId, encryptedBlob, iv } = parsed.data;
 
     if (workspaceId) {
-      // Vérifier que l'utilisateur a accès au workspace
-      const workspace = await prisma.workSpace.findFirst({
-        where: {
-          id: workspaceId,
-          membersId: {
-            has: userId
-          }
-        }
-      });
-
-      if (!workspace) {
+      const access = await requireSpaceAccess(userId, workspaceId);
+      if (!access.ok) {
         res.status(403).json({ error: 'Forbidden or Workspace not found' });
         return;
       }

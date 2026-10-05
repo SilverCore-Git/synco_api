@@ -98,4 +98,16 @@ async function getPermission(
     return result;
 }
 
+/**
+ * Purge les permissions en cache d'un utilisateur. À appeler après toute
+ * révocation (expulsion, retrait de rôle) : sans ça, l'ex-membre gardait ses
+ * droits jusqu'à 30 s après la décision (audits QA2 / QA6).
+ */
+export function invalidateUserPermissions(userId: string): void {
+    const prefix = `${userId}:`;
+    for (const key of permissionCache.keys()) {
+        if (key.startsWith(prefix)) permissionCache.delete(key);
+    }
+}
+
 export default getPermission;

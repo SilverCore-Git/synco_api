@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
+import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
 
@@ -54,6 +55,13 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
+    // Appartenance à l'org et à l'espace revérifiée (audit QA2).
+    const access = await requireSpaceAccess(userId, spaceId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
     const threads = await prisma.thread.findMany({
       where: { workspaceId: spaceId, membersId: { has: userId } },
       orderBy: { index: 'asc' },
@@ -78,6 +86,13 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
 
     const threadId = String(req.params.threadId);
     const userId = req.user!.sub;
+
+    // membersId seul ne prouvait plus rien après une expulsion (audit QA2).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(404).json({ error: 'Thread not found' });
+      return;
+    }
 
     const thread = await prisma.thread.findFirst({
       where: { id: threadId, membersId: { has: userId } },

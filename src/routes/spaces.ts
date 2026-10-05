@@ -6,7 +6,8 @@ import { validateRequest } from '../middleware/validation.js';
 import { WorkSpace } from '@/types/types.js';
 import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
-import { isSpaceMember } from '@/utils/access.js';
+import { isSpaceMember, requireSpaceAccess } from '@/utils/access.js';
+import { revokeSpaceMembership } from '@/services/membershipRevocation.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import { z } from 'zod';
@@ -27,9 +28,11 @@ router.get('/:spaceId/key', async (req: Request, res: Response): Promise<void> =
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
-    const perm = await getPermission(userId, { spaceId });
-    if (!perm) {
-      res.status(403).json({ error: 'Unauthorized' });
+    // Membre de l'org ET de l'espace : un membre retiré de l'espace mais
+    // resté dans l'org relisait sa copie de la clé (audit QW3).
+    const access = await requireSpaceAccess(userId, spaceId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
       return;
     }
 
@@ -264,6 +267,14 @@ router.get('/:spaceId', async (req: Request, res: Response): Promise<void> => {
 
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
+
+    // membersId seul ne suffit pas : l'appartenance à l'org est revérifiée
+    // (audit QA2 — un ex-membre resté dans membersId relisait l'espace).
+    const access = await requireSpaceAccess(userId, spaceId);
+    if (!access.ok) {
+      res.status(404).json({ error: 'WorkSpace not found' });
+      return;
+    }
 
     const workspace = await prisma.workSpace.findFirst({
       where: { id: spaceId, membersId: { has: userId } },
@@ -891,6 +902,13 @@ router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => 
     const orgId = String(req.params.orgId);
     const userId = req.user!.sub;
 
+    // Appartenance à l'org revérifiée, pas seulement membersId (audit QA2).
+    const perm = await getPermission(userId, { orgId });
+    if (!perm) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
     const workspaces = await prisma.workSpace.findMany({
       where: { orgId, membersId: { has: userId } },
       include: {
@@ -974,6 +992,13 @@ router.get('/:spaceId/keys', async (req: Request, res: Response): Promise<void> 
   try {
     const userId = req.user!.sub;
     const spaceId = String(req.params.spaceId);
+
+    // Aucun contrôle auparavant : un ex-membre relisait ses clés (audit QA2).
+    const access = await requireSpaceAccess(userId, spaceId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
 
     const keys = await prisma.threadKey.findMany({
       where: {
@@ -1185,6 +1210,14 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
     ];
 
     await prisma.$transaction(operations);
+
+    // Les membres retirés perdent tout ce que /leave aurait nettoyé : salons
+    // privés, clés de salon et d'espace, rooms WebSocket (audit QW3).
+    const nextMemberIds = new Set(parsed.data.membersId);
+    const removedUserIds = (workspace.membersId || []).filter(
+      id => !nextMemberIds.has(id) && id !== workspace.ownerId
+    );
+    await revokeSpaceMembership(spaceId, removedUserIds);
 
     // Nouveaux membres uniquement (jamais présents dans membersId avant
     // cette requête) — sans ça, chaque simple réédition de la liste (même

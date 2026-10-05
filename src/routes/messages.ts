@@ -235,7 +235,7 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
         where: { id: messageId },
         // `sender` n'est jamais lu ci-dessous (seul `senderId`/`isWebhook`
         // comptent) : pas de raison de déchiffrer la ligne User (audit QA1).
-        select: { id: true, senderId: true, isWebhook: true },
+        select: { id: true, senderId: true, isWebhook: true, threadId: true },
       });
 
       if (!message) {
@@ -250,6 +250,14 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
       if (message.senderId !== userId) {
         res.status(403).json({ error: 'Forbidden: You can only edit your own messages' });
+        return;
+      }
+
+      // Être l'auteur ne suffit pas : un membre expulsé réécrivait encore ses
+      // anciens messages (audit QA2).
+      const access = await requireThreadAccess(userId, message.threadId);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error });
         return;
       }
 

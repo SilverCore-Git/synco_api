@@ -8,7 +8,7 @@ import { io } from '@/websocket/ws.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 import { resolveRoleEffectivePermissions } from '@/services/roleService.js';
 import { PERMISSION_KEYS } from '@/config/permissions.config.js';
-import { revokeUserTickets } from '@/cdn/cdnClient.js';
+import { revokeOrgMembership } from '@/services/membershipRevocation.js';
 
 
 const router = Router();
@@ -110,20 +110,10 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       return;
     }
 
-    await prisma.orgMember.delete({
-      where: {
-        id: kickedId,
-      }
-    });
-
-    // The kicked user's org encryption key must not survive the membership
-    // it was derived from, or it keeps auto-joining the org's WebSocket
-    // room on reconnect (see audit L4).
-    await prisma.orgKey.deleteMany({ where: { userId: targetMember.userId, orgId } });
-    // Ses tickets du CDN (téléchargements en cours, envois) cessent de
-    // valoir tout de suite ; ceux de ses autres organisations sont
-    // simplement redemandés par son client.
-    void revokeUserTickets(targetMember.userId);
+    // Révocation complète, identique à un départ : appartenance aux espaces
+    // et salons, clés E2EE, agenda, flux iCal, rooms WebSocket, tickets CDN
+    // (audits QA2 / QW3).
+    await revokeOrgMembership(orgId, kickedId, targetMember.userId);
 
     io.to(`org:${orgId}`).emit('member:kicked', { orgId, memberId: kickedId });
 
