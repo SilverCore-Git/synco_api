@@ -166,6 +166,14 @@ router.patch('/users/:id', async (req: Request, res: Response): Promise<void> =>
     const id = String(req.params.id);
     const { maxOrgs, orgMaxUsers, orgMaxStorage } = req.body;
 
+    // Même politique que le bannissement/la suppression : un admin ne modifie
+    // pas les quotas d'un autre admin, seul l'administrateur principal le
+    // peut. Il reste libre de modifier les siens (audit QA7).
+    if (req.user?.sub !== SUPER_ADMIN_ID && id !== req.user?.sub && await isAdminUser(id)) {
+      res.status(403).json({ error: "Seul l'administrateur principal peut modifier un autre administrateur." });
+      return;
+    }
+
     if (maxOrgs !== undefined && isNaN(Number(maxOrgs))) {
       res.status(400).json({ error: 'maxOrgs doit être un nombre valide' });
       return;
@@ -185,7 +193,13 @@ router.patch('/users/:id', async (req: Request, res: Response): Promise<void> =>
         ...(maxOrgs !== undefined && { maxOrgs: Number(maxOrgs) }),
         ...(orgMaxUsers !== undefined && { orgMaxUsers: Number(orgMaxUsers) }),
         ...(orgMaxStorage !== undefined && { orgMaxStorage: BigInt(Math.floor(Number(orgMaxStorage))) })
-      }
+      },
+      // Projection explicite : jamais encryptedPrivateKey / keyIv / pinSalt
+      // dans une réponse, même au panel admin (audit QA4).
+      select: {
+        id: true, name: true, email: true, maxOrgs: true,
+        orgMaxUsers: true, orgMaxStorage: true, bannedAt: true, bannedReason: true,
+      },
     });
 
     res.json({
@@ -204,6 +218,16 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
         const userId = String(req.params.id);
         if (userId === SUPER_ADMIN_ID) {
             res.status(400).json({ error: 'Impossible de supprimer le super-admin.' });
+            return;
+        }
+
+        // Supprimer un compte est strictement plus grave que le bannir (c'est
+        // irréversible) : même garde que checkBanTarget, sans quoi un admin
+        // pouvait supprimer un autre admin — exactement ce que le
+        // bannissement interdit explicitement (audit QA7).
+        const refusal = await checkBanTarget(req.user?.sub, userId);
+        if (refusal) {
+            res.status(403).json({ error: refusal.replace('bannir', 'supprimer') });
             return;
         }
 
@@ -484,7 +508,13 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
         ...(maxUsers !== undefined && { maxUsers: Number(maxUsers) }),
         ...(maxStorage !== undefined && { maxStorage: BigInt(Math.floor(Number(maxStorage))) }),
         ...(features !== undefined && { features, activeModules })
-      }
+      },
+      // aiApiKey est un secret du client (facturé sur son compte fournisseur) :
+      // jamais renvoyé, même au panel admin (audit QA4).
+      select: {
+        id: true, name: true, logo: true, ownerId: true,
+        maxUsers: true, maxStorage: true, features: true, activeModules: true, memberCount: true,
+      },
     });
 
     res.json({

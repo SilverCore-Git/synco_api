@@ -3,6 +3,7 @@ import { CodeChallengeMethod, OAuth2Client } from 'google-auth-library';
 import { prisma } from '@/lib/prisma.js';
 import { encryptOAuthSecret, generateWebhookToken } from '@/utils/googleCalendarCrypto.js';
 import { ok, fail, type ServiceResult } from '@/services/ai/serviceResult.js';
+import { safeEquals } from '@/utils/safeCompare.js';
 
 const CLIENT_ID = process.env.GOOGLE_CALENDAR_CLIENT_ID || '';
 const CLIENT_SECRET = process.env.GOOGLE_CALENDAR_CLIENT_SECRET || '';
@@ -38,11 +39,21 @@ export function newOAuth2Client() {
     return new OAuth2Client(CLIENT_ID, CLIENT_SECRET, `${API_PUBLIC_URL}${GOOGLE_OAUTH_REDIRECT_PATH}`);
 }
 
-export async function buildAuthUrl(userId: string, orgId: string): Promise<string> {
+export interface AuthUrlResult {
+    url: string;
+    // Nonce brut, jamais stocké tel quel (seul son sha256 l'est côté state) :
+    // à poser dans un cookie httpOnly par l'appelant (audit QI6).
+    nonce: string;
+}
+
+export async function buildAuthUrl(userId: string, orgId: string): Promise<AuthUrlResult> {
     const client = newOAuth2Client();
 
     const codeVerifier = base64url(crypto.randomBytes(32));
     const codeChallenge = base64url(crypto.createHash('sha256').update(codeVerifier).digest());
+
+    const nonce = base64url(crypto.randomBytes(32));
+    const nonceHash = crypto.createHash('sha256').update(nonce).digest('hex');
 
     const state = await prisma.externalCalendarOAuthState.create({
         data: {
@@ -50,11 +61,12 @@ export async function buildAuthUrl(userId: string, orgId: string): Promise<strin
             organizationId: orgId,
             provider: 'GOOGLE',
             codeVerifier,
+            nonceHash,
             expiresAt: new Date(Date.now() + OAUTH_STATE_TTL_MS)
         }
     });
 
-    return client.generateAuthUrl({
+    const url = client.generateAuthUrl({
         access_type: 'offline',
         // Force le consentement à chaque connexion : sans ça Google ne
         // renvoie un refresh_token qu'à la toute première autorisation
@@ -66,6 +78,8 @@ export async function buildAuthUrl(userId: string, orgId: string): Promise<strin
         code_challenge: codeChallenge,
         code_challenge_method: CodeChallengeMethod.S256
     });
+
+    return { url, nonce };
 }
 
 export interface OAuthCallbackResult {
@@ -73,13 +87,23 @@ export interface OAuthCallbackResult {
     connectionId: string;
 }
 
-export async function handleOAuthCallback(code: string, stateId: string): Promise<ServiceResult<OAuthCallbackResult>> {
+export async function handleOAuthCallback(code: string, stateId: string, nonce: string | undefined): Promise<ServiceResult<OAuthCallbackResult>> {
     const state = await prisma.externalCalendarOAuthState.findUnique({ where: { id: stateId } });
     // Usage unique : supprimée qu'on la trouve valide ou non, jamais rejouable.
     if (state) await prisma.externalCalendarOAuthState.delete({ where: { id: stateId } }).catch(() => {});
 
     if (!state || state.expiresAt < new Date()) {
         return fail(400, 'Session de connexion Google expirée ou invalide, merci de réessayer.');
+    }
+
+    // Le `state` lie l'autorisation à l'utilisateur Synco qui a démarré le
+    // flux, pas au navigateur qui le termine : sans ce nonce, quiconque
+    // ouvre l'URL de consentement générée pour un autre utilisateur (reçue
+    // par exemple via un lien « reconnecte ton agenda ») lie son propre
+    // compte Google à celui de la victime (audit QI6).
+    const nonceHash = nonce ? crypto.createHash('sha256').update(nonce).digest('hex') : '';
+    if (!nonce || !safeEquals(nonceHash, state.nonceHash)) {
+        return fail(400, 'Session de connexion invalide — merci de relancer la connexion depuis Synco.');
     }
 
     const client = newOAuth2Client();

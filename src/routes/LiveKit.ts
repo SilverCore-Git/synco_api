@@ -95,11 +95,22 @@ router.post('/token', async (req: Request, res: Response) => {
         const threadKey = await prisma.threadKey.findUnique({
             where: { threadId_userId: { threadId, userId } }
         });
+        // Le salon a une clé (chez au moins un membre) : l'appel est chiffré
+        // de bout en bout, et un client sans copie ne doit pas rejoindre en
+        // clair (synco_app audit FC3, échec fermé).
+        const e2eeRequired = !!threadKey || (await prisma.threadKey.count({ where: { threadId } })) > 0;
 
         return res.json({
             url: `${wsProtocol}://${LIVEKIT_HOST}`,
             token,
-            e2eeKey: threadKey?.encryptedKey ?? null
+            e2eeKey: threadKey?.encryptedKey ?? null,
+            e2eeRequired,
+            // FC4 §2 : même enveloppe que get-thread-access, pour que
+            // useLiveKit.ts puisse vérifier l'origine de la clé de salon
+            // avant de l'utiliser comme clé média.
+            creatorId: threadKey?.creatorId ?? null,
+            commitment: threadKey?.commitment ?? null,
+            signature: threadKey?.signature ?? null,
         });
 
     } 
@@ -132,7 +143,7 @@ router.delete('/rooms/:threadId/participants/:identity', async (req: Request, re
         }
 
         const perm = await getPermission(userId, { threadId });
-        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['VOICE_DISCONNECT'])) {
+        if (!perm || (!perm.isOwner && !perm.permissions['VOICE_DISCONNECT'])) {
             return res.status(403).json({ error: "Forbidden: You do not have permission to kick this participant" });
         }
 
@@ -169,7 +180,7 @@ router.post('/rooms/:threadId/participants/:identity/mute', async (req: Request,
         }
 
         const perm = await getPermission(userId, { threadId });
-        if (!perm || (perm.role !== 'OWNER' && !perm.permissions['VOICE_MUTE_OTHERS'])) {
+        if (!perm || (!perm.isOwner && !perm.permissions['VOICE_MUTE_OTHERS'])) {
             return res.status(403).json({ error: "Forbidden: You do not have permission to mute this participant" });
         }
 

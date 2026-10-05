@@ -13,6 +13,7 @@ import {
     updateIcsUrlConnection
 } from '../services/externalCalendarService.js';
 import { buildAuthUrl } from '../services/googleCalendar/oauthClient.js';
+import getPermission from '../utils/getPermission.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -67,7 +68,26 @@ router.get('/:orgId/agenda/external/connections', checkAgendaEnabled, async (req
 router.post('/:orgId/agenda/external/google/auth-url', checkAgendaEnabled, async (req: Request, res: Response) => {
     try {
         const orgId = String(req.params.orgId);
-        const url = await buildAuthUrl(req.user!.sub, orgId);
+
+        // checkAgendaEnabled ne vérifie que l'activation du module, jamais
+        // l'appartenance — contrairement aux routes ICS sœurs, qui passent
+        // toutes par un service appelant getPermission (audit QI6).
+        const membership = await getPermission(req.user!.sub, { orgId });
+        if (!membership) {
+            res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+            return;
+        }
+
+        const { url, nonce } = await buildAuthUrl(req.user!.sub, orgId);
+        // httpOnly : lie l'autorisation au NAVIGATEUR qui démarre le flux,
+        // revérifié au callback contre le hash stocké côté state (audit QI6).
+        res.cookie('gcal_oauth', nonce, {
+            httpOnly: true,
+            secure: true,
+            sameSite: 'lax',
+            path: '/api/integrations/google-calendar',
+            maxAge: 10 * 60 * 1000
+        });
         res.status(200).json({ url });
     } catch (error) {
         console.error('[externalCalendarConnections] auth-url', error);

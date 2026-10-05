@@ -13,6 +13,21 @@ import type { ProviderAdapter } from '@/services/ai/providerAdapters/types.js';
 // Mounted at /api/orgs/:orgId/ai (mergeParams to read :orgId)
 const router = Router({ mergeParams: true });
 
+// Contrairement à aiSessions.ts (checkOrgMember) et /tools/:name/execute
+// (getPermission), ce routeur n'avait aucun garde d'appartenance : n'importe
+// quel compte authentifié connaissant un orgId pouvait démarrer une session
+// IA facturée sur la clé API de CETTE organisation et faire exécuter des
+// outils serveur (list_members, list_spaces, list_threads) sans en être
+// membre (audit QI4).
+router.use(async (req: Request, res: Response, next) => {
+    const perm = await getPermission(req.user!.sub, { orgId: String(req.params.orgId) });
+    if (!perm) {
+        res.status(403).json({ error: "Vous n'êtes pas membre de cette organisation." });
+        return;
+    }
+    next();
+});
+
 // Providers dont la boucle d'agent tourne côté serveur. Ollama/custom/local restent pilotés par
 // le navigateur — cf. plan de refonte, décision validée avec l'utilisateur.
 const SERVER_ORCHESTRATED_PROVIDERS = new Set(['openai', 'mistral', 'gemini']);

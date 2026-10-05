@@ -28,8 +28,12 @@ const tagGithubWebhook = (req: any, _res: any, next: any) => {
 // Middlewares appliqués dans l'ordre:
 // 1. webhookIPLimiter - Limite par IP (1000/min)
 // 2. extractRawBody - Extraire le body brut pour la vérification HMAC
-// 3. webhookLimiter - Limite par webhook (100/min)
-// 4. webhookAuth - Authentification via token URL + signature HMAC
+// 3. webhookAuth - Authentification via token URL + signature HMAC
+// 4. webhookLimiter - Limite par webhook (100/min), APRÈS l'authentification
+//    (audit QI13) : avant ce déplacement, quiconque connaissait l'id d'un
+//    webhook (visible dans son URL, dans Message.webhookId diffusé au salon)
+//    pouvait épuiser son quota de 100 req/min sans le token, faisant échouer
+//    les appels légitimes de l'intégration (429).
 // 5. webhookValidation - Validation du payload avec Zod
 // 6. receiveWebhook - Contrôleur de traitement du message
 router.post(
@@ -38,8 +42,8 @@ router.post(
   unknownWebhookIpLimiter,
   unknownWebhookLimiter,
   extractRawBody(),
-  webhookLimiter,
   webhookAuth,
+  webhookLimiter,
   webhookValidation,
   receiveWebhook
 );
@@ -50,8 +54,8 @@ router.post(
   unknownWebhookIpLimiter,
   unknownWebhookLimiter,
   extractRawBody(),
-  webhookLimiter,
   webhookAuth,
+  webhookLimiter,
   tagGithubWebhook,
   webhookValidation,
   receiveWebhook

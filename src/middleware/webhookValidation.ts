@@ -154,16 +154,21 @@ export function webhookValidation(req: Request, res: Response, next: NextFunctio
 
     // Bypass Zod validation pour GitHub qui a un format très différent et géré côté mapper
     if ((req as any).isGithubWebhook) {
+      // Le corps brut part tel quel vers le mapper GitHub (receiveWebhook) ;
+      // la sanitisation des embeds a lieu une fois pour toutes sur le
+      // résultat du mapping, via sanitizeWebhookEmbeds ci-dessous — jamais
+      // ici, où le format n'est pas encore celui d'un WebhookPayload
+      // (audit QI1 : cette route court-circuitait Zod ET l'assainissement).
       (req as any).validatedPayload = req.body;
       return next();
     }
-    
+
     // Valider avec Zod
     const payload = webhookPayloadSchema.parse(req.body);
-    
+
     // Sanitization des champs utilisateur
     const sanitizedPayload: WebhookPayload = { ...payload };
-    
+
     if (sanitizedPayload.username) {
       sanitizedPayload.username = sanitize(sanitizedPayload.username);
     }
@@ -171,31 +176,9 @@ export function webhookValidation(req: Request, res: Response, next: NextFunctio
       sanitizedPayload.content = sanitize(sanitizedPayload.content);
     }
     if (sanitizedPayload.embeds) {
-      sanitizedPayload.embeds = sanitizedPayload.embeds.map(embed => ({
-        ...embed,
-        title: embed.title ? sanitize(embed.title) : undefined,
-        description: embed.description ? sanitize(embed.description) : undefined,
-        url: embed.url ? sanitizeUrl(embed.url) : undefined,
-        color: embed.color ? formatColor(embed.color) : undefined,
-        author: embed.author ? {
-          name: embed.author.name ? sanitize(embed.author.name) : undefined,
-          icon_url: embed.author.icon_url ? sanitizeUrl(embed.author.icon_url) : undefined
-        } : undefined,
-        footer: embed.footer ? {
-          text: embed.footer.text ? sanitize(embed.footer.text) : undefined,
-          icon_url: embed.footer.icon_url ? sanitizeUrl(embed.footer.icon_url) : undefined
-        } : undefined,
-        fields: embed.fields?.map(field => ({
-          name: sanitize(field.name),
-          value: sanitize(field.value),
-          inline: field.inline
-        })),
-        timestamp: embed.timestamp,
-        image: embed.image ? { url: sanitizeUrl(embed.image.url || '') } : undefined,
-        thumbnail: embed.thumbnail ? { url: sanitizeUrl(embed.thumbnail.url || '') } : undefined
-      }));
+      sanitizedPayload.embeds = sanitizeWebhookEmbeds(sanitizedPayload.embeds);
     }
-    
+
     (req as any).validatedPayload = sanitizedPayload;
     next();
     
@@ -274,8 +257,12 @@ export function validateUpdateWebhook(req: Request, res: Response, next: NextFun
  * Sanitize du texte: retire les balises HTML et limite la longueur
  */
 function sanitize(input: string): string {
-  if (!input) return input;
-  
+  // Zod garantit des chaînes sur le chemin standard ; le mapper GitHub n'en
+  // construit que (cf. formatGitHubEmbed), mais cette fonction est le seul
+  // filet pour tout futur appelant qui passerait une valeur non assainie en
+  // amont — un nombre/objet ferait planter .replace() sans ce garde.
+  if (typeof input !== 'string' || !input) return input;
+
   return input
     .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
     .replace(/<[^>]*>/g, '')
@@ -286,7 +273,7 @@ function sanitize(input: string): string {
 /**
  * Sanitize une URL: vérifie qu'elle est valide
  */
-function sanitizeUrl(url: string): string {
+export function sanitizeUrl(url: string): string {
   try {
     const parsed = new URL(url);
     // Vérifier que c'est http:// ou https://
@@ -297,6 +284,40 @@ function sanitizeUrl(url: string): string {
   } catch {
     return '';
   }
+}
+
+/**
+ * Assainit une liste d'embeds (texte + URLs) — utilisée par le chemin
+ * standard (ci-dessus, sur le payload Zod-validé) et par receiveWebhook
+ * après le mapping GitHub/Discord/Synco, pour que la route `/github` — qui
+ * court-circuite Zod — ne publie jamais un `embed.url`/`icon_url`/`image.url`
+ * hors http(s) (ex. `javascript:…`), ni un texte avec balises HTML (audit QI1).
+ */
+export function sanitizeWebhookEmbeds(embeds: WebhookPayload['embeds']): WebhookPayload['embeds'] {
+  if (!embeds) return embeds;
+  return embeds.map(embed => ({
+    ...embed,
+    title: embed.title ? sanitize(embed.title) : undefined,
+    description: embed.description ? sanitize(embed.description) : undefined,
+    url: embed.url ? sanitizeUrl(embed.url) : undefined,
+    color: embed.color ? formatColor(embed.color) : undefined,
+    author: embed.author ? {
+      name: embed.author.name ? sanitize(embed.author.name) : undefined,
+      icon_url: embed.author.icon_url ? sanitizeUrl(embed.author.icon_url) : undefined
+    } : undefined,
+    footer: embed.footer ? {
+      text: embed.footer.text ? sanitize(embed.footer.text) : undefined,
+      icon_url: embed.footer.icon_url ? sanitizeUrl(embed.footer.icon_url) : undefined
+    } : undefined,
+    fields: embed.fields?.map(field => ({
+      name: sanitize(field.name),
+      value: sanitize(field.value),
+      inline: field.inline
+    })),
+    timestamp: embed.timestamp,
+    image: embed.image ? { url: sanitizeUrl(embed.image.url || '') } : undefined,
+    thumbnail: embed.thumbnail ? { url: sanitizeUrl(embed.thumbnail.url || '') } : undefined
+  }));
 }
 
 /**

@@ -1,6 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
+import { canAccessTaskScope, requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
+import { canAccessStoredFile } from '@/cdn/fileAccess.js';
+import { SpaceAccessGate } from '@/services/activityReport/permissionGate.js';
 import { z } from 'zod';
 
 const router = Router();
@@ -38,7 +41,10 @@ router.get('/search', async (req: Request, res: Response): Promise<void> => {
         const { q, orgId, spaceId } = parsed.data;
         const requestedTypes = new Set(parsed.data.types.split(',').map(t => t.trim()));
 
-        const perm = await getPermission(userId, { orgId, spaceId });
+        // Avec un spaceId : membre de l'espace, pas seulement de l'org (audit QA9).
+        const perm = spaceId
+            ? ((await requireSpaceAccess(userId, spaceId)).ok ? await getPermission(userId, { orgId, spaceId }) : null)
+            : await getPermission(userId, { orgId });
         if (!perm) {
             res.status(403).json({ error: 'Forbidden' });
             return;
@@ -73,12 +79,20 @@ router.get('/search', async (req: Request, res: Response): Promise<void> => {
         }
 
         if (requestedTypes.has('task')) {
+            // Tâches d'espace : seulement ceux dont l'appelant est membre ;
+            // hors espace : celles qu'il a créées ou qui lui sont assignées,
+            // comme listMyTasks (audit QA9, cf. QA8).
             const tasks = await prisma.task.findMany({
-                where: { organizationId: orgId, spaceId: spaceId ?? undefined, archived: false },
-                select: { id: true, title: true, status: true },
+                where: {
+                    organizationId: orgId, spaceId: spaceId ?? undefined, archived: false,
+                    OR: [{ spaceId: { not: null } }, { creatorId: userId }, { assignees: { some: { id: userId } } }],
+                },
+                select: { id: true, title: true, status: true, spaceId: true },
                 take: CANDIDATE_TAKE * 3,
             });
-            result.task = tasks
+            const gate = new SpaceAccessGate(userId, orgId);
+            const visibleTasks = await gate.filter(tasks, t => t.spaceId);
+            result.task = visibleTasks
                 .filter(t => matches(q, t.title))
                 .slice(0, CANDIDATE_TAKE)
                 .map(t => ({ id: t.id, label: t.title, subtitle: t.status }));
@@ -87,13 +101,16 @@ router.get('/search', async (req: Request, res: Response): Promise<void> => {
         if (requestedTypes.has('file')) {
             const files = await prisma.storedFile.findMany({
                 where: { orgId, workspaceId: spaceId ?? undefined },
-                select: { id: true, originalName: true, mimeType: true },
+                select: { originalName: true, mimeType: true, id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true },
                 take: CANDIDATE_TAKE * 3,
             });
             const candidates = files.filter(f => matches(q, f.originalName)).slice(0, CANDIDATE_TAKE * 2);
-            const accessChecks = await Promise.all(candidates.map(f => getPermission(userId, { fileId: f.id })));
+            // getPermission(...) !== null valait pour tout membre de l'org :
+            // les pièces jointes de DM entre deux autres membres étaient
+            // listées. Contrôle du conteneur réel du fichier (audits QA9 / QI5).
+            const accessChecks = await Promise.all(candidates.map(f => canAccessStoredFile(userId, f, 'READ')));
             result.file = candidates
-                .filter((_, i) => accessChecks[i] !== null)
+                .filter((_, i) => accessChecks[i])
                 .slice(0, CANDIDATE_TAKE)
                 .map(f => ({ id: f.id, label: f.originalName, subtitle: f.mimeType }));
         }
@@ -139,18 +156,20 @@ router.get('/file/:fileId', async (req: Request, res: Response): Promise<void> =
         const { fileId } = parsedParams.data;
         const { orgId } = parsedQuery.data;
 
-        const perm = await getPermission(userId, { fileId, orgId });
-        if (!perm) {
-            res.status(403).json({ error: 'Forbidden' });
-            return;
-        }
-
+        // Projection : ce que FileCard affiche. encryptedFileKey / iv / blobId
+        // restent servis par GET /api/cdn/meta/:id (audit QA9).
         const file = await prisma.storedFile.findUnique({
             where: { id: fileId, orgId },
-            include: { _count: { select: { filePermissions: true } } },
+            select: {
+                id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true,
+                originalName: true, mimeType: true, size: true, createdAt: true,
+                _count: { select: { filePermissions: true } },
+            },
         });
-        if (!file) {
-            res.status(404).json({ error: 'Not found' });
+        // Contrôle du conteneur réel (DM, salon privé, espace, tâche) : 403
+        // aussi pour un fichier absent, pour ne pas confirmer son existence.
+        if (!file || !(await canAccessStoredFile(userId, file, 'READ'))) {
+            res.status(403).json({ error: 'Forbidden' });
             return;
         }
 
@@ -183,6 +202,13 @@ router.post('/resolve', async (req: Request, res: Response): Promise<void> => {
         }
         const { orgId, items } = parsed.data;
 
+        // Le lecteur doit être membre de l'org qu'il nomme : 'user' et 'role'
+        // résolvaient les noms de n'importe quelle organisation (audit QA9).
+        if (!(await getPermission(userId, { orgId }))) {
+            res.status(403).json({ error: 'Forbidden' });
+            return;
+        }
+
         const results = await Promise.all(items.map(async (item) => {
             switch (item.type) {
                 case 'user': {
@@ -194,24 +220,29 @@ router.post('/resolve', async (req: Request, res: Response): Promise<void> => {
                     return { ...item, ok: true as const, label: member.user.name || member.user.pseudo || item.id };
                 }
                 case 'thread': {
-                    const perm = await getPermission(userId, { threadId: item.id, orgId });
-                    if (!perm) return { ...item, ok: false as const };
-                    const thread = await prisma.thread.findUnique({ where: { id: item.id }, select: { name: true, workspaceId: true } });
-                    if (!thread) return { ...item, ok: false as const };
+                    // Contrôle porté par la ressource, jamais par l'orgId du
+                    // client : avec son propre orgId, on lisait le nom de
+                    // n'importe quel salon privé de la plateforme (audit QA9).
+                    const access = await requireThreadAccess(userId, item.id);
+                    if (!access.ok) return { ...item, ok: false as const };
+                    const thread = await prisma.thread.findUnique({
+                        where: { id: item.id },
+                        select: { name: true, workspaceId: true, organizationId: true, workspace: { select: { orgId: true } } },
+                    });
+                    if (!thread || (thread.organizationId ?? thread.workspace?.orgId) !== orgId) return { ...item, ok: false as const };
                     return { ...item, ok: true as const, label: thread.name, spaceId: thread.workspaceId };
                 }
                 case 'task': {
-                    const perm = await getPermission(userId, { taskId: item.id, orgId });
-                    if (!perm) return { ...item, ok: false as const };
-                    const task = await prisma.task.findUnique({ where: { id: item.id }, select: { title: true, spaceId: true } });
-                    if (!task) return { ...item, ok: false as const };
+                    const task = await prisma.task.findFirst({ where: { id: item.id, organizationId: orgId }, select: { title: true, spaceId: true } });
+                    if (!task || !(await canAccessTaskScope(userId, orgId, task.spaceId))) return { ...item, ok: false as const };
                     return { ...item, ok: true as const, label: task.title, spaceId: task.spaceId };
                 }
                 case 'file': {
-                    const perm = await getPermission(userId, { fileId: item.id, orgId });
-                    if (!perm) return { ...item, ok: false as const };
-                    const file = await prisma.storedFile.findUnique({ where: { id: item.id }, select: { originalName: true, workspaceId: true } });
-                    if (!file) return { ...item, ok: false as const };
+                    const file = await prisma.storedFile.findFirst({
+                        where: { id: item.id, orgId },
+                        select: { originalName: true, id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true },
+                    });
+                    if (!file || !(await canAccessStoredFile(userId, file, 'READ'))) return { ...item, ok: false as const };
                     return { ...item, ok: true as const, label: file.originalName, spaceId: file.workspaceId };
                 }
                 case 'role': {

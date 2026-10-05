@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
+import { isSpaceMember, requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
 
@@ -54,6 +55,13 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
+    // Appartenance à l'org et à l'espace revérifiée (audit QA2).
+    const access = await requireSpaceAccess(userId, spaceId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
     const threads = await prisma.thread.findMany({
       where: { workspaceId: spaceId, membersId: { has: userId } },
       orderBy: { index: 'asc' },
@@ -78,6 +86,13 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
 
     const threadId = String(req.params.threadId);
     const userId = req.user!.sub;
+
+    // membersId seul ne prouvait plus rien après une expulsion (audit QA2).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(404).json({ error: 'Thread not found' });
+      return;
+    }
 
     const thread = await prisma.thread.findFirst({
       where: { id: threadId, membersId: { has: userId } },
@@ -106,7 +121,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
     try {
 
       const orgId = String(req.params.orgId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = req.body;
       const userId = req.user!.sub;
 
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -178,9 +193,16 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
           isPrivate: isPrivate || false,
           writersId: writersId || [],
           e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
+            // FC4 §2 : creatorId est toujours l'appelant authentifié, jamais
+            // une valeur du corps de la requête — commitment/signature sont
+            // partagés par tout le lot (une seule ThreadKey, un scellé par
+            // destinataire).
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
-              encryptedKey: k.encryptedKey
+              encryptedKey: k.encryptedKey,
+              creatorId: userId,
+              commitment: commitment ?? null,
+              signature: signature ?? null,
             }))
           } : undefined
         },
@@ -213,7 +235,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
   try {
 
       const spaceId = String(req.params.spaceId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = req.body;
       const userId = req.user!.sub;
 
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
@@ -226,6 +248,12 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
       const perm = await getPermission(userId, { spaceId });
       if (!perm || !perm.permissions['FOLDER_CREATE']) {
         res.status(403).json({ error: 'Forbidden: you cannot create threads in this space' });
+        return;
+      }
+      // FOLDER_CREATE est accordé à MEMBER par défaut : sans ce contrôle, tout
+      // membre de l'org créait des salons dans un espace restreint (audit QA12).
+      if (!(await isSpaceMember(userId, spaceId, perm))) {
+        res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
         return;
       }
 
@@ -288,7 +316,10 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
-              encryptedKey: k.encryptedKey
+              encryptedKey: k.encryptedKey,
+              creatorId: userId,
+              commitment: commitment ?? null,
+              signature: signature ?? null,
             }))
           } : undefined
         },
@@ -339,8 +370,16 @@ router.patch(
         return;
       }
 
-      const perm = await getPermission(userId, { threadId });
-      if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_MANAGE'])) {
+      // Accès réel au salon (privé, espace) avant toute gestion : un porteur
+      // de FOLDER_MANAGE renommait un salon privé dont il n'était pas membre
+      // et en recevait la liste des membres (audit QA13).
+      const access = await requireThreadAccess(userId, threadId);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error });
+        return;
+      }
+      const perm = access.perm;
+      if (!perm.isOwner && !perm.permissions['FOLDER_MANAGE']) {
         res.status(403).json({ error: 'Forbidden: You do not have permission to update this thread' });
         return;
       }
@@ -421,8 +460,14 @@ router.delete('/:threadId', async (req: Request, res: Response): Promise<void> =
       return;
     }
 
-    const perm = await getPermission(userId, { threadId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_DELETE'])) {
+    // Accès réel au salon + surcharges de son espace (audit QA13).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const perm = access.perm;
+    if (!perm.isOwner && !perm.permissions['FOLDER_DELETE']) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this thread' });
       return;
     }

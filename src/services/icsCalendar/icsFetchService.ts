@@ -12,6 +12,12 @@ import { validateExternalCalendarUrl } from '@/utils/ssrfGuard.js';
 const MAX_REDIRECTS = 3;
 const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 Mo — largement suffisant pour un flux ICS
 const FETCH_TIMEOUT_MS = 15_000;
+// `timeout` sur http.request est un délai d'INACTIVITÉ de socket : un
+// serveur qui envoie un octet toutes les 14s n'est jamais coupé, et le
+// plafond de taille laisse ~70 000 octets × 14s, soit des semaines pour une
+// seule requête (audit QI9). Un délai TOTAL, indépendant de l'activité,
+// borne réellement la durée de chaque fetch.
+const TOTAL_TIMEOUT_MS = 30_000;
 
 export interface IcsFetchResult {
     ok: boolean;
@@ -31,6 +37,14 @@ export async function fetchIcsText(urlString: string, redirectsLeft: number = MA
     }
 
     return new Promise<IcsFetchResult>((resolve) => {
+        let settled = false;
+        const settle = (result: IcsFetchResult) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(deadline);
+            resolve(result);
+        };
+
         const client = parsed.protocol === 'https:' ? https : http;
         const req = client.request({
             // Épingle la connexion sur l'IP déjà validée par validateExternalCalendarUrl
@@ -53,25 +67,30 @@ export async function fetchIcsText(urlString: string, redirectsLeft: number = MA
             if (status >= 300 && status < 400 && res.headers.location) {
                 res.resume();
                 if (redirectsLeft <= 0) {
-                    resolve({ ok: false, error: 'Trop de redirections.' });
+                    settle({ ok: false, error: 'Trop de redirections.' });
                     return;
                 }
                 let redirectUrl: string;
                 try {
                     redirectUrl = new URL(res.headers.location, parsed).toString();
                 } catch {
-                    resolve({ ok: false, error: 'Redirection invalide.' });
+                    settle({ ok: false, error: 'Redirection invalide.' });
                     return;
                 }
                 // Revalidation SSRF complète sur la cible de redirection — une
                 // URL initiale sûre peut rediriger vers une adresse interne.
+                // Le délai total de CETTE tentative s'arrête ici ; le fetch
+                // suivi applique le sien, pour MAX_REDIRECTS tentatives.
+                if (settled) return;
+                settled = true;
+                clearTimeout(deadline);
                 resolve(fetchIcsText(redirectUrl, redirectsLeft - 1));
                 return;
             }
 
             if (status < 200 || status >= 300) {
                 res.resume();
-                resolve({ ok: false, error: `Le serveur a répondu ${status}.` });
+                settle({ ok: false, error: `Le serveur a répondu ${status}.` });
                 return;
             }
 
@@ -85,22 +104,30 @@ export async function fetchIcsText(urlString: string, redirectsLeft: number = MA
                 if (total > MAX_BODY_BYTES) {
                     aborted = true;
                     req.destroy();
-                    resolve({ ok: false, error: 'Le flux ICS dépasse la taille maximale autorisée.' });
+                    settle({ ok: false, error: 'Le flux ICS dépasse la taille maximale autorisée.' });
                     return;
                 }
                 chunks.push(chunk);
             });
             res.on('end', () => {
                 if (aborted) return;
-                resolve({ ok: true, text: Buffer.concat(chunks).toString('utf-8') });
+                settle({ ok: true, text: Buffer.concat(chunks).toString('utf-8') });
             });
             res.on('error', () => {
-                if (!aborted) resolve({ ok: false, error: 'Erreur réseau pendant le téléchargement.' });
+                if (!aborted) settle({ ok: false, error: 'Erreur réseau pendant le téléchargement.' });
             });
         });
 
+        // Délai total, indépendant de toute activité socket (cf. commentaire
+        // sur TOTAL_TIMEOUT_MS) : un flux qui envoie un octet de temps en
+        // temps ne déclenche jamais `timeout` mais est coupé ici.
+        const deadline = setTimeout(() => {
+            req.destroy();
+            settle({ ok: false, error: 'Délai maximal dépassé pour ce flux ICS.' });
+        }, TOTAL_TIMEOUT_MS);
+
         req.on('timeout', () => req.destroy(new Error('timeout')));
-        req.on('error', (err) => resolve({ ok: false, error: err instanceof Error ? err.message : 'Erreur réseau.' }));
+        req.on('error', (err) => settle({ ok: false, error: err instanceof Error ? err.message : 'Erreur réseau.' }));
         req.end();
     });
 }

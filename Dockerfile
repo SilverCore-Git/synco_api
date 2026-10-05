@@ -8,6 +8,17 @@ COPY package.json bun.lock ./
 COPY prisma ./prisma
 RUN bun install --frozen-lockfile
 
+# node_modules dédié à l'image de production : --production exclut les
+# devDependencies, notamment @swc/cli dont la chaîne transitive porte des
+# avis critiques (piscina — RCE par pollution de prototype). L'étape `build`
+# ci-dessous continue d'utiliser `deps` (devDependencies comprises, requises
+# pour compiler), mais `prod` copie le node_modules de CETTE étape, pas de
+# `build` (audit QI12).
+FROM base AS prod-deps
+COPY package.json bun.lock ./
+COPY prisma ./prisma
+RUN bun install --frozen-lockfile --production
+
 # ── dev : source montée en volume, hot-reload ────────────────────────────
 FROM deps AS dev
 ENV NODE_ENV=development
@@ -30,7 +41,12 @@ FROM oven/bun:1-slim AS prod
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/node_modules ./node_modules
+COPY --from=prod-deps /app/node_modules ./node_modules
+# `prisma generate` (étape build) écrit le client généré dans
+# node_modules/.prisma — prod-deps ne l'a jamais exécuté, donc ces deux
+# chemins sont superposés par-dessus l'install de production.
+COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
+COPY --from=build /app/node_modules/@prisma/client ./node_modules/@prisma/client
 COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/package.json ./package.json
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh

@@ -129,7 +129,7 @@ export const toolRegistry: ToolSpec[] = [
         parameters: z.object({}),
         category: 'server',
         mutating: false,
-        execute: async ({ orgId }) => listSpaces(orgId),
+        execute: async ({ orgId, userId }) => listSpaces(userId, orgId),
     },
     {
         name: 'list_threads',
@@ -137,7 +137,7 @@ export const toolRegistry: ToolSpec[] = [
         parameters: z.object({ spaceId: z.string().optional() }),
         category: 'server',
         mutating: false,
-        execute: async ({ orgId, args }) => listThreads(orgId, args.spaceId),
+        execute: async ({ orgId, userId, args }) => listThreads(userId, orgId, args.spaceId),
     },
     {
         name: 'list_members',

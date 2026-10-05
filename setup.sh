@@ -38,20 +38,27 @@ if [ ! -f .env ]; then
     echo -e "Création du fichier .env pour l'API..."
     cp .env.example .env
     
-    # Génération des clés de sécurité
+    # Génération des clés de sécurité. SYNCO_WEBHOOK_MASTER_KEY et
+    # SYNCO_GOOGLE_OAUTH_MASTER_KEY doivent décoder en exactement 32 octets
+    # (voir webhookCrypto.ts / googleCalendarCrypto.ts) : `rand -base64 32`,
+    # pas `-hex 16` qui ne produit que 16 octets (audit QI12).
     PRISMA_KEY=$(openssl rand -hex 32)
-    WEBHOOK_KEY=$(openssl rand -hex 16)
-    FM_KEY=$(openssl rand -hex 16)
+    WEBHOOK_KEY=$(openssl rand -base64 32)
+    GOOGLE_OAUTH_KEY=$(openssl rand -base64 32)
 
-    # Remplacement dans le fichier .env (compatibilité Linux/macOS)
+    # Remplacement dans le fichier .env (compatibilité Linux/macOS). Les
+    # anciennes cibles (SYNCO_WEBHOOK_MASTER_KEY="sss", FM_ENCRYPT_KEY=str)
+    # ne correspondaient à aucune ligne réelle de .env.example : la clé
+    # webhook générée n'était donc jamais écrite, et FM_ENCRYPT_KEY n'existe
+    # pas dans ce projet (audit QI12).
     if [[ "$OSTYPE" == "darwin"* ]]; then
         sed -i '' "s/PRISMA_FIELD_ENCRYPTION_KEY=\"\"/PRISMA_FIELD_ENCRYPTION_KEY=\"$PRISMA_KEY\"/g" .env
-        sed -i '' "s/SYNCO_WEBHOOK_MASTER_KEY=\"sss\"/SYNCO_WEBHOOK_MASTER_KEY=\"$WEBHOOK_KEY\"/g" .env
-        sed -i '' "s/FM_ENCRYPT_KEY=str/FM_ENCRYPT_KEY=\"$FM_KEY\"/g" .env
+        sed -i '' "s/SYNCO_WEBHOOK_MASTER_KEY=\"\"/SYNCO_WEBHOOK_MASTER_KEY=\"$WEBHOOK_KEY\"/g" .env
+        sed -i '' "s/SYNCO_GOOGLE_OAUTH_MASTER_KEY=\"\"/SYNCO_GOOGLE_OAUTH_MASTER_KEY=\"$GOOGLE_OAUTH_KEY\"/g" .env
     else
         sed -i "s/PRISMA_FIELD_ENCRYPTION_KEY=\"\"/PRISMA_FIELD_ENCRYPTION_KEY=\"$PRISMA_KEY\"/g" .env
-        sed -i "s/SYNCO_WEBHOOK_MASTER_KEY=\"sss\"/SYNCO_WEBHOOK_MASTER_KEY=\"$WEBHOOK_KEY\"/g" .env
-        sed -i "s/FM_ENCRYPT_KEY=str/FM_ENCRYPT_KEY=\"$FM_KEY\"/g" .env
+        sed -i "s/SYNCO_WEBHOOK_MASTER_KEY=\"\"/SYNCO_WEBHOOK_MASTER_KEY=\"$WEBHOOK_KEY\"/g" .env
+        sed -i "s/SYNCO_GOOGLE_OAUTH_MASTER_KEY=\"\"/SYNCO_GOOGLE_OAUTH_MASTER_KEY=\"$GOOGLE_OAUTH_KEY\"/g" .env
     fi
     echo -e "${GREEN}Fichier .env de l'API configuré avec succès !${NC}"
 else

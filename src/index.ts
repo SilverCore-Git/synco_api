@@ -5,6 +5,21 @@
   return Number.isSafeInteger(num) ? num : this.toString();
 };
 
+// Filet de sécurité global : un handler Socket.IO async qui lève sort de
+// tout try/catch de l'appelant (Socket.IO ignore la valeur de retour d'un
+// handler), et Bun — comme Node ≥ 15 — arrête le processus entier sur un
+// rejet non géré. REST, WebSocket et PeerJS partagent ce même processus : un
+// seul paquet malformé suffisait à tout arrêter (audit QW1). Journaliser
+// plutôt que planter est le choix correct ici : un handler qui lève a déjà
+// échoué sans effet de bord persistant (la mutation, elle, est dans la
+// transaction/l'await qui a levé).
+process.on('unhandledRejection', (reason) => {
+  console.error('[process] unhandledRejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[process] uncaughtException:', err);
+});
+
 import https from "https";
 import http from "http";
 import path from "path";
@@ -28,7 +43,6 @@ import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './middleware
 import { handleErrors } from './middleware/auth.js';
 
 import orgsRouter from './routes/orgs.js';
-import aiRouter from './routes/ai.js';
 import aiProxyRouter from './routes/aiProxy.js';
 import orgsUsersRouter from './routes/orgs.users.js';
 import spacesRouter from './routes/spaces.js';
@@ -42,6 +56,7 @@ import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
 import webhookReceptionRouter from './routes/webhookReception.js';
+import { redactWebhookPath } from './middleware/webhookAuth.js';
 import { isWebhookReceptionPath } from './utils/webhookRouting.js';
 import webhooksRouter from './routes/webhooks.js';
 import notificationsRouter from './routes/notifications.js';
@@ -144,8 +159,10 @@ if (USE_HTTPS) {
 // Middleware
 // Le format 'dev' loggue l'URL complète, query string incluse. On redéfinit
 // le token `:url` pour ne jamais logger la query string, quelle que soit la
-// route (secrets de liens, cf. audit MED-C).
-morgan.token('url', (req: express.Request) => (req.originalUrl ?? req.url ?? '').split('?')[0]);
+// route (secrets de liens, cf. audit MED-C), ni le token d'un webhook dans
+// le chemin lui-même — seul segment de `req.originalUrl` qui porte un secret
+// hors query string (audit QI15).
+morgan.token('url', (req: express.Request) => redactWebhookPath((req.originalUrl ?? req.url ?? '').split('?')[0]));
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -279,7 +296,6 @@ app.use('/api', webhooksRouter);
 app.use('/api/orgs/:orgId/ai/sessions', aiSessionsRouter);
 app.use('/api/orgs/:orgId/ai/key', aiSessionKeyRouter);
 app.use('/api/orgs/:orgId/ai', aiChatRouter);
-app.use('/api/orgs', aiRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);

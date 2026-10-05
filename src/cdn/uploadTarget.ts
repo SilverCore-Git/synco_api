@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
+import { isSpaceMember } from '@/utils/access.js';
 import { ensureTaskAttachmentsFolder } from './taskAttachmentFolder.js';
 
 /**
@@ -39,6 +40,12 @@ export async function resolveUploadTarget(ownerId: string, input: UploadTargetIn
         return { ok: false, status: 403, error: "Forbidden: permission UPLOAD requise" };
     }
 
+    // getPermission ne prouve que l'appartenance à l'org : un non-membre
+    // déposait des fichiers dans un espace confidentiel (audit QI7, classe P7).
+    if (workspaceId && !(await isSpaceMember(ownerId, workspaceId, perm))) {
+        return { ok: false, status: 403, error: "Vous n'êtes pas membre de cet espace." };
+    }
+
     const orgInfo = await prisma.organization.findUnique({
         where: { id: orgId },
         select: { features: true, maxStorage: true }
@@ -57,8 +64,11 @@ export async function resolveUploadTarget(ownerId: string, input: UploadTargetIn
     // check above only bounds orgId/workspaceId, not the more specific
     // container the file will actually appear in (see audit H8).
     if (folderId) {
+        // Même règle que P18 : le dossier appartient à l'espace déclaré (ou à
+        // aucun espace si aucun n'est déclaré) — sans ça, un fichier « hors
+        // espace » se rangeait dans le dossier d'un espace (audit QI7).
         const folder = await prisma.folder.findFirst({
-            where: { id: folderId, orgId }, select: { id: true },
+            where: { id: folderId, orgId, workspaceId: workspaceId ?? null }, select: { id: true },
         });
         if (!folder) {
             return { ok: false, status: 403, error: 'Invalid folder' };
@@ -98,7 +108,9 @@ export async function resolveUploadTarget(ownerId: string, input: UploadTargetIn
             return { ok: false, status: 403, error: 'Invalid task' };
         }
         const taskPerm = await getPermission(ownerId, { orgId, spaceId: task.spaceId || undefined });
-        if (!taskPerm) {
+        // Membre de l'espace de la tâche : sinon un non-membre créait
+        // <espace>/Tâches/<titre> dans un espace privé (audit QI7).
+        if (!taskPerm || (task.spaceId && !(await isSpaceMember(ownerId, task.spaceId, taskPerm)))) {
             return { ok: false, status: 403, error: 'Invalid task' };
         }
         // Route the attachment into <espace>/Tâches/<titre de la tâche>

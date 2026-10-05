@@ -63,6 +63,14 @@ export async function resolveAndTouchFeedToken(token: string): Promise<{ userId:
     const row = await prisma.agendaFeedToken.findUnique({ where: { token } });
     if (!row) return null;
 
+    // Le flux d'un ex-membre ne doit plus être servi, même si sa ligne a
+    // survécu à l'expulsion (audit QA2).
+    const membership = await prisma.orgMember.findUnique({
+        where: { organizationId_userId: { organizationId: row.organizationId, userId: row.userId } },
+        select: { id: true },
+    });
+    if (!membership) return null;
+
     prisma.agendaFeedToken.update({ where: { id: row.id }, data: { lastAccessedAt: new Date() } }).catch(() => {});
 
     return { userId: row.userId, organizationId: row.organizationId };

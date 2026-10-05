@@ -1,16 +1,67 @@
+import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
-import { isSpaceMember } from '@/utils/access.js';
+import { isSpaceMember, requireThreadAccess } from '@/utils/access.js';
 
-type FileScope = { id?: string; ownerId?: string | null; workspaceId?: string | null; orgId?: string | null };
+export type FileScope = {
+    id?: string;
+    ownerId?: string | null;
+    workspaceId?: string | null;
+    orgId?: string | null;
+    messageId?: string | null;
+    dmMessageId?: string | null;
+    taskId?: string | null;
+    folderId?: string | null;
+};
 
 /**
- * Un fichier rangé dans un espace n'est accessible qu'aux membres de cet
- * espace. `READ` étant accordé au niveau organisation par défaut au rôle
- * MEMBER, le seul test `perm.permissions['READ']` servait le blob quel que
- * soit l'espace auquel le fichier appartenait (audit P7).
+ * Frontière réelle du conteneur d'un fichier, au-delà de l'organisation.
  *
- * Les fichiers sans `workspaceId` (pièces jointes de DM, de salon d'org, de
- * tâche) ne relèvent pas de cette frontière et gardent le contrôle org-level.
+ * P7 avait confiné les fichiers d'espace à leurs membres mais laissé les
+ * autres au niveau organisation : toute l'org lisait (et remplaçait) les
+ * pièces jointes de DM et de salons privés (audit QI5).
+ *
+ * - pièce jointe de DM : expéditeur ou destinataire ;
+ * - pièce jointe de message : accès au salon (privé, espace) ;
+ * - pièce jointe de tâche : membre de l'espace de la tâche ;
+ * - fichier d'espace : membre de l'espace ;
+ * - fichier sans conteneur (pièce jointe pas encore liée à son message) :
+ *   personne d'autre que son propriétaire.
+ */
+export async function fileContainerAllows(
+    userId: string,
+    file: FileScope,
+    perm: { isOwner: boolean },
+): Promise<boolean> {
+    if (file.dmMessageId) {
+        const dm = await prisma.dMMessage.findUnique({
+            where: { id: file.dmMessageId },
+            select: { senderId: true, recipientId: true },
+        });
+        return !!dm && (dm.senderId === userId || dm.recipientId === userId);
+    }
+    if (file.messageId) {
+        const msg = await prisma.message.findUnique({ where: { id: file.messageId }, select: { threadId: true } });
+        return !!msg && (await requireThreadAccess(userId, msg.threadId)).ok;
+    }
+    if (file.taskId) {
+        const task = await prisma.task.findUnique({ where: { id: file.taskId }, select: { spaceId: true, organizationId: true } });
+        if (!task || task.organizationId !== file.orgId) return false;
+        return !task.spaceId || await isSpaceMember(userId, task.spaceId, perm);
+    }
+    if (file.workspaceId) {
+        return await isSpaceMember(userId, file.workspaceId, perm);
+    }
+    // Rangé dans un dossier d'organisation : contrôle org-level.
+    return !!file.folderId;
+}
+
+/**
+ * Lire ou supprimer un fichier : son propriétaire, ou un utilisateur qui a la
+ * permission demandée ET accès au conteneur du fichier.
+ *
+ * `READ` étant accordé au niveau organisation par défaut au rôle MEMBER, le
+ * seul test `perm.permissions['READ']` servait le blob quel que soit l'espace
+ * (audit P7) ou la conversation (audit QI5) auquel le fichier appartenait.
  */
 export async function canAccessStoredFile(
     userId: string,
@@ -25,19 +76,21 @@ export async function canAccessStoredFile(
     });
     if (!perm || !perm.permissions[permission]) return false;
 
-    if (file.workspaceId) {
-        return await isSpaceMember(userId, file.workspaceId, perm);
-    }
-    return true;
+    return await fileContainerAllows(userId, file, perm);
 }
 
 /**
  * Remplacer le contenu d'un fichier : son propriétaire, ou un utilisateur
  * qui a à la fois WRITE et UPLOAD (écrire du contenu suppose les deux,
- * audit P8), et qui est membre de l'espace du fichier.
+ * audit P8), et qui a accès au conteneur du fichier.
+ *
+ * Une pièce jointe de message ou de DM n'est pas un document collaboratif :
+ * seul son auteur la remplace — n'importe quel membre de l'org détruisait
+ * celles des autres (audit QI5).
  */
 export async function canWriteStoredFile(userId: string, file: FileScope): Promise<boolean> {
     if (file.ownerId === userId) return true;
+    if (file.messageId || file.dmMessageId) return false;
 
     const perm = await getPermission(userId, {
         fileId: file.id,
@@ -46,8 +99,5 @@ export async function canWriteStoredFile(userId: string, file: FileScope): Promi
     });
     if (!perm || !perm.permissions['WRITE'] || !perm.permissions['UPLOAD']) return false;
 
-    if (file.workspaceId) {
-        return await isSpaceMember(userId, file.workspaceId, perm);
-    }
-    return true;
+    return await fileContainerAllows(userId, file, perm);
 }

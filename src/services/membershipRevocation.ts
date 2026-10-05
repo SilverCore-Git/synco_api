@@ -1,0 +1,133 @@
+import { prisma } from '@/lib/prisma.js';
+import { io } from '@/websocket/ws.js';
+import { revokeUserTickets } from '@/cdn/cdnClient.js';
+import { invalidateUserPermissions } from '@/utils/getPermission.js';
+
+/**
+ * Révocation d'appartenance — un seul chemin pour l'expulsion d'une
+ * organisation et le retrait d'un espace (audits QA2 / QW3).
+ *
+ * Le départ volontaire (`POST /spaces/:id/leave`) nettoyait déjà tout ;
+ * l'expulsion et le retrait par le propriétaire ne supprimaient que la ligne
+ * d'appartenance. L'ex-membre restait dans `membersId`, gardait ses
+ * `ThreadKey` / `WorkspaceKey`, ses grants d'agenda, son flux iCal, et ses
+ * sockets restaient abonnés aux rooms : il continuait de lire le contenu E2EE
+ * futur. Ces helpers portent la liste complète, une fois.
+ */
+
+const without = (ids: string[], userIds: Set<string>) => ids.filter(id => !userIds.has(id));
+
+/**
+ * Retire `userIds` d'un espace : membersId de l'espace, de ses catégories et
+ * de ses salons (privés compris — même règle que /leave), clés de salon et
+ * d'espace, puis éviction des rooms `space:` et `thread:`.
+ */
+export async function revokeSpaceMembership(spaceId: string, userIds: string[]): Promise<void> {
+  if (userIds.length === 0) return;
+  const removed = new Set(userIds);
+
+  const [space, categories, threads] = await Promise.all([
+    prisma.workSpace.findUnique({ where: { id: spaceId }, select: { membersId: true } }),
+    prisma.category.findMany({
+      where: { workspaceId: spaceId, membersId: { hasSome: userIds } },
+      select: { id: true, membersId: true },
+    }),
+    prisma.thread.findMany({
+      where: { workspaceId: spaceId },
+      select: { id: true, membersId: true, writersId: true },
+    }),
+  ]);
+  if (!space) return;
+
+  const touchedThreads = threads.filter(t =>
+    t.membersId.some(id => removed.has(id)) || t.writersId.some(id => removed.has(id))
+  );
+
+  await prisma.$transaction([
+    prisma.workSpace.update({
+      where: { id: spaceId },
+      data: { membersId: without(space.membersId, removed) },
+    }),
+    ...categories.map(c => prisma.category.update({
+      where: { id: c.id },
+      data: { membersId: without(c.membersId, removed) },
+    })),
+    ...touchedThreads.map(t => prisma.thread.update({
+      where: { id: t.id },
+      data: { membersId: without(t.membersId, removed), writersId: without(t.writersId, removed) },
+    })),
+    prisma.threadKey.deleteMany({ where: { userId: { in: userIds }, thread: { workspaceId: spaceId } } }),
+    prisma.workspaceKey.deleteMany({ where: { userId: { in: userIds }, workspaceId: spaceId } }),
+  ]);
+
+  const rooms = [`space:${spaceId}`, ...threads.map(t => `thread:${t.id}`)];
+  for (const userId of userIds) {
+    invalidateUserPermissions(userId);
+    io.in(`user:${userId}`).socketsLeave(rooms);
+  }
+}
+
+/**
+ * Révocation complète d'un membre d'une organisation : supprime l'OrgMember
+ * et tout ce qui en découlait (espaces, salons, clés, agenda, flux iCal,
+ * tickets CDN), puis évince ses sockets de toutes les rooms de l'org.
+ */
+export async function revokeOrgMembership(orgId: string, orgMemberId: string, userId: string): Promise<void> {
+  const inOrg = { OR: [{ organizationId: orgId }, { workspace: { orgId } }] };
+  const removed = new Set([userId]);
+
+  const [spaces, categories, threads] = await Promise.all([
+    prisma.workSpace.findMany({ where: { orgId }, select: { id: true, membersId: true } }),
+    prisma.category.findMany({
+      where: { membersId: { has: userId }, ...inOrg },
+      select: { id: true, membersId: true },
+    }),
+    prisma.thread.findMany({ where: inOrg, select: { id: true, membersId: true, writersId: true } }),
+  ]);
+
+  const memberSpaces = spaces.filter(s => s.membersId.includes(userId));
+  const touchedThreads = threads.filter(t => t.membersId.includes(userId) || t.writersId.includes(userId));
+
+  await prisma.$transaction([
+    prisma.orgMember.delete({ where: { id: orgMemberId } }),
+    // L'OrgKey survivante ré-inscrivait le socket à la room de l'org (L4).
+    prisma.orgKey.deleteMany({ where: { userId, orgId } }),
+    ...memberSpaces.map(s => prisma.workSpace.update({
+      where: { id: s.id },
+      data: { membersId: without(s.membersId, removed) },
+    })),
+    ...categories.map(c => prisma.category.update({
+      where: { id: c.id },
+      data: { membersId: without(c.membersId, removed) },
+    })),
+    ...touchedThreads.map(t => prisma.thread.update({
+      where: { id: t.id },
+      data: { membersId: without(t.membersId, removed), writersId: without(t.writersId, removed) },
+    })),
+    prisma.threadKey.deleteMany({ where: { userId, thread: inOrg } }),
+    prisma.workspaceKey.deleteMany({ where: { userId, workspace: { orgId } } }),
+    prisma.calendarAccessGrant.updateMany({
+      where: {
+        organizationId: orgId,
+        status: { in: ['PENDING', 'ACCEPTED'] },
+        OR: [{ granteeId: userId }, { ownerId: userId }],
+      },
+      data: { status: 'REVOKED', respondedAt: new Date() },
+    }),
+    prisma.agendaFeedToken.deleteMany({ where: { userId, organizationId: orgId } }),
+  ]);
+
+  invalidateUserPermissions(userId);
+
+  // Le canal temps réel doit cesser immédiatement : sans ça, le socket
+  // continue de recevoir notif:new-message / new-message (audit QW3).
+  io.in(`user:${userId}`).socketsLeave([
+    `org:${orgId}`,
+    ...spaces.map(s => `space:${s.id}`),
+    ...threads.map(t => `thread:${t.id}`),
+  ]);
+
+  // Ses tickets CDN cessent de valoir tout de suite ; ceux de ses autres
+  // organisations sont simplement redemandés par son client.
+  void revokeUserTickets(userId);
+}

@@ -26,7 +26,7 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
 
     const org = await prisma.organization.findUnique({
       where: { id: orgId },
-      select: { activeModules: true, aiApiKey: true }
+      select: { activeModules: true, aiApiKey: true, features: true }
     });
 
     if (!org) {
@@ -34,7 +34,22 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
       return;
     }
 
+    // Cette route gagnait toujours contre la version de routes/ai.ts (montée
+    // plus tard, jamais atteinte) sans jamais vérifier que le module IA est
+    // actif, ni appliquer de permission — un GUEST y avait accès, et il
+    // restait utilisable après désactivation par l'administrateur (audit QI11).
+    const features = (org.features as string[]) || [];
+    if (!features.includes('ai')) {
+      res.status(403).json({ error: "Le module Synco AI n'est pas inclus dans l'abonnement de cette organisation." });
+      return;
+    }
+
     const activeModules = org.activeModules as any || {};
+    if (activeModules.ai !== true) {
+      res.status(403).json({ error: "Le module Synco AI n'est pas activé pour cette organisation." });
+      return;
+    }
+
     const aiConfig = activeModules.aiConfig || { provider: 'local' };
     const provider = aiConfig.provider;
     let apiKey = org.aiApiKey || '';
@@ -75,13 +90,52 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
         'host': targetUrl.hostname
     };
 
-    if (req.headers['content-length']) {
-        headers['content-length'] = req.headers['content-length'] as string;
-    }
-
     if (provider !== 'gemini' && apiKey) {
         headers['Authorization'] = `Bearer ${apiKey}`;
     }
+
+    // Monté avant express.json() (relais en flux voulu, cf. P15) : req.body
+    // n'existe pas ici, d'où la lecture manuelle. Sans ce plafond et cette
+    // réécriture, le client choisissait librement model/max_tokens/n/tools
+    // dans le corps relayé tel quel au fournisseur, avec la clé API de
+    // l'organisation (audit QI11).
+    const MAX_PROXY_BODY_BYTES = 256 * 1024;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let bodyTooLarge = false;
+    for await (const chunk of req) {
+        total += (chunk as Buffer).length;
+        if (total > MAX_PROXY_BODY_BYTES) { bodyTooLarge = true; break; }
+        chunks.push(chunk as Buffer);
+    }
+    if (bodyTooLarge) {
+        res.status(413).json({ error: 'Requête trop volumineuse.' });
+        return;
+    }
+
+    let clientBody: any;
+    try {
+        clientBody = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    } catch {
+        res.status(400).json({ error: 'Corps de requête JSON invalide.' });
+        return;
+    }
+
+    let forwardedBody: string;
+    if (provider === 'gemini') {
+        // Le modèle est déjà fixé côté serveur via targetUrlStr
+        // (aiConfig.modelId, jamais le choix du client) : rien à réécrire
+        // ici au-delà du plafond de taille déjà appliqué ci-dessus.
+        forwardedBody = JSON.stringify(clientBody);
+    } else {
+        forwardedBody = JSON.stringify({
+            ...(typeof clientBody === 'object' && clientBody ? clientBody : {}),
+            model: aiConfig.modelId,
+            max_tokens: Math.min(Number(clientBody?.max_tokens) || 4096, 4096),
+            n: 1,
+        });
+    }
+    headers['content-length'] = String(Buffer.byteLength(forwardedBody));
 
     const options: Record<string, unknown> = {
         // Pin the connection to the IP already validated by validateProxyUrl:
@@ -113,9 +167,10 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
         }
     });
 
-    // Pipe directly from the original request to the proxy request.
-    // This ensures zero-data parsing on the backend server.
-    req.pipe(proxyReq, { end: true });
+    // Le corps a déjà été lu, plafonné et réécrit ci-dessus (QI11) : on ne
+    // peut plus relayer req directement (son flux est déjà consommé), mais
+    // la réponse du fournisseur reste relayée en flux sans parsing.
+    proxyReq.end(forwardedBody);
 
   } catch (err) {
       console.error(err);

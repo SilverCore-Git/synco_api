@@ -10,6 +10,7 @@ import { fileManager } from "@/cdn/FileManager.js";
 import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
 import { requireThreadAccess } from "@/utils/access.js";
+import { emitNewMessageNotif } from "@/websocket/newMessageNotif.js";
 
 import { LRUCache } from 'lru-cache';
 
@@ -96,6 +97,7 @@ const getUser = async (userId: string) => {
 
     try {
         const user = await getUserProfile(userId);
+        if (!user) return { id: userId, name: "Utilisateur inconnu", avatarUrl: "" };
         // Pas d'e-mail : cet objet est diffusé à tout le salon avec chaque
         // nouveau message (new-message), et aucun client ne s'en sert.
         const userData = {
@@ -128,7 +130,11 @@ async function getThreadManagePermission(userId: string, threadId: string, orgId
     const realOrgId = target?.organizationId ?? target?.workspace?.orgId;
     if (!target || !realOrgId || realOrgId !== orgId) return null;
 
-    return getPermission(userId, target.workspaceId ? { orgId: realOrgId, spaceId: target.workspaceId } : { orgId: realOrgId });
+    // Accès réel au salon (privé, espace) en plus des droits : un porteur de
+    // FOLDER_MANAGE / FOLDER_DELETE gérait un salon privé sans en être membre
+    // (audit QA13). requireThreadAccess résout déjà les surcharges d'espace.
+    const access = await requireThreadAccess(userId, threadId);
+    return access.ok ? access.perm : null;
 }
 
 export default (io: Server, socket: Socket) => {
@@ -143,21 +149,12 @@ export default (io: Server, socket: Socket) => {
                 return callback({ error: "Non autorisé. Session manquante." });
             }
 
-            const thread = await prisma.thread.findUnique({
-                where: { id: threadId },
-                select: { workspaceId: true }
-            });
-
-            if (!thread) {
-                return callback({ error: "Salon introuvable." });
-            }
-
-            if (thread.workspaceId) 
-            {
-                const perm = await getPermission(userId, { spaceId: thread.workspaceId });
-                if (!perm) {
-                    return callback({ error: "Accès refusé à cet espace." });
-                }
+            // Contrôle complet (org, espace, salon privé) : seul l'accès à
+            // l'org de l'espace était vérifié, et rien pour un salon d'accueil
+            // — un membre retiré ou expulsé relisait sa clé (audit QW3).
+            const access = await requireThreadAccess(userId, threadId);
+            if (!access.ok) {
+                return callback({ error: "Accès refusé au salon." });
             }
 
             const cleanUserId = userId.trim();
@@ -190,7 +187,13 @@ export default (io: Server, socket: Socket) => {
                 }
             }
 
-            callback({ encryptedKey: userThreadKey.encryptedKey });
+            callback({
+                encryptedKey: userThreadKey.encryptedKey,
+                // FC4 §2
+                creatorId: userThreadKey.creatorId,
+                commitment: userThreadKey.commitment,
+                signature: userThreadKey.signature,
+            });
 
         } catch (error) {
             console.error("Erreur dans get-thread-access:", error);
@@ -199,27 +202,48 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on("request-thread-keys", async ({ threadId, publicKey }: { threadId: string, publicKey: string }) => {
+    socket.on("request-thread-keys", async (payload: { threadId?: unknown }) => {
         try {
             const userId = socket.data.userId;
             if (!userId) return;
+            const threadId = typeof payload?.threadId === 'string' ? payload.threadId : null;
+            if (!threadId) return;
 
-            const thread = await prisma.thread.findUnique({ where: { id: threadId } });
-            if (!thread) return;
+            // Sans contrôle d'accès, ceci diffusait dans la room d'une
+            // organisation/d'un espace tiers (`socket.to()` n'exige pas que
+            // l'émetteur y soit), et amplifiait : chaque destinataire
+            // exécute en retour get-thread-access + un déchiffrement RSA
+            // (audit QW9). Seul un membre ayant déjà une raison de redemander
+            // sa clé (needsReadd) a besoin de cet événement.
+            const access = await requireThreadAccess(userId, threadId);
+            if (!access.ok) return;
 
-            const room = thread.workspaceId ? `space:${thread.workspaceId}` : `org:${thread.organizationId}`;
-
-            socket.to(room).emit("key-requested", {
-                threadId,
-                requesterId: userId,
-                publicKey
+            const already = await prisma.threadKey.findUnique({
+                where: { threadId_userId: { threadId, userId } },
+                select: { id: true },
             });
+            if (already) return;
+
+            // La clé publique diffusée est celle enregistrée côté serveur,
+            // jamais celle fournie par le client dans le payload.
+            const me = await prisma.user.findUnique({ where: { id: userId }, select: { publicKey: true } });
+            if (!me?.publicKey) return;
+
+            const holders = await prisma.threadKey.findMany({ where: { threadId }, select: { userId: true } });
+
+            for (const holder of holders) {
+                io.to(`user:${holder.userId}`).emit("key-requested", {
+                    threadId,
+                    requesterId: userId,
+                    publicKey: me.publicKey,
+                });
+            }
         } catch (e) {
             console.error("Erreur request-thread-keys", e);
         }
     });
 
-    socket.on("distribute-thread-keys", async ({ threadId, targetUserId, encryptedKey }: { threadId: string, targetUserId: string, encryptedKey: string }) => {
+    socket.on("distribute-thread-keys", async ({ threadId, targetUserId, encryptedKey, commitment, signature }: { threadId: string, targetUserId: string, encryptedKey: string, commitment?: string, signature?: string }) => {
         try {
             const userId = socket.data.userId;
             if (!userId) return;
@@ -254,14 +278,24 @@ export default (io: Server, socket: Socket) => {
                 return;
             }
 
-            // Upsert the thread key for the target user
-            await prisma.threadKey.upsert({
-                where: {
-                    threadId_userId: { threadId, userId: targetUserId }
-                },
-                update: { encryptedKey },
-                create: { threadId, userId: targetUserId, encryptedKey }
+            // Redistribution = combler un manque (needsReadd), jamais
+            // remplacer : l'upsert laissait tout membre écraser la clé d'un
+            // autre, propriétaire compris — DoS ou substitution de clé que le
+            // client adoptait sans question (audit QW5, classe C7). Même règle
+            // que POST /spaces/:id/key/share.
+            if (typeof encryptedKey !== 'string' || encryptedKey.length === 0 || encryptedKey.length > 4096) return;
+            // FC4 §2 : enveloppe optionnelle (absente si le distributeur n'est
+            // pas encore migré), bornée si présente.
+            if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
+                || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) return;
+            const created = await prisma.threadKey.createMany({
+                data: [{
+                    threadId, userId: targetUserId, encryptedKey,
+                    creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
+                }],
+                skipDuplicates: true,
             });
+            if (created.count === 0) return;
 
             // Notify the target user so they can retry joining
             io.to(`user:${targetUserId}`).emit("keys-distributed", { threadId });
@@ -326,6 +360,13 @@ export default (io: Server, socket: Socket) => {
                 return;
             }
 
+            // Parité avec GET /api/messages/message/:id (audit QW10) :
+            // l'accès au salon ne suffit pas, encore faut-il READ.
+            if (!access.perm.permissions['READ']) {
+                fail("Vous n'avez pas la permission de lire ce salon.");
+                return;
+            }
+
             // Un seul salon à la fois : sans ça, le socket restait dans tous
             // les salons visités et recevait leurs messages, éditions,
             // suppressions et réactions jusqu'à la fermeture de la vue.
@@ -355,6 +396,10 @@ export default (io: Server, socket: Socket) => {
             if (!access.ok) {
                 console.warn(`[WS] load-more denied: user ${userId} on thread ${threadId} (${access.error})`);
                 socket.emit("error", "Accès refusé au salon.");
+                return;
+            }
+            if (!access.perm.permissions['READ']) {
+                socket.emit("error", "Vous n'avez pas la permission de lire ce salon.");
                 return;
             }
 
@@ -443,11 +488,35 @@ export default (io: Server, socket: Socket) => {
             if (thread.isReadOnly) {
                 const canWrite = thread.ownerId === userId ||
                                  thread.writersId.includes(userId) ||
-                                 perms.role === 'OWNER' ||
+                                 perms.isOwner ||
                                  perms.permissions['FOLDER_MANAGE'];
                 if (!canWrite) {
                     if (callback) callback({ error: "Ce salon est en lecture seule" });
                     return socket.emit("error", "Ce salon est en lecture seule.");
+                }
+            }
+
+            // POST /api/messages refuse l'envoi sans WRITE ; ce chemin (le
+            // seul réellement utilisé par synco_app) ne regardait que
+            // isReadOnly — un rôle/une surcharge d'espace qui retire WRITE
+            // n'avait donc aucun effet (audit QW10).
+            if (!perms.permissions['WRITE']) {
+                if (callback) callback({ error: "Vous n'avez pas la permission d'écrire ici." });
+                return socket.emit("error", "Vous n'avez pas la permission d'écrire ici.");
+            }
+
+            if (payload.replyToId) {
+                // Le message cité doit appartenir à CE salon : sans ce
+                // contrôle, connaître l'id (cuid) d'un message d'un salon
+                // privé tiers suffisait à en obtenir le contenu complet via
+                // l'accusé de réception puis l'historique (audit QW10).
+                const replied = await prisma.message.findFirst({
+                    where: { id: payload.replyToId, threadId: payload.threadId },
+                    select: { id: true },
+                });
+                if (!replied) {
+                    if (callback) callback({ error: "Message cité introuvable." });
+                    return socket.emit("error", "Message cité introuvable.");
                 }
             }
 
@@ -518,24 +587,7 @@ export default (io: Server, socket: Socket) => {
             // threadName voyage à part du message : le client l'affiche dans le
             // toast de notification (nom de l'expéditeur + salon), qui ne doit
             // jamais montrer le contenu du message, chiffré E2EE ou non.
-            if (threadData?.workspaceId)
-            {
-                io.to(`space:${threadData.workspaceId}`).emit("notif:new-message", {
-                    message: messageWithSender,
-                    spaceId: threadData.workspaceId,
-                    orgId,
-                    threadName: threadData.name
-                });
-            }
-            else if (orgId)
-            {
-                io.to(`org:${orgId}`).emit("notif:new-message", {
-                    message: messageWithSender,
-                    spaceId: 'home',
-                    orgId,
-                    threadName: threadData?.name
-                });
-            }
+            await emitNewMessageNotif(payload.threadId, messageWithSender, { threadName: threadData?.name });
 
             // Un membre mentionné reçoit MENTION (via notifyMentionedUsers, qui
             // revérifie son accès au salon) au lieu de MESSAGE, jamais les deux —
@@ -622,6 +674,9 @@ export default (io: Server, socket: Socket) => {
             const message = await prisma.message.findUnique({ where: { id } });
             if (!message) return socket.emit("error", "Message non trouvé.");
             if (message.senderId !== userId) return socket.emit("error", "Interdit.");
+            // Un ex-membre réécrivait encore ses anciens messages (audit QA2).
+            const editAccess = await requireThreadAccess(userId, message.threadId);
+            if (!editAccess.ok) return socket.emit("error", "Interdit.");
 
             const updatedMessage = await prisma.message.update({
                 where: { id },
@@ -767,7 +822,7 @@ export default (io: Server, socket: Socket) => {
         try {
 
             const perms = await getThreadManagePermission(userId, threadId, orgId);
-            if (!perms || (perms.role !== 'OWNER' && !perms.permissions['FOLDER_DELETE'])) {
+            if (!perms || (!perms.isOwner && !perms.permissions['FOLDER_DELETE'])) {
                 return socket.emit("error", "Interdit.");
             }
 
@@ -804,7 +859,7 @@ export default (io: Server, socket: Socket) => {
         try {
 
             const perms = await getThreadManagePermission(userId, threadId, orgId);
-            if (!perms || (perms.role !== 'OWNER' && !perms.permissions['FOLDER_MANAGE'])) {
+            if (!perms || (!perms.isOwner && !perms.permissions['FOLDER_MANAGE'])) {
                 return socket.emit("error", "Interdit.");
             }
 

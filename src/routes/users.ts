@@ -11,10 +11,10 @@ import { safeEquals } from '@/utils/safeCompare.js';
 import { syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
-
-// Le super-admin ne doit jamais pouvoir se retrouver sans compte exploitable
-// sur la plateforme — même mécanisme de protection que sur /api/admin (cf. src/routes/admin.ts).
-const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || 'eeb15bd4-9ab7-4e9a-be65-5d55a4a58c05';
+// Source unique : une seconde déclaration locale portait le même repli codé
+// en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
+import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
+import { signPeerTicket } from '@/utils/peerTicket.js';
 
 const router = Router();
 
@@ -65,6 +65,12 @@ router.get('/me/organizations', async (req: Request, res: Response): Promise<voi
 });
 
 // GET /api/users/me - Get or Create current user profile
+// GET /api/users/me/peer-ticket — ticket d'enregistrement PeerJS lié au
+// compte (synco_app audit FC6 §4, cf. utils/peerTicket.ts).
+router.get('/me/peer-ticket', (req: Request, res: Response): void => {
+  res.json({ ticket: signPeerTicket(req.user!.sub) });
+});
+
 router.get('/me', async (req: Request, res: Response): Promise<void> => {
 
   try {
@@ -229,6 +235,34 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
 // une fois toute requête 401/403 en renvoyant le même body — un 401 ici
 // ferait donc compter une seule mauvaise saisie comme deux tentatives
 // serveur sans que le frontend ne voie la première réponse.
+// POST /api/users/me/pin/migrate — compte au PIN legacy migré vers v3 au
+// déverrouillage suivant (synco_app audit FC2) : ces comptes n'étaient
+// jamais migrés et restaient sur PBKDF2 100 000 testable hors ligne. Réservé
+// aux comptes legacy (ni v2 ni v3) ; la clé publique reste inchangée.
+router.post('/me/pin/migrate', validateRequest(validators.migratePinV3Schema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const { pinSalt, iv, encryptedPrivateKey, verifier, wrapSecret } = req.body;
+
+    const current = await prisma.user.findUnique({ where: { id: userId }, select: { pinSalt: true } });
+    if (!current?.pinSalt || current.pinSalt.startsWith('v2:') || current.pinSalt.startsWith('v3:')) {
+      res.status(409).json({ error: 'Ce compte ne relève pas du schéma de PIN legacy.' });
+      return;
+    }
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: { pinSalt, keyIv: iv, encryptedPrivateKey },
+    });
+    await syncPinSecret(userId, pinSalt, verifier, wrapSecret);
+
+    res.status(200).json({ message: 'PIN migré' });
+  } catch (error) {
+    console.error('Erreur dans /me/pin/migrate:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 router.post('/me/pin/unlock', validateRequest(validators.pinUnlockSchema), async (req: Request, res: Response): Promise<void> => {
 
   try {
@@ -543,6 +577,36 @@ router.patch('/me/publicKey', validateRequest(validators.updateUserPublicKeySche
 
 
 
+// PATCH /api/users/me/signKey - Update current user's identity signing key (FC4 §2).
+// Pas de restriction d'immutabilité : à la différence du PIN, la confiance
+// sur cette clé est portée côté client par keyTrust.ts (TOFU + alerte sur
+// changement), pas par le serveur — qui n'est jamais en position de la
+// valider de toute façon.
+router.patch('/me/signKey', validateRequest(validators.updateUserSignKeySchema), async (req: Request, res: Response): Promise<void> => {
+
+  try {
+
+    const userId = req.user!.sub;
+    const { publicSignKey, encryptedSignPrivateKey, signKeyIv } = req.body;
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        publicSignKey,
+        ...(encryptedSignPrivateKey !== undefined ? { encryptedSignPrivateKey } : {}),
+        ...(signKeyIv !== undefined ? { signKeyIv } : {}),
+      },
+    });
+
+    res.status(200).json({ publicSignKey });
+
+  } catch (error) {
+    console.error('Erreur dans /me/signKey:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+});
+
 // PATCH /api/users/me - Update current user
 router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Request, res: Response): Promise<void> => {
     
@@ -793,9 +857,12 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
     // périmée portant déjà cette valeur suffirait à faire échouer l'écriture ;
     // le prochain getUserProfile() réaligne de toute façon depuis Keycloak.
     try {
+      // `pseudo` n'est jamais réécrit avec l'e-mail ici : getUserProfile()
+      // applique déjà la même règle (username == email => pseudo non exposé),
+      // l'écrire directement en base la contournerait (audit QA16).
       await prisma.user.update({
         where: { id: userId },
-        data: { email, ...(usernameFollowsEmail && { pseudo: email }) },
+        data: { email },
       });
     } catch (dbError) {
       console.error(`[users/me/email] Email changé côté Keycloak pour ${userId} mais échec de la mise à jour locale:`, dbError);

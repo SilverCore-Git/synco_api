@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import authMiddleware from '../middleware/authMiddleware.js';
 import getPermission from '../utils/getPermission.js';
+import { isSpaceMember } from '@/utils/access.js';
 import {
     CreateReportSchema,
     UpdateReportSchema,
@@ -74,7 +75,8 @@ async function canUseScope(userId: string, orgId: string, spaceId?: string | nul
         orgId,
         ...(spaceId ? { spaceId } : {}),
     });
-    return permission !== null;
+    // Membre de l'espace, pas seulement de l'org (audit QA8).
+    return permission !== null && (!spaceId || await isSpaceMember(userId, spaceId, permission));
 }
 
 // GET /api/activity-reports

@@ -99,14 +99,28 @@ export async function inviteAccess(ownerId: string, orgId: string, granteeId: st
 
 // ─── Réponse ────────────────────────────────────────────────────────────────
 
-export async function respondToGrant(userId: string, grantId: string, action: 'ACCEPT' | 'DECLINE', level?: 'READ' | 'WRITE'): Promise<ServiceResult<any>> {
+export async function respondToGrant(userId: string, orgId: string, grantId: string, action: 'ACCEPT' | 'DECLINE', level?: 'READ' | 'WRITE'): Promise<ServiceResult<any>> {
     const grant = await prisma.calendarAccessGrant.findUnique({ where: { id: grantId } });
     if (!grant) return fail(404, 'Demande introuvable.');
+    // Le module agenda est contrôlé sur l'org de l'URL (checkAgendaEnabled),
+    // pas sur celle du grant : sans ce recoupement, un grantId d'une autre
+    // organisation reste répondable depuis ici (audit QA5).
+    if (grant.organizationId !== orgId) return fail(404, 'Demande introuvable.');
     if (grant.status !== 'PENDING') return fail(409, 'Cette demande a déjà été traitée.');
 
     // Seule la partie qui n'a pas initié la demande/invitation peut y répondre.
     const expectedResponder = grant.initiatedBy === 'REQUESTER' ? grant.ownerId : grant.granteeId;
     if (userId !== expectedResponder) return fail(403, "Vous n'êtes pas autorisé(e) à répondre à cette demande.");
+
+    // Le niveau d'accès appartient au propriétaire de l'agenda. Quand c'est
+    // lui qui répond (demande d'un collègue), il peut l'ajuster ; quand
+    // c'est l'invité qui répond à une invitation du propriétaire, il ne fait
+    // qu'accepter le niveau proposé tel quel — sinon une invitation en
+    // lecture devient un accès en écriture choisi par l'invité (audit QA5).
+    const responderIsOwner = userId === grant.ownerId;
+    if (level && !responderIsOwner && level !== grant.level) {
+        return fail(403, "Seul le propriétaire de l'agenda peut modifier le niveau d'accès.");
+    }
 
     const status = action === 'ACCEPT' ? 'ACCEPTED' : 'DECLINED';
     const updated = await prisma.calendarAccessGrant.update({
@@ -114,7 +128,7 @@ export async function respondToGrant(userId: string, grantId: string, action: 'A
         data: {
             status,
             respondedAt: new Date(),
-            ...(status === 'ACCEPTED' && level ? { level } : {})
+            ...(status === 'ACCEPTED' && level && responderIsOwner ? { level } : {})
         }
     });
 

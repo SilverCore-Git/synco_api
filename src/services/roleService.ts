@@ -43,7 +43,8 @@ export async function createSystemRoles(orgId: string): Promise<void> {
       data: {
         name: roleName,
         orgId,
-        isSystem: roleName === 'OWNER',
+        // Les quatre rôles système sont non supprimables (audits QA6 / QA20).
+        isSystem: true,
         color: roleColors[roleName] || null,
         icon: roleIcons[roleName] || null,
         position: rolePositions[roleName] || 0,
@@ -165,4 +166,122 @@ export async function resolveRoleEffectivePermissions(
     }
   }
   return effective;
+}
+
+// ============================================
+// Hiérarchie (audit QA6)
+// ============================================
+
+/** Rang du propriétaire réel de l'organisation : au-dessus de tout rôle. */
+export const ORG_OWNER_RANK = 9999;
+
+/** Un rôle système se reconnaît à son nom, même sur une org créée avant que
+ *  `isSystem` ne soit posé sur les quatre rôles. */
+export function isSystemRole(role: { name: string; isSystem: boolean }): boolean {
+  return role.isSystem || (SYSTEM_ROLES as readonly string[]).includes(role.name);
+}
+
+/**
+ * Rang d'un membre : position la plus haute parmi ses rôles, celle de MEMBER
+ * s'il n'en a aucun, -1 s'il n'est pas membre. Le propriétaire réel de l'org
+ * est au-dessus de tout.
+ */
+export async function getMemberRank(orgId: string, userId: string): Promise<number> {
+  const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } });
+  if (org?.ownerId === userId) return ORG_OWNER_RANK;
+
+  const member = await prisma.orgMember.findFirst({
+    where: { organizationId: orgId, userId },
+    select: { memberRoles: { select: { role: { select: { position: true } } } } },
+  });
+  if (!member) return -1;
+  if (member.memberRoles.length === 0) {
+    const memberRole = await prisma.role.findFirst({ where: { orgId, name: 'MEMBER' }, select: { position: true } });
+    return memberRole?.position ?? 10;
+  }
+  return Math.max(...member.memberRoles.map(mr => mr.role.position));
+}
+
+/**
+ * Un non-propriétaire n'agit que sur ce qui est strictement en dessous de
+ * lui : les bornes H2/P3 limitaient ce qu'un délégué peut accorder, jamais ce
+ * qu'il peut retirer ni sur qui — un modérateur destituait ou expulsait les
+ * administrateurs (audit QA6).
+ */
+export async function canActOnMember(actorId: string, orgId: string, targetUserId: string): Promise<boolean> {
+  const [actor, target] = await Promise.all([
+    getMemberRank(orgId, actorId),
+    getMemberRank(orgId, targetUserId),
+  ]);
+  return actor > target;
+}
+
+export async function canActOnRole(actorId: string, orgId: string, role: { position: number }): Promise<boolean> {
+  return (await getMemberRank(orgId, actorId)) > role.position;
+}
+
+export interface OverrideInput {
+  roleId?: string | null;
+  userId?: string | null;
+  permission: string;
+  value: string;
+}
+
+/**
+ * Contrôle d'une réécriture de surcharges (espace, dossier, fichier).
+ *
+ * `perm` doit être résolu au niveau ORGANISATION : avec un spaceId, une
+ * surcharge déjà obtenue servait de justification à la suivante (audit QA3).
+ *
+ * - les rôles et utilisateurs ciblés appartiennent à l'org ;
+ * - un non-propriétaire ne touche (ajout, retrait ou changement de valeur)
+ *   qu'aux surcharges portant sur une permission qu'il détient, et visant un
+ *   rôle ou un membre strictement en dessous de lui — sans quoi ORG_ROLES
+ *   s'octroyait SPACE_DELETE, ou levait un DENY posé par le propriétaire.
+ */
+export async function checkOverrideChange(
+  orgId: string,
+  actorId: string,
+  perm: { isOwner: boolean; permissions: Partial<Record<string, boolean>> },
+  previous: OverrideInput[],
+  next: OverrideInput[],
+): Promise<{ status: number; error: string; permissions?: string[] } | null> {
+  const roleIds = [...new Set(next.map(o => o.roleId).filter((id): id is string => !!id))];
+  const userIds = [...new Set(next.map(o => o.userId).filter((id): id is string => !!id))];
+  if (roleIds.length && (await prisma.role.count({ where: { id: { in: roleIds }, orgId } })) !== roleIds.length) {
+    return { status: 400, error: 'Rôle hors organisation' };
+  }
+  if (userIds.length && (await prisma.orgMember.count({ where: { organizationId: orgId, userId: { in: userIds } } })) !== userIds.length) {
+    return { status: 400, error: 'Utilisateur hors organisation' };
+  }
+
+  if (perm.isOwner) return null;
+
+  const key = (o: OverrideInput) => `${o.roleId || ''}|${o.userId || ''}|${o.permission}`;
+  const before = new Map(previous.map(o => [key(o), o.value]));
+  const after = new Map(next.map(o => [key(o), o.value]));
+  const changed: OverrideInput[] = [];
+  for (const o of next) if (before.get(key(o)) !== o.value) changed.push(o);
+  for (const o of previous) if (!after.has(key(o))) changed.push(o);
+
+  const notHeld = [...new Set(changed.filter(o => !perm.permissions[o.permission]).map(o => o.permission))];
+  if (notHeld.length > 0) {
+    return { status: 403, error: 'Vous ne pouvez pas modifier une surcharge portant sur une permission que vous ne possédez pas', permissions: notHeld };
+  }
+
+  const actorRank = await getMemberRank(orgId, actorId);
+  const changedRoleIds = [...new Set(changed.map(o => o.roleId).filter((id): id is string => !!id))];
+  if (changedRoleIds.length) {
+    const roles = await prisma.role.findMany({ where: { id: { in: changedRoleIds } }, select: { position: true } });
+    if (roles.some(r => r.position >= actorRank)) {
+      return { status: 403, error: 'Vous ne pouvez pas modifier les surcharges d\'un rôle égal ou supérieur au vôtre' };
+    }
+  }
+  const changedUserIds = [...new Set(changed.map(o => o.userId).filter((id): id is string => !!id))];
+  for (const targetId of changedUserIds) {
+    if ((await getMemberRank(orgId, targetId)) >= actorRank) {
+      return { status: 403, error: 'Vous ne pouvez pas modifier les surcharges d\'un membre de rang égal ou supérieur' };
+    }
+  }
+  return null;
 }

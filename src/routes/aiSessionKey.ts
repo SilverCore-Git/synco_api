@@ -68,7 +68,7 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
     }
 });
 
-// POST /api/orgs/:orgId/ai/key -> create/update the caller's own AiSessionKey row, or — if
+// POST /api/orgs/:orgId/ai/key -> create the caller's own AiSessionKey row, or — if
 // targetUserId is given — write a copy for another org member (key sharing with a new member).
 // The raw symmetric key is never seen by synco_api: `encryptedKey` arrives already RSA-OAEP
 // encrypted for the recipient's public key, produced client-side.
@@ -76,12 +76,27 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
     try {
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
-        const { encryptedKey, version, targetUserId } = req.body;
+        const { encryptedKey, version, targetUserId, commitment, signature } = req.body;
 
-        if (!encryptedKey || typeof encryptedKey !== 'string') {
+        // Borné : un scellé RSA-OAEP d'une clé AES tient largement en 4 Ko.
+        if (!encryptedKey || typeof encryptedKey !== 'string' || encryptedKey.length > 4096) {
             res.status(400).json({ error: 'Invalid payload' });
             return;
         }
+        // FC4 §2 : enveloppe optionnelle, bornée si présente.
+        if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
+            || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+            res.status(400).json({ error: 'Invalid payload' });
+            return;
+        }
+        // Pas de rotation implémentée : une version libre laissait imposer sa
+        // clé à un autre membre en écrivant version 999999, que GET sert en
+        // premier (audit QW6).
+        if (version !== undefined && version !== 1) {
+            res.status(400).json({ error: 'Unsupported key version' });
+            return;
+        }
+        const keyVersion = 1;
 
         const recipientId = targetUserId ? String(targetUserId) : userId;
 
@@ -103,15 +118,23 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
             }
         }
 
-        const keyVersion = typeof version === 'number' ? version : 1;
-
-        const key = await prisma.aiSessionKey.upsert({
-            where: { orgId_userId_version: { orgId, userId: recipientId, version: keyVersion } },
-            update: { encryptedKey },
-            create: { orgId, userId: recipientId, version: keyVersion, encryptedKey }
+        // Création uniquement, pour soi comme pour un autre : partager, c'est
+        // combler un manque, jamais remplacer la copie existante d'un membre
+        // (audit QW6, même classe que QW5 / C7). Le client ne crée sa propre
+        // clé qu'après un 404 (bootstrap).
+        const created = await prisma.aiSessionKey.createMany({
+            data: [{
+                orgId, userId: recipientId, version: keyVersion, encryptedKey,
+                creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
+            }],
+            skipDuplicates: true,
         });
+        if (created.count === 0) {
+            res.status(409).json({ error: 'Key already exists' });
+            return;
+        }
 
-        res.status(201).json(key);
+        res.status(201).json({ success: true, version: keyVersion });
     } catch (error) {
         console.error('POST AiSessionKey Error:', error);
         res.status(500).json({ error: 'Internal Server Error' });

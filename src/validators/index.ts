@@ -51,6 +51,17 @@ export const initE2EESchema = z.object({
 
 export const resetE2EESchema = initE2EESchema; // Same fields needed for reset
 
+// Migration d'un compte au PIN legacy (4 chiffres, PBKDF2 100 000, tout
+// côté client) vers le schéma v3 assisté par le serveur (synco_app audit
+// FC2). La paire de clés ne change pas : seul l'emballage de la clé privée.
+export const migratePinV3Schema = z.object({
+  pinSalt: z.string().startsWith('v3:').max(200),
+  iv: z.string().min(1).max(200),
+  encryptedPrivateKey: z.string().min(1).max(20000),
+  verifier: z.string().min(20).max(200),
+  wrapSecret: z.string().min(20).max(200),
+}).strict();
+
 export const pinUnlockSchema = z.object({
   verifier: z.string().min(20).max(200),
 });
@@ -74,6 +85,16 @@ export const createFolderSchema = z.object({
   // que parce que la validation n'était pas stricte (audits P18, P23).
   parentId: z.string().min(1).nullable().optional(),
   orgId: z.string().min(1),
+});
+
+// Renommage / recoloration d'un dossier : `color` n'était jamais validé
+// (audit QA12).
+export const updateFolderSchema = z.object({
+  name: z.string().min(1).max(255).regex(/^[^<>:"/\\|?*]+$/, "Nom de dossier invalide"),
+  // Nom de couleur (palette de EditFolder.vue) ou hex : jamais une chaîne
+  // libre interpolée dans une classe CSS côté client.
+  color: z.string().regex(/^(?:[a-z]{1,16}|#[0-9a-fA-F]{6})$/),
+  orgId: z.string().min(1).optional(),
 });
 
 export const moveFileSchema = z.object({
@@ -110,6 +131,12 @@ export const createThreadSchema = z.object({
     encryptedKey: z.string().min(1).max(8192),
   })).max(500).optional(),
   accessMembersId: z.array(z.string()).max(500).optional(),
+  // FC4 §2 : enveloppe signée de la ThreadKey distribuée ci-dessus (une seule
+  // clé, une seule signature pour tout le lot — chaque destinataire reçoit
+  // le même secret sous un scellé RSA différent). creatorId n'est jamais lu
+  // du corps de la requête : c'est toujours l'appelant authentifié.
+  commitment: z.string().max(200).optional(),
+  signature: z.string().max(200).optional(),
 });
 
 export const updateThreadSchema = z.object({
@@ -139,12 +166,29 @@ export const updateUserPublicKeySchema = z.object({
   publicKey: z.string().min(1),
 });
 
+// FC4 §2 : clé publique ECDSA P-256 (JWK) d'identité de signature. Pas de
+// contrôle d'immutabilité ici (contrairement à migratePinV3Schema) — la
+// confiance sur cette clé est portée côté client par keyTrust.ts (TOFU),
+// qui alerte sur tout changement ; le serveur n'est pas la source d'autorité.
+// encryptedSignPrivateKey/signKeyIv sont optionnels : fournis à la création
+// (initE2EE/resetE2EE) et lors de la migration d'un compte existant, mais
+// PATCH /me/signKey seul (rotation, cas déjà couvert) n'a besoin que de la
+// clé publique.
+export const updateUserSignKeySchema = z.object({
+  publicSignKey: z.string().min(1).max(2000),
+  encryptedSignPrivateKey: z.string().min(1).max(2000).optional(),
+  signKeyIv: z.string().min(1).max(200).optional(),
+}).strict();
+
 
 // invit link
 export const CreateInviteSchema = z.object({
   organizationId: z.string(), // .cuid({ message: "ID d'organisation invalide" })
-  maxUses: z.number().int().positive().optional().nullable(),
-  expiresInHours: z.number().positive().optional(),
+  maxUses: z.number().int().positive().max(10_000).optional().nullable(),
+  // Même plafond que les ThreadInvite (audit L7) : 30 jours. Un lien
+  // d'organisation à cent ans (876000 h, accepté avant) donne un accès de
+  // membre à part entière, bien plus large (audit QA17).
+  expiresInHours: z.number().positive().max(24 * 30).default(24 * 7),
 });
 
 export const InviteCheckResponseSchema = z.object({
