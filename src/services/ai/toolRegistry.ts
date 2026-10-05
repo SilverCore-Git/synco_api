@@ -80,14 +80,14 @@ export const toolRegistry: ToolSpec[] = [
     // déclarer leur signature aux providers pilotés serveur.
     {
         name: 'list_documentation',
-        description: "Lister les chapitres de documentation Synco disponibles (guide utilisateur et documentation de sécurité), avec leur identifiant et un résumé. À appeler en premier quand le chapitre pertinent n'est pas connu.",
+        description: "Lister TOUS les chapitres de documentation Synco disponibles (guide utilisateur et documentation de sécurité), avec leur identifiant et un résumé. À appeler en premier pour toute question sur une partie de l'application : repère ensuite tous les chapitres dont le titre/résumé recoupe le sujet (souvent plusieurs) et lis chacun avec 'read_documentation'.",
         parameters: z.object({}),
         category: 'client',
         mutating: false,
     },
     {
         name: 'read_documentation',
-        description: "Lire un chapitre précis de la documentation officielle de Synco (fonctionnement de l'application, sécurité, chiffrement), désigné par son identifiant. Sans identifiant, renvoie la liste des chapitres disponibles.",
+        description: "Lire le contenu COMPLET d'un chapitre de la documentation officielle de Synco (fonctionnement de l'application, sécurité, chiffrement), désigné par son identifiant obtenu via 'list_documentation'. Si plusieurs chapitres sont pertinents pour la question, appelle cet outil sur chacun avant de répondre : une réponse fondée sur un chapitre complet est plus fiable que sur de simples extraits de recherche. Sans identifiant, renvoie la liste des chapitres disponibles.",
         parameters: z.object({
             docId: z.string().optional(),
         }),
@@ -96,7 +96,7 @@ export const toolRegistry: ToolSpec[] = [
     },
     {
         name: 'search_documentation',
-        description: "Rechercher un mot ou une expression dans toute la documentation Synco (guide + sécurité) et obtenir les extraits correspondants avec leur chapitre d'origine.",
+        description: "Rechercher un mot ou une expression dans toute la documentation Synco (guide + sécurité) et obtenir des extraits tronqués, en nombre limité, avec leur chapitre d'origine. À utiliser seulement en complément de 'list_documentation', quand aucun titre de chapitre ne correspond clairement à la question — pas comme premier réflexe, et ne pas se contenter des extraits : lire ensuite le chapitre identifié en entier avec 'read_documentation'.",
         parameters: z.object({
             query: z.string().min(1),
         }),
