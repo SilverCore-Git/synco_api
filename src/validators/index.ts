@@ -131,6 +131,12 @@ export const createThreadSchema = z.object({
     encryptedKey: z.string().min(1).max(8192),
   })).max(500).optional(),
   accessMembersId: z.array(z.string()).max(500).optional(),
+  // FC4 §2 : enveloppe signée de la ThreadKey distribuée ci-dessus (une seule
+  // clé, une seule signature pour tout le lot — chaque destinataire reçoit
+  // le même secret sous un scellé RSA différent). creatorId n'est jamais lu
+  // du corps de la requête : c'est toujours l'appelant authentifié.
+  commitment: z.string().max(200).optional(),
+  signature: z.string().max(200).optional(),
 });
 
 export const updateThreadSchema = z.object({
@@ -159,6 +165,14 @@ export const updateMessageSchema = z.object({
 export const updateUserPublicKeySchema = z.object({
   publicKey: z.string().min(1),
 });
+
+// FC4 §2 : clé publique ECDSA P-256 (JWK) d'identité de signature. Pas de
+// contrôle d'immutabilité ici (contrairement à migratePinV3Schema) — la
+// confiance sur cette clé est portée côté client par keyTrust.ts (TOFU),
+// qui alerte sur tout changement ; le serveur n'est pas la source d'autorité.
+export const updateUserSignKeySchema = z.object({
+  publicSignKey: z.string().min(1).max(2000),
+}).strict();
 
 
 // invit link
