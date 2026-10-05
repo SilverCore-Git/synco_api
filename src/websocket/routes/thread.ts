@@ -10,6 +10,7 @@ import { fileManager } from "@/cdn/FileManager.js";
 import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
 import { requireThreadAccess } from "@/utils/access.js";
+import { emitNewMessageNotif } from "@/websocket/newMessageNotif.js";
 
 import { LRUCache } from 'lru-cache';
 
@@ -566,24 +567,7 @@ export default (io: Server, socket: Socket) => {
             // threadName voyage à part du message : le client l'affiche dans le
             // toast de notification (nom de l'expéditeur + salon), qui ne doit
             // jamais montrer le contenu du message, chiffré E2EE ou non.
-            if (threadData?.workspaceId)
-            {
-                io.to(`space:${threadData.workspaceId}`).emit("notif:new-message", {
-                    message: messageWithSender,
-                    spaceId: threadData.workspaceId,
-                    orgId,
-                    threadName: threadData.name
-                });
-            }
-            else if (orgId)
-            {
-                io.to(`org:${orgId}`).emit("notif:new-message", {
-                    message: messageWithSender,
-                    spaceId: 'home',
-                    orgId,
-                    threadName: threadData?.name
-                });
-            }
+            await emitNewMessageNotif(payload.threadId, messageWithSender, { threadName: threadData?.name });
 
             // Un membre mentionné reçoit MENTION (via notifyMentionedUsers, qui
             // revérifie son accès au salon) au lieu de MESSAGE, jamais les deux —

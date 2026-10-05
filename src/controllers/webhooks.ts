@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
+import { emitNewMessageNotif } from '@/websocket/newMessageNotif.js';
 import getPermission from '@/utils/getPermission.js';
 import {
   generateToken,
@@ -1145,10 +1146,8 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     // (et surtout pas question) de lui fabriquer un `sender` humain.
     io.to(`thread:${targetThreadId}`).emit('new-message', message);
 
-    io.to(`space:${webhook.workspaceId}`).emit("notif:new-message", {
-      message,
-      spaceId: webhook.workspaceId
-    });
+    // Salon privé : ses seuls membres ; jamais le contenu en clair (audit QW8).
+    await emitNewMessageNotif(targetThreadId, message);
 
     // 10. Notifications persistées + push (Home, FCM/APNS) pour les membres du
     // salon — jusqu'ici un message webhook ne faisait que les deux emits
