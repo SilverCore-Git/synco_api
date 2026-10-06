@@ -52,6 +52,7 @@ import threadsRouter from './routes/threads.js';
 import threadInvitesRouter from './routes/ThreadInvites.js';
 import messagesRouter from './routes/messages.js';
 import linkPreviewRouter from './routes/linkPreview.js';
+import linkPreviewImageRouter from './routes/linkPreviewImage.js';
 import usersRouter from './routes/users.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
@@ -279,6 +280,13 @@ app.use('/api/integrations', googleCalendarIntegrationRouter);
 // Flux iCal en lecture seule d'un agenda personnel (lien secret dans l'URL,
 // jamais de JWT — un client calendrier externe ne peut pas se logger).
 app.use('/api/integrations', agendaFeedRouter);
+
+// Proxy de l'image og:image d'un aperçu de lien, appelé par <img src> — donc
+// forcément public, au même titre que les routes ci-dessus (une balise <img>
+// ne porte aucun en-tête Authorization). Protégé par un ticket HMAC signé
+// par /api/link-preview (authentifié), lié à cette URL précise — voir
+// utils/imagePreviewTicket.ts.
+app.use('/api/link-preview-image', linkPreviewImageRouter);
 
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
