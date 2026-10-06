@@ -4,6 +4,7 @@ import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
 import { invalidateOrgBanState } from '@/services/orgBanService.js';
 import { disconnectBannedUser, notifyOrgBanned, notifyOrgUnbanned } from '@/websocket/ws.js';
+import { sendEmail } from '@/services/emailService.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 
@@ -554,7 +555,7 @@ router.post('/organizations/:id/ban', async (req: Request, res: Response): Promi
         }
         const reason = typeof rawReason === 'string' ? rawReason.trim().slice(0, MAX_BAN_REASON_LENGTH) : '';
 
-        const target = await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true } });
+        const target = await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true, ownerId: true } });
         if (!target) {
             res.status(404).json({ error: 'Organisation introuvable' });
             return;
@@ -577,6 +578,31 @@ router.post('/organizations/:id/ban', async (req: Request, res: Response): Promi
         // moment où ils l'apprennent.
         invalidateOrgBanState(orgId);
         notifyOrgBanned(orgId, bannedAt, org.bannedReason);
+
+        // Fire-and-forget, même raisonnement que l'alerte de changement
+        // d'e-mail (routes/users.ts) : le bannissement est déjà effectif des
+        // deux côtés, un échec d'envoi ne doit pas faire échouer la requête.
+        // Le propriétaire est le seul destinataire : c'est lui qui peut
+        // engager une démarche auprès du support, pas chaque membre.
+        prisma.user.findUnique({ where: { id: target.ownerId }, select: { email: true } })
+            .then(owner => {
+                if (!owner?.email) return;
+                const reasonHtml = org.bannedReason
+                    ? `<p><strong>Motif indiqué par l'administrateur :</strong><br>${org.bannedReason}</p>`
+                    : '';
+                return sendEmail({
+                    to: owner.email,
+                    subject: `Synco : votre organisation « ${target.name} » a été bannie`,
+                    html: `<p>Votre organisation <strong>${target.name}</strong> a été bannie par un administrateur Synco.</p>`
+                        + `<p>Elle n'est plus accessible, ni pour vous ni pour ses membres : impossible de l'ouvrir, d'y envoyer ou d'y modifier quoi que ce soit. Ses données sont conservées.</p>`
+                        + reasonHtml
+                        + `<p>Si vous souhaitez faire une demande à ce sujet, contactez le support à l'adresse <a href="mailto:support@silvercore.fr">support@silvercore.fr</a>.</p>`,
+                    text: `Votre organisation ${target.name} a été bannie par un administrateur Synco. Elle n'est plus accessible, ni pour vous ni pour ses membres. Ses données sont conservées.`
+                        + (org.bannedReason ? ` Motif indiqué : ${org.bannedReason}.` : '')
+                        + ` Pour toute demande, contactez le support à l'adresse support@silvercore.fr.`,
+                });
+            })
+            .catch(err => console.error(`[ADMIN] Alerte de bannissement non envoyée au propriétaire de l'organisation ${orgId}:`, err));
 
         res.json({ success: true, isBanned: true, bannedAt: org.bannedAt, bannedReason: org.bannedReason });
     } catch (error) {
