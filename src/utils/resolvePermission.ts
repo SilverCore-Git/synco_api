@@ -75,11 +75,20 @@ export async function resolvePermissionsFull(
           },
         },
       },
-      organization: { select: { ownerId: true } },
+      organization: { select: { ownerId: true, bannedAt: true } },
     },
   });
 
   if (!member) return null;
+
+  // Organisation bannie : aucun accès, propriétaire compris — c'est le point
+  // de passage commun à `getPermission()`, donc à peu près toute action sur
+  // une ressource de l'organisation (espaces, salons, messages, tâches,
+  // fichiers, réactions...). Les routes dont l'URL porte directement :orgId
+  // (ouvrir l'organisation, ses réglages...) sont, elles, déjà coupées plus
+  // tôt par orgBanMiddleware ; ce refus-ci est leur backstop pour tout le
+  // reste.
+  if (member.organization.bannedAt) return null;
 
   // ── 0.5 Vérifier que la ressource ciblée appartient réellement à target.orgId ──
   // Sans ce contrôle, un attaquant OWNER de sa propre organisation peut fournir

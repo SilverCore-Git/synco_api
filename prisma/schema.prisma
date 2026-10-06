@@ -175,6 +175,14 @@ model Organization {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // Bannissement plateforme (panel admin). `bannedAt` non nul = organisation
+  // bannie : toute requête API/WS la concernant est refusée (cf.
+  // middleware/orgBanMiddleware.ts et resolvePermissionsFull), et l'app
+  // affiche un écran de blocage à la place de son espace de travail.
+  bannedAt     DateTime?
+  bannedReason String?   @db.Text
+  bannedById   String?
+
   // Relations
   homeCategories              Category[]                   @relation("OrganizationHomeCategories")
   homeThreads                 Thread[]                     @relation("OrganizationHomeThreads")
@@ -197,6 +205,7 @@ model Organization {
   agendaFeedTokens            AgendaFeedToken[]
   activityReports             ActivityReport[]
 
+  @@index([bannedAt])
   @@map("organizations")
 }
 

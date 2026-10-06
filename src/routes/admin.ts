@@ -2,7 +2,8 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
-import { disconnectBannedUser } from '@/websocket/ws.js';
+import { invalidateOrgBanState } from '@/services/orgBanService.js';
+import { disconnectBannedUser, notifyOrgBanned, notifyOrgUnbanned } from '@/websocket/ws.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 
@@ -394,6 +395,8 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
         maxStorage: true,
         features: true,
         memberCount: true,
+        bannedAt: true,
+        bannedReason: true,
       },
       orderBy: {
         name: 'asc'
@@ -426,7 +429,10 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
       currentUsers: org.memberCount,
       maxStorage: org.maxStorage.toString(),
       usedStorage: (storageMap.get(org.id) || 0).toString(),
-      features: org.features || []
+      features: org.features || [],
+      isBanned: org.bannedAt !== null,
+      bannedAt: org.bannedAt,
+      bannedReason: org.bannedReason
     }));
 
     res.json(formattedOrgs);
@@ -525,6 +531,84 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
     console.error(`[ADMIN] Erreur lors de la mise à jour de l'organisation ${req.params.id}:`, error);
     res.status(500).json({ error: 'Erreur lors de la mise à jour' });
   }
+});
+
+// POST /api/admin/organizations/:id/ban - Bannir une organisation
+//
+// Une organisation bannie est intégralement bloquée : impossible de l'ouvrir
+// (GET /api/orgs/:orgId, coupé par orgBanMiddleware) et impossible d'agir sur
+// la moindre de ses ressources, propriétaire compris (espaces, salons,
+// messages, tâches, fichiers... coupés par resolvePermissionsFull, le point
+// de passage commun à getPermission()). Contrairement au bannissement d'un
+// utilisateur, il n'y a pas de hiérarchie à protéger ici : tout administrateur
+// peut bannir n'importe quelle organisation.
+router.post('/organizations/:id/ban', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const orgId = String(req.params.id);
+        const requesterId = req.user?.sub;
+
+        const rawReason = req.body?.reason;
+        if (rawReason !== undefined && typeof rawReason !== 'string') {
+            res.status(400).json({ error: 'reason doit être une chaîne de caractères' });
+            return;
+        }
+        const reason = typeof rawReason === 'string' ? rawReason.trim().slice(0, MAX_BAN_REASON_LENGTH) : '';
+
+        const target = await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true } });
+        if (!target) {
+            res.status(404).json({ error: 'Organisation introuvable' });
+            return;
+        }
+
+        const bannedAt = new Date();
+        const org = await prisma.organization.update({
+            where: { id: orgId },
+            data: {
+                bannedAt,
+                bannedReason: reason || null,
+                bannedById: requesterId,
+            },
+            select: { id: true, bannedAt: true, bannedReason: true }
+        });
+
+        // Même ordre que pour le bannissement d'un utilisateur : le cache est
+        // invalidé avant de prévenir les clients connectés, pour que le
+        // bannissement soit déjà opposable à la prochaine requête HTTP au
+        // moment où ils l'apprennent.
+        invalidateOrgBanState(orgId);
+        notifyOrgBanned(orgId, bannedAt, org.bannedReason);
+
+        res.json({ success: true, isBanned: true, bannedAt: org.bannedAt, bannedReason: org.bannedReason });
+    } catch (error) {
+        console.error(`[ADMIN] Erreur lors du bannissement de l'organisation ${req.params.id}:`, error);
+        res.status(500).json({ error: 'Erreur lors du bannissement' });
+    }
+});
+
+// DELETE /api/admin/organizations/:id/ban - Lever le bannissement d'une organisation
+router.delete('/organizations/:id/ban', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const orgId = String(req.params.id);
+
+        const target = await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true } });
+        if (!target) {
+            res.status(404).json({ error: 'Organisation introuvable' });
+            return;
+        }
+
+        await prisma.organization.update({
+            where: { id: orgId },
+            data: { bannedAt: null, bannedReason: null, bannedById: null }
+        });
+
+        invalidateOrgBanState(orgId);
+        notifyOrgUnbanned(orgId);
+
+        res.json({ success: true, isBanned: false });
+    } catch (error) {
+        console.error(`[ADMIN] Erreur lors du débannissement de l'organisation ${req.params.id}:`, error);
+        res.status(500).json({ error: 'Erreur lors du débannissement' });
+    }
 });
 
 // DELETE /api/admin/organizations/:id - Delete an organization completely

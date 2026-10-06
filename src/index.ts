@@ -86,6 +86,7 @@ import './scripts/activityReports.js';
 import authMiddleware from './middleware/authMiddleware.js';
 import adminMiddleware from './middleware/adminMiddleware.js';
 import banMiddleware from './middleware/banMiddleware.js';
+import orgBanMiddleware from './middleware/orgBanMiddleware.js';
 import { fileManager } from './cdn/FileManager.js';
 import { cdnConfig } from './cdn/cdnConfig.js';
 import { startCdnCallbackServer } from './cdn/cdnInternalServer.js';
@@ -290,7 +291,7 @@ app.use('/api/link-preview-image', linkPreviewImageRouter);
 
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
-app.use('/api/orgs/:orgId/ai', authMiddleware, aiLimiter);
+app.use('/api/orgs/:orgId/ai', authMiddleware, orgBanMiddleware, aiLimiter);
 app.use('/api/orgs', authMiddleware, banMiddleware, aiProxyRouter);
 app.use(express.json({ limit: '1mb' })); 
 
@@ -317,6 +318,13 @@ app.use('/api', webhooksRouter);
 app.use('/api/orgs/:orgId/ai/sessions', aiSessionsRouter);
 app.use('/api/orgs/:orgId/ai/key', aiSessionKeyRouter);
 app.use('/api/orgs/:orgId/ai', aiChatRouter);
+
+// Bannissement d'organisation : toute route dont l'URL porte directement
+// :orgId (ouvrir l'organisation, ses réglages, ses rôles, son agenda...) est
+// refusée ici avant d'atteindre son routeur. Les ressources sans orgId dans
+// l'URL (espaces, salons, messages, tâches, fichiers...) sont couvertes par
+// le même refus posé dans resolvePermissionsFull (utils/resolvePermission.ts).
+app.use('/api/orgs/:orgId', orgBanMiddleware);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);

@@ -356,6 +356,22 @@ export const disconnectBannedUser = async (userId: string, bannedAt: Date, reaso
     sockets.forEach(s => s.disconnect(true));
 };
 
+/**
+ * Prévient en temps réel les membres connectés d'une organisation qui vient
+ * d'être bannie — sans cet événement, ils ne le verraient qu'au prochain
+ * appel HTTP sur cette organisation. Contrairement à disconnectBannedUser,
+ * on ne coupe pas les sockets : un même utilisateur peut être membre d'autres
+ * organisations non bannies, pour lesquelles sa connexion doit rester valide.
+ */
+export const notifyOrgBanned = (orgId: string, bannedAt: Date, reason: string | null): void => {
+    io.to(`org:${orgId}`).emit('org:banned', { orgId, bannedAt, reason });
+};
+
+/** Lève le bannissement d'une organisation côté clients déjà connectés. */
+export const notifyOrgUnbanned = (orgId: string): void => {
+    io.to(`org:${orgId}`).emit('org:unbanned', { orgId });
+};
+
 console.log("Socket.IO server running...");
 
 // Users left "online"/"dnd"/"idle" from a previous process (crash, forced
