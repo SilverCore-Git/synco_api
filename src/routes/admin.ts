@@ -5,7 +5,7 @@ import { invalidateBanState } from '@/services/banService.js';
 import { invalidateOrgBanState } from '@/services/orgBanService.js';
 import { disconnectBannedUser, notifyOrgBanned, notifyOrgUnbanned } from '@/websocket/ws.js';
 import { sendEmail } from '@/services/emailService.js';
-import { renderShell, escapeHtml, TONES, BRAND_DARK } from '@/services/emailLayout.js';
+import { renderShell, escapeHtml, renderMarkdownEmail, ctaButton, appDomain, TONES, BRAND_DARK } from '@/services/emailLayout.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 
@@ -599,7 +599,7 @@ router.post('/organizations/:id/ban', async (req: Request, res: Response): Promi
           <tr>
             <td class="pad-x" style="padding:0 32px 22px 32px;">
               <div class="intro" style="padding:14px 16px;background-color:${TONES.danger.bg};border-left:3px solid ${TONES.danger.solid};border-radius:0 8px 8px 0;font-size:14px;line-height:21px;color:#3f4b54;">
-                <strong>Motif indiqué par l'administrateur</strong><br />${escapeHtml(org.bannedReason).replace(/\r?\n/g, '<br />')}
+                <strong>Motif indiqué par l'administrateur</strong><br />${renderMarkdownEmail(org.bannedReason)}
               </div>
             </td>
           </tr>`
@@ -662,7 +662,7 @@ router.delete('/organizations/:id/ban', async (req: Request, res: Response): Pro
     try {
         const orgId = String(req.params.id);
 
-        const target = await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true } });
+        const target = await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true, ownerId: true } });
         if (!target) {
             res.status(404).json({ error: 'Organisation introuvable' });
             return;
@@ -675,6 +675,57 @@ router.delete('/organizations/:id/ban', async (req: Request, res: Response): Pro
 
         invalidateOrgBanState(orgId);
         notifyOrgUnbanned(orgId);
+
+        // Fire-and-forget, même raisonnement que l'alerte de bannissement
+        // ci-dessus : le débannissement est déjà effectif, un échec d'envoi
+        // ne doit pas faire échouer la requête.
+        prisma.user.findUnique({ where: { id: target.ownerId }, select: { email: true } })
+            .then(owner => {
+                if (!owner?.email) return;
+
+                const orgName = escapeHtml(target.name);
+                const body = `
+          <tr>
+            <td class="pad-x headline" style="padding:28px 32px 4px 32px;font-size:22px;line-height:29px;font-weight:700;letter-spacing:-0.4px;color:#141b22;">
+              Bannissement levé
+            </td>
+          </tr>
+          <tr>
+            <td class="pad-x muted" style="padding:0 32px 22px 32px;font-size:13px;line-height:19px;color:#5b6472;">
+              ${orgName}
+            </td>
+          </tr>
+          <tr>
+            <td class="pad-x" style="padding:0 32px 26px 32px;font-size:14px;line-height:21px;color:#141b22;">
+              Un administrateur Synco a levé le bannissement de votre organisation <strong>${orgName}</strong>. Elle est de nouveau accessible normalement, pour vous comme pour ses membres.
+            </td>
+          </tr>
+          <tr>
+            <td class="pad-x" style="padding:2px 32px 30px 32px;">
+              ${ctaButton(`${appDomain()}/${target.id}`, 'Ouvrir l’organisation')}
+            </td>
+          </tr>`;
+
+                const html = renderShell({
+                    subject: `Organisation débannie — ${target.name}`,
+                    eyebrow: 'Modération',
+                    preview: `Le bannissement de ${target.name} a été levé.`,
+                    body,
+                    footer: `Vous recevez cet e-mail en tant que propriétaire de l'organisation «&nbsp;${orgName}&nbsp;». `
+                        + 'Pour toute question, contactez le support à l\'adresse support@silvercore.fr.',
+                });
+
+                const text = `Le bannissement de votre organisation ${target.name} a été levé par un administrateur Synco. `
+                    + `Elle est de nouveau accessible normalement.`;
+
+                return sendEmail({
+                    to: owner.email,
+                    subject: `Synco : votre organisation « ${target.name} » n'est plus bannie`,
+                    html,
+                    text,
+                });
+            })
+            .catch(err => console.error(`[ADMIN] Alerte de débannissement non envoyée au propriétaire de l'organisation ${orgId}:`, err));
 
         res.json({ success: true, isBanned: false });
     } catch (error) {

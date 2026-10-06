@@ -45,6 +45,7 @@
     "jwks-rsa": "^4.0.1",
     "livekit-server-sdk": "^2.15.1",
     "lru-cache": "^11.5.2",
+    "marked": "18.0.3",
     "morgan": "^1.10.1",
     "multer": "^2.2.0",
     "node-cron": "^4.6.0",
