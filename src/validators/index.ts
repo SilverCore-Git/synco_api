@@ -166,11 +166,6 @@ export const updateUserPublicKeySchema = z.object({
   publicKey: z.string().min(1),
 });
 
-// Link preview (Open Graph embed) validator
-export const linkPreviewQuerySchema = z.object({
-  url: z.string().url().max(2048),
-});
-
 // FC4 §2 : clé publique ECDSA P-256 (JWK) d'identité de signature. Pas de
 // contrôle d'immutabilité ici (contrairement à migratePinV3Schema) — la
 // confiance sur cette clé est portée côté client par keyTrust.ts (TOFU),

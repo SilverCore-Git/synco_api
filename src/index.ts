@@ -51,7 +51,6 @@ import categoriesRouter from './routes/categories.js';
 import threadsRouter from './routes/threads.js';
 import threadInvitesRouter from './routes/ThreadInvites.js';
 import messagesRouter from './routes/messages.js';
-import linkPreviewRouter from './routes/linkPreview.js';
 import usersRouter from './routes/users.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
@@ -244,18 +243,6 @@ const aiLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Chaque lien pasté déclenche un fetch SSRF-vérifié côté serveur (resolveAndPinHost) —
-// un quota par utilisateur plutôt que par IP borne l'abus (sondage d'hôtes internes
-// via des URLs variées) sans gêner une conversation normale.
-const linkPreviewLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 40,
-  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
-  message: { error: 'Trop de requêtes d\'aperçu de lien, réessayez dans un instant.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
 app.use('/api', apiLimiter);
 app.use('/api/users/me/password', passwordLimiter);
 app.use('/api/cdn', cdnAuthFailureLimiter);
@@ -317,7 +304,6 @@ app.use('/api/categories', categoriesRouter);
 app.use('/api/threads', threadInvitesRouter);
 app.use('/api/threads', threadsRouter);
 app.use('/api/messages', messagesRouter);
-app.use('/api/link-preview', linkPreviewLimiter, linkPreviewRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);

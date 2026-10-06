@@ -158,29 +158,3 @@ export async function validateExternalCalendarUrl(urlString: string): Promise<{ 
 
     return resolveAndPinHost(parsed.hostname);
 }
-
-/**
- * Validates a URL pasted into a message for Open Graph preview fetching.
- * Same shape as validateExternalCalendarUrl: arbitrary third-party hosts by
- * design (any link a user pastes), no allowlist, just protocol + private-IP
- * checks. Kept separate so error messages stay accurate per call site.
- */
-export async function validateLinkPreviewUrl(urlString: string): Promise<{ safe: boolean; error?: string; resolvedIp?: string }> {
-    let parsed: URL;
-
-    try {
-        parsed = new URL(urlString);
-    } catch {
-        return { safe: false, error: 'URL invalide' };
-    }
-
-    const isDev = process.env.NODE_ENV === 'development';
-    if (!isDev && parsed.protocol !== 'https:') {
-        return { safe: false, error: 'Seul HTTPS est autorisé pour un aperçu de lien' };
-    }
-    if (isDev && parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-        return { safe: false, error: 'Protocole non supporté pour un aperçu de lien' };
-    }
-
-    return resolveAndPinHost(parsed.hostname);
-}
