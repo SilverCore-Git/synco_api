@@ -9,6 +9,13 @@ export interface StoredToolCall {
     status: ToolCallStatus;
 }
 
+export interface UsageInfo {
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
+    reasoningTokens?: number;
+}
+
 export interface StoredMessage {
     id: string;
     role: 'user' | 'assistant' | 'tool';
@@ -17,6 +24,9 @@ export interface StoredMessage {
     toolCallId?: string;
     toolResult?: any;
     createdAt: string;
+    /** Raisonnement accumulé du modèle pour ce message, quand le fournisseur l'expose. */
+    thinking?: string;
+    usage?: UsageInfo;
 }
 
 export interface PendingToolCall {
@@ -34,6 +44,8 @@ export type SessionStatus = 'idle' | 'awaiting_confirmation' | 'awaiting_client_
 export type WireEvent =
     | { type: 'session'; sessionId: string }
     | { type: 'text'; delta: string }
+    | { type: 'thinking'; delta: string }
+    | { type: 'usage' } & UsageInfo
     | { type: 'tool_call_result'; toolCallId: string; name: string; mutating: false; result: any }
     | { type: 'tool_call_pending'; toolCallId: string; name: string; args: any }
     | { type: 'tool_call_client_required'; toolCallId: string; name: string; args: any; mutating: boolean; interactive: boolean }

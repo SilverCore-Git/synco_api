@@ -1,8 +1,12 @@
-import type { StoredMessage } from '../types.js';
+import type { StoredMessage, UsageInfo } from '../types.js';
+
+export type { UsageInfo };
 
 export type NormalizedEvent =
     | { type: 'text'; delta: string }
+    | { type: 'thinking'; delta: string }
     | { type: 'tool_call'; id: string; name: string; argsJson: string }
+    | { type: 'usage' } & UsageInfo
     | { type: 'done'; finishReason: 'stop' | 'tool_calls' | 'length' | string };
 
 export interface ToolManifestEntry {
