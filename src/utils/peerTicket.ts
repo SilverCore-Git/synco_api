@@ -11,12 +11,17 @@ import crypto from 'crypto';
  * invalide ou dont l'id n'appartient pas à ce `sub`.
  *
  * Le serveur PeerJS tourne dans le même processus (src/index.ts) : un secret
- * aléatoire par processus suffit si PEER_TICKET_SECRET n'est pas fourni.
+ * aléatoire par processus suffit si PEER_TICKET_SECRET n'est pas fourni. Il
+ * est conservé sur globalThis : sous `bun --hot`, chaque rechargement
+ * réévaluait ce module et tirait un nouveau secret, invalidant tous les
+ * tickets déjà émis — les clients se reconnectaient alors en boucle avec un
+ * ticket refusé.
  */
 
+const g = globalThis as typeof globalThis & { __syncoPeerTicketSecret?: Buffer };
 const SECRET = process.env.PEER_TICKET_SECRET
     ? Buffer.from(process.env.PEER_TICKET_SECRET)
-    : crypto.randomBytes(32);
+    : (g.__syncoPeerTicketSecret ??= crypto.randomBytes(32));
 
 // Le client réutilise le même token à chaque reconnexion PeerJS.
 const TTL_SECONDS = 24 * 3600;
