@@ -352,10 +352,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
 
 // POST /api/threads/:threadId/bootstrap-e2ee - Backfill a ThreadKey for a
 // thread that currently has none (e.g. a voice channel created before
-// vocal threads also generated one — cf. CreateNewThread.vue). Any current
-// member can trigger it: encrypting a fresh AES key for each recipient's
-// RSA public key needs no secret of the caller's own, same as thread
-// creation.
+// vocal threads also generated one — cf. CreateNewThread.vue).
 router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Promise<void> => {
   try {
 
@@ -369,9 +366,23 @@ router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Pr
       return;
     }
 
-    const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+    const thread = await prisma.thread.findUnique({
+      where: { id: threadId },
+      include: { workspace: { select: { orgId: true } } },
+    });
     if (!thread) {
       res.status(404).json({ error: 'Salon introuvable.' });
+      return;
+    }
+
+    // requireThreadAccess suffit pour LIRE un salon non-privé d'espace (tout
+    // membre de l'espace), mais pas pour écrire sa clé média : seul un
+    // membre explicite du salon — celui à qui la clé sera réellement
+    // distribuée côté appel — peut déclencher le bootstrap. Sans ça,
+    // n'importe quel membre de l'espace pouvait injecter une clé AES
+    // arbitraire pour les vrais membres du salon.
+    if (!thread.membersId.includes(userId) && !access.perm.isOwner) {
+      res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de ce salon" });
       return;
     }
 
@@ -386,10 +397,25 @@ router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Pr
         return;
       }
     }
-    // Les destinataires doivent être membres du salon — jamais une liste
-    // arbitraire, qui donnerait à n'importe qui accès à la clé média.
-    if (keys.some((k: { userId: string }) => !thread.membersId.includes(k.userId))) {
+    // Les destinataires doivent être membres du salon ET toujours membres de
+    // l'organisation — même double contrôle que /org et /space (C7) : un
+    // membersId du salon pas encore purgé après un départ/exclusion ne doit
+    // pas suffire à recevoir une nouvelle copie de clé.
+    const keyRecipients: string[] = keys.map((k: { userId: string }) => k.userId);
+    if (keyRecipients.some(id => !thread.membersId.includes(id))) {
       res.status(400).json({ error: "Un ou plusieurs destinataires ne sont pas membres du salon" });
+      return;
+    }
+    const orgId = thread.organizationId ?? thread.workspace?.orgId;
+    if (!orgId) {
+      res.status(500).json({ error: 'Organisation introuvable pour ce salon.' });
+      return;
+    }
+    const validRecipients = await prisma.orgMember.count({
+      where: { userId: { in: keyRecipients }, organizationId: orgId },
+    });
+    if (validRecipients !== keyRecipients.length) {
+      res.status(400).json({ error: "Un ou plusieurs destinataires ne sont pas membres de l'organisation" });
       return;
     }
     if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
