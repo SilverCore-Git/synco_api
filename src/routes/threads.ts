@@ -350,6 +350,87 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
     
 });
 
+// POST /api/threads/:threadId/bootstrap-e2ee - Backfill a ThreadKey for a
+// thread that currently has none (e.g. a voice channel created before
+// vocal threads also generated one — cf. CreateNewThread.vue). Any current
+// member can trigger it: encrypting a fresh AES key for each recipient's
+// RSA public key needs no secret of the caller's own, same as thread
+// creation.
+router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Promise<void> => {
+  try {
+
+    const threadId = String(req.params.threadId);
+    const userId = req.user!.sub;
+    const { keys, commitment, signature } = req.body;
+
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
+    const thread = await prisma.thread.findUnique({ where: { id: threadId } });
+    if (!thread) {
+      res.status(404).json({ error: 'Salon introuvable.' });
+      return;
+    }
+
+    if (!Array.isArray(keys) || keys.length === 0 || keys.length > 500) {
+      res.status(400).json({ error: 'Clés invalides.' });
+      return;
+    }
+    for (const k of keys) {
+      if (typeof k?.userId !== 'string' || typeof k?.encryptedKey !== 'string'
+        || k.encryptedKey.length === 0 || k.encryptedKey.length > 4096) {
+        res.status(400).json({ error: 'Clés invalides.' });
+        return;
+      }
+    }
+    // Les destinataires doivent être membres du salon — jamais une liste
+    // arbitraire, qui donnerait à n'importe qui accès à la clé média.
+    if (keys.some((k: { userId: string }) => !thread.membersId.includes(k.userId))) {
+      res.status(400).json({ error: "Un ou plusieurs destinataires ne sont pas membres du salon" });
+      return;
+    }
+    if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
+      || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+      res.status(400).json({ error: 'Enveloppe invalide.' });
+      return;
+    }
+
+    // Bootstrap uniquement si personne n'a encore de clé pour ce salon :
+    // deux membres qui "réparent" en même temps avec deux clés AES
+    // différentes casseraient l'appel pour tout le monde plutôt que de le
+    // réparer (même règle de non-remplacement que /spaces/:id/key/share,
+    // audit QW5).
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.threadKey.count({ where: { threadId } });
+      if (existing > 0) return null;
+      return tx.threadKey.createMany({
+        data: keys.map((k: { userId: string; encryptedKey: string }) => ({
+          threadId,
+          userId: k.userId,
+          encryptedKey: k.encryptedKey,
+          creatorId: userId,
+          commitment: commitment ?? null,
+          signature: signature ?? null,
+        })),
+      });
+    });
+
+    if (result === null) {
+      res.status(409).json({ error: 'Ce salon a déjà une clé de chiffrement.', alreadyBootstrapped: true });
+      return;
+    }
+
+    res.status(201).json({ ok: true, count: result.count });
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // PATCH /api/threads/:threadId - Update thread
 router.patch(
   '/:threadId',
