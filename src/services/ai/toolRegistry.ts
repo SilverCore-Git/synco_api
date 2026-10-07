@@ -6,6 +6,16 @@ import { createActivityReportFromToolArgs, listActivityReportsForAgent } from '.
 import { SectionSchema, ScheduleShape, checkSchedule } from '../../schemas/activityReports.js';
 import type { ServiceResult } from './serviceResult.js';
 
+// `startsAt`/`endsAt` sont des Date : z.toJSONSchema (manifeste exposé aux
+// providers, aiTurnRunner.ts/aiChat.ts) ne sait pas les représenter et lève
+// une exception dès le chargement du module (toolManifest y est calculé au
+// niveau module, pas dans un handler). L'IA n'a de toute façon pas besoin de
+// différer le départ d'un rapport ou de lui fixer une fin — exclues ici,
+// plutôt que de rendre le manifeste permissif pour tous les outils via
+// `unrepresentable: 'any'`, ce qui masquerait silencieusement le même
+// problème sur un futur champ Date ajouté à un autre outil.
+const { startsAt: _scheduleStartsAt, endsAt: _scheduleEndsAt, ...ScheduleShapeForTool } = ScheduleShape;
+
 export type ToolCategory = 'server' | 'client';
 
 export interface ToolExecutionContext {
@@ -274,7 +284,7 @@ export const toolRegistry: ToolSpec[] = [
                 "Identifiant de l'espace (obtenu via 'list_spaces') si le rapport doit se limiter à un seul espace. "
                 + "Omettre, ou null, pour qu'il couvre toute l'organisation."
             ),
-            ...ScheduleShape,
+            ...ScheduleShapeForTool,
             windowMode: z.enum(['WATERMARK', 'FIXED']).default('WATERMARK').describe(
                 "'WATERMARK' (par défaut, recommandé pour la plupart des cas) : chaque envoi reprend exactement où le précédent s'est "
                 + "arrêté, sans trou ni doublon. 'FIXED' : fenêtre glissante de 'windowCapDays' jours à chaque envoi, même après une pause."
