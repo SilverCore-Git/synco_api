@@ -192,7 +192,9 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
           isReadOnly: isReadOnly || false,
           isPrivate: isPrivate || false,
           writersId: writersId || [],
-          e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
+          // Tous les salons (texte ET vocal) doivent être E2EE — un salon
+          // vocal créé sans ThreadKey ne pourrait plus jamais être chiffré.
+          e2eeKeys: keys && keys.length > 0 ? {
             // FC4 §2 : creatorId est toujours l'appelant authentifié, jamais
             // une valeur du corps de la requête — commitment/signature sont
             // partagés par tout le lot (une seule ThreadKey, un scellé par
@@ -313,7 +315,9 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           isReadOnly: isReadOnly || false,
           isPrivate: isPrivate || false,
           writersId: writersId || [],
-          e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
+          // Tous les salons (texte ET vocal) doivent être E2EE — un salon
+          // vocal créé sans ThreadKey ne pourrait plus jamais être chiffré.
+          e2eeKeys: keys && keys.length > 0 ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
               encryptedKey: k.encryptedKey,
