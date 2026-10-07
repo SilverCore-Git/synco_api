@@ -88,9 +88,19 @@ export function parseIcs(icsText: string): CalendarResponse {
  * icsFetchService.ts) : appelée aussi bien à la création d'une connexion
  * qu'à chaque resync périodique ou remplacement de fichier.
  */
+// Un flux/fichier ICS peut contenir autant de VEVENT que son auteur le
+// souhaite (un fichier de 2 Mo — limite multer — en porte déjà plusieurs
+// milliers, un flux de 5 Mo — MAX_BODY_BYTES — davantage) : sans plafond,
+// chaque resync horaire crée/diffe ce volume en base pour une seule
+// connexion (audit QI9).
+const MAX_VEVENTS_PER_IMPORT = 5000;
+
 export async function importIcsText(connection: ExternalCalendarConnection, icsText: string): Promise<{ imported: number }> {
     const parsed = parseIcs(icsText);
     const masters = Object.values(parsed).filter(isVEvent);
+    if (masters.length > MAX_VEVENTS_PER_IMPORT) {
+        throw new Error(`Ce calendrier contient trop d'événements (${masters.length} > ${MAX_VEVENTS_PER_IMPORT}).`);
+    }
 
     // Un seul aller-retour pour tout l'état déjà connu de cette connexion,
     // plutôt qu'un `findUnique` par événement.

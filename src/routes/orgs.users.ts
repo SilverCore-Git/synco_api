@@ -1,14 +1,17 @@
 import { prisma } from '@/lib/prisma.js';
-import getPermission from '@/utils/getPermission.js';
+import getPermission, { invalidateUserPermissions } from '@/utils/getPermission.js';
 import { Router, Request, Response } from 'express';
 import { validateRequest } from '@/middleware/validation.js';
-import { CreateInviteSchema } from '@/validators/index.js';
+import { CreateInviteSchema, CreateEmailInviteSchema } from '@/validators/index.js';
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
-import { resolveRoleEffectivePermissions } from '@/services/roleService.js';
+import { resolveRoleEffectivePermissions, canActOnMember, getMemberRank } from '@/services/roleService.js';
 import { PERMISSION_KEYS } from '@/config/permissions.config.js';
-import { revokeUserTickets } from '@/cdn/cdnClient.js';
+import { revokeOrgMembership } from '@/services/membershipRevocation.js';
+import { sendEmail } from '@/services/emailService.js';
+import { buildOrgInviteEmail } from '@/services/emailTemplates.js';
+import { appDomain } from '@/services/emailLayout.js';
 
 
 const router = Router();
@@ -52,6 +55,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
         job: true,
         description: true,
         publicKey: true,
+        publicSignKey: true, // FC4 §2 : requis pour vérifier les enveloppes de clé signées par ce membre
         data: true,
         createdAt: true,
       },
@@ -77,14 +81,8 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
     const orgId = String(req.params.orgId);
     const kickedId = String(req.params.kickedId);
 
-    if (userId === kickedId) 
-    {
-      res.status(400).json({ error: "Vous ne pouvez pas vous expulser vous-même." });
-      return;
-    }
-
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: "Interdit. Vous n'avez pas la permission d'expulser un membre." });
       return;
@@ -104,26 +102,36 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
       return;
     }
 
-    if (targetMember.role === 'OWNER') 
+    // kickedId est un OrgMember.id, pas un sub : la comparaison avec userId
+    // ne se déclenchait jamais (audit QA20).
+    if (targetMember.userId === userId)
+    {
+      res.status(400).json({ error: "Vous ne pouvez pas vous expulser vous-même." });
+      return;
+    }
+
+    // Propriétaire réel (Organization.ownerId), pas le champ legacy role
+    // (audit QA20). Les porteurs du rôle OWNER sont protégés par la
+    // hiérarchie ci-dessous.
+    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } });
+    if (org?.ownerId === targetMember.userId)
     {
       res.status(403).json({ error: "Impossible d'expulser le propriétaire de l'organisation." });
       return;
     }
 
-    await prisma.orgMember.delete({
-      where: {
-        id: kickedId,
-      }
-    });
+    // Hiérarchie : un délégué n'expulse que des membres strictement en
+    // dessous de lui — un « modérateur » expulsait les administrateurs
+    // (audit QA6).
+    if (!perm.isOwner && !(await canActOnMember(userId, orgId, targetMember.userId))) {
+      res.status(403).json({ error: "Vous ne pouvez pas expulser un membre de rang égal ou supérieur au vôtre." });
+      return;
+    }
 
-    // The kicked user's org encryption key must not survive the membership
-    // it was derived from, or it keeps auto-joining the org's WebSocket
-    // room on reconnect (see audit L4).
-    await prisma.orgKey.deleteMany({ where: { userId: targetMember.userId, orgId } });
-    // Ses tickets du CDN (téléchargements en cours, envois) cessent de
-    // valoir tout de suite ; ceux de ses autres organisations sont
-    // simplement redemandés par son client.
-    void revokeUserTickets(targetMember.userId);
+    // Révocation complète, identique à un départ : appartenance aux espaces
+    // et salons, clés E2EE, agenda, flux iCal, rooms WebSocket, tickets CDN
+    // (audits QA2 / QW3).
+    await revokeOrgMembership(orgId, kickedId, targetMember.userId);
 
     io.to(`org:${orgId}`).emit('member:kicked', { orgId, memberId: kickedId });
 
@@ -136,92 +144,12 @@ router.post('/:orgId/kick/:kickedId', async (req: Request, res: Response): Promi
 
 });
 
-// /api/orgs/users/:orgId/invite/:userId invite a user
-router.post('/:orgId/invite/:userId', async (req: Request, res: Response): Promise<void> => {
-
-  try {
-
-    const senderUserId = req.user!.sub;
-    const orgId = String(req.params.orgId);
-    const userId = String(req.params.userId);
-
-    const inviterUserId = (await prisma.user.findUnique({
-      where: { id: senderUserId }, 
-      select: { 
-        orgMembers: {
-          where: { organizationId: orgId },
-          select: { userId: true }
-        }
-      } 
-    }))!.orgMembers[0].userId;
-
-    const perm = await getPermission(inviterUserId, { orgId });
-
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
-    {
-      res.status(403).json({ error: 'Unauthorized: you do not have permission to invite users' });
-      return;
-    }
-
-    const orgInfo = await prisma.organization.findUnique({
-      where: { id: orgId },
-      include: {
-        _count: { select: { members: true } }
-      }
-    });
-
-    if (!orgInfo) {
-      res.status(404).json({ error: "Organisation introuvable." });
-      return;
-    }
-
-    if (orgInfo.maxUsers > 0 && orgInfo._count.members >= orgInfo.maxUsers) {
-      res.status(403).json({ error: "La limite de membres de cette organisation a été atteinte." });
-      return;
-    }
-
-    const existingMember = await prisma.orgMember.findFirst({
-      where: {
-        organizationId: orgId,
-        userId
-      }
-    });
-
-    if (existingMember) 
-    {
-      res.status(409).json({ 
-        error: "Cet utilisateur est déjà membre de l'organisation." 
-      });
-      return;
-    }
-
-    await prisma.$transaction([
-      prisma.orgMember.create({
-        data: {
-          organizationId: orgId,
-          userId: userId,
-          role: 'MEMBER'
-        }
-      }),
-      prisma.thread.updateMany({
-        where: { organizationId: orgId, workspaceId: null, isPrivate: false },
-        data: { membersId: { push: userId } }
-      }),
-      prisma.category.updateMany({
-        where: { organizationId: orgId, workspaceId: null },
-        data: { membersId: { push: userId } }
-      })
-    ]);
-
-    res.status(204).json({ success: true });
-
-  } 
-  catch (error) {
-    console.error(error);
-    res.status(500).json({ error: 'Internal Server Error' });
-  }
-
-})
+// POST /:orgId/invite/:userId a été retiré (audit QA11) : il ajoutait
+// directement n'importe quel utilisateur à l'organisation, sans invitation à
+// accepter ni consentement, contournant les trois barrières « relation
+// préalable » du projet (M11 — DM, N3 — notifications/assignations,
+// HIGH-B — profil public). Aucun appelant côté synco_app ; le seul chemin
+// d'adhésion reste inviteLink/accept, qui exige une action de la cible.
 
 
 // /api/orgs/users/inviteLink/create create an invite link
@@ -251,7 +179,7 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
 
     const perm = await getPermission(user.orgMembers[0].userId, { orgId: organizationId });
 
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -268,6 +196,109 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
         creatorId: user.orgMembers[0].userId
       }
     });
+
+    res.status(201).json(invite);
+
+  }
+  catch (error) {
+    console.log(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+})
+
+
+// /api/orgs/users/inviteLink/email invite a specific address by e-mail
+router.post('/inviteLink/email', validateRequest(CreateEmailInviteSchema), async (req: Request, res: Response): Promise<void> => {
+
+  const { organizationId, email } = req.body;
+  // Nominative : un seul usage, 7 jours. Pas configurable par l'appelant
+  // (CreateEmailInviteSchema), contrairement au lien générique.
+  const expiresAt = new Date(Date.now() + 7 * 24 * 3600000);
+
+  try {
+
+    const userId = req.user!.sub;
+
+    const perm = await getPermission(userId, { orgId: organizationId });
+
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS']))
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const [requester, org] = await Promise.all([
+      prisma.user.findUnique({ where: { id: userId }, select: { name: true } }),
+      prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true } }),
+    ]);
+
+    if (!org) {
+      res.status(404).json({ error: 'Organisation introuvable' });
+      return;
+    }
+
+    const normalizedEmail = (email as string).toLowerCase();
+
+    // `email` est chiffré (chiffrement non déterministe, prisma-field-
+    // encryption) : impossible de filtrer dessus en base, donc on charge le
+    // peu de lignes concernées (un org a au plus une centaine de membres,
+    // cf. CapacityGauge) et on compare en mémoire une fois déchiffré.
+    const [members, pendingInvites] = await Promise.all([
+      prisma.orgMember.findMany({
+        where: { organizationId },
+        select: { user: { select: { email: true } } },
+      }),
+      prisma.orgInvite.findMany({
+        where: { organizationId, email: { not: null } },
+        select: { id: true, email: true },
+      }),
+    ]);
+
+    // Déjà membre : une invitation n'a pas de sens, et accept() la
+    // refuserait de toute façon (409 "Already a member").
+    const alreadyMember = members.some(m => m.user.email.toLowerCase() === normalizedEmail);
+    if (alreadyMember) {
+      res.status(409).json({ error: 'Cette personne est déjà membre de l\'organisation.' });
+      return;
+    }
+
+    // Une invitation déjà en attente pour cette adresse est remplacée plutôt
+    // qu'empilée : le même bouton sert à "renvoyer" l'invitation.
+    const duplicateIds = pendingInvites
+      .filter(inv => inv.email?.toLowerCase() === normalizedEmail)
+      .map(inv => inv.id);
+    if (duplicateIds.length > 0) {
+      await prisma.orgInvite.deleteMany({ where: { id: { in: duplicateIds } } });
+    }
+
+    const code = crypto.randomUUID().replace(/-/g, '');
+
+    const invite = await prisma.orgInvite.create({
+      data: {
+        code,
+        organizationId,
+        email,
+        maxUses: 1,
+        expiresAt,
+        creatorId: userId,
+      },
+    });
+
+    const { subject, html, text } = buildOrgInviteEmail({
+      organizationName: org.name,
+      inviterName: requester?.name,
+      inviteUrl: `${appDomain()}/invite/${code}`,
+    });
+
+    const sent = await sendEmail({ to: email, subject, html, text });
+
+    if (!sent) {
+      // L'invitation existe déjà en base (utile pour "Renvoyer" ensuite) :
+      // on prévient juste que l'e-mail n'est pas parti.
+      res.status(502).json({ error: "L'invitation a été créée mais l'e-mail n'a pas pu être envoyé.", invite });
+      return;
+    }
 
     res.status(201).json(invite);
 
@@ -363,7 +394,7 @@ router.delete('/inviteLink/:code', async (req: Request, res: Response): Promise<
       return;
     }
 
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS'])) 
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS'])) 
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -399,7 +430,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true }
+      select: { id: true, email: true }
     });
 
     if (!user) {
@@ -414,6 +445,14 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
 
     if (!invite) {
       res.status(404).json({ error: 'Invite not found' });
+      return;
+    }
+
+    // Invitation nominative (inviteLink/email) : réservée au compte dont
+    // l'adresse correspond, sinon le lien envoyé par e-mail serait aussi
+    // utilisable par quiconque l'intercepte en transit, comme un lien générique.
+    if (invite.email && invite.email.toLowerCase() !== user.email.toLowerCase()) {
+      res.status(403).json({ error: 'Cette invitation est réservée à une autre adresse e-mail.' });
       return;
     }
 
@@ -439,20 +478,32 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const existingMember = await prisma.orgMember.findFirst({
-      where: {
-        organizationId: invite.organizationId,
-        userId: user.id
-      }
-    });
+    // Le contrôle ci-dessus (invite.uses >= invite.maxUses) est suivi d'une
+    // incrémentation séparée : deux acceptations concurrentes passent toutes
+    // les deux la lecture avant que l'une ou l'autre n'écrive, et dépassent
+    // maxUses (audit QA17). Le décompte doit être une unique opération
+    // atomique côté base — `updateMany` avec la condition dans le `where`,
+    // revérifiée sous verrou de ligne pour chaque requête concurrente — puis
+    // l'adhésion n'est créée que si ce décompte a réussi, dans la même
+    // transaction pour pouvoir annuler l'un si l'autre échoue.
+    const result = await prisma.$transaction(async (tx) => {
+      const consumed = await tx.orgInvite.updateMany({
+        where: {
+          code,
+          expiresAt: { gt: new Date() },
+          OR: [{ maxUses: null }, { uses: { lt: invite.maxUses ?? 0 } }],
+        },
+        data: { uses: { increment: 1 } },
+      });
+      if (consumed.count === 0) return { ok: false as const, reason: 'exhausted' as const };
 
-    if (existingMember) {
-      res.status(409).json({ error: 'Already a member' });
-      return;
-    }
+      const existingMember = await tx.orgMember.findFirst({
+        where: { organizationId: invite.organizationId, userId: user.id },
+        select: { id: true },
+      });
+      if (existingMember) return { ok: false as const, reason: 'already_member' as const };
 
-    const [member, _resInvite, _updateThreads, _updateCategories] = await prisma.$transaction([
-      prisma.orgMember.create({
+      const member = await tx.orgMember.create({
         data: {
           organizationId: invite.organizationId,
           userId: user.id,
@@ -467,22 +518,30 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
           // GET /api/orgs/:orgId, qui le projette déjà pour l'annuaire.
           user: { select: { ...PUBLIC_USER_SELECT, email: true, updatedAt: true, data: true } }
         }
-      }),
-      prisma.orgInvite.update({
-        where: { code },
-        data: { uses: { increment: 1 } }
-      }),
-      prisma.thread.updateMany({
+      });
+
+      await tx.thread.updateMany({
         where: { organizationId: invite.organizationId, workspaceId: null, isPrivate: false },
         data: { membersId: { push: user.id } }
-      }),
-      prisma.category.updateMany({
+      });
+      await tx.category.updateMany({
         where: { organizationId: invite.organizationId, workspaceId: null },
         data: { membersId: { push: user.id } }
-      })
-    ]);
+      });
 
-    io.to(`org:${invite.organizationId}`).emit('member:new', { member });
+      return { ok: true as const, member };
+    });
+
+    if (!result.ok) {
+      if (result.reason === 'exhausted') {
+        res.status(410).json({ error: 'Invite max uses reached' });
+      } else {
+        res.status(409).json({ error: 'Already a member' });
+      }
+      return;
+    }
+
+    io.to(`org:${invite.organizationId}`).emit('member:new', { member: result.member });
     res.status(200).json({ success: true, organizationId: invite.organizationId });
 
   }
@@ -519,7 +578,7 @@ router.get('/inviteLink/:orgId', async (req: Request, res: Response): Promise<vo
     }
     const perm = await getPermission(user.orgMembers[0].userId, { orgId });
 
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_MEMBERS']))
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS']))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -556,7 +615,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
     }
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Unauthorized: you do not have permission to manage roles' });
       return;
     }
@@ -565,7 +624,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
       where: { id: memberId },
       // Seuls `role` et `organizationId` sont lus ici : pas de raison de
       // charger la ligne User complète (défense en profondeur, cf. P1/P2).
-      select: { id: true, role: true, organizationId: true }
+      select: { id: true, role: true, organizationId: true, userId: true, memberRoles: { select: { roleId: true, role: { select: { position: true } } } } }
     });
 
     if (!targetMember || targetMember.organizationId !== orgId) {
@@ -602,16 +661,40 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
       }
     }
 
+    // Hiérarchie (audit QA6) : un délégué n'agit que sur un membre
+    // strictement en dessous de lui, et ne retire ni n'ajoute un rôle de rang
+    // égal ou supérieur au sien — le remplacement en bloc destituait
+    // librement les administrateurs.
+    if (!perm.isOwner) {
+      const actorRank = await getMemberRank(orgId, userId);
+      if (!(await canActOnMember(userId, orgId, targetMember.userId))) {
+        res.status(403).json({ error: 'Vous ne pouvez pas modifier les rôles d\'un membre de rang égal ou supérieur au vôtre' });
+        return;
+      }
+      const removedPositions = targetMember.memberRoles
+        .filter(mr => !roleIds.includes(mr.roleId))
+        .map(mr => mr.role.position);
+      const addedPositions = newRoles
+        .filter(r => !targetMember.memberRoles.some(mr => mr.roleId === r.id))
+        .map(r => r.position);
+      if ([...removedPositions, ...addedPositions].some(p => p >= actorRank)) {
+        res.status(403).json({ error: 'Vous ne pouvez pas retirer ni ajouter un rôle de rang égal ou supérieur au vôtre' });
+        return;
+      }
+    }
+
     // Trouver le rôle OWNER de l'organisation
     const ownerRole = await prisma.role.findFirst({
       where: { orgId, name: 'OWNER' }
     });
 
     // Si le membre cible est le propriétaire actuel
-    const isTargetOwner = targetMember.role === 'OWNER';
+    // Propriétaire réel, pas le champ legacy role (audit QA20).
+    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } });
+    const isTargetOwner = org?.ownerId === targetMember.userId;
     
     if (isTargetOwner) {
-      if (perm.role !== 'OWNER') {
+      if (!perm.isOwner) {
         res.status(403).json({ error: 'Seul le propriétaire peut modifier ses propres rôles' });
         return;
       }
@@ -623,7 +706,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
     } else {
       // Si on essaie d'assigner le rôle OWNER à quelqu'un d'autre
       const assignsOwner = newRoles.some(r => r.name === 'OWNER');
-      if (assignsOwner && perm.role !== 'OWNER') {
+      if (assignsOwner && !perm.isOwner) {
         res.status(403).json({ error: 'Seul le propriétaire peut assigner le rôle OWNER' });
         return;
       }
@@ -654,6 +737,7 @@ router.patch('/:orgId/role/:memberId', async (req: Request, res: Response): Prom
       }
     });
 
+    invalidateUserPermissions(targetMember.userId);
     io.to(`org:${orgId}`).emit('roles:updated');
 
     res.status(200).json({ success: true });

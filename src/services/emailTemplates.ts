@@ -235,3 +235,67 @@ ${detailRows(details)}
 
     return { subject, html, text: textLines.join('\n') };
 }
+
+export interface OrgInviteEmailInput {
+    organizationName: string;
+    /** Nom de la personne qui invite, affiché dans le titre quand connu. */
+    inviterName?: string | null;
+    inviteUrl: string;
+}
+
+/**
+ * E-mail envoyé quand un admin invite une adresse précise (section
+ * « Invitations par e-mail » de MembersSettings.vue), distinct du lien
+ * générique : un seul destinataire, un seul usage, d'où un gabarit dédié
+ * plutôt qu'un détournement de buildNotificationEmail (pensé pour des
+ * notifications liées à un expéditeur/contexte applicatif).
+ */
+export function buildOrgInviteEmail(input: OrgInviteEmailInput): BuiltNotificationEmail {
+    const inviter = input.inviterName?.trim() || null;
+    const orgName = input.organizationName;
+    const headline = inviter
+        ? `${inviter} vous invite à rejoindre ${orgName}`
+        : `Vous êtes invité à rejoindre ${orgName}`;
+    const subject = `Invitation à rejoindre ${orgName} sur Synco`;
+    const href = safeUrl(input.inviteUrl);
+
+    const body = `
+      <tr>
+        <td class="pad-x headline" style="padding:0 32px 20px 32px;font-size:22px;line-height:30px;font-weight:700;letter-spacing:-0.4px;color:#18181b;">
+          ${escapeHtml(headline)}
+        </td>
+      </tr>
+      <tr>
+        <td class="pad-x" style="padding:0 32px 24px 32px;font-size:15px;line-height:23px;color:#3f3f46;">
+          Cliquez sur le bouton ci-dessous pour accepter l'invitation. Ce lien est personnel : il n'est utilisable qu'avec cette adresse e-mail, et expire sous 7 jours.
+        </td>
+      </tr>
+      <tr>
+        <td class="pad-x" style="padding:4px 32px 28px 32px;">
+          ${ctaButton(input.inviteUrl, "Rejoindre l'organisation")}
+        </td>
+      </tr>
+      <tr>
+        <td class="pad-x link-fallback" style="padding:0 32px 28px 32px;font-size:12px;line-height:18px;color:#a1a1aa;word-break:break-all;">
+          Le bouton ne fonctionne pas ? Copiez ce lien : ${href}
+        </td>
+      </tr>`;
+
+    const html = renderShell({
+        subject,
+        eyebrow: 'Invitation',
+        preview: headline,
+        body,
+        footer: `Vous recevez cet e-mail car quelqu'un vous a invité à rejoindre <strong>${escapeHtml(orgName)}</strong> sur Synco. Si vous ne connaissez pas cette organisation, vous pouvez ignorer ce message.`,
+    });
+
+    const text = [
+        headline,
+        '',
+        `Rejoindre : ${input.inviteUrl}`,
+        '',
+        'Ce lien est personnel et expire sous 7 jours.',
+    ].join('\n');
+
+    return { subject, html, text };
+}

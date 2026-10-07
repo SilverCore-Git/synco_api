@@ -22,5 +22,6 @@ export const PUBLIC_USER_SELECT = {
   job: true,
   description: true,
   publicKey: true,
+  publicSignKey: true, // FC4 §2 : clé d'identité de signature, même statut public que publicKey
   createdAt: true,
 } as const;

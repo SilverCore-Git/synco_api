@@ -17,11 +17,20 @@ import { prisma } from '@/lib/prisma.js';
 /** Transferts ouverts (non expirés) par utilisateur. */
 export const MAX_OPEN_TRANSFERS_PER_USER = 16;
 
+// Même avec un quota d'organisation fini, 16 transferts OPEN à la taille
+// maximale (10 Gio par défaut, CDN_MAX_FILE_BYTES) représentent une
+// préallocation disque énorme pour un seul compte — la préallocation a lieu
+// côté CDN avant tout octet reçu, donc le coût pour l'attaquant est nul
+// (audit QI2). Ce plafond s'applique même si l'organisation est réglée en
+// illimité (maxStorage <= 0) : ce n'est pas un quota de stockage, mais une
+// borne sur ce qu'un utilisateur peut réserver en même temps.
+export const MAX_OPEN_BYTES_PER_USER = 2n * 1024n ** 3n; // 2 Gio
+
 const MAX_ATTEMPTS = 5;
 
 export type OpenTransferResult =
     | { ok: true; transfer: CdnTransfer }
-    | { ok: false; reason: 'quota' | 'too_many' };
+    | { ok: false; reason: 'quota' | 'too_many' | 'too_many_bytes' };
 
 const isSerializationFailure = (error: unknown) =>
     error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034';
@@ -42,6 +51,14 @@ export async function openTransferWithQuota(
                 });
                 if (open >= MAX_OPEN_TRANSFERS_PER_USER) {
                     return { ok: false, reason: 'too_many' } as const;
+                }
+
+                const openBytes = await tx.cdnTransfer.aggregate({
+                    where: { ownerId: data.ownerId, status: 'OPEN', expiresAt: { gt: new Date() } },
+                    _sum: { size: true },
+                });
+                if ((openBytes._sum.size ?? 0n) + BigInt(data.size) > MAX_OPEN_BYTES_PER_USER) {
+                    return { ok: false, reason: 'too_many_bytes' } as const;
                 }
 
                 if (maxStorage > 0n) {

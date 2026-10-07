@@ -13,6 +13,8 @@
  *    d'utilisateur, intitulé de section personnalisé) passe par escapeHtml().
  */
 
+import { marked } from 'marked';
+
 export const BRAND = '#16ac77';
 export const BRAND_DARK = '#0d7551';
 /** Bandeau d'en-tête : la bannière est blanche, elle exige un fond sombre. */
@@ -38,6 +40,23 @@ export function escapeHtml(value: string): string {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+/**
+ * Convertit un texte markdown saisi par un administrateur (motif de
+ * bannissement...) en HTML pour un e-mail — équivalent côté serveur de
+ * SimpleMarkdown.vue (synco_app), sans DOMPurify : il n'y a pas de DOM côté
+ * serveur. La sûreté vient d'un ordre précis : le texte source est échappé
+ * via escapeHtml() AVANT d'être tokenisé par marked, donc aucune balise
+ * brute qu'il contiendrait ne peut en sortir — seules les balises que marked
+ * génère lui-même depuis la syntaxe markdown (gras, listes, liens...)
+ * apparaissent dans le résultat. Le remplacement final neutralise le seul
+ * schéma d'URL qu'un lien markdown ([texte](url)) pourrait introduire sans
+ * passer par safeUrl().
+ */
+export function renderMarkdownEmail(text: string): string {
+    const html = marked.parse(escapeHtml(text), { breaks: true, gfm: true, async: false }) as string;
+    return html.replace(/href="\s*javascript:[^"]*"/gi, 'href="#"');
 }
 
 /** Les URL partent dans href/src : on bloque tout ce qui n'est pas http(s) (javascript:, data:...). */

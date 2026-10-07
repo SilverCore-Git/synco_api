@@ -197,7 +197,7 @@ describe('envoi d\'un nouveau fichier', () => {
             id: open.fileId, blobId: claims.fid, size: open.size, mimeType: 'application/pdf',
             originalName: 'rapport.pdf', iv: IV, encryptedFileKey: 'wrapped-key', workspaceId: SPACE,
         });
-        expect(emitted.some((e) => e.event === 'file-added' && e.room === `org:${ORG}` && e.payload.file.id === open.fileId)).toBe(true);
+        expect(emitted.some((e) => e.event === 'file-added' && e.room === `space:${SPACE}` && e.payload.file.id === open.fileId)).toBe(true);
         expect((await prisma.cdnTransfer.findUniqueOrThrow({ where: { id: open.tid } })).status).toBe('COMPLETED');
     });
 

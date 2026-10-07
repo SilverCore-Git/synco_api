@@ -2,7 +2,10 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
-import { disconnectBannedUser } from '@/websocket/ws.js';
+import { invalidateOrgBanState } from '@/services/orgBanService.js';
+import { disconnectBannedUser, notifyOrgBanned, notifyOrgUnbanned } from '@/websocket/ws.js';
+import { sendEmail } from '@/services/emailService.js';
+import { renderShell, escapeHtml, renderMarkdownEmail, ctaButton, appDomain, TONES, BRAND_DARK } from '@/services/emailLayout.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 
@@ -166,6 +169,14 @@ router.patch('/users/:id', async (req: Request, res: Response): Promise<void> =>
     const id = String(req.params.id);
     const { maxOrgs, orgMaxUsers, orgMaxStorage } = req.body;
 
+    // Même politique que le bannissement/la suppression : un admin ne modifie
+    // pas les quotas d'un autre admin, seul l'administrateur principal le
+    // peut. Il reste libre de modifier les siens (audit QA7).
+    if (req.user?.sub !== SUPER_ADMIN_ID && id !== req.user?.sub && await isAdminUser(id)) {
+      res.status(403).json({ error: "Seul l'administrateur principal peut modifier un autre administrateur." });
+      return;
+    }
+
     if (maxOrgs !== undefined && isNaN(Number(maxOrgs))) {
       res.status(400).json({ error: 'maxOrgs doit être un nombre valide' });
       return;
@@ -185,7 +196,13 @@ router.patch('/users/:id', async (req: Request, res: Response): Promise<void> =>
         ...(maxOrgs !== undefined && { maxOrgs: Number(maxOrgs) }),
         ...(orgMaxUsers !== undefined && { orgMaxUsers: Number(orgMaxUsers) }),
         ...(orgMaxStorage !== undefined && { orgMaxStorage: BigInt(Math.floor(Number(orgMaxStorage))) })
-      }
+      },
+      // Projection explicite : jamais encryptedPrivateKey / keyIv / pinSalt
+      // dans une réponse, même au panel admin (audit QA4).
+      select: {
+        id: true, name: true, email: true, maxOrgs: true,
+        orgMaxUsers: true, orgMaxStorage: true, bannedAt: true, bannedReason: true,
+      },
     });
 
     res.json({
@@ -204,6 +221,16 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
         const userId = String(req.params.id);
         if (userId === SUPER_ADMIN_ID) {
             res.status(400).json({ error: 'Impossible de supprimer le super-admin.' });
+            return;
+        }
+
+        // Supprimer un compte est strictement plus grave que le bannir (c'est
+        // irréversible) : même garde que checkBanTarget, sans quoi un admin
+        // pouvait supprimer un autre admin — exactement ce que le
+        // bannissement interdit explicitement (audit QA7).
+        const refusal = await checkBanTarget(req.user?.sub, userId);
+        if (refusal) {
+            res.status(403).json({ error: refusal.replace('bannir', 'supprimer') });
             return;
         }
 
@@ -370,6 +397,8 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
         maxStorage: true,
         features: true,
         memberCount: true,
+        bannedAt: true,
+        bannedReason: true,
       },
       orderBy: {
         name: 'asc'
@@ -402,7 +431,10 @@ router.get('/organizations', async (_req: Request, res: Response): Promise<void>
       currentUsers: org.memberCount,
       maxStorage: org.maxStorage.toString(),
       usedStorage: (storageMap.get(org.id) || 0).toString(),
-      features: org.features || []
+      features: org.features || [],
+      isBanned: org.bannedAt !== null,
+      bannedAt: org.bannedAt,
+      bannedReason: org.bannedReason
     }));
 
     res.json(formattedOrgs);
@@ -484,7 +516,13 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
         ...(maxUsers !== undefined && { maxUsers: Number(maxUsers) }),
         ...(maxStorage !== undefined && { maxStorage: BigInt(Math.floor(Number(maxStorage))) }),
         ...(features !== undefined && { features, activeModules })
-      }
+      },
+      // aiApiKey est un secret du client (facturé sur son compte fournisseur) :
+      // jamais renvoyé, même au panel admin (audit QA4).
+      select: {
+        id: true, name: true, logo: true, ownerId: true,
+        maxUsers: true, maxStorage: true, features: true, activeModules: true, memberCount: true,
+      },
     });
 
     res.json({
@@ -495,6 +533,205 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
     console.error(`[ADMIN] Erreur lors de la mise à jour de l'organisation ${req.params.id}:`, error);
     res.status(500).json({ error: 'Erreur lors de la mise à jour' });
   }
+});
+
+// POST /api/admin/organizations/:id/ban - Bannir une organisation
+//
+// Une organisation bannie est intégralement bloquée : impossible de l'ouvrir
+// (GET /api/orgs/:orgId, coupé par orgBanMiddleware) et impossible d'agir sur
+// la moindre de ses ressources, propriétaire compris (espaces, salons,
+// messages, tâches, fichiers... coupés par resolvePermissionsFull, le point
+// de passage commun à getPermission()). Contrairement au bannissement d'un
+// utilisateur, il n'y a pas de hiérarchie à protéger ici : tout administrateur
+// peut bannir n'importe quelle organisation.
+router.post('/organizations/:id/ban', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const orgId = String(req.params.id);
+        const requesterId = req.user?.sub;
+
+        const rawReason = req.body?.reason;
+        if (rawReason !== undefined && typeof rawReason !== 'string') {
+            res.status(400).json({ error: 'reason doit être une chaîne de caractères' });
+            return;
+        }
+        const reason = typeof rawReason === 'string' ? rawReason.trim().slice(0, MAX_BAN_REASON_LENGTH) : '';
+
+        const target = await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true, ownerId: true } });
+        if (!target) {
+            res.status(404).json({ error: 'Organisation introuvable' });
+            return;
+        }
+
+        const bannedAt = new Date();
+        const org = await prisma.organization.update({
+            where: { id: orgId },
+            data: {
+                bannedAt,
+                bannedReason: reason || null,
+                bannedById: requesterId,
+            },
+            select: { id: true, bannedAt: true, bannedReason: true }
+        });
+
+        // Même ordre que pour le bannissement d'un utilisateur : le cache est
+        // invalidé avant de prévenir les clients connectés, pour que le
+        // bannissement soit déjà opposable à la prochaine requête HTTP au
+        // moment où ils l'apprennent.
+        invalidateOrgBanState(orgId);
+        notifyOrgBanned(orgId, bannedAt, org.bannedReason);
+
+        // Fire-and-forget, même raisonnement que l'alerte de changement
+        // d'e-mail (routes/users.ts) : le bannissement est déjà effectif des
+        // deux côtés, un échec d'envoi ne doit pas faire échouer la requête.
+        // Le propriétaire est le seul destinataire : c'est lui qui peut
+        // engager une démarche auprès du support, pas chaque membre.
+        //
+        // Tout texte venant de la base (nom d'organisation, motif saisi par
+        // l'administrateur) passe par escapeHtml() avant d'entrer dans le
+        // HTML — même règle que le reste des e-mails Synco (cf. emailLayout.ts).
+        prisma.user.findUnique({ where: { id: target.ownerId }, select: { email: true } })
+            .then(owner => {
+                if (!owner?.email) return;
+
+                const orgName = escapeHtml(target.name);
+                const reasonBlock = org.bannedReason
+                    ? `
+          <tr>
+            <td class="pad-x" style="padding:0 32px 22px 32px;">
+              <div class="intro" style="padding:14px 16px;background-color:${TONES.danger.bg};border-left:3px solid ${TONES.danger.solid};border-radius:0 8px 8px 0;font-size:14px;line-height:21px;color:#3f4b54;">
+                <strong>Motif indiqué par l'administrateur</strong><br />${renderMarkdownEmail(org.bannedReason)}
+              </div>
+            </td>
+          </tr>`
+                    : '';
+
+                const body = `
+          <tr>
+            <td class="pad-x headline" style="padding:28px 32px 4px 32px;font-size:22px;line-height:29px;font-weight:700;letter-spacing:-0.4px;color:#141b22;">
+              Organisation bannie
+            </td>
+          </tr>
+          <tr>
+            <td class="pad-x muted" style="padding:0 32px 22px 32px;font-size:13px;line-height:19px;color:#5b6472;">
+              ${orgName}
+            </td>
+          </tr>
+          <tr>
+            <td class="pad-x" style="padding:0 32px 22px 32px;font-size:14px;line-height:21px;color:#141b22;">
+              Un administrateur Synco a banni votre organisation <strong>${orgName}</strong>. Elle n'est plus accessible, ni pour vous ni pour ses membres : impossible de l'ouvrir, d'y écrire ou de la modifier. Ses données restent conservées.
+            </td>
+          </tr>${reasonBlock}
+          <tr>
+            <td class="pad-x" style="padding:2px 32px 30px 32px;font-size:14px;line-height:21px;color:#141b22;">
+              Pour toute demande à ce sujet, contactez le support à l'adresse <a href="mailto:support@silvercore.fr" style="color:${BRAND_DARK};font-weight:600;">support@silvercore.fr</a>.
+            </td>
+          </tr>`;
+
+                const html = renderShell({
+                    subject: `Organisation bannie — ${target.name}`,
+                    eyebrow: 'Modération',
+                    preview: `Votre organisation ${target.name} a été bannie.`,
+                    body,
+                    footer: `Vous recevez cet e-mail en tant que propriétaire de l'organisation «&nbsp;${orgName}&nbsp;». `
+                        + 'Pour toute question, contactez le support à l\'adresse support@silvercore.fr.',
+                });
+
+                const text = `Votre organisation ${target.name} a été bannie par un administrateur Synco. `
+                    + `Elle n'est plus accessible, ni pour vous ni pour ses membres. Ses données sont conservées.`
+                    + (org.bannedReason ? ` Motif indiqué : ${org.bannedReason}.` : '')
+                    + ` Pour toute demande, contactez le support à l'adresse support@silvercore.fr.`;
+
+                return sendEmail({
+                    to: owner.email,
+                    subject: `Synco : votre organisation « ${target.name} » a été bannie`,
+                    html,
+                    text,
+                });
+            })
+            .catch(err => console.error(`[ADMIN] Alerte de bannissement non envoyée au propriétaire de l'organisation ${orgId}:`, err));
+
+        res.json({ success: true, isBanned: true, bannedAt: org.bannedAt, bannedReason: org.bannedReason });
+    } catch (error) {
+        console.error(`[ADMIN] Erreur lors du bannissement de l'organisation ${req.params.id}:`, error);
+        res.status(500).json({ error: 'Erreur lors du bannissement' });
+    }
+});
+
+// DELETE /api/admin/organizations/:id/ban - Lever le bannissement d'une organisation
+router.delete('/organizations/:id/ban', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const orgId = String(req.params.id);
+
+        const target = await prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true, ownerId: true } });
+        if (!target) {
+            res.status(404).json({ error: 'Organisation introuvable' });
+            return;
+        }
+
+        await prisma.organization.update({
+            where: { id: orgId },
+            data: { bannedAt: null, bannedReason: null, bannedById: null }
+        });
+
+        invalidateOrgBanState(orgId);
+        notifyOrgUnbanned(orgId);
+
+        // Fire-and-forget, même raisonnement que l'alerte de bannissement
+        // ci-dessus : le débannissement est déjà effectif, un échec d'envoi
+        // ne doit pas faire échouer la requête.
+        prisma.user.findUnique({ where: { id: target.ownerId }, select: { email: true } })
+            .then(owner => {
+                if (!owner?.email) return;
+
+                const orgName = escapeHtml(target.name);
+                const body = `
+          <tr>
+            <td class="pad-x headline" style="padding:28px 32px 4px 32px;font-size:22px;line-height:29px;font-weight:700;letter-spacing:-0.4px;color:#141b22;">
+              Bannissement levé
+            </td>
+          </tr>
+          <tr>
+            <td class="pad-x muted" style="padding:0 32px 22px 32px;font-size:13px;line-height:19px;color:#5b6472;">
+              ${orgName}
+            </td>
+          </tr>
+          <tr>
+            <td class="pad-x" style="padding:0 32px 26px 32px;font-size:14px;line-height:21px;color:#141b22;">
+              Un administrateur Synco a levé le bannissement de votre organisation <strong>${orgName}</strong>. Elle est de nouveau accessible normalement, pour vous comme pour ses membres.
+            </td>
+          </tr>
+          <tr>
+            <td class="pad-x" style="padding:2px 32px 30px 32px;">
+              ${ctaButton(`${appDomain()}/${target.id}`, 'Ouvrir l’organisation')}
+            </td>
+          </tr>`;
+
+                const html = renderShell({
+                    subject: `Organisation débannie — ${target.name}`,
+                    eyebrow: 'Modération',
+                    preview: `Le bannissement de ${target.name} a été levé.`,
+                    body,
+                    footer: `Vous recevez cet e-mail en tant que propriétaire de l'organisation «&nbsp;${orgName}&nbsp;». `
+                        + 'Pour toute question, contactez le support à l\'adresse support@silvercore.fr.',
+                });
+
+                const text = `Le bannissement de votre organisation ${target.name} a été levé par un administrateur Synco. `
+                    + `Elle est de nouveau accessible normalement.`;
+
+                return sendEmail({
+                    to: owner.email,
+                    subject: `Synco : votre organisation « ${target.name} » n'est plus bannie`,
+                    html,
+                    text,
+                });
+            })
+            .catch(err => console.error(`[ADMIN] Alerte de débannissement non envoyée au propriétaire de l'organisation ${orgId}:`, err));
+
+        res.json({ success: true, isBanned: false });
+    } catch (error) {
+        console.error(`[ADMIN] Erreur lors du débannissement de l'organisation ${req.params.id}:`, error);
+        res.status(500).json({ error: 'Erreur lors du débannissement' });
+    }
 });
 
 // DELETE /api/admin/organizations/:id - Delete an organization completely

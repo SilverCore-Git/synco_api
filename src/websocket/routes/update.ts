@@ -10,7 +10,9 @@ export default (_io: Server, socket: Socket) => {
         const userId = socket.data.userId;
         const perm = await getPermission(userId, { orgId });
 
-        if (!perm || (perm.role !== 'OWNER' && perm.role !== 'ADMIN')) return socket.emit('error', 'Accès refusé à cette organisation.');
+        // `role === 'ADMIN'` n'était jamais écrit (audit QA20) : permission
+        // ORG_GENERAL, comme la route REST de mise à jour de l'org.
+        if (!perm || (!perm.isOwner && !perm.permissions['ORG_GENERAL'])) return socket.emit('error', 'Accès refusé à cette organisation.');
 
         socket.to(`org:${orgId}`).emit('org-data-updated', {
             orgId,

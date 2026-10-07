@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import { z } from 'zod';
-import getPermission from '@/utils/getPermission.js';
+import getPermission, { invalidateUserPermissions } from '@/utils/getPermission.js';
 import {
   PERMISSION_KEYS,
   PERMISSION_REGISTRY,
@@ -10,7 +10,15 @@ import {
 } from '@/config/permissions.config.js';
 import { io } from '@/websocket/ws.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
-import { resolveRoleEffectivePermissions } from '@/services/roleService.js';
+import {
+  resolveRoleEffectivePermissions,
+  canActOnMember,
+  canActOnRole,
+  checkOverrideChange,
+  getMemberRank,
+  isSystemRole,
+} from '@/services/roleService.js';
+import { isSpaceMember } from '@/utils/access.js';
 
 
 const router = Router();
@@ -72,7 +80,7 @@ router.post('/:orgId/roles', async (req: Request, res: Response): Promise<void> 
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent créer des rôles' });
       return;
     }
@@ -98,6 +106,12 @@ router.post('/:orgId/roles', async (req: Request, res: Response): Promise<void> 
         });
         return;
       }
+    }
+
+    // Un délégué ne crée pas de rôle au-dessus du sien (audit QA6).
+    if (!perm.isOwner && !(await canActOnRole(userId, orgId, { position: position ?? 20 }))) {
+      res.status(403).json({ error: 'Vous ne pouvez pas créer un rôle de rang égal ou supérieur au vôtre' });
+      return;
     }
 
     // Vérifier l'unicité du nom dans l'organisation
@@ -154,7 +168,7 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les rôles' });
       return;
     }
@@ -179,15 +193,26 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
 
     const { name, color, icon, permissions: permUpdates } = parsed.data;
 
-    // Même borne anti-escalade qu'à la création (cf. H1/H2) : on ne peut pas
-    // accorder par édition une permission qu'on ne détient pas soi-même.
     if (!perm.isOwner) {
-      const escalating = Object.entries(permUpdates ?? {})
-        .filter(([k, v]) => v === 'ALLOW' && !perm.permissions[k as keyof typeof perm.permissions]);
-      if (escalating.length > 0) {
+      // Hiérarchie : un délégué ne modifie que les rôles strictement en
+      // dessous du sien — passer ADMIN tout entier à DENY désarmait d'un coup
+      // tous les administrateurs (audit QA6).
+      if (!(await canActOnRole(userId, orgId, role))) {
+        res.status(403).json({ error: 'Vous ne pouvez pas modifier un rôle de rang égal ou supérieur au vôtre' });
+        return;
+      }
+
+      // Même borne anti-escalade qu'à la création (cf. H1/H2), étendue au
+      // retrait : toute valeur modifiée (ALLOW, DENY ou INHERIT) sur une
+      // permission que l'acteur ne détient pas est refusée (audit QA6).
+      const current = await prisma.rolePermission.findMany({ where: { roleId }, select: { permission: true, value: true } });
+      const currentValue = new Map(current.map(p => [p.permission, p.value]));
+      const touching = Object.entries(permUpdates ?? {})
+        .filter(([k, v]) => (currentValue.get(k) ?? 'INHERIT') !== v && !perm.permissions[k as keyof typeof perm.permissions]);
+      if (touching.length > 0) {
         res.status(403).json({
-          error: 'Vous ne pouvez pas accorder une permission que vous ne possédez pas',
-          permissions: escalating.map(([k]) => k),
+          error: 'Vous ne pouvez pas modifier une permission que vous ne possédez pas',
+          permissions: touching.map(([k]) => k),
         });
         return;
       }
@@ -241,7 +266,7 @@ router.put('/:orgId/roles/reorder', async (req: Request, res: Response): Promise
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les rôles' });
       return;
     }
@@ -254,19 +279,35 @@ router.put('/:orgId/roles/reorder', async (req: Request, res: Response): Promise
 
     const { roleIds } = parsed.data;
 
-    // Pour que la hiérarchie soit "le plus grand nombre = le plus fort",
-    // si l'index 0 est le plus haut rôle dans l'UI, on lui donne position = (total - index)
-    // Mais on peut simplement dire : position = (total - index) * 10
-    const total = roleIds.length;
+    if (!perm.isOwner) {
+      // Un délégué ne fait que permuter, entre eux, les rôles strictement en
+      // dessous du sien : ils échangent leurs positions actuelles, les rôles
+      // égaux ou supérieurs ne bougent pas. Sans cette borne, il plaçait son
+      // propre rôle au-dessus d'ADMIN (audit QA6).
+      const actorRank = await getMemberRank(orgId, userId);
+      const roles = await prisma.role.findMany({ where: { id: { in: roleIds }, orgId }, select: { id: true, position: true } });
+      const byId = new Map(roles.map(r => [r.id, r]));
+      const movable = roleIds.map(id => byId.get(id)).filter((r): r is { id: string; position: number } => !!r && r.position < actorRank);
+      const positions = movable.map(r => r.position).sort((a, b) => b - a);
 
-    await prisma.$transaction(
-      roleIds.map((id, index) =>
-        prisma.role.update({
-          where: { id, orgId },
-          data: { position: (total - index) * 10 },
-        })
-      )
-    );
+      await prisma.$transaction(
+        movable.map((r, index) => prisma.role.update({ where: { id: r.id, orgId }, data: { position: positions[index] } }))
+      );
+    } else {
+      // Pour que la hiérarchie soit "le plus grand nombre = le plus fort",
+      // si l'index 0 est le plus haut rôle dans l'UI, on lui donne position = (total - index)
+      // Mais on peut simplement dire : position = (total - index) * 10
+      const total = roleIds.length;
+
+      await prisma.$transaction(
+        roleIds.map((id, index) =>
+          prisma.role.update({
+            where: { id, orgId },
+            data: { position: (total - index) * 10 },
+          })
+        )
+      );
+    }
 
     io.to(`org:${orgId}`).emit('roles:updated');
 
@@ -286,7 +327,7 @@ router.delete('/:orgId/roles/:roleId', async (req: Request, res: Response): Prom
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent supprimer des rôles' });
       return;
     }
@@ -297,8 +338,15 @@ router.delete('/:orgId/roles/:roleId', async (req: Request, res: Response): Prom
       return;
     }
 
-    if (role.name === 'OWNER') {
-      res.status(403).json({ error: 'Le rôle OWNER ne peut pas être supprimé' });
+    // Les quatre rôles système sont non supprimables : supprimer ADMIN
+    // rétrogradait tous les administrateurs à MEMBER (audit QA6).
+    if (isSystemRole(role)) {
+      res.status(403).json({ error: 'Un rôle système ne peut pas être supprimé' });
+      return;
+    }
+
+    if (!perm.isOwner && !(await canActOnRole(userId, orgId, role))) {
+      res.status(403).json({ error: 'Vous ne pouvez pas supprimer un rôle de rang égal ou supérieur au vôtre' });
       return;
     }
 
@@ -381,7 +429,7 @@ router.post('/:orgId/roles/:roleId/members', async (req: Request, res: Response)
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent assigner des rôles' });
       return;
     }
@@ -410,7 +458,7 @@ router.post('/:orgId/roles/:roleId/members', async (req: Request, res: Response)
     }
 
     // Protéger l'assignation du rôle OWNER
-    if (role.isSystem && role.name === 'OWNER' && perm.role !== 'OWNER') {
+    if (role.isSystem && role.name === 'OWNER' && !perm.isOwner) {
       res.status(403).json({ error: 'Seul le propriétaire peut assigner le rôle OWNER' });
       return;
     }
@@ -432,6 +480,13 @@ router.post('/:orgId/roles/:roleId/members', async (req: Request, res: Response)
         });
         return;
       }
+    }
+
+    // Hiérarchie : on n'assigne que des rôles strictement en dessous du sien
+    // (audit QA6).
+    if (!perm.isOwner && !(await canActOnRole(userId, orgId, role))) {
+      res.status(403).json({ error: 'Vous ne pouvez pas assigner un rôle de rang égal ou supérieur au vôtre' });
+      return;
     }
 
     const memberRole = await prisma.memberRole.upsert({
@@ -457,14 +512,44 @@ router.delete('/:orgId/roles/:roleId/members/:memberId', async (req: Request, re
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent retirer des rôles' });
       return;
     }
 
+    // Le rôle ET le membre doivent appartenir à l'organisation contre laquelle
+    // les droits viennent d'être résolus — même recoupement que le POST
+    // ci-dessus. L'autorisation portait sur une org, l'effet sur n'importe
+    // laquelle (audits C6, P10, QA10).
+    const [member, role] = await Promise.all([
+      prisma.orgMember.findFirst({ where: { id: memberId, organizationId: orgId }, select: { id: true, userId: true } }),
+      prisma.role.findFirst({ where: { id: roleId, orgId }, select: { id: true, name: true, position: true } }),
+    ]);
+    if (!member || !role) {
+      res.status(404).json({ error: 'Membre ou rôle introuvable dans cette organisation' });
+      return;
+    }
+    if (role.name === 'OWNER' && !perm.isOwner) {
+      res.status(403).json({ error: 'Seul le propriétaire peut retirer le rôle OWNER' });
+      return;
+    }
+
+    // Hiérarchie : ni un rôle, ni un membre de rang égal ou supérieur
+    // (audit QA6).
+    if (!perm.isOwner && (
+      !(await canActOnRole(userId, orgId, role)) ||
+      !(await canActOnMember(userId, orgId, member.userId))
+    )) {
+      res.status(403).json({ error: 'Vous ne pouvez pas agir sur un rôle ou un membre de rang égal ou supérieur au vôtre' });
+      return;
+    }
+
     await prisma.memberRole.deleteMany({
-      where: { memberId, roleId },
+      where: { memberId: member.id, roleId: role.id },
     });
+    invalidateUserPermissions(member.userId);
+
+    io.to(`org:${orgId}`).emit('roles:updated');
 
     res.status(204).send();
 
@@ -485,8 +570,11 @@ router.get('/:orgId/spaces/:spaceId/permissions', async (req: Request, res: Resp
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
-    const perm = await getPermission(userId, { orgId, spaceId });
-    if (!perm) {
+    // ORG_ROLES ou membre de l'espace : les surcharges d'un espace étaient
+    // lisibles par tout membre de l'org (audit QA3).
+    const perm = await getPermission(userId, { orgId });
+    const space = await prisma.workSpace.findFirst({ where: { id: spaceId, orgId }, select: { id: true } });
+    if (!perm || !space || (!perm.permissions['ORG_ROLES'] && !(await isSpaceMember(userId, spaceId, perm)))) {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
@@ -520,15 +608,30 @@ router.put('/:orgId/spaces/:spaceId/permissions', async (req: Request, res: Resp
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
-    const perm = await getPermission(userId, { orgId, spaceId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    // Résolu au niveau org, sans spaceId : une surcharge déjà obtenue ne doit
+    // pas justifier la suivante (audit QA3).
+    const perm = await getPermission(userId, { orgId });
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
+      return;
+    }
+
+    const space = await prisma.workSpace.findFirst({ where: { id: spaceId, orgId }, select: { id: true } });
+    if (!space) {
+      res.status(404).json({ error: 'Espace introuvable dans cette organisation' });
       return;
     }
 
     const parsed = setPermissionsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Données invalides', details: parsed.error.flatten() });
+      return;
+    }
+
+    const previous = await prisma.spacePermission.findMany({ where: { spaceId } });
+    const refusal = await checkOverrideChange(orgId, userId, perm, previous, parsed.data.overrides);
+    if (refusal) {
+      res.status(refusal.status).json(refusal);
       return;
     }
 
@@ -614,8 +717,9 @@ router.put('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
     const folderId = String(req.params.folderId);
     const userId = req.user!.sub;
 
-    const perm = await getPermission(userId, { orgId, spaceId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    // Résolu au niveau org (audit QA3).
+    const perm = await getPermission(userId, { orgId });
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
       return;
     }
@@ -637,6 +741,13 @@ router.put('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
     const parsed = setPermissionsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Données invalides', details: parsed.error.flatten() });
+      return;
+    }
+
+    const previous = await prisma.folderPermission.findMany({ where: { folderId } });
+    const refusal = await checkOverrideChange(orgId, userId, perm, previous, parsed.data.overrides);
+    if (refusal) {
+      res.status(refusal.status).json(refusal);
       return;
     }
 
@@ -718,7 +829,7 @@ router.put('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
     const userId = req.user!.sub;
 
     const perm = await getPermission(userId, { orgId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['ORG_ROLES'])) {
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
       res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
       return;
     }
@@ -738,6 +849,13 @@ router.put('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
     const parsed = setPermissionsSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Données invalides', details: parsed.error.flatten() });
+      return;
+    }
+
+    const previous = await prisma.filePermission.findMany({ where: { fileId } });
+    const refusal = await checkOverrideChange(orgId, userId, perm, previous, parsed.data.overrides);
+    if (refusal) {
+      res.status(refusal.status).json(refusal);
       return;
     }
 

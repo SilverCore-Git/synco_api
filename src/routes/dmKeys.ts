@@ -63,9 +63,15 @@ router.post('/:peerId/key', express.json(), async (req: Request, res: Response):
   try {
     const userId = req.user!.sub;
     const peerId = String(req.params.peerId);
-    const { encryptedKeyForMe, encryptedKeyForPeer } = req.body;
+    const { encryptedKeyForMe, encryptedKeyForPeer, commitment, signature } = req.body;
 
     if (typeof encryptedKeyForMe !== 'string' || typeof encryptedKeyForPeer !== 'string') {
+      res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
+    // FC4 §2 : une seule clé, une seule signature pour les deux copies.
+    if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
+      || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
       res.status(400).json({ error: 'Invalid payload' });
       return;
     }
@@ -90,10 +96,16 @@ router.post('/:peerId/key', express.json(), async (req: Request, res: Response):
               select: { id: true },
             });
             if (existing) throw new KeyAlreadyExistsError();
-            const data = [{ userOneId, userTwoId, ownerId: userId, version: 1, encryptedKey: encryptedKeyForMe }];
+            const data = [{
+              userOneId, userTwoId, ownerId: userId, version: 1, encryptedKey: encryptedKeyForMe,
+              creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
+            }];
             // MP à soi-même : une seule copie, sinon les deux lignes violent l'unicité (P2002 → 409 à chaque envoi).
             if (peerId !== userId) {
-              data.push({ userOneId, userTwoId, ownerId: peerId, version: 1, encryptedKey: encryptedKeyForPeer });
+              data.push({
+                userOneId, userTwoId, ownerId: peerId, version: 1, encryptedKey: encryptedKeyForPeer,
+                creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
+              });
             }
             await tx.dMConversationKey.createMany({ data });
           }, { isolationLevel: 'Serializable' });

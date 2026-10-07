@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
+import { isSpaceMember, requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
 
@@ -54,6 +55,13 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
+    // Appartenance à l'org et à l'espace revérifiée (audit QA2).
+    const access = await requireSpaceAccess(userId, spaceId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
     const threads = await prisma.thread.findMany({
       where: { workspaceId: spaceId, membersId: { has: userId } },
       orderBy: { index: 'asc' },
@@ -78,6 +86,13 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
 
     const threadId = String(req.params.threadId);
     const userId = req.user!.sub;
+
+    // membersId seul ne prouvait plus rien après une expulsion (audit QA2).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(404).json({ error: 'Thread not found' });
+      return;
+    }
 
     const thread = await prisma.thread.findFirst({
       where: { id: threadId, membersId: { has: userId } },
@@ -106,7 +121,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
     try {
 
       const orgId = String(req.params.orgId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = req.body;
       const userId = req.user!.sub;
 
       const org = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -177,10 +192,19 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
           isReadOnly: isReadOnly || false,
           isPrivate: isPrivate || false,
           writersId: writersId || [],
-          e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
+          // Tous les salons (texte ET vocal) doivent être E2EE — un salon
+          // vocal créé sans ThreadKey ne pourrait plus jamais être chiffré.
+          e2eeKeys: keys && keys.length > 0 ? {
+            // FC4 §2 : creatorId est toujours l'appelant authentifié, jamais
+            // une valeur du corps de la requête — commitment/signature sont
+            // partagés par tout le lot (une seule ThreadKey, un scellé par
+            // destinataire).
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
-              encryptedKey: k.encryptedKey
+              encryptedKey: k.encryptedKey,
+              creatorId: userId,
+              commitment: commitment ?? null,
+              signature: signature ?? null,
             }))
           } : undefined
         },
@@ -213,7 +237,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
   try {
 
       const spaceId = String(req.params.spaceId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId } = req.body;
+      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = req.body;
       const userId = req.user!.sub;
 
       const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
@@ -226,6 +250,12 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
       const perm = await getPermission(userId, { spaceId });
       if (!perm || !perm.permissions['FOLDER_CREATE']) {
         res.status(403).json({ error: 'Forbidden: you cannot create threads in this space' });
+        return;
+      }
+      // FOLDER_CREATE est accordé à MEMBER par défaut : sans ce contrôle, tout
+      // membre de l'org créait des salons dans un espace restreint (audit QA12).
+      if (!(await isSpaceMember(userId, spaceId, perm))) {
+        res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
         return;
       }
 
@@ -285,10 +315,15 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
           isReadOnly: isReadOnly || false,
           isPrivate: isPrivate || false,
           writersId: writersId || [],
-          e2eeKeys: type === 'text' && keys && keys.length > 0 ? {
+          // Tous les salons (texte ET vocal) doivent être E2EE — un salon
+          // vocal créé sans ThreadKey ne pourrait plus jamais être chiffré.
+          e2eeKeys: keys && keys.length > 0 ? {
             create: keys.map((k: { userId: string; encryptedKey: string }) => ({
               userId: k.userId,
-              encryptedKey: k.encryptedKey
+              encryptedKey: k.encryptedKey,
+              creatorId: userId,
+              commitment: commitment ?? null,
+              signature: signature ?? null,
             }))
           } : undefined
         },
@@ -315,6 +350,113 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
     
 });
 
+// POST /api/threads/:threadId/bootstrap-e2ee - Backfill a ThreadKey for a
+// thread that currently has none (e.g. a voice channel created before
+// vocal threads also generated one — cf. CreateNewThread.vue).
+router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Promise<void> => {
+  try {
+
+    const threadId = String(req.params.threadId);
+    const userId = req.user!.sub;
+    const { keys, commitment, signature } = req.body;
+
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
+    const thread = await prisma.thread.findUnique({
+      where: { id: threadId },
+      include: { workspace: { select: { orgId: true } } },
+    });
+    if (!thread) {
+      res.status(404).json({ error: 'Salon introuvable.' });
+      return;
+    }
+
+    // requireThreadAccess suffit pour LIRE un salon non-privé d'espace (tout
+    // membre de l'espace), mais pas pour écrire sa clé média : seul un
+    // membre explicite du salon — celui à qui la clé sera réellement
+    // distribuée côté appel — peut déclencher le bootstrap. Sans ça,
+    // n'importe quel membre de l'espace pouvait injecter une clé AES
+    // arbitraire pour les vrais membres du salon.
+    if (!thread.membersId.includes(userId) && !access.perm.isOwner) {
+      res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de ce salon" });
+      return;
+    }
+
+    if (!Array.isArray(keys) || keys.length === 0 || keys.length > 500) {
+      res.status(400).json({ error: 'Clés invalides.' });
+      return;
+    }
+    for (const k of keys) {
+      if (typeof k?.userId !== 'string' || typeof k?.encryptedKey !== 'string'
+        || k.encryptedKey.length === 0 || k.encryptedKey.length > 4096) {
+        res.status(400).json({ error: 'Clés invalides.' });
+        return;
+      }
+    }
+    // Les destinataires doivent être membres du salon ET toujours membres de
+    // l'organisation — même double contrôle que /org et /space (C7) : un
+    // membersId du salon pas encore purgé après un départ/exclusion ne doit
+    // pas suffire à recevoir une nouvelle copie de clé.
+    const keyRecipients: string[] = keys.map((k: { userId: string }) => k.userId);
+    if (keyRecipients.some(id => !thread.membersId.includes(id))) {
+      res.status(400).json({ error: "Un ou plusieurs destinataires ne sont pas membres du salon" });
+      return;
+    }
+    const orgId = thread.organizationId ?? thread.workspace?.orgId;
+    if (!orgId) {
+      res.status(500).json({ error: 'Organisation introuvable pour ce salon.' });
+      return;
+    }
+    const validRecipients = await prisma.orgMember.count({
+      where: { userId: { in: keyRecipients }, organizationId: orgId },
+    });
+    if (validRecipients !== keyRecipients.length) {
+      res.status(400).json({ error: "Un ou plusieurs destinataires ne sont pas membres de l'organisation" });
+      return;
+    }
+    if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
+      || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+      res.status(400).json({ error: 'Enveloppe invalide.' });
+      return;
+    }
+
+    // Bootstrap uniquement si personne n'a encore de clé pour ce salon :
+    // deux membres qui "réparent" en même temps avec deux clés AES
+    // différentes casseraient l'appel pour tout le monde plutôt que de le
+    // réparer (même règle de non-remplacement que /spaces/:id/key/share,
+    // audit QW5).
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.threadKey.count({ where: { threadId } });
+      if (existing > 0) return null;
+      return tx.threadKey.createMany({
+        data: keys.map((k: { userId: string; encryptedKey: string }) => ({
+          threadId,
+          userId: k.userId,
+          encryptedKey: k.encryptedKey,
+          creatorId: userId,
+          commitment: commitment ?? null,
+          signature: signature ?? null,
+        })),
+      });
+    });
+
+    if (result === null) {
+      res.status(409).json({ error: 'Ce salon a déjà une clé de chiffrement.', alreadyBootstrapped: true });
+      return;
+    }
+
+    res.status(201).json({ ok: true, count: result.count });
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // PATCH /api/threads/:threadId - Update thread
 router.patch(
   '/:threadId',
@@ -339,8 +481,16 @@ router.patch(
         return;
       }
 
-      const perm = await getPermission(userId, { threadId });
-      if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_MANAGE'])) {
+      // Accès réel au salon (privé, espace) avant toute gestion : un porteur
+      // de FOLDER_MANAGE renommait un salon privé dont il n'était pas membre
+      // et en recevait la liste des membres (audit QA13).
+      const access = await requireThreadAccess(userId, threadId);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error });
+        return;
+      }
+      const perm = access.perm;
+      if (!perm.isOwner && !perm.permissions['FOLDER_MANAGE']) {
         res.status(403).json({ error: 'Forbidden: You do not have permission to update this thread' });
         return;
       }
@@ -421,8 +571,14 @@ router.delete('/:threadId', async (req: Request, res: Response): Promise<void> =
       return;
     }
 
-    const perm = await getPermission(userId, { threadId });
-    if (!perm || (perm.role !== 'OWNER' && !perm.permissions['FOLDER_DELETE'])) {
+    // Accès réel au salon + surcharges de son espace (audit QA13).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const perm = access.perm;
+    if (!perm.isOwner && !perm.permissions['FOLDER_DELETE']) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this thread' });
       return;
     }

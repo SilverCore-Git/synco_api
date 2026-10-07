@@ -54,6 +54,10 @@ function baseWhere(ctx: CollectContext, filters: TaskFilters) {
         organizationId: ctx.scope.orgId,
         ...(ctx.scope.spaceId ? { spaceId: ctx.scope.spaceId } : {}),
         archived: false,
+        // Une tâche hors espace n'est visible que de son créateur et de ses
+        // assignés (cf. listMyTasks) : « anyone » ne l'étend qu'aux espaces,
+        // que le garde-fou de permission filtre ensuite (audit QA8).
+        AND: [{ OR: [{ spaceId: { not: null } }, { creatorId: ctx.userId }, { assignees: { some: { id: ctx.userId } } }] }],
         ...(filters.assignee === 'me' ? { assignees: { some: { id: ctx.userId } } } : {}),
         ...(filters.tagIds && filters.tagIds.length > 0
             ? { tags: { some: { id: { in: filters.tagIds } } } }

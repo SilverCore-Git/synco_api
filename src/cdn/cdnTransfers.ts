@@ -1,11 +1,11 @@
 import { randomUUID } from 'crypto';
 import { Prisma, type CdnTransfer, type StoredFile } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
-import { io } from '@/websocket/ws.js';
 import { cdnConfig } from './cdnConfig.js';
 import { abortCdnUpload } from './cdnClient.js';
 import { isValidGeometry, partCount, signUploadTicket, UPLOAD_TICKET_TTL_SECS } from './cdnTickets.js';
 import { canWriteStoredFile } from './fileAccess.js';
+import { emitFileEvent } from './fileEvents.js';
 import { fileManager, toFileResponse } from './FileManager.js';
 import { openTransferWithQuota } from './storageQuota.js';
 import { resolveUploadTarget, type UploadTargetInput } from './uploadTarget.js';
@@ -337,7 +337,7 @@ export async function completeTransfer(tid: string, body: CompleteBody): Promise
     }
 
     const response = toFileResponse(file);
-    io.to(`org:${file.orgId}`).emit('file-added', { file: response });
+    emitFileEvent('file-added', file);
     return { status: 201, body: response };
 }
 
@@ -385,7 +385,7 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
 
         await fileManager.deleteBlob(current.blobId);
         const response = toFileResponse(file);
-        io.to(`org:${file.orgId}`).emit('file-updated', { file: response });
+        emitFileEvent('file-updated', file);
         return { status: 200, body: response };
     }
 }

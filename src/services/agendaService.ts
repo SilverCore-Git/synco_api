@@ -30,6 +30,14 @@ function eventEmailMetadata(event: { title: string; startAt: Date; endAt: Date; 
     };
 }
 
+/** Verbe affiché dans la notification EVENT_RSVP — le statut brut (ACCEPTED/
+ *  DECLINED/TENTATIVE) ne doit jamais atteindre l'utilisateur tel quel. */
+const RSVP_VERB: Record<'ACCEPTED' | 'DECLINED' | 'TENTATIVE', string> = {
+    ACCEPTED: "A accepté l'invitation à",
+    DECLINED: "A décliné l'invitation à",
+    TENTATIVE: 'A répondu « Peut-être » à',
+};
+
 // Accès "propriétaire de l'agenda" — self, org owner, ou un accès explicite
 // accordé via CalendarAccessGrant (voir calendarAccessService.ts). Une ligne
 // de grant ne compte que si elle est ACCEPTED : PENDING/DECLINED/REVOKED
@@ -43,8 +51,11 @@ async function findAcceptedGrant(orgId: string, ownerUserId: string, granteeUser
 async function assertCanView(userId: string, orgId: string, ownerUserId: string): Promise<ServiceResult<never> | null> {
     if (userId === ownerUserId) return null;
 
+    // Un grant ne vaut que tant que le demandeur est membre de l'org : il
+    // survivait à l'expulsion (audit QA2).
     const perm = await getPermission(userId, { orgId });
-    if (perm?.isOwner) return null;
+    if (!perm) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+    if (perm.isOwner) return null;
 
     const grant = await findAcceptedGrant(orgId, ownerUserId, userId);
     if (grant) return null; // READ ou WRITE suffisent pour consulter
@@ -56,7 +67,8 @@ async function assertCanWrite(userId: string, orgId: string, ownerUserId: string
     if (userId === ownerUserId) return null;
 
     const perm = await getPermission(userId, { orgId });
-    if (perm?.isOwner) return null;
+    if (!perm) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+    if (perm.isOwner) return null;
 
     const grant = await findAcceptedGrant(orgId, ownerUserId, userId);
     if (grant?.level === 'WRITE') return null;
@@ -213,7 +225,7 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
     });
 
     for (const attendeeId of uniqueAttendeeIds) {
-        await createAndSendNotification({
+        const notification = await createAndSendNotification({
             userId: attendeeId,
             senderId: userId,
             type: 'EVENT_INVITE',
@@ -222,6 +234,10 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
             data: { type: 'EVENT_INVITE', eventId: event.id, route: `/${orgId}/agenda?eventId=${event.id}` },
             metadata: eventEmailMetadata(event)
         });
+        // createAndSendNotification ne pousse que l'e-mail/le push mobile : sans cet
+        // emit, le centre de notifications (useNotification.ts, écoute 'notification:push')
+        // ne se met à jour qu'au prochain rechargement, pas en direct (audit agenda).
+        io.to(`user:${attendeeId}`).emit('notification:push', notification);
     }
 
     for (const uid of new Set([ownerId, userId, ...uniqueAttendeeIds])) {
@@ -315,7 +331,7 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
         if (toAdd.length > 0) {
             await prisma.eventAttendee.createMany({ data: toAdd.map(id => ({ eventId, userId: id, status: 'PENDING' })) });
             for (const id of toAdd) {
-                await createAndSendNotification({
+                const notification = await createAndSendNotification({
                     userId: id,
                     senderId: userId,
                     type: 'EVENT_INVITE',
@@ -324,6 +340,7 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
                     data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` },
                     metadata: eventEmailMetadata(updated)
                 });
+                io.to(`user:${id}`).emit('notification:push', notification);
             }
         }
     }
@@ -499,7 +516,7 @@ export async function addAttendees(userId: string, orgId: string, eventId: strin
     const attendees = await prisma.eventAttendee.findMany({ where: { eventId, userId: { in: toAdd } } });
 
     for (const id of toAdd) {
-        await createAndSendNotification({
+        const notification = await createAndSendNotification({
             userId: id,
             senderId: userId,
             type: 'EVENT_INVITE',
@@ -508,6 +525,7 @@ export async function addAttendees(userId: string, orgId: string, eventId: strin
             data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` },
             metadata: eventEmailMetadata(event)
         });
+        io.to(`user:${id}`).emit('notification:push', notification);
         io.to(`user:${id}`).emit('agenda:event-updated', { event });
     }
     io.to(`user:${event.creatorId}`).emit('agenda:event-updated', { event });
@@ -553,14 +571,15 @@ export async function respondToInvite(userId: string, orgId: string, eventId: st
     io.to(`user:${userId}`).emit('agenda:rsvp-updated', { eventId, attendee });
 
     if (event.creatorId !== userId) {
-        await createAndSendNotification({
+        const notification = await createAndSendNotification({
             userId: event.creatorId,
             senderId: userId,
             type: 'EVENT_RSVP',
             title: 'Réponse à une invitation',
-            body: `A répondu "${status}" à "${event.title}"`,
+            body: `${RSVP_VERB[status]} "${event.title}"`,
             data: { type: 'EVENT_RSVP', eventId, route: `/${orgId}/agenda?eventId=${eventId}` }
         });
+        io.to(`user:${event.creatorId}`).emit('notification:push', notification);
     }
 
     return ok(attendee);

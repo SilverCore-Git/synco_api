@@ -99,20 +99,15 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
         return;
       }
 
-      // Verify access to the thread's org BEFORE any write. getPermission derives
-      // the thread's real orgId itself and refuses if the caller isn't a member.
-      const perm = await getPermission(senderId, { threadId });
-      if (!perm) {
-        res.status(403).json({ error: 'Forbidden' });
+      // Même règle que la lecture (GET /threads/:id) et que send-message :
+      // org, espace et salon privé. getPermission seul laissait écrire un
+      // membre de l'org hors de l'espace (audit QA12).
+      const access = await requireThreadAccess(senderId, threadId);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error });
         return;
       }
-
-      // A private thread requires explicit membership: org membership alone
-      // is not enough to access it.
-      if (thread.isPrivate && !thread.membersId.includes(senderId)) {
-        res.status(403).json({ error: 'Forbidden' });
-        return;
-      }
+      const perm = access.perm;
 
       if (!perm.permissions['WRITE']) {
         res.status(403).json({ error: 'Forbidden: write permission required' });
@@ -127,7 +122,10 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
             canWrite = true;
         } else {
             const perm = await getPermission(senderId, { threadId });
-            if (perm && (perm.role === 'ADMIN' || perm.role === 'OWNER')) {
+            // Même règle que le chemin WebSocket : `role === 'ADMIN'` n'était
+            // jamais écrit dans OrgMember.role, les administrateurs étaient
+            // refusés (audit QA20).
+            if (perm && (perm.isOwner || perm.permissions['FOLDER_MANAGE'])) {
                 canWrite = true;
             }
         }
@@ -233,7 +231,9 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
       const message = await prisma.message.findUnique({
         where: { id: messageId },
-        include: { sender: true },
+        // `sender` n'est jamais lu ci-dessous (seul `senderId`/`isWebhook`
+        // comptent) : pas de raison de déchiffrer la ligne User (audit QA1).
+        select: { id: true, senderId: true, isWebhook: true, threadId: true },
       });
 
       if (!message) {
@@ -248,6 +248,14 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
       if (message.senderId !== userId) {
         res.status(403).json({ error: 'Forbidden: You can only edit your own messages' });
+        return;
+      }
+
+      // Être l'auteur ne suffit pas : un membre expulsé réécrivait encore ses
+      // anciens messages (audit QA2).
+      const access = await requireThreadAccess(userId, message.threadId);
+      if (!access.ok) {
+        res.status(access.status).json({ error: access.error });
         return;
       }
 

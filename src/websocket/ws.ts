@@ -10,6 +10,7 @@ import jwksClient from 'jwks-rsa';
 import { prisma } from "@/lib/prisma.js";
 import { LRUCache } from 'lru-cache';
 import * as presence from "@/services/presence.js";
+import { isValidWsPayload, safeOn } from "./wsSafety.js";
 import "dotenv/config";
 
 // Keyed by userId rather than per-socket: a client opening several
@@ -41,7 +42,6 @@ const LIGHT_EVENTS = new Set([
 ]);
 const RATE_LIMITS = { light: 600, default: 300 } as const; // événements / minute / utilisateur
 const RATE_LIMIT_ERROR = "Trop de requêtes, réessayez dans quelques secondes.";
-
 
 // `__dirname` n'existe pas en ESM et Bun le fige à la valeur résolue au
 // moment du build plutôt qu'à l'exécution (cf. src/index.ts) — on reconstruit
@@ -324,11 +324,21 @@ io.on("connection", (socket) => {
             return next(new Error("Invalid payload format"));
         }
 
+        // Forme du payload (audit QW1) : tout événement hors de la petite
+        // liste à payload non objet doit recevoir soit rien, soit un objet
+        // — jamais une chaîne/nombre/null/undefined qu'un `({ x }) => …`
+        // ferait planter à la déstructuration (reproduit dans l'audit).
+        if (!isValidWsPayload(event, args)) {
+            const ack = args[args.length - 1];
+            if (typeof ack === 'function') ack({ error: 'Payload invalide.' });
+            return next(new Error('Invalid payload'));
+        }
+
         next();
     });
 
     routes.forEach((registerRoutes: Function) => {
-        registerRoutes(io, socket);
+        registerRoutes(io, safeOn(socket));
     });
 
 });
@@ -344,6 +354,22 @@ export const disconnectBannedUser = async (userId: string, bannedAt: Date, reaso
     io.to(`user:${userId}`).emit('auth:banned', { bannedAt, reason });
     const sockets = await io.in(`user:${userId}`).fetchSockets();
     sockets.forEach(s => s.disconnect(true));
+};
+
+/**
+ * Prévient en temps réel les membres connectés d'une organisation qui vient
+ * d'être bannie — sans cet événement, ils ne le verraient qu'au prochain
+ * appel HTTP sur cette organisation. Contrairement à disconnectBannedUser,
+ * on ne coupe pas les sockets : un même utilisateur peut être membre d'autres
+ * organisations non bannies, pour lesquelles sa connexion doit rester valide.
+ */
+export const notifyOrgBanned = (orgId: string, bannedAt: Date, reason: string | null): void => {
+    io.to(`org:${orgId}`).emit('org:banned', { orgId, bannedAt, reason });
+};
+
+/** Lève le bannissement d'une organisation côté clients déjà connectés. */
+export const notifyOrgUnbanned = (orgId: string): void => {
+    io.to(`org:${orgId}`).emit('org:unbanned', { orgId });
 };
 
 console.log("Socket.IO server running...");

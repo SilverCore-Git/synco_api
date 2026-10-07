@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
+import { emitNewMessageNotif } from '@/websocket/newMessageNotif.js';
 import getPermission from '@/utils/getPermission.js';
 import {
   generateToken,
@@ -24,7 +25,7 @@ import { createAndSendNotification, filterUnmutedRecipients } from '@/services/n
 import type { Response } from 'express';
 import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
 import crypto from 'crypto';
-import { webhookPayloadSchema } from '@/middleware/webhookValidation.js';
+import { webhookPayloadSchema, sanitizeWebhookEmbeds } from '@/middleware/webhookValidation.js';
 import { ZodError } from 'zod';
 import { missingWebhookPermissions } from '@/utils/webhookPermissions.js';
 
@@ -950,14 +951,31 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     // 2. Détection du format et mapping
     let finalPayload = processedPayload;
     
-    if (isSyncoPayload(payload)) {
+    if (req.isGithubWebhook) {
+      // La route /github ne doit JAMAIS traiter le corps comme déjà « au
+      // format Synco » : `isGithubWebhook` a court-circuité Zod/l'assainis-
+      // sement dans webhookValidation, donc un appelant qui pose `_synco`
+      // dans son corps (en plus d'un `embeds` arbitraire) sautait aussi le
+      // mapping GitHub et publiait des embeds non assainis tels quels
+      // (audit QI1 / FX6). Un appel sur /github passe toujours par le mapper.
+      finalPayload = mapGitHubToSynco(payload, undefined);
+    } else if (isSyncoPayload(payload)) {
       // Déjà au format Synco
     } else if (isDiscordPayload(payload)) {
       finalPayload = mapDiscordToSynco(payload);
-    } else if (req.isGithubWebhook || isGitHubPayload(payload)) {
+    } else if (isGitHubPayload(payload)) {
       finalPayload = mapGitHubToSynco(payload, payload._synco?.mappings);
     }
-    
+
+    // Filet commun à tous les chemins : la route /github arrive ici avec un
+    // payload mappé mais jamais assaini (webhookValidation l'a laissé brut),
+    // et un payload déjà « Synco » sur la route standard peut aussi porter
+    // des embeds — sanitizeWebhookEmbeds est idempotente sur un embed déjà
+    // propre, donc sûre à rappeler ici pour tout le monde (audit QI1).
+    if (finalPayload.embeds) {
+      finalPayload = { ...finalPayload, embeds: sanitizeWebhookEmbeds(finalPayload.embeds) };
+    }
+
     // 2 bis. Application des permissions du webhook
     //
     // `checkWebhookPermission` existait mais n'était montée sur aucune route :
@@ -1128,10 +1146,8 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     // (et surtout pas question) de lui fabriquer un `sender` humain.
     io.to(`thread:${targetThreadId}`).emit('new-message', message);
 
-    io.to(`space:${webhook.workspaceId}`).emit("notif:new-message", {
-      message,
-      spaceId: webhook.workspaceId
-    });
+    // Salon privé : ses seuls membres ; jamais le contenu en clair (audit QW8).
+    await emitNewMessageNotif(targetThreadId, message);
 
     // 10. Notifications persistées + push (Home, FCM/APNS) pour les membres du
     // salon — jusqu'ici un message webhook ne faisait que les deux emits

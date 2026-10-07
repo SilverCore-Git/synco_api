@@ -27,6 +27,22 @@ model User {
   keyIv               String? /// @encrypted  // Base64
   pinSalt             String? /// @encrypted  // String aléatoire
 
+  // Clé publique ECDSA P-256 (JWK) d'identité de signature — distincte de la
+  // paire RSA-OAEP ci-dessus, qui ne sert qu'au chiffrement. Audit FC4 §2 :
+  // authentifie qui a réellement créé/distribué une copie de clé symétrique
+  // (ThreadKey/WorkspaceKey/DMConversationKey/AiSessionKey ci-dessous), pas
+  // seulement "scellée pour la bonne clé publique" (ce que garantit déjà le
+  // TOFU de keyTrust.ts côté client, mais qui accepte sans preuve la toute
+  // première clé vue). Nullable : comptes existants migrés au prochain
+  // déverrouillage (synco_app crypto.ts generateSigningKeypairForMigration).
+  publicSignKey           String? @db.Text /// @encrypted
+  // Clé privée de signature, wrappée côté client sous le même master key que
+  // encryptedPrivateKey (même PIN) — stockée ici pour la même raison que
+  // encryptedPrivateKey : un second appareil/navigateur doit pouvoir la
+  // déchiffrer avec le même PIN, pas seulement celui qui l'a générée.
+  encryptedSignPrivateKey String? @db.Text /// @encrypted
+  signKeyIv               String? /// @encrypted
+
   messages           Message[]
   messageReactions   MessageReaction[]
   sentMessages       DMMessage[]         @relation("SentMessages")
@@ -79,7 +95,12 @@ model User {
   // Quotas & Pricing
   maxOrgs       Int    @default(1) // Nombre max d'organisations qu'il peut créer (tout le monde peut en créer une par défaut)
   orgMaxUsers   Int    @default(1) // Nombre max d'utilisateurs par défaut pour les orgs créées
-  orgMaxStorage BigInt @default(0) // 0 Go par défaut pour les orgs créées
+  // 1 Gio par défaut : `storageQuota.ts` traite `maxStorage <= 0` comme
+  // « illimité » (réglage admin explicite), donc hériter de 0 ici
+  // désactivait entièrement le quota de toute organisation auto-créée par
+  // un compte ordinaire — n'importe qui pouvait préallouer jusqu'à 160 Gio
+  // de disque CDN partagé sans envoyer un seul octet (audit QI2).
+  orgMaxStorage BigInt @default(1073741824)
 
   // Bannissement plateforme (panel admin). `bannedAt` non nul = compte banni :
   // toute requête API/WS est refusée (cf. middleware/banMiddleware.ts) et
@@ -154,6 +175,14 @@ model Organization {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // Bannissement plateforme (panel admin). `bannedAt` non nul = organisation
+  // bannie : toute requête API/WS la concernant est refusée (cf.
+  // middleware/orgBanMiddleware.ts et resolvePermissionsFull), et l'app
+  // affiche un écran de blocage à la place de son espace de travail.
+  bannedAt     DateTime?
+  bannedReason String?   @db.Text
+  bannedById   String?
+
   // Relations
   homeCategories              Category[]                   @relation("OrganizationHomeCategories")
   homeThreads                 Thread[]                     @relation("OrganizationHomeThreads")
@@ -176,6 +205,7 @@ model Organization {
   agendaFeedTokens            AgendaFeedToken[]
   activityReports             ActivityReport[]
 
+  @@index([bannedAt])
   @@map("organizations")
 }
 
@@ -209,6 +239,14 @@ model OrgInvite {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   creatorId String
+
+  // Adresse e-mail de la personne invitée explicitement (null = lien
+  // générique, utilisable par quiconque le possède). Quand elle est
+  // renseignée, l'acceptation est réservée à ce compte (routes/orgs.users.ts).
+  // Chiffrement non déterministe (prisma-field-encryption) : pas de filtre
+  // `where: { email }` possible, les comparaisons se font en mémoire après
+  // lecture (cf. routes/orgs.users.ts).
+  email String? /// @encrypted
 
   maxUses Int? // Nombre max d'utilisations (null = infini)
   uses    Int  @default(0)
@@ -479,6 +517,17 @@ model ThreadKey {
   userId       String
   encryptedKey String @db.Text /// @encrypted
 
+  // FC4 §2 : qui a réellement créé/scellé cette copie, et la preuve
+  // cryptographique (signature ECDSA de creatorId sur ctx|version|commitment,
+  // vérifiée côté client contre la clé de signature épinglée de creatorId).
+  // Ni commitment ni signature ne révèlent la clé symétrique elle-même — pas
+  // besoin du chiffrement de champ appliqué à encryptedKey. Nullables : une
+  // enveloppe non signée (compte pas encore migré) reste acceptée en TOFU
+  // pur côté client, comme avant cet audit.
+  creatorId  String?
+  commitment String? @db.Text
+  signature  String? @db.Text
+
   // Relations
   thread Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
@@ -506,6 +555,11 @@ model WorkspaceKey {
   version      Int    @default(1)
   encryptedKey String @db.Text /// @encrypted
 
+  // FC4 §2 — voir ThreadKey.
+  creatorId  String?
+  commitment String? @db.Text
+  signature  String? @db.Text
+
   workspace WorkSpace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -528,6 +582,11 @@ model DMConversationKey {
   version      Int      @default(1)
   encryptedKey String   @db.Text /// @encrypted
   createdAt    DateTime @default(now())
+
+  // FC4 §2 — voir ThreadKey.
+  creatorId  String?
+  commitment String? @db.Text
+  signature  String? @db.Text
 
   @@unique([userOneId, userTwoId, ownerId, version])
   @@index([userOneId, userTwoId])
@@ -1261,6 +1320,11 @@ model AiSessionKey {
   version      Int    @default(1)
   encryptedKey String @db.Text /// @encrypted
 
+  // FC4 §2 — voir ThreadKey.
+  creatorId  String?
+  commitment String? @db.Text
+  signature  String? @db.Text
+
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -1484,6 +1548,14 @@ model ExternalCalendarOAuthState {
   organizationId String
   provider       ExternalCalendarProvider @default(GOOGLE)
   codeVerifier   String
+
+  // sha256 d'un nonce posé dans un cookie httpOnly sur le navigateur qui a
+  // démarré le flux (buildAuthUrl) et revérifié au callback : sans ce lien,
+  // `state` n'authentifiait que l'UTILISATEUR Synco ayant démarré le flux,
+  // pas le NAVIGATEUR qui le termine — quiconque ouvrait l'URL de
+  // consentement générée pour quelqu'un d'autre liait son propre compte
+  // Google au compte Synco de la victime (audit QI6).
+  nonceHash String
 
   createdAt DateTime @default(now())
   expiresAt DateTime

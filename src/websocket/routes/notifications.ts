@@ -151,9 +151,15 @@ export default (io: Server, socket: Socket) => {
           notificationId
         });
 
-        // Notifier le client que la notification a été marquée comme lue
+        // Notifier le client que la notification a été marquée comme lue.
+        // `isRead` doit être présent : useNotification.ts fait
+        // `notification.isRead = data.isRead` sans filet, donc son absence ici
+        // mettait isRead à `undefined` juste après l'optimistic update à
+        // `true` — la notification réapparaissait comme non lue dans la
+        // même session, immédiatement après le clic qui venait de la retirer.
         socket.emit('notification:read', {
-          notificationId
+          notificationId,
+          isRead: true
         });
 
       } catch (error) {

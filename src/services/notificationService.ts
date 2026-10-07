@@ -258,6 +258,21 @@ export async function sendPushNotification(
     pushBody = metadata.spaceName ? `Nouveau message dans ${metadata.spaceName}` : 'Message privé';
   }
 
+  // `User.avatarUrl` n'est pas validée comme URL (updateUserSchema :
+  // z.string()) : un expéditeur peut y mettre l'adresse de son propre
+  // serveur. Ce champ part directement dans la notification système (image
+  // FCM) sans jamais passer par un <img> que la victime choisirait d'ouvrir
+  // — le simple affichage de la notification suffit à révéler son IP à
+  // l'expéditeur. Seules les URLs du CDN Synco sont acceptées ici ; le
+  // commentaire ci-dessous conserve le fallback existant (audit QW7).
+  const CDN_URL = process.env.CDN_URL;
+  const isTrustedAvatar = (url: string | undefined): url is string => {
+    if (!url || !CDN_URL) return false;
+    try {
+      return new URL(url).origin === new URL(CDN_URL).origin;
+    } catch { return false; }
+  };
+
   // Même repli que partout côté client (ChatUserBtn.vue, Notifications.vue,
   // ...) quand l'utilisateur n'a pas de photo de profil : des initiales
   // générées plutôt que rien — sauf que là, l'image part directement chez
@@ -266,7 +281,7 @@ export async function sendPushNotification(
   // futur type) portent eux aussi metadata.senderName/senderAvatar — sans
   // quoi ces push-là retombaient sur l'icône générique de l'app au lieu de
   // l'avatar de l'appelant/expéditeur.
-  const senderImage = metadata.senderAvatar || (metadata.senderName
+  const senderImage = isTrustedAvatar(metadata.senderAvatar) ? metadata.senderAvatar : (metadata.senderName
     ? `https://ui-avatars.com/api/?name=${encodeURIComponent(metadata.senderName)}&background=128a60&color=fff`
     : undefined);
 
