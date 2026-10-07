@@ -18,6 +18,7 @@
 import cron from 'node-cron';
 import { prisma } from '@/lib/prisma.js';
 import { createAndSendNotification } from '@/services/notificationService.js';
+import { io } from '@/websocket/ws.js';
 import {
     computeNextOccurrenceOnOrAfter,
     type RootEventLike,
@@ -36,20 +37,27 @@ async function fireOneOffReminders(): Promise<void> {
 
     const dueReminders = await prisma.eventReminder.findMany({
         where: { sent: false, remindAt: { lte: now } },
-        include: { event: { select: { id: true, title: true } } },
+        include: { event: { select: { id: true, title: true, organizationId: true } } },
         take: BATCH_SIZE
     });
 
     for (const reminder of dueReminders) {
         try {
-            await createAndSendNotification({
+            const notification = await createAndSendNotification({
                 userId: reminder.userId,
                 senderId: reminder.userId,
                 type: 'EVENT_REMINDER',
                 title: "Rappel d'événement",
                 body: `"${reminder.event.title}" commence bientôt.`,
-                data: { type: 'EVENT_REMINDER', eventId: reminder.event.id }
+                data: {
+                    type: 'EVENT_REMINDER',
+                    eventId: reminder.event.id,
+                    route: `/${reminder.event.organizationId}/agenda?eventId=${reminder.event.id}`
+                }
             });
+            // Sans cet emit, le centre de notifications (useNotification.ts, écoute
+            // 'notification:push') ne se met à jour qu'au prochain rechargement.
+            io.to(`user:${reminder.userId}`).emit('notification:push', notification);
 
             await prisma.eventReminder.update({
                 where: { id: reminder.id },
@@ -122,14 +130,20 @@ async function fireRecurringReminders(): Promise<void> {
 
             if (alreadyFired || fireAt > now) continue;
 
-            await createAndSendNotification({
+            const notification = await createAndSendNotification({
                 userId: reminder.userId,
                 senderId: reminder.userId,
                 type: 'EVENT_REMINDER',
                 title: "Rappel d'événement",
                 body: `"${next.title}" commence bientôt.`,
-                data: { type: 'EVENT_REMINDER', eventId: root.id, occurrenceStartAt: next.startAt }
+                data: {
+                    type: 'EVENT_REMINDER',
+                    eventId: root.id,
+                    occurrenceStartAt: next.startAt,
+                    route: `/${root.organizationId}/agenda?eventId=${root.id}`
+                }
             });
+            io.to(`user:${reminder.userId}`).emit('notification:push', notification);
 
             await prisma.eventReminder.update({
                 where: { id: reminder.id },
