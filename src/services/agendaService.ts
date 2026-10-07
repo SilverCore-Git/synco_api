@@ -217,7 +217,7 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
     });
 
     for (const attendeeId of uniqueAttendeeIds) {
-        await createAndSendNotification({
+        const notification = await createAndSendNotification({
             userId: attendeeId,
             senderId: userId,
             type: 'EVENT_INVITE',
@@ -226,6 +226,10 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
             data: { type: 'EVENT_INVITE', eventId: event.id, route: `/${orgId}/agenda?eventId=${event.id}` },
             metadata: eventEmailMetadata(event)
         });
+        // createAndSendNotification ne pousse que l'e-mail/le push mobile : sans cet
+        // emit, le centre de notifications (useNotification.ts, écoute 'notification:push')
+        // ne se met à jour qu'au prochain rechargement, pas en direct (audit agenda).
+        io.to(`user:${attendeeId}`).emit('notification:push', notification);
     }
 
     for (const uid of new Set([ownerId, userId, ...uniqueAttendeeIds])) {
@@ -319,7 +323,7 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
         if (toAdd.length > 0) {
             await prisma.eventAttendee.createMany({ data: toAdd.map(id => ({ eventId, userId: id, status: 'PENDING' })) });
             for (const id of toAdd) {
-                await createAndSendNotification({
+                const notification = await createAndSendNotification({
                     userId: id,
                     senderId: userId,
                     type: 'EVENT_INVITE',
@@ -328,6 +332,7 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
                     data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` },
                     metadata: eventEmailMetadata(updated)
                 });
+                io.to(`user:${id}`).emit('notification:push', notification);
             }
         }
     }
@@ -503,7 +508,7 @@ export async function addAttendees(userId: string, orgId: string, eventId: strin
     const attendees = await prisma.eventAttendee.findMany({ where: { eventId, userId: { in: toAdd } } });
 
     for (const id of toAdd) {
-        await createAndSendNotification({
+        const notification = await createAndSendNotification({
             userId: id,
             senderId: userId,
             type: 'EVENT_INVITE',
@@ -512,6 +517,7 @@ export async function addAttendees(userId: string, orgId: string, eventId: strin
             data: { type: 'EVENT_INVITE', eventId, route: `/${orgId}/agenda?eventId=${eventId}` },
             metadata: eventEmailMetadata(event)
         });
+        io.to(`user:${id}`).emit('notification:push', notification);
         io.to(`user:${id}`).emit('agenda:event-updated', { event });
     }
     io.to(`user:${event.creatorId}`).emit('agenda:event-updated', { event });
@@ -557,7 +563,7 @@ export async function respondToInvite(userId: string, orgId: string, eventId: st
     io.to(`user:${userId}`).emit('agenda:rsvp-updated', { eventId, attendee });
 
     if (event.creatorId !== userId) {
-        await createAndSendNotification({
+        const notification = await createAndSendNotification({
             userId: event.creatorId,
             senderId: userId,
             type: 'EVENT_RSVP',
@@ -565,6 +571,7 @@ export async function respondToInvite(userId: string, orgId: string, eventId: st
             body: `A répondu "${status}" à "${event.title}"`,
             data: { type: 'EVENT_RSVP', eventId, route: `/${orgId}/agenda?eventId=${eventId}` }
         });
+        io.to(`user:${event.creatorId}`).emit('notification:push', notification);
     }
 
     return ok(attendee);
