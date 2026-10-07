@@ -30,6 +30,14 @@ function eventEmailMetadata(event: { title: string; startAt: Date; endAt: Date; 
     };
 }
 
+/** Verbe affiché dans la notification EVENT_RSVP — le statut brut (ACCEPTED/
+ *  DECLINED/TENTATIVE) ne doit jamais atteindre l'utilisateur tel quel. */
+const RSVP_VERB: Record<'ACCEPTED' | 'DECLINED' | 'TENTATIVE', string> = {
+    ACCEPTED: "A accepté l'invitation à",
+    DECLINED: "A décliné l'invitation à",
+    TENTATIVE: 'A répondu « Peut-être » à',
+};
+
 // Accès "propriétaire de l'agenda" — self, org owner, ou un accès explicite
 // accordé via CalendarAccessGrant (voir calendarAccessService.ts). Une ligne
 // de grant ne compte que si elle est ACCEPTED : PENDING/DECLINED/REVOKED
@@ -568,7 +576,7 @@ export async function respondToInvite(userId: string, orgId: string, eventId: st
             senderId: userId,
             type: 'EVENT_RSVP',
             title: 'Réponse à une invitation',
-            body: `A répondu "${status}" à "${event.title}"`,
+            body: `${RSVP_VERB[status]} "${event.title}"`,
             data: { type: 'EVENT_RSVP', eventId, route: `/${orgId}/agenda?eventId=${eventId}` }
         });
         io.to(`user:${event.creatorId}`).emit('notification:push', notification);
