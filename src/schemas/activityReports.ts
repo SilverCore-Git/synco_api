@@ -39,7 +39,11 @@ export const SectionSchema = z.object({
     filters: SectionFiltersSchema.default({}),
 });
 
-const ScheduleShape = {
+// Exportée : réutilisée tel quel par l'outil IA 'create_email_report'
+// (services/ai/toolRegistry.ts), qui doit accepter exactement les mêmes
+// champs de planification que la création manuelle — pas une schéma
+// parallèle qui dériverait en silence de celle-ci.
+export const ScheduleShape = {
     rhythm: z.enum(['HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY']).default('DAILY'),
     /** Minutes depuis minuit ; plusieurs valeurs = plusieurs envois par jour. */
     sendTimes: z.array(z.number().int().min(0).max(MINUTES_IN_DAY - 1)).min(1).max(6).default([510]),
@@ -84,7 +88,7 @@ interface ScheduleLike {
     endsAt?: Date | null;
 }
 
-function checkSchedule(v: ScheduleLike, ctx: z.RefinementCtx): void {
+export function checkSchedule(v: ScheduleLike, ctx: z.RefinementCtx): void {
     if (!isValidTimezone(v.timezone)) {
         ctx.addIssue({ code: 'custom', message: 'Fuseau horaire inconnu', path: ['timezone'] });
     }

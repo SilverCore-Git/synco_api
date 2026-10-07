@@ -9,26 +9,21 @@ import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import authMiddleware from '../middleware/authMiddleware.js';
-import getPermission from '../utils/getPermission.js';
-import { isSpaceMember } from '@/utils/access.js';
 import {
     CreateReportSchema,
     UpdateReportSchema,
     ToggleReportSchema,
 } from '../schemas/activityReports.js';
-import { computeNextRunAt, type ReportSchedule } from '../services/activityReport/schedule.js';
+import { computeNextRunAt } from '../services/activityReport/schedule.js';
 import { generateReport, generateAndSend, loadReport } from '../services/activityReport/generate.js';
+import {
+    reportInclude,
+    scheduleOf,
+    canUseScope,
+    createActivityReport,
+} from '../services/activityReportService.js';
 
 const router = express.Router();
-
-/** Un utilisateur ne peut pas transformer son compte en générateur d'e-mails. */
-const MAX_REPORTS_PER_USER = 5;
-
-const reportInclude = {
-    sections: { orderBy: { position: 'asc' } },
-    organization: { select: { id: true, name: true } },
-    space: { select: { id: true, name: true } },
-} as const;
 
 /** Charge un rapport en vérifiant qu'il appartient bien à l'appelant. */
 async function ownedReport(reportId: string, userId: string) {
@@ -37,46 +32,6 @@ async function ownedReport(reportId: string, userId: string) {
         include: reportInclude,
     });
     return report;
-}
-
-function scheduleOf(input: {
-    rhythm: string;
-    sendTimes: number[];
-    activeWeekdays: number[];
-    intervalHours?: number | null;
-    activeFromMinute?: number | null;
-    activeUntilMinute?: number | null;
-    dayOfMonth?: number | null;
-    timezone: string;
-    startsAt?: Date | null;
-    endsAt?: Date | null;
-}): ReportSchedule {
-    return {
-        rhythm: input.rhythm as ReportSchedule['rhythm'],
-        sendTimes: input.sendTimes,
-        activeWeekdays: input.activeWeekdays,
-        intervalHours: input.intervalHours ?? null,
-        activeFromMinute: input.activeFromMinute ?? null,
-        activeUntilMinute: input.activeUntilMinute ?? null,
-        dayOfMonth: input.dayOfMonth ?? null,
-        timezone: input.timezone,
-        startsAt: input.startsAt ?? null,
-        endsAt: input.endsAt ?? null,
-    };
-}
-
-/**
- * La portée demandée doit être accessible à l'appelant au moment où il la
- * choisit. Ça ne dispense pas du contrôle par élément à la génération : une
- * permission peut être retirée entre-temps.
- */
-async function canUseScope(userId: string, orgId: string, spaceId?: string | null): Promise<boolean> {
-    const permission = await getPermission(userId, {
-        orgId,
-        ...(spaceId ? { spaceId } : {}),
-    });
-    // Membre de l'espace, pas seulement de l'org (audit QA8).
-    return permission !== null && (!spaceId || await isSpaceMember(userId, spaceId, permission));
 }
 
 // GET /api/activity-reports
@@ -115,43 +70,13 @@ router.post('/', authMiddleware, async (req: Request, res: Response): Promise<vo
         const validated = CreateReportSchema.parse(req.body);
         const userId = req.user!.sub;
 
-        const existing = await prisma.activityReport.count({ where: { userId } });
-        if (existing >= MAX_REPORTS_PER_USER) {
-            res.status(409).json({ error: `Vous ne pouvez pas dépasser ${MAX_REPORTS_PER_USER} rapports.` });
+        const result = await createActivityReport(userId, validated.organizationId, validated);
+        if (!result.ok) {
+            res.status(result.status).json({ error: result.error });
             return;
         }
 
-        if (!(await canUseScope(userId, validated.organizationId, validated.spaceId))) {
-            res.status(403).json({ error: "Vous n'avez pas accès à cette portée." });
-            return;
-        }
-
-        const { sections, ...reportData } = validated;
-
-        const report = await prisma.activityReport.create({
-            data: {
-                ...reportData,
-                userId,
-                // Calculée à la création : sans ça, le rapport resterait inerte
-                // jusqu'au rattrapage du poller.
-                nextRunAt: computeNextRunAt(scheduleOf(validated), new Date()),
-                sections: {
-                    create: sections.map(s => ({
-                        type: s.type,
-                        position: s.position,
-                        enabled: s.enabled,
-                        customTitle: s.customTitle ?? null,
-                        displayMode: s.displayMode,
-                        itemLimit: s.itemLimit,
-                        hideWhenEmpty: s.hideWhenEmpty,
-                        filters: s.filters,
-                    })),
-                },
-            },
-            include: reportInclude,
-        });
-
-        res.status(201).json(report);
+        res.status(201).json(result.data);
     } catch (error) {
         if (error instanceof z.ZodError) {
             res.status(400).json({ error: 'Invalid data', details: error.issues });
