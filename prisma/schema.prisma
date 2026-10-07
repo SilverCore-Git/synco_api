@@ -240,6 +240,14 @@ model OrgInvite {
 
   creatorId String
 
+  // Adresse e-mail de la personne invitée explicitement (null = lien
+  // générique, utilisable par quiconque le possède). Quand elle est
+  // renseignée, l'acceptation est réservée à ce compte (routes/orgs.users.ts).
+  // Chiffrement non déterministe (prisma-field-encryption) : pas de filtre
+  // `where: { email }` possible, les comparaisons se font en mémoire après
+  // lecture (cf. routes/orgs.users.ts).
+  email String? /// @encrypted
+
   maxUses Int? // Nombre max d'utilisations (null = infini)
   uses    Int  @default(0)
 

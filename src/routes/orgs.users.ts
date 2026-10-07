@@ -2,13 +2,16 @@ import { prisma } from '@/lib/prisma.js';
 import getPermission, { invalidateUserPermissions } from '@/utils/getPermission.js';
 import { Router, Request, Response } from 'express';
 import { validateRequest } from '@/middleware/validation.js';
-import { CreateInviteSchema } from '@/validators/index.js';
+import { CreateInviteSchema, CreateEmailInviteSchema } from '@/validators/index.js';
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 import { resolveRoleEffectivePermissions, canActOnMember, getMemberRank } from '@/services/roleService.js';
 import { PERMISSION_KEYS } from '@/config/permissions.config.js';
 import { revokeOrgMembership } from '@/services/membershipRevocation.js';
+import { sendEmail } from '@/services/emailService.js';
+import { buildOrgInviteEmail } from '@/services/emailTemplates.js';
+import { appDomain } from '@/services/emailLayout.js';
 
 
 const router = Router();
@@ -205,6 +208,109 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
 })
 
 
+// /api/orgs/users/inviteLink/email invite a specific address by e-mail
+router.post('/inviteLink/email', validateRequest(CreateEmailInviteSchema), async (req: Request, res: Response): Promise<void> => {
+
+  const { organizationId, email } = req.body;
+  // Nominative : un seul usage, 7 jours. Pas configurable par l'appelant
+  // (CreateEmailInviteSchema), contrairement au lien générique.
+  const expiresAt = new Date(Date.now() + 7 * 24 * 3600000);
+
+  try {
+
+    const userId = req.user!.sub;
+
+    const perm = await getPermission(userId, { orgId: organizationId });
+
+    if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS']))
+    {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const [requester, org] = await Promise.all([
+      prisma.user.findUnique({ where: { id: userId }, select: { name: true } }),
+      prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true } }),
+    ]);
+
+    if (!org) {
+      res.status(404).json({ error: 'Organisation introuvable' });
+      return;
+    }
+
+    const normalizedEmail = (email as string).toLowerCase();
+
+    // `email` est chiffré (chiffrement non déterministe, prisma-field-
+    // encryption) : impossible de filtrer dessus en base, donc on charge le
+    // peu de lignes concernées (un org a au plus une centaine de membres,
+    // cf. CapacityGauge) et on compare en mémoire une fois déchiffré.
+    const [members, pendingInvites] = await Promise.all([
+      prisma.orgMember.findMany({
+        where: { organizationId },
+        select: { user: { select: { email: true } } },
+      }),
+      prisma.orgInvite.findMany({
+        where: { organizationId, email: { not: null } },
+        select: { id: true, email: true },
+      }),
+    ]);
+
+    // Déjà membre : une invitation n'a pas de sens, et accept() la
+    // refuserait de toute façon (409 "Already a member").
+    const alreadyMember = members.some(m => m.user.email.toLowerCase() === normalizedEmail);
+    if (alreadyMember) {
+      res.status(409).json({ error: 'Cette personne est déjà membre de l\'organisation.' });
+      return;
+    }
+
+    // Une invitation déjà en attente pour cette adresse est remplacée plutôt
+    // qu'empilée : le même bouton sert à "renvoyer" l'invitation.
+    const duplicateIds = pendingInvites
+      .filter(inv => inv.email?.toLowerCase() === normalizedEmail)
+      .map(inv => inv.id);
+    if (duplicateIds.length > 0) {
+      await prisma.orgInvite.deleteMany({ where: { id: { in: duplicateIds } } });
+    }
+
+    const code = crypto.randomUUID().replace(/-/g, '');
+
+    const invite = await prisma.orgInvite.create({
+      data: {
+        code,
+        organizationId,
+        email,
+        maxUses: 1,
+        expiresAt,
+        creatorId: userId,
+      },
+    });
+
+    const { subject, html, text } = buildOrgInviteEmail({
+      organizationName: org.name,
+      inviterName: requester?.name,
+      inviteUrl: `${appDomain()}/invite/${code}`,
+    });
+
+    const sent = await sendEmail({ to: email, subject, html, text });
+
+    if (!sent) {
+      // L'invitation existe déjà en base (utile pour "Renvoyer" ensuite) :
+      // on prévient juste que l'e-mail n'est pas parti.
+      res.status(502).json({ error: "L'invitation a été créée mais l'e-mail n'a pas pu être envoyé.", invite });
+      return;
+    }
+
+    res.status(201).json(invite);
+
+  }
+  catch (error) {
+    console.log(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+
+})
+
+
 // /api/orgs/users/inviteLink/check check an invite link
 router.post('/inviteLink/check', async (req: Request, res: Response): Promise<void> => {
 
@@ -324,7 +430,7 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true }
+      select: { id: true, email: true }
     });
 
     if (!user) {
@@ -339,6 +445,14 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
 
     if (!invite) {
       res.status(404).json({ error: 'Invite not found' });
+      return;
+    }
+
+    // Invitation nominative (inviteLink/email) : réservée au compte dont
+    // l'adresse correspond, sinon le lien envoyé par e-mail serait aussi
+    // utilisable par quiconque l'intercepte en transit, comme un lien générique.
+    if (invite.email && invite.email.toLowerCase() !== user.email.toLowerCase()) {
+      res.status(403).json({ error: 'Cette invitation est réservée à une autre adresse e-mail.' });
       return;
     }
 

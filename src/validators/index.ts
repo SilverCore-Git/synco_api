@@ -196,6 +196,14 @@ export const CreateInviteSchema = z.object({
   expiresInHours: z.number().positive().max(24 * 30).default(24 * 7),
 });
 
+// invitation nominative par e-mail : un seul usage, adresse figée côté
+// acceptation (routes/orgs.users.ts), pas de maxUses/expiresInHours
+// configurables par l'appelant (surface d'abus réduite).
+export const CreateEmailInviteSchema = z.object({
+  organizationId: z.string(),
+  email: z.string().trim().toLowerCase().email({ message: 'Adresse e-mail invalide' }).max(255),
+});
+
 export const InviteCheckResponseSchema = z.object({
   valid: z.boolean(),
   organizationName: z.string().optional(),
