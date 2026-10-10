@@ -45,7 +45,10 @@ async function getPermission(
     if (!orgId) {
         if (target.fileId) {
             const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { orgId: true } });
-            orgId = f?.orgId;
+            // Un fichier de support (SUPPORT_FEATURE.md §2.3) n'a pas d'orgId :
+            // getPermission({ fileId }) ne doit pas planter dessus, mais ne
+            // peut évidemment résoudre aucune permission d'organisation.
+            orgId = f?.orgId ?? undefined;
         } else if (target.folderId) {
             const f = await prisma.folder.findUnique({ where: { id: target.folderId }, select: { orgId: true } });
             orgId = f?.orgId;

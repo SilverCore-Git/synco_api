@@ -106,8 +106,11 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
         if (parsed.data.folderId) {
             // Et au même espace que le fichier (P18 / audit QI7) : sinon il
             // apparaissait dans l'arborescence d'un espace confidentiel.
+            // Un fichier de support n'a pas d'orgId (SUPPORT_FEATURE.md §2.3) :
+            // il ne peut de toute façon pas avoir de folderId (jamais exposé
+            // au gestionnaire de fichiers), mais le filtre doit rester valide.
             const folder = await prisma.folder.findFirst({
-                where: { id: parsed.data.folderId, orgId: file.orgId, workspaceId: file.workspaceId ?? null },
+                where: { id: parsed.data.folderId, orgId: file.orgId ?? undefined, workspaceId: file.workspaceId ?? null },
                 select: { id: true },
             });
             if (!folder) {

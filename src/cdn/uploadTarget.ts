@@ -2,6 +2,8 @@ import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember } from '@/utils/access.js';
 import { ensureTaskAttachmentsFolder } from './taskAttachmentFolder.js';
+import { getSupportRole } from '@/services/supportService.js';
+import type { SupportChannel } from '@prisma/client';
 
 /**
  * Contrôles communs à tout dépôt de fichier : appliqués à l'ouverture d'un
@@ -16,15 +18,104 @@ export interface UploadTargetInput {
     dmMessageId?: string;
     folderId?: string;
     taskId?: string;
+    // Pièce jointe de ticket de support (SUPPORT_FEATURE.md §2.3/§6) : ni
+    // organisation, ni quota, ni module "files" — un conteneur à part.
+    supportTicketId?: string;
+    supportMessageId?: string;
+    supportChannel?: SupportChannel;
 }
 
 export type UploadTargetResult =
     | { ok: true; maxStorage: bigint; taskAttachmentFolderId?: string }
     | { ok: false; status: number; error: string };
 
-export async function resolveUploadTarget(ownerId: string, input: UploadTargetInput): Promise<UploadTargetResult> {
+/** 25 Mo par fichier, 200 Mo par ticket (SUPPORT_FEATURE.md §2.3). */
+export const SUPPORT_MAX_FILE_BYTES = 25 * 1024 * 1024;
+export const SUPPORT_MAX_TICKET_BYTES = 200 * 1024 * 1024;
 
-    const { orgId, workspaceId, messageId, dmMessageId, folderId, taskId } = input;
+/**
+ * Pièce jointe de ticket de support : conteneur entièrement séparé du reste
+ * (pas d'organisation, pas de quota d'organisation, pas de module "files").
+ * Accès : le créateur du ticket (uniquement sur le canal PUBLIC) ou un
+ * membre de l'équipe support (PUBLIC ou INTERNAL) — jamais un tiers.
+ */
+async function resolveSupportUploadTarget(
+    ownerId: string,
+    supportTicketId: string,
+    supportChannel: SupportChannel | undefined,
+    supportMessageId: string | undefined,
+    size: number,
+): Promise<UploadTargetResult> {
+    if (!supportChannel) {
+        return { ok: false, status: 400, error: 'supportChannel requis pour une pièce jointe de support.' };
+    }
+
+    const ticket = await prisma.supportTicket.findUnique({
+        where: { id: supportTicketId },
+        select: { id: true, creatorId: true, status: true },
+    });
+    if (!ticket) {
+        return { ok: false, status: 404, error: 'Ticket introuvable.' };
+    }
+
+    const role = await getSupportRole(ownerId);
+    const isTeam = role !== null;
+    const isCreator = ticket.creatorId === ownerId;
+
+    if (supportChannel === 'INTERNAL') {
+        if (!isTeam) {
+            return { ok: false, status: 403, error: "Le canal interne est réservé à l'équipe support." };
+        }
+    } else if (!isTeam && !isCreator) {
+        return { ok: false, status: 403, error: 'Accès refusé à ce ticket.' };
+    }
+
+    if (ticket.status === 'CLOSED') {
+        return { ok: false, status: 409, error: 'Ce ticket est clos.' };
+    }
+
+    if (size > SUPPORT_MAX_FILE_BYTES) {
+        return { ok: false, status: 413, error: 'Fichier trop volumineux (25 Mo maximum).' };
+    }
+
+    // Plafond par ticket : somme des pièces jointes déjà stockées + les
+    // transferts encore ouverts (même logique que le quota d'organisation,
+    // voir storageQuota.ts), pour ne pas pouvoir le dépasser en multipliant
+    // les envois simultanés.
+    const [storedAgg, openAgg] = await Promise.all([
+        prisma.storedFile.aggregate({ where: { supportTicketId }, _sum: { size: true } }),
+        prisma.cdnTransfer.aggregate({ where: { supportTicketId, status: 'OPEN' }, _sum: { size: true } }),
+    ]);
+    const used = Number(storedAgg._sum.size ?? 0n) + Number(openAgg._sum.size ?? 0n);
+    if (used + size > SUPPORT_MAX_TICKET_BYTES) {
+        return { ok: false, status: 413, error: 'Limite de 200 Mo par ticket atteinte.' };
+    }
+
+    // Si un message est déjà désigné (edit-message-files), il doit
+    // appartenir à ce ticket et à ce canal, et son auteur doit être
+    // l'appelant (même règle que les threads, cf. thread.ts edit-message-files).
+    if (supportMessageId) {
+        const msg = await prisma.supportMessage.findFirst({
+            where: { id: supportMessageId, ticketId: supportTicketId, channel: supportChannel, senderId: ownerId },
+            select: { id: true },
+        });
+        if (!msg) {
+            return { ok: false, status: 403, error: 'Message de support invalide.' };
+        }
+    }
+
+    // maxStorage <= 0 = illimité (resolveUploadTarget/storageQuota.ts) : le
+    // plafond ci-dessus a déjà été appliqué, inutile d'en reposer un second.
+    return { ok: true, maxStorage: 0n };
+}
+
+export async function resolveUploadTarget(ownerId: string, input: UploadTargetInput, size?: number): Promise<UploadTargetResult> {
+
+    const { orgId, workspaceId, messageId, dmMessageId, folderId, taskId, supportTicketId, supportChannel, supportMessageId } = input;
+
+    if (supportTicketId) {
+        return resolveSupportUploadTarget(ownerId, supportTicketId, supportChannel, supportMessageId, size ?? 0);
+    }
 
     const perm = await getPermission(ownerId, { orgId, spaceId: workspaceId });
     if (!perm) {

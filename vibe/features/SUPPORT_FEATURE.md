@@ -254,6 +254,13 @@ Modifications :
 - `StoredFile.orgId` → `String?` (relation facultative) ; ajout de
   `supportMessageId String?` + relation `SupportMessage` (`onDelete: Cascade`)
   et `supportTicketId String?` (pour le plafond par ticket, sans relation).
+- `CdnTransfer.orgId` → `String?` également (écart par rapport à cette
+  section, qui ne le mentionnait pas) : le transfert réserve son quota
+  d'organisation dès l'ouverture (storageQuota.ts), donc un envoi de pièce
+  jointe de support — sans organisation — doit pouvoir s'ouvrir avec
+  `orgId: null`. Ajout de `supportMessageId String?`, `supportTicketId
+  String?`, `supportChannel SupportChannel?` sur `CdnTransfer`, rejoués à la
+  finalisation comme les autres destinations.
 - `NotificationType` : `SUPPORT_TICKET_NEW`, `SUPPORT_TICKET_ASSIGNED`,
   `SUPPORT_TICKET_REPLY`, `SUPPORT_TICKET_MENTION`, `SUPPORT_TICKET_STATUS`,
   `SUPPORT_TICKET_PRIORITY`.
