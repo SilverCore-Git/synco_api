@@ -13,6 +13,14 @@ import type { Server } from 'http';
 
 mock.module('@/websocket/ws.js', () => ({
   io: { to: () => ({ emit: () => {} }), emit: () => {} },
+
+  // Export stub ajouté pour compatibilité avec les autres fichiers de ce
+  // dossier (ex. support-feature.db.test.ts, qui importe routes/admin.js) :
+  // bun:test partage le registre de mocks entre tous les fichiers d'une même
+  // exécution, et admin.ts a besoin de ces trois exports au link-time.
+  disconnectBannedUser: async () => {},
+  notifyOrgBanned: () => {},
+  notifyOrgUnbanned: () => {},
 }));
 mock.module('@/middleware/authMiddleware.js', () => ({
   default: (_req: unknown, _res: unknown, next: () => void) => next(),

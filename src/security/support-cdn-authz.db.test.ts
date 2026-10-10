@@ -23,6 +23,14 @@ import { randomUUID } from 'crypto';
 
 mock.module('@/websocket/ws.js', () => ({
     io: { to: () => ({ emit: () => {} }), emit: () => {} },
+    // Même mock complet que support-feature.db.test.ts : bun partage le
+    // registre de modules entre fichiers de test d'une même exécution, donc
+    // un mock partiel ici écraserait celui de l'autre fichier s'il s'évalue
+    // en second (admin.ts, importé par support-feature, a besoin des trois
+    // helpers ci-dessous).
+    disconnectBannedUser: async () => {},
+    notifyOrgBanned: () => {},
+    notifyOrgUnbanned: () => {},
 }));
 mock.module('@/middleware/authMiddleware.js', () => ({
     default: (_req: unknown, _res: unknown, next: () => void) => next(),
