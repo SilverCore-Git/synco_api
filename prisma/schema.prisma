@@ -92,6 +92,14 @@ model User {
 
   activityReports ActivityReport[] @relation("UserActivityReports")
 
+  // SAV intégré (vibe/features/SUPPORT_FEATURE.md)
+  moderatorGrant          ModeratorGrant?
+  supportStaffKeyShares   SupportStaffKeyShare[]
+  supportTicketsCreated   SupportTicket[]          @relation("SupportTicketsCreated")
+  supportTicketsAssigned  SupportTicket[]          @relation("SupportTicketsAssigned")
+  supportMessagesSent     SupportMessage[]         @relation("SupportMessagesSent")
+  supportMessageReactions SupportMessageReaction[]
+
   // Quotas & Pricing
   maxOrgs       Int    @default(1) // Nombre max d'organisations qu'il peut créer (tout le monde peut en créer une par défaut)
   orgMaxUsers   Int    @default(1) // Nombre max d'utilisateurs par défaut pour les orgs créées
@@ -204,6 +212,11 @@ model Organization {
   externalCalendarConnections ExternalCalendarConnection[]
   agendaFeedTokens            AgendaFeedToken[]
   activityReports             ActivityReport[]
+
+  // Un ticket de support peut référencer une organisation à titre de contexte
+  // (facultatif) — jamais pour y donner accès : les admins d'organisation ne
+  // voient jamais les tickets (cf. SUPPORT_FEATURE.md §1).
+  supportTickets SupportTicket[]
 
   @@index([bannedAt])
   @@map("organizations")
@@ -735,8 +748,13 @@ model StoredFile {
   ownerId String
   owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
-  orgId        String
-  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  // Facultatif depuis le SAV (SUPPORT_FEATURE.md §2.3/§3) : une pièce jointe
+  // de ticket de support n'appartient à aucune organisation (ni quota, ni
+  // module "files") — elle ne porte que supportMessageId/supportTicketId.
+  // Pour toute autre pièce jointe (salon, DM, tâche, espace), orgId reste
+  // systématiquement renseigné par le serveur à la création.
+  orgId        String?
+  organization Organization? @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   workspaceId String?
   workspace   WorkSpace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
@@ -756,6 +774,16 @@ model StoredFile {
   taskId String?
   task   Task?   @relation("TaskAttachments", fields: [taskId], references: [id], onDelete: Cascade)
 
+  // Pièce jointe liée à un message de ticket de support (PUBLIC ou INTERNAL).
+  // onDelete: Cascade comme messageId ci-dessus : le fichier disparaît avec
+  // son message.
+  supportMessageId String?
+  supportMessage   SupportMessage? @relation(fields: [supportMessageId], references: [id], onDelete: Cascade)
+  // Id du ticket, sans relation Prisma formelle : ne sert qu'à calculer le
+  // plafond de 200 Mo par ticket (cf. uploadTarget.ts), pas à naviguer —
+  // même convention que Message.webhookCreatorId.
+  supportTicketId  String?
+
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
   filePermissions FilePermission[]
@@ -773,6 +801,9 @@ model StoredFile {
   // Clé étrangère SetNull : sans index, supprimer un dossier parcourt
   // toute la table files.
   @@index([folderId])
+  @@index([supportMessageId])
+  // Plafond de 200 Mo par ticket (somme des pièces jointes du ticket).
+  @@index([supportTicketId])
   @@map("files")
 }
 
@@ -795,9 +826,12 @@ model CdnTransfer {
   replace Boolean @default(false)
 
   ownerId      String
-  owner        User         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  orgId        String
-  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  owner        User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  // Facultatif pour un envoi de pièce jointe de support (aucune organisation,
+  // aucun quota d'organisation à réserver — voir uploadTarget.ts et
+  // storageQuota.ts, qui sautent le contrôle de quota quand orgId est nul).
+  orgId        String?
+  organization Organization? @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   size     BigInt // taille exacte du chiffré, compte dans le quota
   partSize Int
@@ -808,6 +842,11 @@ model CdnTransfer {
   messageId   String?
   dmMessageId String?
   taskId      String?
+
+  // Pièce jointe de ticket de support (SUPPORT_FEATURE.md §2.3/§6).
+  supportMessageId String?
+  supportTicketId  String?
+  supportChannel   SupportChannel?
 
   // Métadonnées E2EE recopiées dans StoredFile
   originalName     String /// @encrypted
@@ -1017,6 +1056,14 @@ enum NotificationType {
   MISSED_CALL
   MISSED_MEET
   WORKSPACE_ADDED
+
+  // SAV intégré (vibe/features/SUPPORT_FEATURE.md §7)
+  SUPPORT_TICKET_NEW
+  SUPPORT_TICKET_ASSIGNED
+  SUPPORT_TICKET_REPLY
+  SUPPORT_TICKET_MENTION
+  SUPPORT_TICKET_STATUS
+  SUPPORT_TICKET_PRIORITY
 }
 
 model NotificationToken {
@@ -1848,4 +1895,232 @@ model ActivityReportSection {
 
   @@index([reportId])
   @@map("activity_report_sections")
+}
+
+// ============================================
+// SAV intégré (Support) — vibe/features/SUPPORT_FEATURE.md
+// ============================================
+
+// Rôle modérateur, donné uniquement par le super-admin (même mécanique
+// qu'AdminGrant, voir admin.config.ts). L'équipe support = super-admin +
+// AdminGrant + ModeratorGrant (cf. supportService.ts getSupportRole). Un
+// modérateur n'a PAS accès à /api/admin (adminMiddleware ne regarde que
+// AdminGrant/super-admin), seulement à /api/support/* (supportMiddleware).
+model ModeratorGrant {
+  userId    String   @id
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grantedBy String
+  grantedAt DateTime @default(now())
+
+  @@map("moderator_grants")
+}
+
+// Clé d'équipe (RSA-OAEP 4096/SHA-256, versionnée). Signée par le super-admin
+// avec sa clé d'identité ECDSA (FC4) — la signature n'est pas vérifiable
+// utilement côté serveur (il faudrait la clé de signature épinglée du client,
+// qui n'existe que côté client) : elle est stockée telle quelle, le client la
+// vérifie (TOFU sur le signataire). Voir SUPPORT_FEATURE.md §2.1.
+model SupportStaffKey {
+  version   Int                    @id
+  publicKey String                 @db.Text
+  signature String                 @db.Text
+  signerId  String
+  createdAt DateTime               @default(now())
+  shares    SupportStaffKeyShare[]
+
+  @@map("support_staff_keys")
+}
+
+// Copie de la clé privée de la clé d'équipe, chiffrée pour un membre de
+// l'équipe (encryptBufferForPeer côté client). Jamais écrasée : une
+// nomination ou un comblement de manque ne font que créer (createMany
+// skipDuplicates), comme distribute-thread-keys (cf. websocket/routes/thread.ts).
+model SupportStaffKeyShare {
+  id                  String          @id @default(cuid())
+  version             Int
+  staffKey            SupportStaffKey @relation(fields: [version], references: [version], onDelete: Cascade)
+  userId              String
+  user                User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  encryptedPrivateKey String          @db.Text /// @encrypted
+  createdBy           String
+  createdAt           DateTime        @default(now())
+
+  @@unique([version, userId])
+  @@index([userId])
+  @@map("support_staff_key_shares")
+}
+
+enum SupportTicketStatus {
+  PENDING
+  IN_PROGRESS
+  WAITING_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+enum SupportTicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum SupportChannel {
+  PUBLIC
+  INTERNAL
+}
+
+enum SupportTicketEventType {
+  CREATED
+  CLAIMED
+  TRANSFERRED
+  RELEASED
+  PRIORITY_CHANGED
+  STATUS_CHANGED
+  CLOSED_BY_CLIENT
+  REOPENED_BY_CLIENT
+}
+
+model SupportTicket {
+  id     String @id // UUID v4 fourni par le client (contexte FC4 avant création)
+  number Int    @unique @default(autoincrement())
+
+  creatorId String
+  creator   User   @relation("SupportTicketsCreated", fields: [creatorId], references: [id], onDelete: Cascade)
+
+  // Contexte facultatif : jamais utilisé pour donner accès, les admins
+  // d'organisation ne voient jamais les tickets (SUPPORT_FEATURE.md §1).
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  titleCipher String? @db.Text /// @encrypted
+  titleIv     String? /// @encrypted
+
+  status     SupportTicketStatus    @default(PENDING)
+  priority   SupportTicketPriority?
+  assigneeId String?
+  assignee   User?                  @relation("SupportTicketsAssigned", fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  lastMessageAt DateTime  @default(now())
+  closedAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  keys     SupportTicketKey[]
+  messages SupportMessage[]
+  events   SupportTicketEvent[]
+  tags     SupportTicketTag[]
+
+  @@index([creatorId])
+  @@index([assigneeId])
+  @@index([status, priority])
+  @@map("support_tickets")
+}
+
+// Clé AES-GCM d'un canal de ticket, enveloppée soit pour le créateur
+// (userId, PUBLIC uniquement), soit pour la clé d'équipe courante
+// (staffKeyVersion) — exactement un des deux (contrainte applicative,
+// revérifiée par le serveur à l'écriture, cf. routes/support.ts).
+model SupportTicketKey {
+  id       String         @id @default(uuid())
+  ticketId String
+  ticket   SupportTicket  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  kind     SupportChannel
+
+  userId          String? // copie personnelle (créateur) — PUBLIC uniquement
+  staffKeyVersion Int? // copie pour la clé d'équipe
+
+  encryptedKey String @db.Text /// @encrypted
+
+  // FC4 §2 — mêmes conventions que ThreadKey.
+  creatorId  String?
+  commitment String? @db.Text
+  signature  String? @db.Text
+
+  createdAt DateTime @default(now())
+
+  @@unique([ticketId, kind, userId])
+  @@unique([ticketId, kind, staffKeyVersion])
+  @@map("support_ticket_keys")
+}
+
+model SupportMessage {
+  id       String         @id @default(cuid())
+  ticketId String
+  ticket   SupportTicket  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  channel  SupportChannel
+
+  senderId String?
+  sender   User?   @relation("SupportMessagesSent", fields: [senderId], references: [id], onDelete: SetNull)
+
+  replyToId    String?
+  replyMessage SupportMessage?  @relation("SupportMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      SupportMessage[] @relation("SupportMessageReplies")
+
+  content String  /// @encrypted
+  nonce   String  /// @encrypted
+  iv      String? /// @encrypted
+
+  edited Boolean @default(false)
+  pinned Boolean @default(false) // INTERNAL uniquement — un seul épinglé par ticket
+
+  references Json? // [{ type: 'user', id }] — mentions, fournies par le client
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  files     StoredFile[]
+  reactions SupportMessageReaction[]
+
+  @@index([ticketId, channel, createdAt])
+  @@map("support_messages")
+}
+
+model SupportMessageReaction {
+  id        String         @id @default(uuid())
+  messageId String
+  message   SupportMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emoji     String
+  createdAt DateTime       @default(now())
+
+  @@unique([messageId, userId, emoji])
+  @@map("support_message_reactions")
+}
+
+model SupportTicketEvent {
+  id       String                 @id @default(cuid())
+  ticketId String
+  ticket   SupportTicket          @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  type     SupportTicketEventType
+  actorId  String?
+  data     Json? // { from?, to?, priority?, status? }
+
+  createdAt DateTime @default(now())
+
+  @@index([ticketId, createdAt])
+  @@map("support_ticket_events")
+}
+
+model SupportTag {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  color     String // #RRGGBB
+  createdBy String
+  createdAt DateTime @default(now())
+  tickets   SupportTicketTag[]
+
+  @@map("support_tags")
+}
+
+model SupportTicketTag {
+  ticketId String
+  ticket   SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  tagId    String
+  tag      SupportTag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([ticketId, tagId])
+  @@map("support_ticket_tags")
 }
