@@ -113,6 +113,23 @@ export async function resolveUploadTarget(ownerId: string, input: UploadTargetIn
 
     const { orgId, workspaceId, messageId, dmMessageId, folderId, taskId, supportTicketId, supportChannel, supportMessageId } = input;
 
+    // Un ticket de support est un conteneur entièrement à part (pas
+    // d'organisation, pas de quota) : s'il est présent, AUCUN autre champ de
+    // destination ne doit l'être, sinon un appelant pourrait fournir
+    // supportTicketId (son propre ticket, donc accepté par
+    // resolveSupportUploadTarget) ET, par exemple, messageId/folderId d'un
+    // salon ou d'un dossier auquel il n'a pas accès — le fichier se
+    // retrouverait finalisé avec CES références-là, jamais revérifiées
+    // puisque la branche support ne les contrôle pas. Et dans l'autre sens,
+    // supportChannel/supportMessageId n'ont aucun sens sans supportTicketId.
+    const hasClassicTarget = Boolean(orgId || workspaceId || messageId || dmMessageId || folderId || taskId);
+    if (supportTicketId && hasClassicTarget) {
+        return { ok: false, status: 400, error: 'supportTicketId ne peut pas être combiné à une autre destination.' };
+    }
+    if (!supportTicketId && (supportChannel || supportMessageId)) {
+        return { ok: false, status: 400, error: 'supportChannel/supportMessageId nécessitent supportTicketId.' };
+    }
+
     if (supportTicketId) {
         return resolveSupportUploadTarget(ownerId, supportTicketId, supportChannel, supportMessageId, size ?? 0);
     }

@@ -186,7 +186,7 @@ export async function openReplaceTransfer(ownerId: string, fileId: string, input
     const file = await prisma.storedFile.findUnique({ where: { id: fileId } });
     if (!file) throw new TransferError(404, 'Fichier introuvable');
 
-    const rights = await checkReplaceRights(ownerId, file);
+    const rights = await checkReplaceRights(ownerId, file, input.size);
     if (!rights.ok) throw new TransferError(rights.status, rights.error);
 
     return open(ownerId, rights.maxStorage, {
