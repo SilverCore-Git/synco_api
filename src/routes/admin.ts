@@ -8,7 +8,7 @@ import { sendEmail } from '@/services/emailService.js';
 import { renderShell, escapeHtml, renderMarkdownEmail, ctaButton, appDomain, TONES, BRAND_DARK } from '@/services/emailLayout.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
-import { getSupportStaffIds, isSupportStaff } from '@/services/supportService.js';
+import { isSupportStaff } from '@/services/supportService.js';
 import { z } from 'zod';
 
 const router = Router();
