@@ -21,8 +21,19 @@ export type FileScope = {
  * support (PUBLIC et INTERNAL) — jamais à l'organisation, jamais par simple
  * permission READ comme le reste des fichiers (un fichier de support n'a pas
  * d'orgId sur lequel accrocher une permission).
+ *
+ * READ est ouvert à tout ce cercle (le ticket est partagé). CONTENT_DELETE
+ * est plus restreint : "tout le monde peut écrire dans tout ticket" ne doit
+ * pas dire "n'importe qui peut supprimer la pièce jointe d'un autre" — le
+ * propriétaire du fichier (déjà court-circuité par canAccessStoredFile avant
+ * cet appel) ou un admin/super-admin seulement, jamais un simple modérateur
+ * ni le client sur un fichier qu'il n'a pas lui-même envoyé.
  */
-async function canAccessSupportFile(userId: string, supportMessageId: string): Promise<boolean> {
+async function canAccessSupportFile(
+    userId: string,
+    supportMessageId: string,
+    permission: 'READ' | 'CONTENT_DELETE',
+): Promise<boolean> {
     const message = await prisma.supportMessage.findUnique({
         where: { id: supportMessageId },
         select: { channel: true, ticket: { select: { creatorId: true } } },
@@ -30,6 +41,8 @@ async function canAccessSupportFile(userId: string, supportMessageId: string): P
     if (!message) return false;
 
     const role = await getSupportRole(userId);
+    if (permission === 'CONTENT_DELETE') return role === 'admin' || role === 'superadmin';
+
     if (role !== null) return true; // équipe : PUBLIC + INTERNAL
     return message.channel === 'PUBLIC' && message.ticket.creatorId === userId;
 }
@@ -92,7 +105,7 @@ export async function canAccessStoredFile(
     if (file.ownerId === userId) return true;
 
     if (file.supportMessageId) {
-        return await canAccessSupportFile(userId, file.supportMessageId);
+        return await canAccessSupportFile(userId, file.supportMessageId, permission);
     }
 
     const perm = await getPermission(userId, {
