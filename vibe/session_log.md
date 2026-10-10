@@ -601,3 +601,63 @@ cd9bf52 security(cdn): refuser les sessions OnlyOffice hors formats bureautiques
 1. `bun run type-check` remonte encore des erreurs préexistantes sur les services calendrier (client Prisma non régénéré sur les modèles `ExternalCalendarConnection` / `ExternalEventMapping`) — sans rapport avec cette session, mais à traiter.
 2. Aucun test automatisé sur `/onlyoffice-config` : le refus 400 hors bureautique et le 403 sans `WRITE` méritent un test d'intégration.
 
+
+## 📅 **10 Octobre 2026 - SAV intégré (Support) : schéma, rôle modérateur, tickets, WS, fichiers, notifications**
+
+**Durée** : Session complète
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)
+**Complexité** : Élevée
+**Statut** : ✅ **TERMINÉ** (phases 1-3 de `vibe/features/SUPPORT_FEATURE.md`)
+
+### **Objectif**
+Implémenter le SAV intégré décrit dans `vibe/features/SUPPORT_FEATURE.md` : tickets de support avec deux canaux (PUBLIC/INTERNAL), clé d'équipe versionnée, rôle modérateur, REST + WebSocket, pièces jointes dédiées, notifications. Contrat partagé avec synco_app (branche `feature/sav`).
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/services/supportService.ts` | `getSupportRole`/`isSupportStaff`/`getSupportStaffIds` (super-admin + AdminGrant + ModeratorGrant). |
+| `src/middleware/supportMiddleware.ts` | Garde d'accès équipe support (non utilisée directement par support.ts, qui vérifie inline, mais dispo pour d'autres montages). |
+| `src/routes/support.ts` | Toutes les routes REST `/api/support/*` (§5) : rôle, clé d'équipe, tickets client/équipe, tags. |
+| `src/websocket/routes/support.ts` | Tous les événements WS `support:*` (§6), calqué sur thread.ts/reactions.ts. |
+| `src/security/support-cdn-authz.db.test.ts` | Tests des deux failles d'autorisation corrigées (voir plus bas). |
+| `src/security/support-feature.db.test.ts` | Tests des 6 points de non-régression demandés. |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|-------------|
+| `prisma/schema.prisma` | Tous les modèles/enums §3 ; `StoredFile.orgId` et `CdnTransfer.orgId` facultatifs ; `supportMessageId`/`supportTicketId`/`supportChannel` ; `NotificationType.SUPPORT_TICKET_*`. |
+| `src/routes/admin.ts` | Routes `/moderators/:id` (super-admin uniquement), `isModerator` dans `/users`, `staffKeyShares` facultatif sur nomination admin/modérateur, nettoyage des shares au retrait. |
+| `src/cdn/uploadTarget.ts` | Branche support (conteneur séparé, 25 Mo/fichier, 200 Mo/ticket), garde-fou : `supportTicketId` ne peut être combiné à aucun autre champ de destination. |
+| `src/cdn/cdnTransfers.ts`, `src/cdn/cdnTransferRoutes.ts`, `src/cdn/storageQuota.ts` | Transferts de pièces jointes de support (orgId nul, pas de quota d'organisation). |
+| `src/cdn/fileAccess.ts`, `src/cdn/cdnRoutes.ts` | Accès fichier de support (créateur PUBLIC / équipe PUBLIC+INTERNAL) ; PATCH /meta refuse tout `folderId` pour un fichier sans `orgId`. |
+| `src/utils/getPermission.ts` | `orgId` résolu depuis un fichier peut être nul (fichier de support) → deny propre au lieu de planter. |
+| `src/index.ts`, `src/websocket/routes/index.ts` | Montage de `supportRouter` et de la route WS `support`. |
+| 6 fichiers `*.test.ts` existants | Mock `@/websocket/ws.js` complété (3 exports stub) — bun:test partage le registre de mocks entre fichiers, nécessaire pour que l'import de `routes/admin.js` dans le nouveau test ne casse pas selon l'ordre de résolution. |
+
+### **Fonctionnalités Implémentées**
+✅ Schéma complet + `prisma db push` sur la base de dev locale.
+✅ Rôle modérateur, distinct d'adminMiddleware (jamais d'accès à `/api/admin`).
+✅ Clé d'équipe (`/staff-key*`) : versions, shares créés jamais écrasés, `missing-shares`.
+✅ Tickets : création (limites 10 ouverts/5 par heure), projection client/équipe, `claim` par écriture conditionnelle (409 si déjà pris), transfert/libération, PATCH statut/urgence, tags, fiche demandeur.
+✅ WebSocket : join/load-more/send/edit/delete/react/pin/typing, INTERNAL strictement réservé à l'équipe.
+✅ Pièces jointes : conteneur séparé (25 Mo/fichier, 200 Mo/ticket), deux failles d'autorisation trouvées et corrigées en revue (mélange de destination dans `resolveUploadTarget`, filtre d'organisation affaibli dans PATCH /meta).
+✅ Notifications §7 : les 8 cas du tableau, jamais le contenu d'un message.
+✅ Tests : 20 tests dédiés (6 + 2 failles), 282 tests dans `bun test` au complet (277 pass, 5 skip CDN E2E), `bun run type-check` propre (hors 3 erreurs préexistantes sans rapport).
+
+### **Commits**
+```
+f1a1a45 Ajoute le schéma Prisma du SAV intégré (SUPPORT_FEATURE.md §3)
+a1e1f78 Ajoute le rôle modérateur et sa garde d'accès
+ea3fd98 Corrige deux failles d'autorisation sur les pièces jointes de support
+24a4b68 Ajoute les routes REST des tickets de support
+ff5ec5a Ajoute le WebSocket du SAV intégré
+5eb43ab Ajoute les tests de non-régression du SAV intégré
+```
+
+### **Prochaines Étapes**
+1. Front synco_app : consommer les DTO et événements WS tels que documentés dans `vibe/features/SUPPORT_FEATURE.md` (deux écarts signalés dans ce même fichier : `CdnTransfer.orgId` facultatif, et le contexte d'upload CDN accepte désormais `supportTicketId`/`supportChannel`/`supportMessageId` en plus des champs existants).
+2. Mise en place réelle de la clé d'équipe v1 : à faire depuis le panel admin du super-admin (génération client + `POST /api/support/staff-key`), jamais côté serveur.
+3. Vérification de signature FC4 de `SupportStaffKey` : uniquement côté client (TOFU sur le signataire) — le serveur stocke sans vérifier, comme documenté dans la spec.
+4. Pas de test WebSocket automatisé (join INTERNAL refusé à un client, etc.) : couvert par la projection DTO côté REST, mais pas par un vrai client socket.io dans ce dépôt — à ajouter si une dépendance `socket.io-client` est acceptée côté dev.
