@@ -20,7 +20,16 @@ import * as path from 'path';
 const CDN_BIN = process.env.CDN_E2E_BIN;
 const run = CDN_BIN ? describe : describe.skip;
 
-mock.module('@/websocket/ws.js', () => ({ io: { to: () => ({ emit: () => {} }) } }));
+mock.module('@/websocket/ws.js', () => ({
+    io: { to: () => ({ emit: () => {} }) },
+    // Stub ajouté pour compatibilité avec les autres fichiers mockant ce même
+    // module (voir src/security/support-feature.db.test.ts) : bun:test
+    // partage le registre de mocks entre tous les fichiers d'une exécution,
+    // y compris pour un describe.skip (ce mock.module s'exécute quand même).
+    disconnectBannedUser: async () => {},
+    notifyOrgBanned: () => {},
+    notifyOrgUnbanned: () => {},
+}));
 
 const freePort = () => new Promise<number>((resolve) => {
     const server = net.createServer().listen(0, '127.0.0.1', () => {

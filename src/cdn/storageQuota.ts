@@ -61,7 +61,11 @@ export async function openTransferWithQuota(
                     return { ok: false, reason: 'too_many_bytes' } as const;
                 }
 
-                if (maxStorage > 0n) {
+                // Un transfert de pièce jointe de support (orgId nul) n'a pas
+                // de quota d'organisation à vérifier : son propre plafond (25
+                // Mo/fichier, 200 Mo/ticket) a déjà été appliqué par
+                // resolveUploadTarget avant l'appel ici.
+                if (data.orgId && maxStorage > 0n) {
                     const [files, transfers] = await Promise.all([
                         tx.storedFile.aggregate({ where: { orgId: data.orgId }, _sum: { size: true } }),
                         tx.cdnTransfer.aggregate({ where: { orgId: data.orgId, status: 'OPEN' }, _sum: { size: true } }),

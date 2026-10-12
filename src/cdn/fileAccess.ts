@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember, requireThreadAccess } from '@/utils/access.js';
+import { getSupportRole } from '@/services/supportService.js';
 
 export type FileScope = {
     id?: string;
@@ -11,7 +12,40 @@ export type FileScope = {
     dmMessageId?: string | null;
     taskId?: string | null;
     folderId?: string | null;
+    supportMessageId?: string | null;
 };
+
+/**
+ * Pièce jointe de ticket de support (SUPPORT_FEATURE.md §2.3/§6) : accès
+ * réservé au créateur du ticket (canal PUBLIC uniquement) ou à l'équipe
+ * support (PUBLIC et INTERNAL) — jamais à l'organisation, jamais par simple
+ * permission READ comme le reste des fichiers (un fichier de support n'a pas
+ * d'orgId sur lequel accrocher une permission).
+ *
+ * READ est ouvert à tout ce cercle (le ticket est partagé). CONTENT_DELETE
+ * est plus restreint : "tout le monde peut écrire dans tout ticket" ne doit
+ * pas dire "n'importe qui peut supprimer la pièce jointe d'un autre" — le
+ * propriétaire du fichier (déjà court-circuité par canAccessStoredFile avant
+ * cet appel) ou un admin/super-admin seulement, jamais un simple modérateur
+ * ni le client sur un fichier qu'il n'a pas lui-même envoyé.
+ */
+async function canAccessSupportFile(
+    userId: string,
+    supportMessageId: string,
+    permission: 'READ' | 'CONTENT_DELETE',
+): Promise<boolean> {
+    const message = await prisma.supportMessage.findUnique({
+        where: { id: supportMessageId },
+        select: { channel: true, ticket: { select: { creatorId: true } } },
+    });
+    if (!message) return false;
+
+    const role = await getSupportRole(userId);
+    if (permission === 'CONTENT_DELETE') return role === 'admin' || role === 'superadmin';
+
+    if (role !== null) return true; // équipe : PUBLIC + INTERNAL
+    return message.channel === 'PUBLIC' && message.ticket.creatorId === userId;
+}
 
 /**
  * Frontière réelle du conteneur d'un fichier, au-delà de l'organisation.
@@ -70,6 +104,10 @@ export async function canAccessStoredFile(
 ): Promise<boolean> {
     if (file.ownerId === userId) return true;
 
+    if (file.supportMessageId) {
+        return await canAccessSupportFile(userId, file.supportMessageId, permission);
+    }
+
     const perm = await getPermission(userId, {
         spaceId: file.workspaceId || undefined,
         orgId: file.orgId || undefined,
@@ -90,7 +128,7 @@ export async function canAccessStoredFile(
  */
 export async function canWriteStoredFile(userId: string, file: FileScope): Promise<boolean> {
     if (file.ownerId === userId) return true;
-    if (file.messageId || file.dmMessageId) return false;
+    if (file.messageId || file.dmMessageId || file.supportMessageId) return false;
 
     const perm = await getPermission(userId, {
         fileId: file.id,

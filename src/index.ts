@@ -76,6 +76,7 @@ import googleCalendarIntegrationRouter from './routes/googleCalendarIntegration.
 import agendaFeedRouter from './routes/agendaFeed.js';
 import mentionsRouter from './routes/mentions.js';
 import activityReportsRouter from './routes/activityReports.js';
+import supportRouter from './routes/support.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -346,6 +347,7 @@ app.use('/api/orgs', rolesRouter);
 app.use('/api/orgs', agendaRouter);
 app.use('/api/orgs', calendarAccessRouter);
 app.use('/api/orgs', externalCalendarConnectionsRouter);
+app.use('/api/support', supportRouter);
 
 // Routes Admin
 app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
