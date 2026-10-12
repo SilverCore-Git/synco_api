@@ -1,13 +1,13 @@
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import { canAccessTaskScope, requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
-import { canAccessStoredFile } from '@/cdn/fileAccess.js';
+import { canAccessStoredFile, canAccessFolder } from '@/cdn/fileAccess.js';
 import { io } from '@/websocket/ws.js';
 import { createAndSendNotification } from './notificationService.js';
 import type { ReferenceTargetType } from '@prisma/client';
 
 export interface RawReference {
-    type: 'user' | 'thread' | 'task' | 'file' | 'role';
+    type: 'user' | 'thread' | 'task' | 'file' | 'folder' | 'role';
     id: string;
 }
 
@@ -16,6 +16,7 @@ const TARGET_TYPE_MAP: Record<RawReference['type'], ReferenceTargetType> = {
     thread: 'THREAD',
     task: 'TASK',
     file: 'FILE',
+    folder: 'FOLDER',
     role: 'ROLE',
 };
 
@@ -74,6 +75,14 @@ export async function validateReferences(
                 });
                 if (!file || file.orgId !== scope.orgId) return null;
                 return (await canAccessStoredFile(senderId, file, 'READ')) ? ref : null;
+            }
+            case 'folder': {
+                const folder = await prisma.folder.findUnique({
+                    where: { id: ref.id },
+                    select: { id: true, ownerId: true, orgId: true, workspaceId: true },
+                });
+                if (!folder || folder.orgId !== scope.orgId) return null;
+                return (await canAccessFolder(senderId, folder, 'READ')) ? ref : null;
             }
             case 'role': {
                 // Un rôle n'est pas une ressource privée avec sa propre ACL

@@ -117,6 +117,37 @@ export async function canAccessStoredFile(
     return await fileContainerAllows(userId, file, perm);
 }
 
+export type FolderScope = {
+    id?: string;
+    ownerId?: string | null;
+    workspaceId?: string | null;
+    orgId?: string | null;
+};
+
+/**
+ * Lire un dossier (pour le référencer, naviguer vers son contenu…) : son
+ * propriétaire, ou un utilisateur qui a la permission READ ET accès à son
+ * conteneur — un dossier d'espace est réservé aux membres de cet espace, un
+ * dossier d'organisation (workspaceId null) au niveau organisation, comme
+ * fileContainerAllows pour StoredFile.
+ */
+export async function canAccessFolder(
+    userId: string,
+    folder: FolderScope,
+    permission: 'READ' | 'CONTENT_DELETE'
+): Promise<boolean> {
+    if (folder.ownerId === userId) return true;
+
+    const perm = await getPermission(userId, {
+        spaceId: folder.workspaceId || undefined,
+        orgId: folder.orgId || undefined,
+    });
+    if (!perm || !perm.permissions[permission]) return false;
+
+    if (folder.workspaceId) return await isSpaceMember(userId, folder.workspaceId, perm);
+    return true; // dossier d'organisation : contrôle org-level déjà fait ci-dessus
+}
+
 /**
  * Remplacer le contenu d'un fichier : son propriétaire, ou un utilisateur
  * qui a à la fois WRITE et UPLOAD (écrire du contenu suppose les deux,

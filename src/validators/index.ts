@@ -253,7 +253,7 @@ export const changePasswordSchema = z.object({
 // extraites côté client d'un message/tâche avant chiffrement — voir
 // src/services/referencesService.ts.
 export const referencesSidecarSchema = z.array(z.object({
-  type: z.enum(['user', 'thread', 'task', 'file', 'role']),
+  type: z.enum(['user', 'thread', 'task', 'file', 'folder', 'role']),
   id: z.string().min(1),
 })).max(50);
 

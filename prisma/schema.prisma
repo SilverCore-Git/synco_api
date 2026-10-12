@@ -1208,6 +1208,7 @@ enum ReferenceTargetType {
   TASK
   FILE
   ROLE
+  FOLDER
 }
 
 // Sidecar non chiffré des tokens <@:id>/<#:id>/<task:id>/<file:id>/<role:id> trouvés
