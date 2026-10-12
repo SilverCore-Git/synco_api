@@ -6,6 +6,7 @@ import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 import { getSupportRole, getSupportStaffIds, isSupportStaff, type SupportRole } from '@/services/supportService.js';
 import { createAndSendNotification } from '@/services/notificationService.js';
 import type { Prisma, SupportTicketPriority, SupportTicketStatus } from '@prisma/client';
+import { supportMessageInclude, toSupportMessageDTO } from '@/services/supportMessageDto.js';
 
 /**
  * SAV intégré — routes REST (vibe/features/SUPPORT_FEATURE.md §5).
@@ -111,7 +112,9 @@ function toKeyDTO(key: KeyRow | null | undefined) {
 const ticketWithRelationsInclude = {
     organization: { select: { id: true, name: true } },
     assignee: { select: userLiteSelect },
-    creator: { select: { ...userLiteSelect, email: true } },
+    // publicSignKey : nécessaire à l'équipe pour vérifier l'enveloppe FC4
+    // d'une clé de ticket créée par ce client (SUPPORT_FEATURE.md §2.2).
+    creator: { select: { ...userLiteSelect, email: true, publicSignKey: true } },
     keys: true,
     tags: { include: { tag: { select: { id: true, name: true, color: true } } } },
 } satisfies Prisma.SupportTicketInclude;
@@ -155,7 +158,10 @@ function toStaffDTO(ticket: TicketWithRelations) {
         updatedAt: ticket.updatedAt.toISOString(),
         lastMessageAt: ticket.lastMessageAt.toISOString(),
         closedAt: ticket.closedAt ? ticket.closedAt.toISOString() : null,
-        creator: { id: ticket.creator.id, name: ticket.creator.name, avatarUrl: ticket.creator.avatarUrl, email: ticket.creator.email },
+        creator: {
+            id: ticket.creator.id, name: ticket.creator.name, avatarUrl: ticket.creator.avatarUrl,
+            email: ticket.creator.email, publicSignKey: ticket.creator.publicSignKey,
+        },
         tags: ticket.tags.map((t) => t.tag),
         publicStaffKey: toKeyDTO(publicStaffKey),
         internalStaffKey: toKeyDTO(internalStaffKey),
@@ -466,6 +472,7 @@ router.post('/tickets', async (req: Request, res: Response): Promise<void> => {
         }
 
         let ticket: TicketWithRelations;
+        let firstMessageId = '';
         try {
             await prisma.$transaction(async (tx) => {
                 await tx.supportTicket.create({
@@ -492,12 +499,16 @@ router.post('/tickets', async (req: Request, res: Response): Promise<void> => {
                         commitment: keys.staff.commitment ?? null, signature: keys.staff.signature ?? null,
                     },
                 });
-                await tx.supportMessage.create({
+                const message = await tx.supportMessage.create({
                     data: {
                         ticketId: id, channel: 'PUBLIC', senderId: userId,
                         content: firstMessage.content, nonce: firstMessage.nonce, iv: firstMessage.iv ?? null,
                     },
                 });
+                // Renvoyé au client (ci-dessous) : sans lui, attacher les
+                // pièces jointes du premier message demandait un aller-retour
+                // support:join + support:leave juste pour en retrouver l'id.
+                firstMessageId = message.id;
                 await tx.supportTicketEvent.create({ data: { ticketId: id, type: 'CREATED', actorId: userId } });
             });
         } catch (error) {
@@ -529,7 +540,7 @@ router.post('/tickets', async (req: Request, res: Response): Promise<void> => {
             }).catch((err) => console.error('[SUPPORT] Notification ticket créé:', err))
         ));
 
-        res.status(201).json(toClientDTO(ticket, userId));
+        res.status(201).json({ ...toClientDTO(ticket, userId), firstMessageId });
     } catch (error) {
         console.error('[SUPPORT] Erreur création ticket:', error);
         res.status(500).json({ error: 'Erreur interne' });
@@ -553,12 +564,16 @@ router.get('/tickets/:id', async (req: Request, res: Response): Promise<void> =>
         res.status(404).json({ error: 'Ticket introuvable' });
         return;
     }
-    if (ticket.creatorId === userId) {
-        res.json(toClientDTO(ticket, userId));
-        return;
-    }
+    // L'équipe passe avant le créateur : un modérateur qui a ouvert son
+    // propre ticket a aussi besoin de la vue équipe (tags, fil interne,
+    // assignation) — sinon il ne verrait jamais ces tickets autrement qu'en
+    // simple client, alors qu'il en fait partie de l'équipe destinataire.
     if (await isSupportStaff(userId)) {
         res.json(toStaffDTO(ticket));
+        return;
+    }
+    if (ticket.creatorId === userId) {
+        res.json(toClientDTO(ticket, userId));
         return;
     }
     // Ni créateur ni équipe : 404 plutôt que 403, pour ne pas confirmer
@@ -583,6 +598,21 @@ router.get('/tickets/:id/events', async (req: Request, res: Response): Promise<v
         orderBy: { createdAt: 'asc' },
     });
     res.json(await Promise.all(events.map(toEventDTO)));
+});
+
+// GET /api/support/tickets/:id/pinned-message — le résumé épinglé du fil
+// interne (§8 "message épinglé") peut se trouver hors des pages d'historique
+// déjà chargées par le client ; sans cette route, il restait invisible tant
+// que son message n'avait pas été parcouru. Réservé à l'équipe : INTERNAL
+// n'atteint jamais le client (§1 "Visibilité").
+router.get('/tickets/:id/pinned-message', async (req: Request, res: Response): Promise<void> => {
+    if (!(await requireStaff(req, res))) return;
+    const ticketId = String(req.params.id);
+    const message = await prisma.supportMessage.findFirst({
+        where: { ticketId, channel: 'INTERNAL', pinned: true },
+        include: supportMessageInclude,
+    });
+    res.json(message ? toSupportMessageDTO(message) : null);
 });
 
 router.post('/tickets/:id/close', async (req: Request, res: Response): Promise<void> => {
@@ -931,7 +961,10 @@ router.get('/tickets/:id/requester', async (req: Request, res: Response): Promis
     }
     const user = await prisma.user.findUnique({
         where: { id: ticket.creatorId },
-        select: { id: true, name: true, email: true, pseudo: true, avatarUrl: true, job: true, description: true, createdAt: true },
+        select: {
+            id: true, name: true, email: true, pseudo: true, avatarUrl: true, job: true, description: true,
+            createdAt: true, publicSignKey: true,
+        },
     });
     if (!user) {
         res.status(404).json({ error: 'Demandeur introuvable' });
@@ -947,7 +980,7 @@ router.get('/tickets/:id/requester', async (req: Request, res: Response): Promis
     res.json({
         id: user.id, name: user.name, email: user.email, pseudo: user.pseudo,
         avatarUrl: user.avatarUrl, job: user.job, description: user.description,
-        createdAt: user.createdAt.toISOString(),
+        createdAt: user.createdAt.toISOString(), publicSignKey: user.publicSignKey,
         organizations: memberships.map((m) => ({
             id: m.organization.id, name: m.organization.name, role: m.role,
             roles: m.memberRoles.map((mr) => mr.role),
@@ -956,12 +989,30 @@ router.get('/tickets/:id/requester', async (req: Request, res: Response): Promis
     });
 });
 
+const staffDirectorySelect = { ...userLiteSelect, publicKey: true, publicSignKey: true } as const;
+
 router.get('/staff/members', async (req: Request, res: Response): Promise<void> => {
     if (!(await requireStaff(req, res))) return;
     const staffIds = await getSupportStaffIds();
-    const users = await prisma.user.findMany({ where: { id: { in: staffIds } }, select: userLiteSelect });
+    // publicKey/publicSignKey : la mise en place et la rotation de la clé
+    // d'équipe (§2.1) en ont besoin pour chaque membre, et l'équipe pour
+    // vérifier les enveloppes FC4 d'un collègue (créateur de la clé
+    // INTERNAL) — ni l'un ni l'autre n'est secret (déjà public par essence).
+    const users = await prisma.user.findMany({ where: { id: { in: staffIds } }, select: staffDirectorySelect });
     const roles = await Promise.all(users.map((u) => getSupportRole(u.id)));
     res.json(users.map((u, i) => ({ ...u, role: roles[i] })));
+});
+
+// GET /api/support/staff/public-keys — mise en place et rotation de la clé
+// d'équipe (§2.1) : il faut la clé publique de chaque membre pour lui
+// sceller une copie. Route dédiée plutôt que de réutiliser /users/:id,
+// bornée à l'organisation partagée (le super-admin n'est pas forcément dans
+// la même organisation que tous les modérateurs).
+router.get('/staff/public-keys', async (req: Request, res: Response): Promise<void> => {
+    if (!(await requireStaff(req, res))) return;
+    const staffIds = await getSupportStaffIds();
+    const users = await prisma.user.findMany({ where: { id: { in: staffIds } }, select: staffDirectorySelect });
+    res.json(users.map((u) => ({ userId: u.id, publicKey: u.publicKey, publicSignKey: u.publicSignKey })));
 });
 
 export default router;

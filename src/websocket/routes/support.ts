@@ -4,6 +4,7 @@ import { reactionSchema } from "@/validators/index.js";
 import { getSupportRole, getSupportStaffIds, isSupportStaff } from "@/services/supportService.js";
 import { createAndSendNotification } from "@/services/notificationService.js";
 import type { Prisma, SupportChannel } from "@prisma/client";
+import { supportMessageInclude, toSupportMessageDTO, userSelectMinimal } from "@/services/supportMessageDto.js";
 
 /**
  * SAV intégré — WebSocket (vibe/features/SUPPORT_FEATURE.md §6).
@@ -17,49 +18,10 @@ import type { Prisma, SupportChannel } from "@prisma/client";
  * simple test côté front.
  */
 
-const userSelectMinimal = { id: true, name: true, avatarUrl: true } as const;
-
-const messageInclude = {
-    sender: { select: userSelectMinimal },
-    files: true,
-    reactions: { include: { user: { select: userSelectMinimal } } },
-    replyMessage: { include: { sender: { select: userSelectMinimal } } },
-} as const;
+const messageInclude = supportMessageInclude;
+const toMessageDTO = toSupportMessageDTO;
 
 const HISTORY_PAGE_SIZE = 20;
-
-type MessageWithRelations = Prisma.SupportMessageGetPayload<{ include: typeof messageInclude }>;
-
-function toMessageDTO(message: MessageWithRelations) {
-    return {
-        id: message.id,
-        ticketId: message.ticketId,
-        channel: message.channel,
-        senderId: message.senderId,
-        sender: message.sender,
-        content: message.content,
-        nonce: message.nonce,
-        iv: message.iv,
-        replyToId: message.replyToId,
-        replyMessage: message.replyMessage
-            ? {
-                id: message.replyMessage.id,
-                senderId: message.replyMessage.senderId,
-                sender: message.replyMessage.sender,
-                content: message.replyMessage.content,
-                nonce: message.replyMessage.nonce,
-                iv: message.replyMessage.iv,
-            }
-            : null,
-        edited: message.edited,
-        pinned: message.pinned,
-        references: (message.references as { type: 'user'; id: string }[] | null) ?? [],
-        files: message.files,
-        reactions: message.reactions.map((r) => ({ id: r.id, emoji: r.emoji, userId: r.userId, user: r.user })),
-        createdAt: message.createdAt.toISOString(),
-        updatedAt: message.updatedAt.toISOString(),
-    };
-}
 
 type ChannelAccess =
     | { ok: true; isStaff: boolean; ticket: { id: string; creatorId: string; assigneeId: string | null; status: string } }
@@ -121,12 +83,19 @@ export default (io: Server, socket: Socket) => {
             const access = await requireChannelAccess(userId, ticketId, channel);
             if (!access.ok) return reply({ error: access.error });
 
-            // Un seul ticket/canal à la fois pour ce socket (même règle que
+            // Un seul TICKET à la fois pour ce socket (même règle que
             // join-thread) : sinon un socket accumule des rooms "support:*"
             // sans jamais les quitter, et reçoit les messages de tickets
-            // qu'il a cessé de regarder.
+            // qu'il a cessé de regarder. Mais ses deux CANAUX (PUBLIC et
+            // INTERNAL) doivent pouvoir coexister : le panel SAV affiche les
+            // deux timelines du même ticket côte à côte sur un seul socket,
+            // et un join sur l'une ne doit pas faire perdre le temps réel de
+            // l'autre (cf. SUPPORT_FEATURE.md §6 et le rapport synco_app).
             socket.rooms.forEach((r) => {
-                if (r.startsWith('support:') && r !== 'support-staff') socket.leave(r);
+                if (r.startsWith('support:') && r !== 'support-staff'
+                    && r !== roomFor(ticketId, 'PUBLIC') && r !== roomFor(ticketId, 'INTERNAL')) {
+                    socket.leave(r);
+                }
             });
             socket.join(roomFor(ticketId, channel));
 
@@ -244,8 +213,23 @@ export default (io: Server, socket: Socket) => {
                 const event = await prisma.supportTicketEvent.create({
                     data: { ticketId, type: 'STATUS_CHANGED', actorId: userId, data: { from: access.ticket.status, to: 'IN_PROGRESS' } },
                 });
-                io.to(roomFor(ticketId, 'PUBLIC')).emit('support:event', { ...event, createdAt: event.createdAt.toISOString() });
-                io.to('support-staff').emit('support:event', { ...event, createdAt: event.createdAt.toISOString() });
+                // Même forme (SupportTicketEventDTO, `actor` résolu) et mêmes
+                // trois rooms que broadcastEvent() dans routes/support.ts —
+                // cet événement-ci avait sa propre émission, raccourcie
+                // (actorId brut, room INTERNAL oubliée : l'équipe suivant le
+                // fil interne ne voyait jamais ce changement de statut).
+                const actor = await prisma.user.findUnique({
+                    where: { id: userId }, select: { id: true, name: true, avatarUrl: true },
+                });
+                const dto = {
+                    id: event.id, ticketId: event.ticketId, type: event.type,
+                    actor: actor ? { id: actor.id, name: actor.name, avatarUrl: actor.avatarUrl } : null,
+                    data: event.data as Record<string, unknown> | null,
+                    createdAt: event.createdAt.toISOString(),
+                };
+                io.to(roomFor(ticketId, 'PUBLIC')).emit('support:event', dto);
+                io.to(roomFor(ticketId, 'INTERNAL')).emit('support:event', dto);
+                io.to('support-staff').emit('support:event', dto);
             }
 
             // §6/§7 notifications — jamais le contenu du message.

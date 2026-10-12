@@ -283,7 +283,9 @@ interface SupportTicketClientDTO {
 
 // Vu par l'équipe
 interface SupportTicketStaffDTO extends Omit<SupportTicketClientDTO, 'myKey'> {
-  creator: SupportUserLite & { email: string };
+  // publicSignKey : pour que l'équipe vérifie l'enveloppe FC4 de la clé
+  // PUBLIC, créée par ce client (§2.2).
+  creator: SupportUserLite & { email: string; publicSignKey: string | null };
   tags: { id: string; name: string; color: string }[];
   publicStaffKey: SupportTicketKeyDTO | null;    // PUBLIC pour la clé d'équipe
   internalStaffKey: SupportTicketKeyDTO | null;  // INTERNAL pour la clé d'équipe
@@ -318,7 +320,7 @@ interface SupportTicketEventDTO {
 interface SupportRequesterDTO {
   id: string; name: string; email: string; pseudo: string | null;
   avatarUrl: string | null; job: string | null; description: string | null;
-  createdAt: string;
+  createdAt: string; publicSignKey: string | null;
   organizations: {
     id: string; name: string;
     role: string | null;                                       // OrgMember.role
@@ -340,13 +342,14 @@ interface SupportRequesterDTO {
 - `POST /staff-key` (super-admin) `{ version, publicKey, signature, shares: { userId, encryptedPrivateKey }[] }` → crée la version (`version` = courante + 1, sinon 409). `shares` doit couvrir chaque membre de l'équipe ayant une `publicKey`, sinon 400 avec la liste manquante.
 - `GET /staff-key/missing-shares` (équipe) → `{ version, userId, publicKey }[]` pour les membres ayant une `publicKey` sans copie de cette version.
 - `POST /staff-key/shares` (équipe, détenteur de la version) `{ shares: { version, userId, encryptedPrivateKey }[] }` → `createMany skipDuplicates` ; cible = membre actuel de l'équipe uniquement.
-- `GET /staff/public-keys` (tout utilisateur) → inutile : la création n'a besoin que de la clé d'équipe.
+- `GET /staff/public-keys` (équipe) → `{ userId, publicKey, publicSignKey }[]` pour chaque membre de l'équipe : nécessaire à la mise en place et à la rotation (§2.1), qui doivent sceller une copie par membre. Ni l'une ni l'autre clé n'est secrète.
 
 ### Client
-- `POST /tickets` `{ id, titleCipher?, titleIv?, organizationId?, keys: { creator: KeyIn, staff: KeyIn & { staffKeyVersion } }, firstMessage: { content, nonce, iv } }` → `SupportTicketClientDTO`. `organizationId` doit être une org dont il est membre. Limites : 10 tickets non fermés par utilisateur, 5 créations par heure. Les fichiers de la description sont joints ensuite via `support:edit-message-files` sur le premier message (même logique que les threads : upload puis liaison).
+- `POST /tickets` `{ id, titleCipher?, titleIv?, organizationId?, keys: { creator: KeyIn, staff: KeyIn & { staffKeyVersion } }, firstMessage: { content, nonce, iv } }` → `SupportTicketClientDTO & { firstMessageId: string }`. `organizationId` doit être une org dont il est membre. Limites : 10 tickets non fermés par utilisateur, 5 créations par heure. Les fichiers de la description sont joints ensuite via `support:edit-message-files` sur `firstMessageId` (même logique que les threads : upload puis liaison), sans passer par `support:join`/`support:leave` juste pour retrouver cet id.
 - `GET /tickets` → `SupportTicketClientDTO[]` (les siens, tri `lastMessageAt desc`).
-- `GET /tickets/:id` → client : `SupportTicketClientDTO` si créateur ; équipe : `SupportTicketStaffDTO`. Sinon 404.
+- `GET /tickets/:id` → équipe (même sur son propre ticket, pour garder accès au canal INTERNAL) : `SupportTicketStaffDTO` ; sinon, créateur : `SupportTicketClientDTO`. Sinon 404.
 - `GET /tickets/:id/events` → `SupportTicketEventDTO[]` (client et équipe).
+- `GET /tickets/:id/pinned-message` (équipe) → `SupportMessageDTO | null`, le message épinglé courant du canal INTERNAL — pour l'afficher sans dépendre des pages d'historique déjà chargées.
 - `POST /tickets/:id/close` (créateur) → `CLOSED` + événement `CLOSED_BY_CLIENT`.
 - `POST /tickets/:id/reopen` (créateur, depuis `RESOLVED`/`CLOSED`) → `IN_PROGRESS` si assigné, sinon `PENDING` + `REOPENED_BY_CLIENT`.
 
@@ -360,7 +363,7 @@ interface SupportRequesterDTO {
 - `PUT /tickets/:id/tags` `{ tagIds: string[] }`.
 - `GET /tags`, `POST /tags` `{ name, color }`, `PATCH /tags/:id`, `DELETE /tags/:id`.
 - `GET /tickets/:id/requester` → `SupportRequesterDTO` (créateur du ticket uniquement).
-- `GET /staff/members` → `(SupportUserLite & { role: 'superadmin'|'admin'|'moderator' })[]`.
+- `GET /staff/members` → `(SupportUserLite & { role: 'superadmin'|'admin'|'moderator'; publicKey: string | null; publicSignKey: string | null })[]`.
 
 ### Admin (`/api/admin`, super-admin pour l'écriture)
 - `GET /api/admin/moderators` → `string[]`.
