@@ -43,26 +43,21 @@ const messageHistoryInclude = {
                 }
             }
         }
-    },
-    transferMessage: {
-        include: {
-            sender: { select: userSelectMinimal },
-            reactions: {
-                include: {
-                    user: { select: userSelectMinimal }
-                }
-            }
-        }
     }
+    // Pas de transferMessage ici : voir le commentaire de
+    // messageHistoryIncludeLite ci-dessous, même raisonnement pour les deux.
 } as const;
 
 // Historique "allégé" pour les clients qui passent par l'accusé de réception
 // de join-thread (et `lite: true` sur load-more). Par rapport à
 // messageHistoryInclude :
-// - pas de transferMessage : le transfert de message est une fonctionnalité
-//   en attente, aucun écran ne l'affiche encore ; il était pourtant chargé
-//   (avec auteur, réactions et auteurs des réactions) puis déchiffré deux fois.
-//   À rajouter ici, en version minimale, quand le transfert sera livré.
+// - pas de transferMessage : le transfert de message (voir
+//   messageTransferService.ts) ne rejoue plus le contenu de l'original — le
+//   client déchiffre puis rechiffre pour la destination avant l'envoi, le
+//   pointeur transferId/transferOriginDmMessageId (scalaires, déjà renvoyés
+//   sans `include`) ne sert qu'à "Voir l'original", résolu à la demande via
+//   GET /api/messages/transfer-origin. Joindre transferMessage ici rechargerait
+//   (et déchiffrerait) l'original pour rien.
 // - pas de réactions sur le message cité : jamais affichées ;
 // - fichiers limités aux champs affichés : hash / encryptedFileKey / iv ne
 //   servent qu'au téléchargement, qui passe par /api/cdn/meta.
