@@ -619,9 +619,17 @@ model Message {
   replyMessage Message?  @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies      Message[] @relation("MessageReplies")
 
-  transferId      String?
-  transferMessage Message?  @relation("MessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
-  transferredIn   Message[] @relation("MessageTransfers")
+  // Provenance d'un message transféré depuis un AUTRE salon (transferId
+  // couvre déjà salon -> même modèle Message, donc salon -> salon). Pointeur
+  // "loose" (pas de FK typée) quand l'origine est une DMMessage plutôt qu'un
+  // Message — même principe que MessageReference.targetId, qui pointe déjà
+  // vers plusieurs modèles sans relation Prisma typée. Le contenu réécrit
+  // (déchiffré puis rechiffré côté client, voir useShareReference.ts) ne
+  // dépend jamais de ce pointeur : il ne sert qu'au lien "Voir l'original".
+  transferId                String?
+  transferMessage           Message?  @relation("MessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
+  transferredIn             Message[] @relation("MessageTransfers")
+  transferOriginDmMessageId String?
 
   content String /// @encrypted
   nonce   String /// @encrypted
@@ -678,6 +686,14 @@ model DMMessage {
   replyToId    String?
   replyMessage DMMessage?  @relation("DMMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies      DMMessage[] @relation("DMMessageReplies")
+
+  // Symétrique de Message.transferId/transferOriginDmMessageId ci-dessus :
+  // transferId pour un transfert DM -> DM, le pointeur loose pour un
+  // transfert salon -> DM (origine = Message, pas de relation typée).
+  transferId            String?
+  transferMessage       DMMessage?  @relation("DMMessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
+  transferredIn         DMMessage[] @relation("DMMessageTransfers")
+  transferOriginMessageId String?
 
   isE2EE Boolean @default(false)
 

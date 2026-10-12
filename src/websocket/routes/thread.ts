@@ -8,6 +8,7 @@ import { createAndSendNotification, filterUnmutedRecipients } from "../../servic
 import parsePrismaThread from "@/utils/parsePrismaThread.js";
 import { fileManager } from "@/cdn/FileManager.js";
 import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
+import { validateTransferOrigin, type TransferOriginInput } from "@/services/messageTransferService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
 import { requireThreadAccess } from "@/utils/access.js";
 import { emitNewMessageNotif } from "@/websocket/newMessageNotif.js";
@@ -459,7 +460,8 @@ export default (io: Server, socket: Socket) => {
         nonce: string,
         replyToId?: string,
         context: 'home' | 'workspace' | 'dm',
-        references?: RawReference[]
+        references?: RawReference[],
+        transferOrigin?: TransferOriginInput
     }, callback?: (res: any) => void) => {
 
         const userId = socket.data.userId;
@@ -520,6 +522,8 @@ export default (io: Server, socket: Socket) => {
                 }
             }
 
+            const transferOrigin = await validateTransferOrigin(userId, payload.transferOrigin);
+
             const newMessage = await prisma.message.create({
                 data: {
                     threadId: payload.threadId,
@@ -528,6 +532,8 @@ export default (io: Server, socket: Socket) => {
                     iv: payload.iv,
                     replyToId: payload.replyToId,
                     nonce: payload.nonce,
+                    transferId: transferOrigin?.kind === 'thread' ? transferOrigin.id : undefined,
+                    transferOriginDmMessageId: transferOrigin?.kind === 'dm' ? transferOrigin.id : undefined,
                 },
                 include: {
                     replyMessage: {

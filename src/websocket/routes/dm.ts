@@ -5,6 +5,7 @@ import { z } from "zod";
 import { LRUCache } from 'lru-cache';
 import { createAndSendNotification } from "../../services/notificationService.js";
 import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
+import { validateTransferOrigin } from "@/services/messageTransferService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
 import { requireThreadAccess } from "@/utils/access.js";
 
@@ -308,7 +309,8 @@ export default (io: Server, socket: Socket) => {
       encryptedAesKey: z.string().optional(),
       selfEncryptedAesKey: z.string().optional(),
       replyToId: z.string().optional(),
-      references: z.array(z.object({ type: z.enum(['user', 'thread', 'task', 'file', 'folder', 'role']), id: z.string().min(1) })).max(50).optional()
+      references: z.array(z.object({ type: z.enum(['user', 'thread', 'task', 'file', 'folder', 'role']), id: z.string().min(1) })).max(50).optional(),
+      transferOrigin: z.object({ kind: z.enum(['thread', 'dm']), id: z.string().min(1) }).optional()
     });
 
     socket.on("dm:send-message", async (payload, callback?: (res: any) => void) => {
@@ -339,6 +341,8 @@ export default (io: Server, socket: Socket) => {
 
             const dmRoomId = `dm:${[userId, validated.recipientId].sort().join('_')}`;
 
+            const transferOrigin = await validateTransferOrigin(userId, validated.transferOrigin);
+
             const newMessage = await prisma.dMMessage.create({
                 data: {
                     recipientId: validated.recipientId,
@@ -348,7 +352,9 @@ export default (io: Server, socket: Socket) => {
                     nonce: validated.nonce,
                     encryptedAesKey: validated.encryptedAesKey,
                     selfEncryptedAesKey: validated.selfEncryptedAesKey,
-                    replyToId: validated.replyToId || null
+                    replyToId: validated.replyToId || null,
+                    transferId: transferOrigin?.kind === 'dm' ? transferOrigin.id : undefined,
+                    transferOriginMessageId: transferOrigin?.kind === 'thread' ? transferOrigin.id : undefined,
                 },
                 include: dmMessageInclude
             });
