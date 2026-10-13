@@ -1,0 +1,201 @@
+export const AI_PROVIDER_IDS = ['local', 'custom', 'gateway', 'openai', 'gemini', 'mistral'] as const;
+export type AiProviderId = (typeof AI_PROVIDER_IDS)[number];
+export type ReasoningEffort = 'low' | 'medium' | 'high';
+
+// Providers dont la boucle d'agent tourne côté serveur (clé API stockée ici, tool-calling natif).
+export const SERVER_ORCHESTRATED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini']);
+// Providers qui exigent une clé API stockée côté serveur.
+export const KEYED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini']);
+
+export interface AiProviderEntry {
+    enabled: boolean;
+    modelId?: string;
+    endpointUrl?: string;
+    gatewayUrl?: string;
+    hasApiKey?: boolean;
+}
+
+export interface NormalizedAiConfig {
+    defaultProvider: AiProviderId;
+    reasoningEffort: ReasoningEffort;
+    providers: Partial<Record<AiProviderId, AiProviderEntry>>;
+}
+
+export type ProviderKeys = Partial<Record<AiProviderId, string>>;
+
+const MAX_FIELD = 512;
+const MAX_KEY = 4096;
+
+export const isProviderId = (v: unknown): v is AiProviderId =>
+    typeof v === 'string' && (AI_PROVIDER_IDS as readonly string[]).includes(v);
+
+export const isReasoningEffort = (v: unknown): v is ReasoningEffort =>
+    v === 'low' || v === 'medium' || v === 'high';
+
+const str = (v: unknown, max = MAX_FIELD): string | undefined =>
+    typeof v === 'string' && v.length > 0 ? v.slice(0, max) : undefined;
+
+const cleanEntry = (raw: any): AiProviderEntry => {
+    const entry: AiProviderEntry = { enabled: raw?.enabled === true };
+    const modelId = str(raw?.modelId);
+    const endpointUrl = str(raw?.endpointUrl);
+    const gatewayUrl = str(raw?.gatewayUrl);
+    if (modelId) entry.modelId = modelId;
+    if (endpointUrl) entry.endpointUrl = endpointUrl;
+    if (gatewayUrl) entry.gatewayUrl = gatewayUrl;
+    return entry;
+};
+
+const pickDefault = (providers: NormalizedAiConfig['providers'], wanted: unknown): AiProviderId => {
+    if (isProviderId(wanted) && providers[wanted]?.enabled) return wanted;
+    return AI_PROVIDER_IDS.find(id => providers[id]?.enabled) ?? 'local';
+};
+
+/** true si la config stockée est encore au format historique (un seul provider, une seule clé). */
+export const isLegacyAiConfig = (raw: any): boolean =>
+    !raw || typeof raw !== 'object' || typeof raw.providers !== 'object' || raw.providers === null;
+
+/**
+ * Accepte les deux formats : v2 (`providers` + `defaultProvider`) et l'historique
+ * (`provider` + champs à plat). `hasApiKey` n'est jamais repris de l'entrée : il est
+ * recalculé côté serveur à partir des clés réellement stockées (cf. withKeyFlags).
+ */
+export function normalizeAiConfig(raw: any): NormalizedAiConfig {
+    const reasoningEffort: ReasoningEffort = isReasoningEffort(raw?.reasoningEffort) ? raw.reasoningEffort : 'medium';
+
+    if (isLegacyAiConfig(raw)) {
+        const provider: AiProviderId = isProviderId(raw?.provider) ? raw.provider : 'local';
+        return {
+            defaultProvider: provider,
+            reasoningEffort,
+            providers: { [provider]: { ...cleanEntry({ ...raw, enabled: true }), enabled: true } },
+        };
+    }
+
+    const providers: NormalizedAiConfig['providers'] = {};
+    for (const id of AI_PROVIDER_IDS) {
+        if (raw.providers[id] && typeof raw.providers[id] === 'object') providers[id] = cleanEntry(raw.providers[id]);
+    }
+    return { defaultProvider: pickDefault(providers, raw.defaultProvider), reasoningEffort, providers };
+}
+
+/** Clés API présentes dans un payload entrant (v2 ou historique). null = suppression explicite. */
+export function extractIncomingKeys(raw: any): Partial<Record<AiProviderId, string | null>> {
+    const out: Partial<Record<AiProviderId, string | null>> = {};
+    const take = (id: AiProviderId, v: unknown) => {
+        if (v === null) out[id] = null;
+        else if (typeof v === 'string' && v !== '') out[id] = v.slice(0, MAX_KEY);
+    };
+    if (isLegacyAiConfig(raw)) {
+        if (isProviderId(raw?.provider)) take(raw.provider, raw.apiKey);
+        return out;
+    }
+    for (const id of AI_PROVIDER_IDS) take(id, raw.providers[id]?.apiKey);
+    return out;
+}
+
+export const parseProviderKeys = (json: string | null | undefined): ProviderKeys => {
+    if (!json) return {};
+    try {
+        const parsed = JSON.parse(json);
+        const keys: ProviderKeys = {};
+        for (const id of AI_PROVIDER_IDS) if (typeof parsed?.[id] === 'string' && parsed[id]) keys[id] = parsed[id];
+        return keys;
+    } catch {
+        return {};
+    }
+};
+
+/**
+ * Clé du provider demandé. Tant que la config stockée est au format historique, la clé unique
+ * `aiApiKey` appartient à son provider ; ensuite elle a été migrée dans `aiProviderKeys`.
+ */
+export function getProviderApiKey(
+    stored: { activeModulesAiConfig: any; aiApiKey?: string | null; aiProviderKeys?: string | null },
+    provider: AiProviderId,
+): string | undefined {
+    const keys = parseProviderKeys(stored.aiProviderKeys);
+    if (keys[provider]) return keys[provider];
+    if (isLegacyAiConfig(stored.activeModulesAiConfig) && stored.aiApiKey) {
+        const legacy = normalizeAiConfig(stored.activeModulesAiConfig).defaultProvider;
+        if (legacy === provider) return stored.aiApiKey;
+    }
+    return undefined;
+}
+
+export interface AiConfigUpdate {
+    /** Valeur à écrire dans activeModules.aiConfig (v2 + champs à plat du provider par défaut). */
+    storedConfig: Record<string, unknown>;
+    /** Nouveau contenu de aiProviderKeys (JSON chiffré par prisma-field-encryption). */
+    providerKeysJson: string | null;
+}
+
+/** Ajoute les champs à plat du provider par défaut : les anciens clients lisent encore `provider`/`modelId`. */
+const toStored = (cfg: NormalizedAiConfig, keys: ProviderKeys): Record<string, unknown> => {
+    const providers: Record<string, AiProviderEntry> = {};
+    for (const id of AI_PROVIDER_IDS) {
+        const e = cfg.providers[id];
+        if (e) providers[id] = { ...e, hasApiKey: !!keys[id] };
+    }
+    const def = providers[cfg.defaultProvider];
+    return {
+        defaultProvider: cfg.defaultProvider,
+        reasoningEffort: cfg.reasoningEffort,
+        providers,
+        provider: cfg.defaultProvider,
+        ...(def?.modelId && { modelId: def.modelId }),
+        ...(def?.endpointUrl && { endpointUrl: def.endpointUrl }),
+        ...(def?.gatewayUrl && { gatewayUrl: def.gatewayUrl }),
+        hasApiKey: !!keys[cfg.defaultProvider],
+    };
+};
+
+/** Fusionne un payload entrant avec l'état stocké : normalise, migre l'ancienne clé unique, applique les clés. */
+export function applyAiConfigUpdate(
+    incoming: any,
+    current: { activeModulesAiConfig: any; aiApiKey?: string | null; aiProviderKeys?: string | null },
+): AiConfigUpdate {
+    const cfg = normalizeAiConfig(incoming);
+    const keys = parseProviderKeys(current.aiProviderKeys);
+
+    if (isLegacyAiConfig(current.activeModulesAiConfig) && current.aiApiKey) {
+        const legacy = normalizeAiConfig(current.activeModulesAiConfig).defaultProvider;
+        if (!keys[legacy]) keys[legacy] = current.aiApiKey;
+    }
+
+    for (const [id, value] of Object.entries(extractIncomingKeys(incoming)) as [AiProviderId, string | null][]) {
+        if (value === null) delete keys[id];
+        else keys[id] = value;
+    }
+    // Un provider désactivé ne garde pas de secret orphelin.
+    for (const id of AI_PROVIDER_IDS) if (!cfg.providers[id]?.enabled) delete keys[id];
+
+    return {
+        storedConfig: toStored(cfg, keys),
+        providerKeysJson: Object.keys(keys).length ? JSON.stringify(keys) : null,
+    };
+}
+
+export type ResolvedProvider =
+    | { ok: true; provider: AiProviderId; entry: AiProviderEntry; reasoningEffort: ReasoningEffort }
+    | { ok: false; status: number; error: string };
+
+/** Choisit le provider d'une requête : celui demandé par l'utilisateur s'il est activé, sinon le défaut de l'org. */
+export function resolveProvider(rawConfig: any, requestedProvider?: unknown, requestedEffort?: unknown): ResolvedProvider {
+    const cfg = normalizeAiConfig(rawConfig);
+    let provider = cfg.defaultProvider;
+    if (requestedProvider !== undefined && requestedProvider !== null && requestedProvider !== '') {
+        if (!isProviderId(requestedProvider)) return { ok: false, status: 400, error: 'Fournisseur IA inconnu.' };
+        provider = requestedProvider;
+    }
+    const entry = cfg.providers[provider];
+    if (!entry?.enabled) {
+        return { ok: false, status: 400, error: "Ce fournisseur IA n'est pas activé pour cette organisation." };
+    }
+    return {
+        ok: true,
+        provider,
+        entry,
+        reasoningEffort: isReasoningEffort(requestedEffort) ? requestedEffort : cfg.reasoningEffort,
+    };
+}

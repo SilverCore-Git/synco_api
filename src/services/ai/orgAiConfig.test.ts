@@ -1,0 +1,139 @@
+import { describe, expect, test } from 'bun:test';
+import {
+    applyAiConfigUpdate, getProviderApiKey, normalizeAiConfig, resolveProvider,
+} from './orgAiConfig.js';
+
+describe('normalizeAiConfig', () => {
+    test('absence de config → local activé par défaut', () => {
+        const cfg = normalizeAiConfig(undefined);
+        expect(cfg.defaultProvider).toBe('local');
+        expect(cfg.providers.local?.enabled).toBe(true);
+        expect(cfg.reasoningEffort).toBe('medium');
+    });
+
+    test('format historique → un seul provider activé, défaut identique', () => {
+        const cfg = normalizeAiConfig({ provider: 'openai', modelId: 'gpt-4o', reasoningEffort: 'high', hasApiKey: true });
+        expect(cfg.defaultProvider).toBe('openai');
+        expect(cfg.reasoningEffort).toBe('high');
+        expect(cfg.providers.openai).toEqual({ enabled: true, modelId: 'gpt-4o' });
+        expect(cfg.providers.local).toBeUndefined();
+    });
+
+    test('v2 : un défaut désactivé retombe sur le premier provider activé', () => {
+        const cfg = normalizeAiConfig({
+            defaultProvider: 'openai',
+            providers: { openai: { enabled: false }, mistral: { enabled: true, modelId: 'm' } },
+        });
+        expect(cfg.defaultProvider).toBe('mistral');
+    });
+
+    test('v2 : ignore les providers inconnus et ne reprend jamais hasApiKey du client', () => {
+        const cfg = normalizeAiConfig({
+            defaultProvider: 'openai',
+            providers: { openai: { enabled: true, hasApiKey: true }, evil: { enabled: true } },
+        });
+        expect(cfg.providers).toEqual({ openai: { enabled: true } });
+    });
+});
+
+describe('applyAiConfigUpdate', () => {
+    test('migre la clé unique historique vers son provider et la retire de aiApiKey', () => {
+        const res = applyAiConfigUpdate(
+            { defaultProvider: 'openai', providers: { openai: { enabled: true, modelId: 'gpt-4o' }, gemini: { enabled: true, modelId: 'g', apiKey: 'gem-key' } } },
+            { activeModulesAiConfig: { provider: 'openai', modelId: 'gpt-4o' }, aiApiKey: 'legacy-openai' },
+        );
+        expect(JSON.parse(res.providerKeysJson!)).toEqual({ openai: 'legacy-openai', gemini: 'gem-key' });
+        const providers = res.storedConfig.providers as any;
+        expect(providers.openai.hasApiKey).toBe(true);
+        expect(providers.gemini.hasApiKey).toBe(true);
+    });
+
+    test('un champ apiKey vide laisse la clé existante, null la supprime', () => {
+        const current = {
+            activeModulesAiConfig: { providers: { openai: { enabled: true } }, defaultProvider: 'openai' },
+            aiProviderKeys: JSON.stringify({ openai: 'k1' }),
+        };
+        const kept = applyAiConfigUpdate({ defaultProvider: 'openai', providers: { openai: { enabled: true, apiKey: '' } } }, current);
+        expect(JSON.parse(kept.providerKeysJson!)).toEqual({ openai: 'k1' });
+        const removed = applyAiConfigUpdate({ defaultProvider: 'openai', providers: { openai: { enabled: true, apiKey: null } } }, current);
+        expect(removed.providerKeysJson).toBeNull();
+    });
+
+    test('désactiver un provider supprime sa clé', () => {
+        const res = applyAiConfigUpdate(
+            { defaultProvider: 'local', providers: { local: { enabled: true }, openai: { enabled: false } } },
+            { activeModulesAiConfig: { providers: { openai: { enabled: true } } }, aiProviderKeys: JSON.stringify({ openai: 'k1' }) },
+        );
+        expect(res.providerKeysJson).toBeNull();
+    });
+
+    test("l'ancien client (format historique + apiKey) reste accepté", () => {
+        const res = applyAiConfigUpdate(
+            { provider: 'mistral', modelId: 'm', apiKey: 'mk' },
+            { activeModulesAiConfig: {}, aiApiKey: null },
+        );
+        expect(JSON.parse(res.providerKeysJson!)).toEqual({ mistral: 'mk' });
+        expect(res.storedConfig.provider).toBe('mistral');
+    });
+
+    test('les champs à plat du provider par défaut sont miroités pour les anciens lecteurs', () => {
+        const res = applyAiConfigUpdate(
+            { defaultProvider: 'gateway', providers: { gateway: { enabled: true, gatewayUrl: 'https://gw', modelId: 'llama' } } },
+            { activeModulesAiConfig: {} },
+        );
+        expect(res.storedConfig).toMatchObject({ provider: 'gateway', gatewayUrl: 'https://gw', modelId: 'llama' });
+    });
+
+    test("aucune clé en clair ne se retrouve dans la config stockée", () => {
+        const res = applyAiConfigUpdate(
+            { defaultProvider: 'openai', providers: { openai: { enabled: true, apiKey: 'sk-secret' } } },
+            { activeModulesAiConfig: {} },
+        );
+        expect(JSON.stringify(res.storedConfig)).not.toContain('sk-secret');
+    });
+});
+
+describe('getProviderApiKey', () => {
+    test('config encore historique : aiApiKey appartient au provider historique seulement', () => {
+        const stored = { activeModulesAiConfig: { provider: 'openai' }, aiApiKey: 'legacy' };
+        expect(getProviderApiKey(stored, 'openai')).toBe('legacy');
+        expect(getProviderApiKey(stored, 'mistral')).toBeUndefined();
+    });
+
+    test("après migration, aiApiKey n'est plus une source (pas de clé servie au mauvais provider)", () => {
+        const stored = {
+            activeModulesAiConfig: { providers: { openai: { enabled: true } }, defaultProvider: 'openai' },
+            aiApiKey: 'stale',
+            aiProviderKeys: JSON.stringify({ mistral: 'mk' }),
+        };
+        expect(getProviderApiKey(stored, 'openai')).toBeUndefined();
+        expect(getProviderApiKey(stored, 'mistral')).toBe('mk');
+    });
+});
+
+describe('resolveProvider', () => {
+    const cfg = {
+        defaultProvider: 'openai',
+        reasoningEffort: 'low',
+        providers: { openai: { enabled: true, modelId: 'gpt' }, mistral: { enabled: true, modelId: 'm' }, gemini: { enabled: false } },
+    };
+
+    test('sans demande → défaut de l\'org et effort de l\'org', () => {
+        const r = resolveProvider(cfg);
+        expect(r).toMatchObject({ ok: true, provider: 'openai', reasoningEffort: 'low' });
+    });
+
+    test('provider et effort demandés par l\'utilisateur', () => {
+        const r = resolveProvider(cfg, 'mistral', 'high');
+        expect(r).toMatchObject({ ok: true, provider: 'mistral', reasoningEffort: 'high' });
+    });
+
+    test('provider désactivé ou inconnu refusé', () => {
+        expect(resolveProvider(cfg, 'gemini')).toMatchObject({ ok: false, status: 400 });
+        expect(resolveProvider(cfg, 'nope')).toMatchObject({ ok: false, status: 400 });
+    });
+
+    test('effort invalide → retombe sur celui de l\'org', () => {
+        expect(resolveProvider(cfg, undefined, 'ultra')).toMatchObject({ ok: true, reasoningEffort: 'low' });
+    });
+});

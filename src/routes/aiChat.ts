@@ -9,6 +9,10 @@ import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
 import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js';
 import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
 import type { ProviderAdapter } from '@/services/ai/providerAdapters/types.js';
+import {
+    SERVER_ORCHESTRATED_PROVIDERS, getProviderApiKey, resolveProvider,
+    type AiProviderId, type ReasoningEffort,
+} from '@/services/ai/orgAiConfig.js';
 
 // Mounted at /api/orgs/:orgId/ai (mergeParams to read :orgId)
 const router = Router({ mergeParams: true });
@@ -28,10 +32,6 @@ router.use(async (req: Request, res: Response, next) => {
     next();
 });
 
-// Providers dont la boucle d'agent tourne côté serveur. Ollama/custom/local restent pilotés par
-// le navigateur — cf. plan de refonte, décision validée avec l'utilisateur.
-const SERVER_ORCHESTRATED_PROVIDERS = new Set(['openai', 'mistral', 'gemini']);
-
 function getAdapterForProvider(provider: string): ProviderAdapter | null {
     if (provider === 'openai') return createOpenAiAdapter();
     if (provider === 'mistral') return createMistralAdapter();
@@ -41,12 +41,14 @@ function getAdapterForProvider(provider: string): ProviderAdapter | null {
 
 type OrgAiConfigResult =
     | { error: string; status: number }
-    | { aiConfig: { provider: string; modelId: string; endpointUrl?: string; reasoningEffort?: 'low' | 'medium' | 'high' }; apiKey: string };
+    | { provider: AiProviderId; modelId: string; reasoningEffort: ReasoningEffort; apiKey: string };
 
-async function loadOrgAiConfig(orgId: string): Promise<OrgAiConfigResult> {
+// `requestedProvider`/`requestedEffort` viennent du choix de l'utilisateur dans l'interface : ils ne
+// servent qu'à sélectionner parmi les providers que l'org a activés, jamais à en introduire un.
+async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, requestedEffort?: unknown): Promise<OrgAiConfigResult> {
     const org = await prisma.organization.findUnique({
         where: { id: orgId },
-        select: { features: true, activeModules: true, aiApiKey: true },
+        select: { features: true, activeModules: true, aiApiKey: true, aiProviderKeys: true },
     });
     if (!org) return { error: 'Organisation introuvable', status: 404 };
 
@@ -60,19 +62,28 @@ async function loadOrgAiConfig(orgId: string): Promise<OrgAiConfigResult> {
         return { error: "Le module Synco AI n'est pas activé pour cette organisation.", status: 403 };
     }
 
-    const aiConfig = activeModules.aiConfig || { provider: 'local' };
-    if (!SERVER_ORCHESTRATED_PROVIDERS.has(aiConfig.provider)) {
+    const resolved = resolveProvider(activeModules.aiConfig, requestedProvider, requestedEffort);
+    if (!resolved.ok) return { error: resolved.error, status: resolved.status };
+
+    if (!SERVER_ORCHESTRATED_PROVIDERS.has(resolved.provider)) {
         return {
-            error: `Le provider "${aiConfig.provider}" n'utilise pas cette route (boucle d'agent côté navigateur).`,
+            error: `Le provider "${resolved.provider}" n'utilise pas cette route (boucle d'agent côté navigateur).`,
             status: 400,
         };
     }
 
-    if (!org.aiApiKey) {
+    const apiKey = getProviderApiKey(
+        { activeModulesAiConfig: activeModules.aiConfig, aiApiKey: org.aiApiKey, aiProviderKeys: org.aiProviderKeys },
+        resolved.provider,
+    );
+    if (!apiKey) {
         return { error: 'La clé API du provider IA est manquante pour cette organisation.', status: 400 };
     }
+    if (!resolved.entry.modelId) {
+        return { error: "Aucun modèle n'est configuré pour ce provider IA.", status: 400 };
+    }
 
-    return { aiConfig, apiKey: org.aiApiKey };
+    return { provider: resolved.provider, modelId: resolved.entry.modelId, reasoningEffort: resolved.reasoningEffort, apiKey };
 }
 
 function writeSseHeaders(res: Response) {
@@ -94,9 +105,15 @@ async function pumpToSse(res: Response, gen: AsyncGenerator<any>) {
     }
 }
 
+const choiceSchema = {
+    provider: z.string().max(32).optional(),
+    reasoningEffort: z.string().max(16).optional(),
+};
+
 const startTurnSchema = z.object({
     sessionId: z.string().optional(),
     message: z.string().min(1),
+    ...choiceSchema,
 });
 
 // POST /api/orgs/:orgId/ai/chat — démarre ou continue une conversation
@@ -106,7 +123,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
         const userId = req.user!.sub;
         const parsed = startTurnSchema.parse(req.body);
 
-        const config = await loadOrgAiConfig(orgId);
+        const config = await loadOrgAiConfig(orgId, parsed.provider, parsed.reasoningEffort);
         if ('error' in config) {
             res.status(config.status).json({ error: config.error });
             return;
@@ -119,11 +136,18 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
         }
         const session = sessionResult.data;
 
-        const adapter = getAdapterForProvider(config.aiConfig.provider)!;
+        // Une conversation chiffrée de bout en bout (passerelle) ne peut pas être poursuivie en
+        // clair par un provider cloud : l'utilisateur doit en démarrer une nouvelle.
+        if (session.encryptionScheme) {
+            res.status(409).json({ error: 'Cette conversation est chiffrée : démarrez une nouvelle conversation pour utiliser ce fournisseur.' });
+            return;
+        }
+
+        const adapter = getAdapterForProvider(config.provider)!;
         const ctx: TurnContext = {
             orgId, userId, sessionId: session.id,
-            apiKey: config.apiKey, modelId: config.aiConfig.modelId, adapter,
-            reasoningEffort: config.aiConfig.reasoningEffort,
+            apiKey: config.apiKey, modelId: config.modelId, adapter,
+            reasoningEffort: config.reasoningEffort,
         };
 
         writeSseHeaders(res);
@@ -141,6 +165,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
 const toolResultSchema = z.object({
     accepted: z.boolean().optional(),
     clientResult: z.any().optional(),
+    ...choiceSchema,
 });
 
 // POST /api/orgs/:orgId/ai/chat/:sessionId/tool-result — reprend après confirmation/exécution client
@@ -151,7 +176,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
         const userId = req.user!.sub;
         const decision = toolResultSchema.parse(req.body);
 
-        const config = await loadOrgAiConfig(orgId);
+        const config = await loadOrgAiConfig(orgId, decision.provider, decision.reasoningEffort);
         if ('error' in config) {
             res.status(config.status).json({ error: config.error });
             return;
@@ -169,11 +194,11 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
             return;
         }
 
-        const adapter = getAdapterForProvider(config.aiConfig.provider)!;
+        const adapter = getAdapterForProvider(config.provider)!;
         const ctx: TurnContext = {
             orgId, userId, sessionId: session.id,
-            apiKey: config.apiKey, modelId: config.aiConfig.modelId, adapter,
-            reasoningEffort: config.aiConfig.reasoningEffort,
+            apiKey: config.apiKey, modelId: config.modelId, adapter,
+            reasoningEffort: config.reasoningEffort,
         };
 
         writeSseHeaders(res);
