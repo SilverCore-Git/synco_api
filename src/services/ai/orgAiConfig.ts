@@ -167,8 +167,9 @@ export function applyAiConfigUpdate(
         if (value === null) delete keys[id];
         else keys[id] = value;
     }
-    // Un provider désactivé ne garde pas de secret orphelin.
-    for (const id of AI_PROVIDER_IDS) if (!cfg.providers[id]?.enabled) delete keys[id];
+    // Une clé de provider désactivé est conservée (réactivation sans ressaisie) ; elle reste inutilisable
+    // tant que le provider n'est pas activé (resolveProvider). Seul `apiKey: null` la supprime.
+    // Les providers absents du payload gardent aussi leur clé.
 
     return {
         storedConfig: toStored(cfg, keys),

@@ -59,12 +59,13 @@ describe('applyAiConfigUpdate', () => {
         expect(removed.providerKeysJson).toBeNull();
     });
 
-    test('désactiver un provider supprime sa clé', () => {
+    test('désactiver un provider conserve sa clé (réactivation sans ressaisie) mais la marque comme présente', () => {
         const res = applyAiConfigUpdate(
             { defaultProvider: 'local', providers: { local: { enabled: true }, openai: { enabled: false } } },
             { activeModulesAiConfig: { providers: { openai: { enabled: true } } }, aiProviderKeys: JSON.stringify({ openai: 'k1' }) },
         );
-        expect(res.providerKeysJson).toBeNull();
+        expect(JSON.parse(res.providerKeysJson!)).toEqual({ openai: 'k1' });
+        expect((res.storedConfig.providers as any).openai.hasApiKey).toBe(true);
     });
 
     test("l'ancien client (format historique + apiKey) reste accepté", () => {
