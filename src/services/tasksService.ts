@@ -295,6 +295,18 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         if (!list) return fail(400, 'Liste invalide pour cette tâche.');
     }
 
+    if (taskData.stackId) {
+        // Une pile ne peut regrouper que des tâches de la même organisation :
+        // sans ça, un stackId réutilisé depuis un autre tenant rattacherait la
+        // tâche à une pile étrangère. (Entre espaces d'une même org c'est voulu :
+        // « Mes tâches » mélange tous les espaces.)
+        const foreign = await prisma.task.findFirst({
+            where: { stackId: taskData.stackId, organizationId: { not: orgId } },
+            select: { id: true },
+        });
+        if (foreign) return fail(400, 'Pile invalide pour cette tâche.');
+    }
+
     const task = await prisma.task.update({
         where: { id: taskId },
         data: {
