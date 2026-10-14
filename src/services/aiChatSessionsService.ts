@@ -9,6 +9,7 @@ interface LoadedSession {
     messages: StoredMessage[];
     status: SessionStatus;
     pendingToolCall: PendingToolCall | null;
+    encryptionScheme: string | null;
 }
 
 function parseMessages(raw: string): StoredMessage[] {
@@ -27,6 +28,7 @@ function toLoaded(session: any): LoadedSession {
         messages: parseMessages(session.messages),
         status: (session.status as SessionStatus) || 'idle',
         pendingToolCall: session.pendingToolCall || null,
+        encryptionScheme: session.encryptionScheme ?? null,
     };
 }
 

@@ -6,6 +6,7 @@ import parsePrismaOrg from '@/utils/parsePrismaOrg.js';
 import getPermission from '@/utils/getPermission.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
+import { applyAiConfigUpdate } from '@/services/ai/orgAiConfig.js';
 
 
 const router = Router();
@@ -232,8 +233,8 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         return;
       }
 
-      let aiApiKeyToSave: string | undefined = undefined;
-      
+      let aiKeysUpdate: { aiProviderKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
+
       if (activeModules && activeModules.aiConfig) {
         // ORG_AI figurait au registre et dans l'UI des rôles (« Configurer
         // l'assistant Synco IA ») mais n'était évaluée nulle part : la config
@@ -243,13 +244,21 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
           res.status(403).json({ error: 'Forbidden: permission ORG_AI requise pour configurer Synco IA' });
           return;
         }
-        if (activeModules.aiConfig.apiKey !== undefined) {
-          if (activeModules.aiConfig.apiKey !== '') {
-            aiApiKeyToSave = activeModules.aiConfig.apiKey;
-            activeModules.aiConfig.hasApiKey = true;
-          }
-          delete activeModules.aiConfig.apiKey;
-        }
+
+        // Plusieurs providers peuvent être activés en même temps, chacun avec sa propre clé :
+        // les clés vont dans une colonne chiffrée dédiée, jamais dans activeModules (lisible
+        // par tous les membres). Le format historique (un seul provider + apiKey) reste accepté.
+        const stored = await prisma.organization.findUnique({
+          where: { id: orgId },
+          select: { activeModules: true, aiApiKey: true, aiProviderKeys: true },
+        });
+        const update = applyAiConfigUpdate(activeModules.aiConfig, {
+          activeModulesAiConfig: (stored?.activeModules as any)?.aiConfig,
+          aiApiKey: stored?.aiApiKey,
+          aiProviderKeys: stored?.aiProviderKeys,
+        });
+        activeModules.aiConfig = update.storedConfig;
+        aiKeysUpdate = { aiProviderKeys: update.providerKeysJson, clearLegacyKey: !!stored?.aiApiKey };
       }
 
       const currentOrg = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -267,7 +276,10 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
           ...(name && { name }),
           ...(logo && { logo }),
           ...(activeModules && { activeModules }),
-          ...(aiApiKeyToSave !== undefined && { aiApiKey: aiApiKeyToSave }),
+          ...(aiKeysUpdate && {
+            aiProviderKeys: aiKeysUpdate.aiProviderKeys,
+            ...(aiKeysUpdate.clearLegacyKey && { aiApiKey: null }),
+          }),
         },
         // Même vue filtrée que GET /:orgId : sans elle, homeThreads et
         // workspaces revenaient en entier (salons privés, espaces dont
