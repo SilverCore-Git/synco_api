@@ -1158,6 +1158,12 @@ model Task {
   parentTask   Task?   @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
   subtasks     Task[]  @relation("TaskSubtasks")
 
+  // Pile du Kanban : les tâches partageant le même stackId s'affichent comme
+  // une seule grosse carte (et changent de colonne ensemble). Simple id de
+  // regroupement sans table dédiée — une pile d'une seule tâche n'est jamais
+  // rendue comme pile, donc rien à nettoyer quand un membre part.
+  stackId String?
+
   orders TaskOrder[]
 
   tags        Tag[]          @relation("TaskTags")
@@ -1182,6 +1188,7 @@ model Task {
   @@index([organizationId])
   @@index([todoListId])
   @@index([archived])
+  @@index([stackId])
   @@map("tasks")
 }
 

@@ -235,6 +235,7 @@ export interface UpdateTaskInput {
     tagIds?: string[];
     todoListId?: string | null;
     archived?: boolean;
+    stackId?: string | null;
     references?: RawReference[];
 }
 
@@ -251,7 +252,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
 
     if (!isCreator && !perm?.isOwner) {
         const { assigneeIds, ...taskData } = input;
-        const statusLikeKeys = ['status', 'archived'];
+        const statusLikeKeys = ['status', 'archived', 'stackId'];
         const onlyStatusUpdate = Object.keys(taskData).length > 0 && Object.keys(taskData).every(k => statusLikeKeys.includes(k)) && !assigneeIds;
 
         if (onlyStatusUpdate) {
@@ -300,6 +301,8 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
             ...taskData,
             ...(statusChanged ? { statusChangedAt: new Date() } : {}),
             ...(archivedChanged ? { archivedAt: taskData.archived ? new Date() : null } : {}),
+            // Une tâche archivée quitte sa pile (sinon elle y reviendrait à la restauration).
+            ...(archivedChanged && taskData.archived ? { stackId: null } : {}),
             assignees: validAssigneeIds ? { set: validAssigneeIds.map(id => ({ id })) } : undefined,
             tags: validTagIds ? { set: validTagIds.map(id => ({ id })) } : undefined
         },
