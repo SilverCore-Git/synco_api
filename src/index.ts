@@ -202,6 +202,9 @@ app.use(cors({
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization'],
+  // Sans ça, le navigateur masque Retry-After au front (cross-origin), qui ne
+  // pourrait alors pas afficher le décompte d'un 429.
+  exposedHeaders: ['Retry-After', 'RateLimit-Reset'],
   optionsSuccessStatus: 200
 }));
 
