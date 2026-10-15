@@ -89,6 +89,7 @@ model User {
   agendaFeedTokens            AgendaFeedToken[]
 
   pinSecret UserPinSecret?
+  pinResetRequest PinResetRequest?
 
   activityReports ActivityReport[] @relation("UserActivityReports")
 
@@ -134,6 +135,22 @@ model User {
 // dans POST /me/pin/unlock, pas de ce chiffrement — un accès applicatif
 // compromis qui déchiffre déjà User.encryptedPrivateKey déchiffre aussi
 // cette ligne.
+// Validation par email d'une réinitialisation de PIN (destructive : efface
+// l'accès aux anciens messages). Une seule demande active par utilisateur ;
+// codeHash = SHA-256(userId:code), jamais le code en clair. verifiedAt est posé
+// par /pin/reset/confirm et consommé (ligne supprimée) par /me/resetE2EE.
+model PinResetRequest {
+  userId     String    @id
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash   String
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  verifiedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@map("pin_reset_requests")
+}
+
 model UserPinSecret {
   userId String @id
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)

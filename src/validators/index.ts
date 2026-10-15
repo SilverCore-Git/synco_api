@@ -51,6 +51,10 @@ export const initE2EESchema = z.object({
 
 export const resetE2EESchema = initE2EESchema; // Same fields needed for reset
 
+export const pinResetConfirmSchema = z.object({
+  code: z.string().regex(/^\d{6}$/),
+}).strict();
+
 // Migration d'un compte au PIN legacy (4 chiffres, PBKDF2 100 000, tout
 // côté client) vers le schéma v3 assisté par le serveur (synco_app audit
 // FC2). La paire de clés ne change pas : seul l'emballage de la clé privée.

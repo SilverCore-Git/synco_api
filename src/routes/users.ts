@@ -8,7 +8,7 @@ import { updateUserSettings, getAdminClient, verifyUserPassword } from '@/lib/ke
 import { z } from 'zod';
 import { io } from '../websocket/ws.js';
 import { safeEquals } from '@/utils/safeCompare.js';
-import { syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
+import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinResetDoneNotice, syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
@@ -173,6 +173,40 @@ router.post('/me/initE2EE', validateRequest(validators.initE2EESchema), async (r
 
 });
 
+// POST /api/users/me/pin/reset/request - envoie le code de confirmation par email
+router.post('/me/pin/reset/request', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await requestPinReset(req.user!.sub);
+    if (!result) { res.status(400).json({ error: 'Aucune adresse email associée au compte.' }); return; }
+    if (!result.ok) {
+      res.status(429).json({ error: `Un code vient d'être envoyé. Réessayez dans ${result.retryAfterSeconds}s.`, retryAfterSeconds: result.retryAfterSeconds });
+      return;
+    }
+    res.status(200).json({ message: 'Code envoyé par email' });
+  } catch (error) {
+    console.error('Erreur dans /me/pin/reset/request:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/users/me/pin/reset/confirm - valide le code reçu par email
+router.post('/me/pin/reset/confirm', validateRequest(validators.pinResetConfirmSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await confirmPinReset(req.user!.sub, req.body.code);
+    if (result === 'ok') { res.status(200).json({ message: 'Code validé' }); return; }
+    const messages: Record<string, string> = {
+      invalid: 'Code incorrect.',
+      expired: 'Code expiré, demandez-en un nouveau.',
+      too_many: 'Trop d\'essais. Demandez un nouveau code.',
+      none: 'Aucune demande de réinitialisation en cours.',
+    };
+    res.status(result === 'too_many' ? 429 : 422).json({ error: messages[result], reason: result });
+  } catch (error) {
+    console.error('Erreur dans /me/pin/reset/confirm:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // POST /api/users/me/resetE2EE - reset E2EE keys (when PIN is forgotten)
 router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async (req: Request, res: Response): Promise<void> => {
 
@@ -193,6 +227,14 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
       return;
     }
 
+    // Garde-fou : la réinitialisation est destructive, elle exige un code
+    // email validé (usage unique, fenêtre de 10 min).
+    if (!(await consumeVerifiedPinReset(userId)))
+    {
+      res.status(403).json({ error: 'Validation par email requise avant de réinitialiser le code PIN.', reason: 'email_validation_required' });
+      return;
+    }
+
     // Delete all thread keys for this user to make old messages undecipherable
     await prisma.threadKey.deleteMany({
       where: { userId: userId }
@@ -210,6 +252,7 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
     });
 
     await syncPinSecret(userId, pinSalt, verifier, wrapSecret);
+    sendPinResetDoneNotice(userId).catch(() => {});
 
     res.status(200).json({
       message: 'Security reset completed. Your old messages are now undecipherable. Thread access will be regenerated on next access.',
