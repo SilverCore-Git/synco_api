@@ -136,14 +136,28 @@ export function parseStoredProfile(raw: string | null | undefined, legacyJob?: s
 }
 
 /**
+ * Blocs visibles depuis les orgs du lecteur. Les portées sont réduites à
+ * ces orgs : un bloc partagé entre A et B, lu depuis A, ne doit pas révéler
+ * l'identifiant de B.
+ */
+export function profileForOrgs(profile: UserProfile, orgIds: string[]): UserProfile {
+  const viewer = new Set(orgIds);
+  return {
+    version: 1,
+    blocks: profile.blocks.flatMap((b) => {
+      if (b.orgIds === null) return [b];
+      const shared = b.orgIds.filter((id) => viewer.has(id));
+      return shared.length ? [{ ...b, orgIds: shared }] : [];
+    }),
+  };
+}
+
+/**
  * Blocs visibles depuis `orgId`. `orgId = null` : seulement les blocs
  * visibles partout (surfaces sans org — messages privés, SAV).
  */
 export function profileForOrg(profile: UserProfile, orgId: string | null): UserProfile {
-  return {
-    version: 1,
-    blocks: profile.blocks.filter((b) => b.orgIds === null || (orgId !== null && b.orgIds.includes(orgId))),
-  };
+  return profileForOrgs(profile, orgId === null ? [] : [orgId]);
 }
 
 /** Poste principal (ou à défaut le premier poste) parmi les blocs donnés. */

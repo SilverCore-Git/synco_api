@@ -20,6 +20,16 @@ describe('profileForOrg', () => {
     expect(JSON.stringify(visible)).not.toContain('orgB');
   });
 
+  test('un bloc partagé entre A et B, lu depuis A, ne révèle pas B', () => {
+    const shared: UserProfile = {
+      version: 1,
+      blocks: [{ id: 'b', type: 'positions', orgIds: ['orgA', 'orgB'], items: [{ id: 'p', title: 'Dev' }] }],
+    };
+    const visible = profileForOrg(shared, 'orgA');
+    expect(visible.blocks[0]!.orgIds).toEqual(['orgA']);
+    expect(JSON.stringify(visible)).not.toContain('orgB');
+  });
+
   test('sans org, seuls les blocs visibles partout passent', () => {
     expect(profileForOrg(profile, null).blocks.map(b => b.id)).toEqual(['b1']);
   });

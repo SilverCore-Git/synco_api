@@ -4,7 +4,7 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
-import { parseStoredProfile, profileForOrg, profileHeadline, publicProfileFields, sanitizeProfile } from '@/utils/userProfile.js';
+import { parseStoredProfile, profileForOrg, profileForOrgs, profileHeadline, publicProfileFields, sanitizeProfile } from '@/utils/userProfile.js';
 import { updateUserSettings, getAdminClient, verifyUserPassword } from '@/lib/keycloak.js';
 import { z } from 'zod';
 import { io } from '../websocket/ws.js';
@@ -84,7 +84,7 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const userProfile = await getUserProfile(userId, { withE2EE: true });
+    const userProfile = await getUserProfile(userId, { withE2EE: true, withProfile: true });
     res.json(userProfile);
 
   } 
@@ -528,7 +528,7 @@ router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
     const userId = String(req.params.userId);
     const requesterId = req.user!.sub;
 
-    const response = await getUserProfile(userId);
+    const response = await getUserProfile(userId, { withProfile: userId === requesterId });
 
     if (!response) {
       res.status(404).json({ error: 'User not found' });
@@ -541,15 +541,15 @@ router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
     // authentifié pouvait énumérer les infos personnelles de toute la plateforme
     // (cf. audit HIGH-B).
     if (userId !== requesterId) {
-      const sharedOrg = await prisma.orgMember.findFirst({
+      const sharedOrgs = await prisma.orgMember.findMany({
         where: {
           userId: requesterId,
           organization: { members: { some: { userId } } },
         },
-        select: { id: true },
+        select: { organizationId: true },
       });
 
-      if (!sharedOrg) {
+      if (sharedOrgs.length === 0) {
         res.json({
           id: response.id,
           name: response.name,
@@ -558,6 +558,12 @@ router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
         });
         return;
       }
+
+      // Seulement les blocs visibles dans une org commune aux deux.
+      const stored = await prisma.user.findUnique({ where: { id: userId }, select: { profile: true, job: true } });
+      const visible = profileForOrgs(parseStoredProfile(stored?.profile, stored?.job), sharedOrgs.map(o => o.organizationId));
+      res.json({ ...response, profile: visible, job: profileHeadline(visible) ?? undefined });
+      return;
     }
 
     res.json(response);
@@ -872,7 +878,7 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
     // pour un enregistrement qui ne change rien (le front renvoie le champ
     // tel quel dès que l'utilisateur touche au poste ou à la description).
     if (previousEmail.toLowerCase() === email) {
-      res.status(200).json(await getUserProfile(userId));
+      res.status(200).json(await getUserProfile(userId, { withProfile: true }));
       return;
     }
 
@@ -939,7 +945,7 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
       }).catch(err => console.error('[users/me/email] Alerte à l\'ancienne adresse non envoyée:', err));
     }
 
-    res.status(200).json(await getUserProfile(userId));
+    res.status(200).json(await getUserProfile(userId, { withProfile: true }));
 
   }
   catch (error) {
