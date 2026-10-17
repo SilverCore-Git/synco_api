@@ -37,7 +37,7 @@ async function fireOneOffReminders(): Promise<void> {
 
     const dueReminders = await prisma.eventReminder.findMany({
         where: { sent: false, remindAt: { lte: now } },
-        include: { event: { select: { id: true, title: true, organizationId: true } } },
+        include: { event: { select: { id: true, title: true, organizationId: true, startAt: true, endAt: true, allDay: true, location: true } } },
         take: BATCH_SIZE
     });
 
@@ -53,6 +53,12 @@ async function fireOneOffReminders(): Promise<void> {
                     type: 'EVENT_REMINDER',
                     eventId: reminder.event.id,
                     route: `/${reminder.event.organizationId}/agenda?eventId=${reminder.event.id}`
+                },
+                metadata: {
+                    startAt: reminder.event.startAt.toISOString(),
+                    endAt: reminder.event.endAt.toISOString(),
+                    allDay: reminder.event.allDay,
+                    location: reminder.event.location
                 }
             });
             // Sans cet emit, le centre de notifications (useNotification.ts, écoute
@@ -141,6 +147,12 @@ async function fireRecurringReminders(): Promise<void> {
                     eventId: root.id,
                     occurrenceStartAt: next.startAt,
                     route: `/${root.organizationId}/agenda?eventId=${root.id}`
+                },
+                metadata: {
+                    startAt: occurrenceStart.toISOString(),
+                    endAt: new Date(next.endAt).toISOString(),
+                    allDay: next.allDay,
+                    location: next.location
                 }
             });
             io.to(`user:${reminder.userId}`).emit('notification:push', notification);
