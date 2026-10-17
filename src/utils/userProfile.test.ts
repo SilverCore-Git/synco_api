@@ -79,6 +79,14 @@ describe('userProfileSchema', () => {
     expect(r.success).toBe(false);
   });
 
+  test('refuse une icône de lien hors format', () => {
+    const r = userProfileSchema.safeParse({
+      version: 1,
+      blocks: [{ id: 'b', type: 'links', orgIds: null, items: [{ id: 'l', label: 'x', url: 'https://a.fr', icon: 'github" onmouseover="x' }] }],
+    });
+    expect(r.success).toBe(false);
+  });
+
   test('accepte un projet sans lien', () => {
     const r = userProfileSchema.safeParse({
       version: 1,

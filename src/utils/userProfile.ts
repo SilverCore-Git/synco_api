@@ -70,6 +70,9 @@ const linkItem = z.object({
   id: itemId,
   label: text(60),
   url: httpUrl,
+  // Nom d'icône Bootstrap Icons sans préfixe (« github »). Format strict :
+  // la valeur finit dans un attribut class côté client.
+  icon: z.string().regex(/^[a-z0-9-]{1,40}$/).optional(),
 });
 
 const customItem = z.object({
