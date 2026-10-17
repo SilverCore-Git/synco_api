@@ -1,0 +1,113 @@
+import { prisma } from '@/lib/prisma.js';
+import { safeEquals } from '@/utils/safeCompare.js';
+import { sendEmail } from './emailService.js';
+import { computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from './pinSecurityService.js';
+
+export const MAX_DEVICES = 20;
+export const MAX_OPEN_LINK_REQUESTS = 5;
+export const LINK_REQUEST_TTL_MS = 5 * 60 * 1000;
+
+export const isV4Account = (pinSalt: string | null | undefined): boolean => !!pinSalt && pinSalt.startsWith('v4:');
+
+/** JWK en JSON → chaîne canonique (clés triées) pour comparer deux sérialisations d'une même clé. */
+export function canonicalJwkString(raw: string): string | null {
+  try {
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object') return null;
+    return JSON.stringify(Object.fromEntries(Object.entries(obj).sort(([a], [b]) => a.localeCompare(b))));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Vérifie le certificat d'un appareil contre la clé de signature d'identité du compte. Mêmes octets
+ * signés que le client (synco_app, e2eeV4.ts) : le serveur ne peut pas fabriquer de certificat, mais
+ * il peut refuser d'enregistrer un appareil que l'identité n'a pas certifié.
+ */
+export async function verifyDeviceCertificate(
+  identitySignPublicKey: string,
+  certificate: string,
+  userId: string,
+  device: { id: string; platform: string; publicKey: string },
+): Promise<boolean> {
+  try {
+    const dev = JSON.parse(device.publicKey);
+    if (dev?.kty !== 'EC' || dev.crv !== 'P-256' || typeof dev.x !== 'string' || typeof dev.y !== 'string') return false;
+    const canonical = JSON.stringify({ kty: 'EC', crv: 'P-256', x: dev.x, y: dev.y });
+    const message = new TextEncoder().encode(`synco-e4-device-cert|${userId}|${device.id}|${device.platform}|${canonical}`);
+    const key = await crypto.subtle.importKey('jwk', JSON.parse(identitySignPublicKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const signature = Uint8Array.from(Buffer.from(certificate, 'base64'));
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, signature, message);
+  } catch {
+    return false;
+  }
+}
+
+export type PinProofResult =
+  | { ok: true }
+  | { ok: false; status: number; body: Record<string, unknown> };
+
+/**
+ * Preuve du PIN v3 pour migrer vers la v4 : même vérificateur, même verrou exponentiel et mêmes
+ * alertes que /me/pin/unlock. Sans elle, une session Keycloak volée suffirait à réenvelopper
+ * (et donc à rendre illisibles) les clés d'identité d'un compte.
+ */
+export async function verifyPinProof(userId: string, submittedVerifier: string): Promise<PinProofResult> {
+  const record = await prisma.userPinSecret.findUnique({ where: { userId } });
+  if (!record) return { ok: false, status: 404, body: { error: 'No v3 PIN configured for this account' } };
+
+  if (record.lockedUntil && record.lockedUntil > new Date()) {
+    return { ok: false, status: 429, body: { error: 'Locked', retryAfterSeconds: Math.ceil((record.lockedUntil.getTime() - Date.now()) / 1000) } };
+  }
+
+  if (!safeEquals(record.verifier, submittedVerifier)) {
+    const failedAttempts = record.failedAttempts + 1;
+    const lockedUntil = computeLockout(failedAttempts);
+    await prisma.userPinSecret.update({ where: { userId }, data: { failedAttempts, lockedUntil, lastFailedAt: new Date() } });
+    if (failedAttempts >= ALERT_THRESHOLD && !record.alertedAt) {
+      await prisma.userPinSecret.update({ where: { userId }, data: { alertedAt: new Date() } }).catch(() => {});
+      sendPinLockoutAlert(userId).catch(() => {});
+    }
+    if (lockedUntil) {
+      return { ok: false, status: 429, body: { error: 'Locked', retryAfterSeconds: Math.ceil((lockedUntil.getTime() - Date.now()) / 1000) } };
+    }
+    return { ok: false, status: 422, body: { error: 'Invalid PIN', attemptsRemaining: Math.max(0, FREE_ATTEMPTS - failedAttempts) } };
+  }
+
+  await prisma.userPinSecret.update({ where: { userId }, data: { failedAttempts: 0, lockedUntil: null, lastFailedAt: null, alertedAt: null } });
+  return { ok: true };
+}
+
+export type DeviceEvent = 'added' | 'removed' | 'link-requested' | 'recovery-changed';
+
+const MESSAGES: Record<DeviceEvent, (name?: string) => { title: string; body: string }> = {
+  added: (n) => ({ title: 'Nouvel appareil ajouté', body: `L'appareil « ${n} » a été ajouté à votre compte.` }),
+  removed: (n) => ({ title: 'Appareil déconnecté', body: `L'appareil « ${n} » a été retiré de votre compte.` }),
+  'link-requested': (n) => ({ title: 'Demande de connexion d\'un appareil', body: `L'appareil « ${n} » demande à se connecter à votre compte. Ne la validez que si c'est bien vous.` }),
+  'recovery-changed': () => ({ title: 'Clé de récupération modifiée', body: 'La clé de récupération de votre compte a été modifiée.' }),
+};
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+/**
+ * Alerte l'utilisateur (notification in-app + e-mail) d'un changement de ses appareils. Un intrus
+ * qui lie un appareil ou modifie la récupération déclenche ainsi un signal chez le propriétaire.
+ */
+export async function notifyDeviceEvent(userId: string, event: DeviceEvent, deviceName?: string): Promise<void> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+  if (!user) return;
+  const { title, body } = MESSAGES[event](deviceName);
+
+  await prisma.notification.create({
+    data: { userId, senderId: userId, type: 'CUSTOM', title, body },
+  }).catch(() => {});
+
+  if (!user.email) return;
+  await sendEmail({
+    to: user.email,
+    subject: `Synco : ${title.toLowerCase()}`,
+    html: `<p>${escapeHtml(body)}</p><p>Si ce n'était pas vous, retirez cet appareil depuis les paramètres de sécurité et changez votre mot de passe.</p>`,
+    text: `${body} Si ce n'était pas vous, retirez cet appareil depuis les paramètres de sécurité et changez votre mot de passe.`,
+  }).catch(() => {});
+}

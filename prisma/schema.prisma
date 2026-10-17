@@ -92,6 +92,11 @@ model User {
   pinSecret UserPinSecret?
   pinResetRequest PinResetRequest?
 
+  // E2EE v4 (multi-appareil) — doc/securite/13-e2ee-v4-multi-appareil.md côté synco_app
+  devices            UserDevice[]
+  accountRecovery    AccountRecovery?
+  deviceLinkRequests DeviceLinkRequest[]
+
   activityReports ActivityReport[] @relation("UserActivityReports")
 
   // SAV intégré (vibe/features/SUPPORT_FEATURE.md)
@@ -150,6 +155,59 @@ model PinResetRequest {
   createdAt  DateTime  @default(now())
 
   @@map("pin_reset_requests")
+}
+
+// E2EE v4 : un appareil enregistré. Le serveur ne stocke que sa clé publique et l'enveloppe
+// de la clé de compte (AK) chiffrée vers cette clé publique : rien qui permette de l'ouvrir.
+model UserDevice {
+  id     String @id // UUID choisi par le client (entre dans l'AAD de l'enveloppe)
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name            String /// @encrypted
+  platform        String // 'web' | 'ios' | 'android' | 'desktop'
+  devicePublicKey String /// @encrypted  // JWK ECDH P-256
+  certificate     String /// @encrypted  // signature de la clé de signature d'identité sur (user, appareil, plateforme, clé publique)
+  deviceEnvelope  String /// @encrypted  // enveloppe d'AK vers devicePublicKey
+
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+
+  @@index([userId])
+  @@map("user_devices")
+}
+
+// E2EE v4 : enveloppe de la clé de compte sous la clé de récupération (que seul l'utilisateur connaît).
+model AccountRecovery {
+  userId String @id
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  recoveryEnvelope String /// @encrypted
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("account_recoveries")
+}
+
+// E2EE v4 : liaison d'un nouvel appareil. Durée de vie courte, usage unique.
+model DeviceLinkRequest {
+  id     String @id // requestId choisi par le nouvel appareil
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  devicePublicKey String /// @encrypted  // clé publique éphémère du nouvel appareil
+  name            String /// @encrypted
+  platform        String
+
+  responderPublicKey String? /// @encrypted
+  envelope           String? /// @encrypted
+
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("device_link_requests")
 }
 
 model UserPinSecret {

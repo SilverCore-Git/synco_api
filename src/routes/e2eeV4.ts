@@ -1,0 +1,375 @@
+import { Router, Request, Response } from 'express';
+import { prisma } from '@/lib/prisma.js';
+import * as validators from '../validators/index.js';
+import { validateRequest } from '../middleware/validation.js';
+import {
+  LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
+  canonicalJwkString, isV4Account, notifyDeviceEvent, verifyDeviceCertificate, verifyPinProof,
+} from '@/services/e2eeV4Service.js';
+
+/**
+ * E2EE v4 (multi-appareil) — doc/securite/13-e2ee-v4-multi-appareil.md (synco_app).
+ *
+ * Le serveur ne reçoit et ne sert que des clés publiques et des enveloppes chiffrées qu'il ne peut
+ * pas ouvrir : aucune de ces routes ne manipule un secret, un PIN ou un vérificateur testable hors
+ * ligne. Toutes agissent exclusivement sur le compte authentifié (req.user.sub).
+ */
+const router = Router();
+
+const isUniqueViolation = (e: unknown) => (e as { code?: string })?.code === 'P2002';
+
+async function loadAccount(userId: string) {
+  return prisma.user.findUnique({
+    where: { id: userId },
+    select: { pinSalt: true, publicKey: true, publicSignKey: true },
+  });
+}
+
+// POST /api/e2ee/v4/init — crée l'état v4 d'un compte neuf, ou migre un compte v3 (preuve du PIN exigée).
+router.post('/init', validateRequest(validators.v4InitSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const { device, identity, recoveryEnvelope, verifier } = req.body;
+
+    const account = await loadAccount(userId);
+    if (!account) { res.status(404).json({ error: 'Utilisateur introuvable.' }); return; }
+    if (isV4Account(account.pinSalt)) { res.status(409).json({ error: 'Ce compte utilise déjà le chiffrement v4.' }); return; }
+
+    if (account.publicKey) {
+      // Migration : la paire d'identité ne change pas, seul son enveloppe.
+      if (!account.pinSalt?.startsWith('v3:')) {
+        res.status(409).json({ error: "Migrez d'abord ce compte vers le schéma de PIN v3." });
+        return;
+      }
+      if (!verifier) { res.status(400).json({ error: 'Preuve du PIN requise pour migrer.' }); return; }
+      const proof = await verifyPinProof(userId, verifier);
+      if (!proof.ok) { res.status(proof.status).json(proof.body); return; }
+
+      if (canonicalJwkString(identity.publicKey) !== canonicalJwkString(account.publicKey)) {
+        res.status(409).json({ error: "La clé publique d'identité ne peut pas changer lors de la migration." });
+        return;
+      }
+      if (account.publicSignKey && canonicalJwkString(identity.publicSignKey) !== canonicalJwkString(account.publicSignKey)) {
+        res.status(409).json({ error: "La clé publique de signature ne peut pas changer lors de la migration." });
+        return;
+      }
+    }
+
+    // L'appareil doit être certifié par l'identité du compte (celle qui sera enregistrée).
+    if (!(await verifyDeviceCertificate(identity.publicSignKey, device.certificate, userId, device))) {
+      res.status(400).json({ error: "Certificat d'appareil invalide." });
+      return;
+    }
+
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: userId },
+        data: {
+          pinSalt: 'v4:',
+          publicKey: identity.publicKey,
+          publicSignKey: identity.publicSignKey,
+          encryptedPrivateKey: identity.encryptedPrivateKey,
+          keyIv: identity.keyIv,
+          encryptedSignPrivateKey: identity.encryptedSignPrivateKey,
+          signKeyIv: identity.signKeyIv,
+        },
+      }),
+      prisma.userDevice.create({
+        data: { id: device.id, userId, name: device.name, platform: device.platform, devicePublicKey: device.publicKey, certificate: device.certificate, deviceEnvelope: device.envelope, lastUsedAt: new Date() },
+      }),
+      ...(recoveryEnvelope
+        ? [prisma.accountRecovery.upsert({ where: { userId }, create: { userId, recoveryEnvelope }, update: { recoveryEnvelope } })]
+        : []),
+      // Plus aucun vérificateur de PIN côté serveur : c'est le but de la v4.
+      prisma.userPinSecret.deleteMany({ where: { userId } }),
+      prisma.pinResetRequest.deleteMany({ where: { userId } }),
+    ]);
+
+    res.status(201).json({ message: 'E2EE v4 activé' });
+  } catch (error) {
+    if (isUniqueViolation(error)) { res.status(409).json({ error: 'Appareil déjà enregistré.' }); return; }
+    console.error('Erreur dans /e2ee/v4/init:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/e2ee/v4/devices — appareils du compte (clés publiques seulement).
+router.get('/devices', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const devices = await prisma.userDevice.findMany({
+      where: { userId: req.user!.sub },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, name: true, platform: true, devicePublicKey: true, certificate: true, createdAt: true, lastUsedAt: true },
+    });
+    res.json(devices.map(({ devicePublicKey, ...d }) => ({ ...d, publicKey: devicePublicKey })));
+  } catch (error) {
+    console.error('Erreur dans GET /e2ee/v4/devices:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/e2ee/v4/devices/:id/envelope — enveloppe d'un appareil du compte (inutilisable sans sa clé privée).
+router.get('/devices/:id/envelope', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const device = await prisma.userDevice.findFirst({
+      where: { id: String(req.params.id), userId: req.user!.sub },
+      select: { id: true, deviceEnvelope: true, devicePublicKey: true, certificate: true },
+    });
+    if (!device) { res.status(404).json({ error: 'Appareil introuvable.' }); return; }
+    await prisma.userDevice.update({ where: { id: device.id }, data: { lastUsedAt: new Date() } });
+    res.json({ envelope: device.deviceEnvelope, publicKey: device.devicePublicKey, certificate: device.certificate });
+  } catch (error) {
+    console.error('Erreur dans GET /e2ee/v4/devices/:id/envelope:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// PATCH /api/e2ee/v4/devices/:id — renommer.
+router.patch('/devices/:id', validateRequest(validators.v4RenameDeviceSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { count } = await prisma.userDevice.updateMany({
+      where: { id: String(req.params.id), userId: req.user!.sub },
+      data: { name: req.body.name },
+    });
+    if (count === 0) { res.status(404).json({ error: 'Appareil introuvable.' }); return; }
+    res.json({ message: 'Appareil renommé' });
+  } catch (error) {
+    console.error('Erreur dans PATCH /e2ee/v4/devices/:id:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/e2ee/v4/devices — enregistre un nouvel appareil (liaison, ou récupération par clé de récupération).
+router.post('/devices', validateRequest(validators.v4AddDeviceSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const { device, linkRequestId } = req.body;
+
+    const account = await loadAccount(userId);
+    if (!isV4Account(account?.pinSalt)) { res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." }); return; }
+
+    // Seule l'identité du compte peut certifier un appareil : une session Keycloak volée ne suffit pas.
+    if (!account?.publicSignKey || !(await verifyDeviceCertificate(account.publicSignKey, device.certificate, userId, device))) {
+      res.status(400).json({ error: "Certificat d'appareil invalide." });
+      return;
+    }
+
+    if ((await prisma.userDevice.count({ where: { userId } })) >= MAX_DEVICES) {
+      res.status(409).json({ error: `Nombre maximal d'appareils atteint (${MAX_DEVICES}).` });
+      return;
+    }
+
+    if (linkRequestId) {
+      const link = await prisma.deviceLinkRequest.findFirst({ where: { id: linkRequestId, userId } });
+      if (!link || link.expiresAt < new Date() || !link.envelope) {
+        res.status(409).json({ error: 'Demande de liaison introuvable, expirée ou pas encore validée.' });
+        return;
+      }
+    }
+
+    await prisma.$transaction([
+      prisma.userDevice.create({
+        data: { id: device.id, userId, name: device.name, platform: device.platform, devicePublicKey: device.publicKey, certificate: device.certificate, deviceEnvelope: device.envelope, lastUsedAt: new Date() },
+      }),
+      // Usage unique : la demande disparaît dès qu'elle a servi.
+      ...(linkRequestId ? [prisma.deviceLinkRequest.deleteMany({ where: { id: linkRequestId, userId } })] : []),
+    ]);
+
+    notifyDeviceEvent(userId, 'added', device.name).catch(() => {});
+    res.status(201).json({ message: 'Appareil ajouté' });
+  } catch (error) {
+    if (isUniqueViolation(error)) { res.status(409).json({ error: 'Appareil déjà enregistré.' }); return; }
+    console.error('Erreur dans POST /e2ee/v4/devices:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/e2ee/v4/rotate — nouvelle clé de compte : retire éventuellement un appareil, réenveloppe
+// l'identité et fournit une enveloppe pour CHAQUE appareil restant, en une seule transaction.
+router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const { removeDeviceId, identity, recoveryEnvelope, envelopes } = req.body as {
+      removeDeviceId?: string;
+      identity: { encryptedPrivateKey: string; keyIv: string; encryptedSignPrivateKey: string; signKeyIv: string };
+      recoveryEnvelope?: string;
+      envelopes: Array<{ deviceId: string; envelope: string }>;
+    };
+
+    const result = await prisma.$transaction(async (tx) => {
+      const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true } });
+      if (!isV4Account(account?.pinSalt)) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
+
+      const active = await tx.userDevice.findMany({ where: { userId }, select: { id: true, name: true } });
+      const removed = removeDeviceId ? active.find((d) => d.id === removeDeviceId) : undefined;
+      if (removeDeviceId && !removed) return { status: 404, error: 'Appareil introuvable.' };
+
+      const remaining = active.filter((d) => d.id !== removeDeviceId).map((d) => d.id).sort();
+      const provided = envelopes.map((e) => e.deviceId).sort();
+      if (provided.length !== remaining.length || provided.some((id, i) => id !== remaining[i])) {
+        // Un appareil ajouté entre-temps, ou une enveloppe manquante : le client doit recommencer.
+        return { status: 409, error: 'Les enveloppes ne couvrent pas exactement les appareils actifs.', activeDeviceIds: remaining };
+      }
+
+      // Si une clé de récupération existe, elle enveloppait l'ancienne AK : sans nouvelle enveloppe
+      // elle cesserait d'ouvrir l'identité.
+      const hasRecovery = !!(await tx.accountRecovery.findUnique({ where: { userId }, select: { userId: true } }));
+      if (hasRecovery && !recoveryEnvelope) return { status: 400, error: 'Une nouvelle enveloppe de récupération est requise.' };
+
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          encryptedPrivateKey: identity.encryptedPrivateKey,
+          keyIv: identity.keyIv,
+          encryptedSignPrivateKey: identity.encryptedSignPrivateKey,
+          signKeyIv: identity.signKeyIv,
+        },
+      });
+      for (const e of envelopes) {
+        await tx.userDevice.update({ where: { id: e.deviceId }, data: { deviceEnvelope: e.envelope } });
+      }
+      if (recoveryEnvelope && hasRecovery) await tx.accountRecovery.update({ where: { userId }, data: { recoveryEnvelope } });
+      if (removed) await tx.userDevice.delete({ where: { id: removed.id } });
+      // Les liaisons en cours portaient l'ancienne AK.
+      await tx.deviceLinkRequest.deleteMany({ where: { userId } });
+      return { status: 200, removedName: removed?.name };
+    });
+
+    if (result.status !== 200) {
+      const { status, ...body } = result as { status: number } & Record<string, unknown>;
+      res.status(status).json(body);
+      return;
+    }
+    if (result.removedName) notifyDeviceEvent(userId, 'removed', result.removedName).catch(() => {});
+    res.json({ message: 'Clé de compte renouvelée' });
+  } catch (error) {
+    console.error('Erreur dans POST /e2ee/v4/rotate:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// --- Clé de récupération ---------------------------------------------------
+
+router.get('/recovery', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const recovery = await prisma.accountRecovery.findUnique({ where: { userId: req.user!.sub }, select: { recoveryEnvelope: true } });
+    if (!recovery) { res.status(404).json({ error: 'Aucune clé de récupération.' }); return; }
+    res.json(recovery);
+  } catch (error) {
+    console.error('Erreur dans GET /e2ee/v4/recovery:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+router.put('/recovery', validateRequest(validators.v4RecoverySchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const account = await loadAccount(userId);
+    if (!isV4Account(account?.pinSalt)) { res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." }); return; }
+    const { recoveryEnvelope } = req.body;
+    await prisma.accountRecovery.upsert({ where: { userId }, create: { userId, recoveryEnvelope }, update: { recoveryEnvelope } });
+    notifyDeviceEvent(userId, 'recovery-changed').catch(() => {});
+    res.json({ message: 'Clé de récupération enregistrée' });
+  } catch (error) {
+    console.error('Erreur dans PUT /e2ee/v4/recovery:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+router.delete('/recovery', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    await prisma.accountRecovery.deleteMany({ where: { userId } });
+    notifyDeviceEvent(userId, 'recovery-changed').catch(() => {});
+    res.json({ message: 'Clé de récupération supprimée' });
+  } catch (error) {
+    console.error('Erreur dans DELETE /e2ee/v4/recovery:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// --- Liaison d'un nouvel appareil -----------------------------------------
+
+// POST /link — le NOUVEL appareil (connecté à Keycloak avec le même compte) ouvre une demande.
+router.post('/link', validateRequest(validators.v4LinkCreateSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const { id, publicKey, name, platform } = req.body;
+
+    const account = await loadAccount(userId);
+    if (!isV4Account(account?.pinSalt)) { res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." }); return; }
+
+    await prisma.deviceLinkRequest.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
+    if ((await prisma.deviceLinkRequest.count({ where: { userId } })) >= MAX_OPEN_LINK_REQUESTS) {
+      res.status(429).json({ error: 'Trop de demandes de liaison en cours.' });
+      return;
+    }
+
+    const expiresAt = new Date(Date.now() + LINK_REQUEST_TTL_MS);
+    await prisma.deviceLinkRequest.create({ data: { id, userId, devicePublicKey: publicKey, name, platform, expiresAt } });
+    notifyDeviceEvent(userId, 'link-requested', name).catch(() => {});
+    res.status(201).json({ id, expiresAt });
+  } catch (error) {
+    if (isUniqueViolation(error)) { res.status(409).json({ error: 'Demande déjà existante.' }); return; }
+    console.error('Erreur dans POST /e2ee/v4/link:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /link/pending — demandes en attente de validation (vue de l'appareil déjà connecté).
+router.get('/link/pending', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const pending = await prisma.deviceLinkRequest.findMany({
+      where: { userId: req.user!.sub, expiresAt: { gt: new Date() }, envelope: null },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, name: true, platform: true, devicePublicKey: true, createdAt: true, expiresAt: true },
+    });
+    res.json(pending.map(({ devicePublicKey, ...r }) => ({ ...r, publicKey: devicePublicKey })));
+  } catch (error) {
+    console.error('Erreur dans GET /e2ee/v4/link/pending:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /link/:id/answer — l'appareil connecté dépose l'enveloppe d'AK chiffrée vers le nouvel appareil.
+router.post('/link/:id/answer', validateRequest(validators.v4LinkAnswerSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { count } = await prisma.deviceLinkRequest.updateMany({
+      // Une seule réponse par demande : un second dépôt ne peut pas écraser le premier.
+      where: { id: String(req.params.id), userId: req.user!.sub, expiresAt: { gt: new Date() }, envelope: null },
+      data: { responderPublicKey: req.body.responderPublicKey, envelope: req.body.envelope },
+    });
+    if (count === 0) { res.status(404).json({ error: 'Demande introuvable, expirée ou déjà traitée.' }); return; }
+    res.json({ message: 'Réponse enregistrée' });
+  } catch (error) {
+    console.error('Erreur dans POST /e2ee/v4/link/:id/answer:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /link/:id — le nouvel appareil attend la réponse.
+router.get('/link/:id', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const link = await prisma.deviceLinkRequest.findFirst({
+      where: { id: String(req.params.id), userId: req.user!.sub, expiresAt: { gt: new Date() } },
+      select: { responderPublicKey: true, envelope: true, expiresAt: true },
+    });
+    if (!link) { res.status(404).json({ error: 'Demande introuvable ou expirée.' }); return; }
+    res.json({ answered: !!link.envelope, responderPublicKey: link.responderPublicKey, envelope: link.envelope, expiresAt: link.expiresAt });
+  } catch (error) {
+    console.error('Erreur dans GET /e2ee/v4/link/:id:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+router.delete('/link/:id', async (req: Request, res: Response): Promise<void> => {
+  try {
+    await prisma.deviceLinkRequest.deleteMany({ where: { id: String(req.params.id), userId: req.user!.sub } });
+    res.json({ message: 'Demande annulée' });
+  } catch (error) {
+    console.error('Erreur dans DELETE /e2ee/v4/link/:id:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+export default router;

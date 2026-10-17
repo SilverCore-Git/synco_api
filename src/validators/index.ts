@@ -272,3 +272,74 @@ export const referencesSidecarSchema = z.array(z.object({
 export const reactionSchema = z.object({
   emoji: z.string().min(1).max(16),
 });
+
+
+// ---------------------------------------------------------------------------
+// E2EE v4 (multi-appareil)
+// ---------------------------------------------------------------------------
+
+const v4Platform = z.enum(['web', 'ios', 'android', 'desktop']);
+const v4Jwk = z.string().min(50).max(1000);      // JWK ECDH P-256 sérialisé
+const v4Envelope = z.string().min(20).max(4096);
+const v4Blob = z.string().min(1).max(20000);
+
+export const v4DeviceSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().trim().min(1).max(64),
+  platform: v4Platform,
+  publicKey: v4Jwk,
+  // Signature ECDSA P-256 (64 octets en base64) de la clé de signature d'identité du compte.
+  certificate: z.string().min(80).max(200),
+  envelope: v4Envelope,
+}).strict();
+
+export const v4IdentitySchema = z.object({
+  encryptedPrivateKey: v4Blob,
+  keyIv: z.string().min(10).max(100),
+  encryptedSignPrivateKey: v4Blob,
+  signKeyIv: z.string().min(10).max(100),
+}).strict();
+
+export const v4InitSchema = z.object({
+  device: v4DeviceSchema,
+  identity: v4IdentitySchema.extend({
+    // Compte neuf : clés publiques fournies. Migration : doivent égaler celles déjà stockées.
+    publicKey: z.string().min(1).max(5000),
+    publicSignKey: z.string().min(1).max(2000),
+  }).strict(),
+  recoveryEnvelope: v4Envelope.optional(),
+  // Migration depuis v3 : preuve du PIN actuel (même vérificateur que /me/pin/unlock).
+  verifier: z.string().min(20).max(200).optional(),
+}).strict();
+
+export const v4AddDeviceSchema = z.object({
+  device: v4DeviceSchema,
+  linkRequestId: z.string().uuid().optional(),
+}).strict();
+
+export const v4RenameDeviceSchema = z.object({
+  name: z.string().trim().min(1).max(64),
+}).strict();
+
+export const v4RotateSchema = z.object({
+  removeDeviceId: z.string().uuid().optional(),
+  identity: v4IdentitySchema,
+  recoveryEnvelope: v4Envelope.optional(),
+  envelopes: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope }).strict()).min(1).max(30),
+}).strict();
+
+export const v4RecoverySchema = z.object({
+  recoveryEnvelope: v4Envelope,
+}).strict();
+
+export const v4LinkCreateSchema = z.object({
+  id: z.string().uuid(),
+  publicKey: v4Jwk,
+  name: z.string().trim().min(1).max(64),
+  platform: v4Platform,
+}).strict();
+
+export const v4LinkAnswerSchema = z.object({
+  responderPublicKey: v4Jwk,
+  envelope: v4Envelope,
+}).strict();

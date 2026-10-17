@@ -54,6 +54,7 @@ import messagesRouter from './routes/messages.js';
 import linkPreviewRouter from './routes/linkPreview.js';
 import linkPreviewImageRouter from './routes/linkPreviewImage.js';
 import usersRouter from './routes/users.js';
+import e2eeV4Router from './routes/e2eeV4.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
@@ -262,6 +263,16 @@ const linkPreviewLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// E2EE v4 : liaison d'appareils, rotation, récupération. Quota par utilisateur authentifié.
+const e2eeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  message: { error: 'Trop de requêtes, réessayez dans un instant.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 app.use('/api', apiLimiter);
 app.use('/api/users/me/password', passwordLimiter);
 app.use('/api/cdn', cdnAuthFailureLimiter);
@@ -339,6 +350,7 @@ app.use('/api/threads', threadsRouter);
 app.use('/api/messages', messagesRouter);
 app.use('/api/link-preview', linkPreviewLimiter, linkPreviewRouter);
 app.use('/api/users', usersRouter);
+app.use('/api/e2ee/v4', e2eeLimiter, e2eeV4Router);
 app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
