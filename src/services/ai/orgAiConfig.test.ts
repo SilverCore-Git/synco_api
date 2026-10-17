@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-    applyAiConfigUpdate, getProviderApiKey, normalizeAiConfig, resolveProvider,
+    AiConfigError, applyAiConfigUpdate, getProviderApiKey, normalizeAiConfig, resolveProvider,
 } from './orgAiConfig.js';
 
 describe('normalizeAiConfig', () => {
@@ -136,5 +136,26 @@ describe('resolveProvider', () => {
 
     test('effort invalide → retombe sur celui de l\'org', () => {
         expect(resolveProvider(cfg, undefined, 'ultra')).toMatchObject({ ok: true, reasoningEffort: 'low' });
+    });
+});
+
+describe('gatewayUrl (FC5)', () => {
+    test('refuse http, identifiants, query et fragment', () => {
+        for (const bad of ['http://ia.example.com', 'https://u:p@ia.example.com', 'https://ia.example.com/?x=1', 'https://ia.example.com/#a', 'nope'])
+            expect(() => applyAiConfigUpdate({ provider: 'gateway', gatewayUrl: bad }, { activeModulesAiConfig: undefined })).toThrow(AiConfigError);
+    });
+
+    test('accepte et canonicalise une URL https', () => {
+        const { storedConfig } = applyAiConfigUpdate({ provider: 'gateway', gatewayUrl: 'https://ia.example.com/v1/' }, { activeModulesAiConfig: undefined });
+        expect(normalizeAiConfig(storedConfig).providers.gateway?.gatewayUrl).toBe('https://ia.example.com/v1');
+    });
+
+    test('liste blanche AI_GATEWAY_ALLOWED_ORIGINS appliquée à l\'écriture et à la lecture', () => {
+        process.env.AI_GATEWAY_ALLOWED_ORIGINS = 'https://ia.synco.one';
+        try {
+            expect(() => applyAiConfigUpdate({ provider: 'gateway', gatewayUrl: 'https://evil.example.com' }, { activeModulesAiConfig: undefined })).toThrow(AiConfigError);
+            expect(normalizeAiConfig({ provider: 'gateway', gatewayUrl: 'https://evil.example.com' }).providers.gateway?.gatewayUrl).toBeUndefined();
+            expect(normalizeAiConfig({ provider: 'gateway', gatewayUrl: 'https://ia.synco.one' }).providers.gateway?.gatewayUrl).toBe('https://ia.synco.one');
+        } finally { delete process.env.AI_GATEWAY_ALLOWED_ORIGINS; }
     });
 });

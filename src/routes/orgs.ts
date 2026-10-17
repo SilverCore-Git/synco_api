@@ -6,7 +6,7 @@ import parsePrismaOrg from '@/utils/parsePrismaOrg.js';
 import getPermission from '@/utils/getPermission.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
-import { applyAiConfigUpdate } from '@/services/ai/orgAiConfig.js';
+import { applyAiConfigUpdate, AiConfigError } from '@/services/ai/orgAiConfig.js';
 
 
 const router = Router();
@@ -252,11 +252,17 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
           where: { id: orgId },
           select: { activeModules: true, aiApiKey: true, aiProviderKeys: true },
         });
-        const update = applyAiConfigUpdate(activeModules.aiConfig, {
-          activeModulesAiConfig: (stored?.activeModules as any)?.aiConfig,
-          aiApiKey: stored?.aiApiKey,
-          aiProviderKeys: stored?.aiProviderKeys,
-        });
+        let update: ReturnType<typeof applyAiConfigUpdate>;
+        try {
+          update = applyAiConfigUpdate(activeModules.aiConfig, {
+            activeModulesAiConfig: (stored?.activeModules as any)?.aiConfig,
+            aiApiKey: stored?.aiApiKey,
+            aiProviderKeys: stored?.aiProviderKeys,
+          });
+        } catch (e) {
+          if (e instanceof AiConfigError) { res.status(400).json({ error: e.message }); return; }
+          throw e;
+        }
         activeModules.aiConfig = update.storedConfig;
         aiKeysUpdate = { aiProviderKeys: update.providerKeysJson, clearLegacyKey: !!stored?.aiApiKey };
       }

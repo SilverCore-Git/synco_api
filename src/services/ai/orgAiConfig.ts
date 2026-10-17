@@ -32,6 +32,23 @@ export const isProviderId = (v: unknown): v is AiProviderId =>
 export const isReasoningEffort = (v: unknown): v is ReasoningEffort =>
     v === 'low' || v === 'medium' || v === 'high';
 
+export class AiConfigError extends Error {}
+
+/**
+ * Le client envoie à la passerelle le jeton Keycloak de l'utilisateur et la clé de session IA :
+ * l'URL ne doit donc pointer que vers une origine de confiance (audit FC5). HTTPS obligatoire,
+ * ni identifiants, ni query, ni fragment ; si AI_GATEWAY_ALLOWED_ORIGINS (liste séparée par des
+ * virgules) est définie, l'origine doit y figurer. Renvoie l'URL canonique, ou null.
+ */
+export function canonicalGatewayUrl(raw: string): string | null {
+    let u: URL;
+    try { u = new URL(raw); } catch { return null; }
+    if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null;
+    const allowed = (process.env.AI_GATEWAY_ALLOWED_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean);
+    if (allowed.length && !allowed.includes(u.origin)) return null;
+    return u.origin + u.pathname.replace(/\/$/, '');
+}
+
 const str = (v: unknown, max = MAX_FIELD): string | undefined =>
     typeof v === 'string' && v.length > 0 ? v.slice(0, max) : undefined;
 
@@ -39,7 +56,8 @@ const cleanEntry = (raw: any): AiProviderEntry => {
     const entry: AiProviderEntry = { enabled: raw?.enabled === true };
     const modelId = str(raw?.modelId);
     const endpointUrl = str(raw?.endpointUrl);
-    const gatewayUrl = str(raw?.gatewayUrl);
+    const rawGateway = str(raw?.gatewayUrl);
+    const gatewayUrl = rawGateway && (canonicalGatewayUrl(rawGateway) ?? undefined);
     if (modelId) entry.modelId = modelId;
     if (endpointUrl) entry.endpointUrl = endpointUrl;
     if (gatewayUrl) entry.gatewayUrl = gatewayUrl;
@@ -155,6 +173,10 @@ export function applyAiConfigUpdate(
     incoming: any,
     current: { activeModulesAiConfig: any; aiApiKey?: string | null; aiProviderKeys?: string | null },
 ): AiConfigUpdate {
+    for (const entry of [incoming, ...Object.values(incoming?.providers ?? {})] as any[]) {
+        const g = str(entry?.gatewayUrl);
+        if (g && !canonicalGatewayUrl(g)) throw new AiConfigError("URL de passerelle IA refusée (HTTPS requis, origine autorisée, sans identifiants ni paramètres).");
+    }
     const cfg = normalizeAiConfig(incoming);
     const keys = parseProviderKeys(current.aiProviderKeys);
 
