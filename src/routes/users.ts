@@ -4,6 +4,7 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
+import { parseStoredProfile, profileForOrg, profileHeadline, publicProfileFields, sanitizeProfile } from '@/utils/userProfile.js';
 import { updateUserSettings, getAdminClient, verifyUserPassword } from '@/lib/keycloak.js';
 import { z } from 'zod';
 import { io } from '../websocket/ws.js';
@@ -656,7 +657,7 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
   try {
 
       const userId = req.user!.sub;
-      const { name, avatarUrl, job, description, notificationPreferences } = req.body;
+      const { name, avatarUrl, job, profile, description, notificationPreferences } = req.body;
 
       if (!userId) 
       {
@@ -690,12 +691,30 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         };
       }
 
+      const userOrgs = await prisma.orgMember.findMany({
+        where: { userId: user.id },
+        select: { organizationId: true }
+      });
+
+      // Le titre `job` suit le poste principal des blocs visibles partout :
+      // un poste réservé à une org n'a pas à fuiter dans les messages privés.
+      let profileUpdate: { profile: string; job: string | null } | null = null;
+      if (profile) {
+        const clean = sanitizeProfile(profile, userOrgs.map(o => o.organizationId));
+        profileUpdate = {
+          profile: JSON.stringify(clean),
+          job: profileHeadline(profileForOrg(clean, null)),
+        };
+      }
+
       user = await prisma.user.update({
         where: { id: user.id },
         data: { 
           ...(name && { name }), 
           ...(avatarUrl && { avatarUrl }), 
-          ...(job !== undefined && { job }), 
+          // Anciens clients : `job` seul n'écrase pas un profil déjà composé.
+          ...(job !== undefined && !profileUpdate && !user.profile && { job }),
+          ...(profileUpdate ?? {}),
           ...(description !== undefined && { description }),
           ...(notificationPreferences && { notificationPreferences: newNotificationPreferences }),
           ...(data && { data: newData })
@@ -707,6 +726,7 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         email: user.email,
         name: user.name || 'Inconnu',
         job: user.job || undefined,
+        profile: parseStoredProfile(user.profile, user.job),
         description: user.description || undefined,
         publicKey: user.publicKey || undefined,
         notificationPreferences: user.notificationPreferences || undefined,
@@ -714,20 +734,17 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         updatedAt: user.updatedAt,
       };
 
-      // Emit WS event to all orgs the user is part of
-      const userOrgs = await prisma.orgMember.findMany({
-        where: { userId: user.id },
-        select: { organizationId: true }
-      });
-
+      // Emit WS event to all orgs the user is part of — profil filtré par
+      // org : chaque salle ne reçoit que les blocs qui lui sont destinés.
+      const updated = user;
       userOrgs.forEach(org => {
         io.to(`org:${org.organizationId}`).emit('user-data-updated', {
-          userId: user.id,
+          userId: updated.id,
           data: {
-            name: user.name,
-            avatarUrl: user.avatarUrl,
-            job: user.job,
-            description: user.description
+            name: updated.name,
+            avatarUrl: updated.avatarUrl,
+            description: updated.description,
+            ...publicProfileFields(updated, org.organizationId),
           }
         });
       });

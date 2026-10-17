@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { userProfileSchema } from '@/utils/userProfile.js';
 
 // Organization validators
 export const createOrgSchema = z.object({
@@ -224,6 +225,7 @@ export const updateUserSchema = z.object({
   // Keycloak puis la base — sans jamais sortir l'utilisateur de Synco.
   avatarUrl: z.string().optional(),
   job: z.string().optional().nullable(),
+  profile: userProfileSchema.optional(),
   description: z.string().optional().nullable(),
   notificationPreferences: z.object({
     push: z.boolean().optional(),

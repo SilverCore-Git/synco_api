@@ -16,7 +16,8 @@ model User {
   name        String /// @encrypted
   pseudo      String?  @unique /// @encrypted
   avatarUrl   String? /// @encrypted
-  job         String? /// @encrypted
+  job         String? /// @encrypted  // Titre dénormalisé : poste principal visible partout (cf. utils/userProfile.ts)
+  profile     String?  @db.Text /// @encrypted  // Profil pro personnalisable, JSON (cf. utils/userProfile.ts)
   description String?  @db.Text /// @encrypted
   data        Json?    @default("{}")
   createdAt   DateTime @default(now())

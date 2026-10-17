@@ -1,3 +1,4 @@
+import type { UserProfile } from '@/utils/userProfile.js';
 export type ThreadType = 'text' | 'vocal';
 export type UserStatus = 'online' | 'dnd' | 'idle' | 'offline';
 
@@ -107,6 +108,7 @@ export interface User {
     [key: string]: any;
   };
   job?: string;
+  profile?: UserProfile;
   description?: string;
   notificationPreferences?: any;
   files?: StoredFile[];

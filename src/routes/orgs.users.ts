@@ -6,6 +6,7 @@ import { CreateInviteSchema, CreateEmailInviteSchema } from '@/validators/index.
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
+import { publicProfileFields } from '@/utils/userProfile.js';
 import { resolveRoleEffectivePermissions, canActOnMember, getMemberRank } from '@/services/roleService.js';
 import { PERMISSION_KEYS } from '@/config/permissions.config.js';
 import { revokeOrgMembership } from '@/services/membershipRevocation.js';
@@ -53,6 +54,7 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
         pseudo: true,
         avatarUrl: true,
         job: true,
+        profile: true,
         description: true,
         publicKey: true,
         publicSignKey: true, // FC4 §2 : requis pour vérifier les enveloppes de clé signées par ce membre
@@ -61,7 +63,8 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
       },
     });
 
-    res.json(users);
+    // Profil brut jamais renvoyé : seulement les blocs visibles dans cette org.
+    res.json(users.map(({ profile, job, ...u }) => ({ ...u, ...publicProfileFields({ profile, job }, orgId) })));
 
   } 
   catch (error) {

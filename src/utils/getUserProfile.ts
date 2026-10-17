@@ -1,6 +1,7 @@
 import { getAdminClient } from "@/lib/keycloak.js";
 import { prisma } from "@/lib/prisma.js";
 import { User } from "@/types/types.js";
+import { parseStoredProfile } from "@/utils/userProfile.js";
 
 
 export default async function getUserProfile(userId: string, p?: { withE2EE?: boolean }) 
@@ -75,6 +76,7 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
       encryptedSignPrivateKey: p?.withE2EE ? user?.encryptedSignPrivateKey?.trim() || undefined : undefined,
 
       job: user.job || undefined,
+      profile: parseStoredProfile(user.profile, user.job),
       description: user.description || undefined,
       notificationPreferences: user.notificationPreferences || undefined,
 

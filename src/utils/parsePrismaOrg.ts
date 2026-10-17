@@ -1,6 +1,7 @@
 import type { Org, Category, Thread } from "@/types/types.js";
 import parsePrismaWorkSpace from "./parsePrismaWorkSpace.js";
 import parsePrismaThread from "./parsePrismaThread.js";
+import { publicProfileFields } from "./userProfile.js";
 
 export default function parsePrismaOrg(org: any): Org
 {
@@ -44,7 +45,10 @@ export default function parsePrismaOrg(org: any): Org
         email: m.user.email,
         name: m.user.name || m.name || undefined,
         avatarUrl: m.user.avatarUrl || m.avatarUrl || undefined,
-        job: m.user.job || undefined,
+        ...(() => {
+          const { profile, job } = publicProfileFields(m.user, org.id);
+          return { profile, job: job || undefined };
+        })(),
         description: m.user.description || undefined,
         data: { status: m.user.data?.status || 'offline' },
         publicKey: m.user.publicKey || undefined,
