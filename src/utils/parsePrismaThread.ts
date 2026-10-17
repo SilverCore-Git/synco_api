@@ -13,5 +13,8 @@ export default function (thread: any): Thread
       isReadOnly: thread.isReadOnly,
       isPrivate: thread.isPrivate,
       writersId: thread.writersId,
+      // Sans lui, thread:created place le salon dans l'accueil de l'org chez
+      // les autres clients au lieu de son espace.
+      workspaceId: thread.workspaceId ?? undefined,
     };
 }
