@@ -43,6 +43,9 @@ model User {
   // déchiffrer avec le même PIN, pas seulement celui qui l'a générée.
   encryptedSignPrivateKey String? @db.Text /// @encrypted
   signKeyIv               String? /// @encrypted
+  // E2EE v4 — anciennes clés privées RSA après une rotation d'identité, scellées par la clé de
+  // compte (AK) : les appareils légitimes relisent l'historique ; le serveur ne peut rien en faire.
+  identityArchive         String? @db.Text /// @encrypted
 
   messages           Message[]
   messageReactions   MessageReaction[]
@@ -96,6 +99,7 @@ model User {
   devices            UserDevice[]
   accountRecovery    AccountRecovery?
   pinRecovery        PinRecovery?
+  identityTransitions IdentityTransition[]
   deviceLinkRequests DeviceLinkRequest[]
 
   activityReports ActivityReport[] @relation("UserActivityReports")
@@ -204,6 +208,28 @@ model PinRecovery {
   updatedAt DateTime @updatedAt
 
   @@map("pin_recoveries")
+}
+
+// E2EE v4 — rotation d'identité : chaque changement de clés publiques est signé par la clé de
+// signature PRÉCÉDENTE. Les autres membres suivent la chaîne depuis la clé qu'ils ont épinglée et
+// acceptent la nouvelle clé sans alerte ; une clé changée sans chaîne valide reste refusée.
+model IdentityTransition {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Rang dans la chaîne (0 pour la première rotation).
+  seq              Int
+  oldPublicSignKey String @db.Text
+  newPublicKey     String @db.Text
+  newPublicSignKey String @db.Text
+  /// ECDSA P-256 (base64) par l'ancienne clé de signature.
+  signature        String
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, seq])
+  @@map("identity_transitions")
 }
 
 model AccountRecovery {

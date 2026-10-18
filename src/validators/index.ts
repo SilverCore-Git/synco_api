@@ -349,7 +349,25 @@ export const v4RotateSchema = z.object({
   // Absente alors que la récupération par PIN existe : elle est désactivée (l'ancienne enveloppe
   // ne contiendrait plus la bonne AK).
   pinRecoveryEnvelope: v4Envelope.optional(),
+  // Archive des anciennes clés d'identité, rescellée sous la nouvelle AK (obligatoire si elle existe).
+  identityArchive: z.string().min(20).max(200000).optional(),
   envelopes: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope }).strict()).min(1).max(30),
+}).strict();
+
+export const v4RotateIdentitySchema = z.object({
+  transition: z.object({
+    seq: z.number().int().min(0).max(10000),
+    publicKey: z.string().min(1).max(5000),
+    publicSignKey: z.string().min(1).max(2000),
+    signature: z.string().min(80).max(200),
+  }).strict(),
+  identity: v4IdentitySchema,
+  // Un certificat neuf (signé par la NOUVELLE identité) et une enveloppe par appareil restant.
+  devices: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope, certificate: z.string().min(80).max(200) }).strict()).min(1).max(30),
+  removeDeviceIds: z.array(z.string().uuid()).max(20).optional(),
+  recoveryEnvelope: v4Envelope.optional(),
+  pinRecoveryEnvelope: v4Envelope.optional(),
+  identityArchive: z.string().min(20).max(200000),
 }).strict();
 
 export const v4RecoverySchema = z.object({

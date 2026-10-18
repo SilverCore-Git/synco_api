@@ -80,7 +80,7 @@ export async function verifyPinProof(userId: string, submittedVerifier: string):
 }
 
 export type DeviceEvent = 'added' | 'removed' | 'link-requested' | 'recovery-changed'
-  | 'pin-recovery-enabled' | 'pin-recovery-disabled' | 'pin-recovery-attempt';
+  | 'pin-recovery-enabled' | 'pin-recovery-disabled' | 'pin-recovery-attempt' | 'identity-rotated';
 
 const MESSAGES: Record<DeviceEvent, (name?: string) => { title: string; body: string }> = {
   added: (n) => ({ title: 'Nouvel appareil ajouté', body: `L'appareil « ${n} » a été ajouté à votre compte.` }),
@@ -89,6 +89,7 @@ const MESSAGES: Record<DeviceEvent, (name?: string) => { title: string; body: st
   'recovery-changed': () => ({ title: 'Clé de récupération modifiée', body: 'La clé de récupération de votre compte a été modifiée.' }),
   'pin-recovery-enabled': () => ({ title: 'Récupération par code PIN activée', body: 'La récupération de vos messages par code PIN a été activée sur votre compte.' }),
   'pin-recovery-disabled': () => ({ title: 'Récupération par code PIN désactivée', body: 'La récupération de vos messages par code PIN a été désactivée sur votre compte.' }),
+  'identity-rotated': () => ({ title: 'Clés de chiffrement renouvelées', body: 'Les clés de chiffrement de votre compte ont été renouvelées. Vos contacts recevront automatiquement les nouvelles.' }),
   'pin-recovery-attempt': (n) => ({ title: 'Tentative de récupération par code PIN', body: `Un appareil tente de récupérer vos messages avec votre code PIN (essais restants : ${n}). Si ce n'est pas vous, désactivez la récupération par PIN depuis un appareil connecté.` }),
 };
 
@@ -114,4 +115,52 @@ export async function notifyDeviceEvent(userId: string, event: DeviceEvent, devi
     html: `<p>${escapeHtml(body)}</p><p>Si ce n'était pas vous, retirez cet appareil depuis les paramètres de sécurité et changez votre mot de passe.</p>`,
     text: `${body} Si ce n'était pas vous, retirez cet appareil depuis les paramètres de sécurité et changez votre mot de passe.`,
   }).catch(() => {});
+}
+
+// --- Rotation d'identité ------------------------------------------------------
+
+/** JWK RSA canonique (RFC 7638 : e, kty, n) — même forme que synco_app (keyTrust, session.ts). */
+export function canonicalRsa(raw: string): string | null {
+  try {
+    const k = JSON.parse(raw);
+    if (k?.kty !== 'RSA' || typeof k.n !== 'string' || typeof k.e !== 'string') return null;
+    return JSON.stringify({ e: k.e, kty: 'RSA', n: k.n });
+  } catch {
+    return null;
+  }
+}
+
+/** JWK EC P-256 canonique (crv, kty, x, y). */
+export function canonicalEc(raw: string): string | null {
+  try {
+    const k = JSON.parse(raw);
+    if (k?.kty !== 'EC' || k.crv !== 'P-256' || typeof k.x !== 'string' || typeof k.y !== 'string') return null;
+    return JSON.stringify({ crv: 'P-256', kty: 'EC', x: k.x, y: k.y });
+  } catch {
+    return null;
+  }
+}
+
+/** Mêmes octets que synco_app (e2eeV4.ts, identityTransitionBytes). */
+export const identityTransitionMessage = (userId: string, seq: number, oldSign: string, newPub: string, newSign: string) =>
+  new TextEncoder().encode(`synco-e4-identity-transition|${userId}|${seq}|${oldSign}|${newPub}|${newSign}`);
+
+/** Signature de la transition par l'ANCIENNE clé de signature (celle que stocke encore le serveur). */
+export async function verifyIdentityTransition(
+  oldPublicSignKey: string, userId: string, seq: number, newPublicKey: string, newPublicSignKey: string, signature: string,
+): Promise<boolean> {
+  const oldSign = canonicalEc(oldPublicSignKey);
+  const newPub = canonicalRsa(newPublicKey);
+  const newSign = canonicalEc(newPublicSignKey);
+  if (!oldSign || !newPub || !newSign) return false;
+  try {
+    const key = await crypto.subtle.importKey('jwk', JSON.parse(oldSign), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    return await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' }, key,
+      Uint8Array.from(Buffer.from(signature, 'base64')),
+      identityTransitionMessage(userId, seq, oldSign, newPub, newSign),
+    );
+  } catch {
+    return false;
+  }
 }

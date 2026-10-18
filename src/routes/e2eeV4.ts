@@ -4,7 +4,8 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import {
   LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
-  canonicalJwkString, isV4Account, notifyDeviceEvent, verifyDeviceCertificate, verifyPinProof,
+  canonicalEc, canonicalJwkString, canonicalRsa, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
+  verifyIdentityTransition, verifyPinProof,
 } from '@/services/e2eeV4Service.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
 import {
@@ -193,7 +194,8 @@ router.post('/devices', validateRequest(validators.v4AddDeviceSchema), async (re
 router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
-    const { removeDeviceId, removeDeviceIds, identity, recoveryEnvelope, pinRecoveryEnvelope, envelopes } = req.body as {
+    const { removeDeviceId, removeDeviceIds, identity, recoveryEnvelope, pinRecoveryEnvelope, identityArchive, envelopes } = req.body as {
+      identityArchive?: string;
       removeDeviceId?: string;
       removeDeviceIds?: string[];
       identity: { encryptedPrivateKey: string; keyIv: string; encryptedSignPrivateKey: string; signKeyIv: string };
@@ -223,6 +225,10 @@ router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: R
       const hasRecovery = !!(await tx.accountRecovery.findUnique({ where: { userId }, select: { userId: true } }));
       if (hasRecovery && !recoveryEnvelope) return { status: 400, error: 'Une nouvelle enveloppe de récupération est requise.' };
 
+      // L'archive d'identité était scellée par l'ancienne AK : sans nouvelle version, elle deviendrait illisible.
+      const archived = await tx.user.findUnique({ where: { id: userId }, select: { identityArchive: true } });
+      if (archived?.identityArchive && !identityArchive) return { status: 400, error: "Une nouvelle archive d'identité est requise." };
+
       await tx.user.update({
         where: { id: userId },
         data: {
@@ -230,6 +236,7 @@ router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: R
           keyIv: identity.keyIv,
           encryptedSignPrivateKey: identity.encryptedSignPrivateKey,
           signKeyIv: identity.signKeyIv,
+          ...(archived?.identityArchive && identityArchive ? { identityArchive } : {}),
         },
       });
       for (const e of envelopes) {
@@ -298,6 +305,8 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
           keyIv: identity.keyIv,
           encryptedSignPrivateKey: identity.encryptedSignPrivateKey,
           signKeyIv: identity.signKeyIv,
+          // Scellée par l'ancienne AK, perdue avec elle.
+          identityArchive: null,
         },
       }),
       prisma.userDevice.create({
@@ -311,6 +320,131 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
   } catch (error) {
     if (isUniqueViolation(error)) { res.status(409).json({ error: 'Appareil déjà enregistré.' }); return; }
     console.error('Erreur dans POST /e2ee/v4/reset:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// --- Rotation d'identité ------------------------------------------------------
+
+// POST /api/e2ee/v4/rotate-identity — nouvelles clés d'identité (RSA + ECDSA), nouvelle AK.
+// La transition est signée par l'ANCIENNE clé de signature ; chaque appareil restant reçoit une
+// enveloppe et un certificat signé par la NOUVELLE. Les anciennes clés privées RSA voyagent dans
+// l'archive scellée par la nouvelle AK : l'historique reste lisible pour les appareils légitimes.
+router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const { transition, identity, devices, removeDeviceIds, recoveryEnvelope, pinRecoveryEnvelope, identityArchive } = req.body as {
+      transition: { seq: number; publicKey: string; publicSignKey: string; signature: string };
+      identity: { encryptedPrivateKey: string; keyIv: string; encryptedSignPrivateKey: string; signKeyIv: string };
+      devices: Array<{ deviceId: string; envelope: string; certificate: string }>;
+      removeDeviceIds?: string[];
+      recoveryEnvelope?: string;
+      pinRecoveryEnvelope?: string;
+      identityArchive: string;
+    };
+    const newPublicKey = canonicalRsa(transition.publicKey);
+    const newPublicSignKey = canonicalEc(transition.publicSignKey);
+    if (!newPublicKey || !newPublicSignKey) { res.status(400).json({ error: 'Clés publiques invalides.' }); return; }
+    const toRemove = [...new Set(removeDeviceIds ?? [])];
+
+    const result = await prisma.$transaction(async (tx) => {
+      const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true, publicSignKey: true } });
+      if (!isV4Account(account?.pinSalt) || !account?.publicSignKey) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
+
+      const seq = await tx.identityTransition.count({ where: { userId } });
+      if (transition.seq !== seq) return { status: 409, error: 'Une autre rotation a eu lieu entre-temps.' };
+      // Seul un détenteur de l'identité actuelle peut la remplacer : une session Keycloak ne suffit pas.
+      if (!(await verifyIdentityTransition(account.publicSignKey, userId, seq, newPublicKey, newPublicSignKey, transition.signature))) {
+        return { status: 400, error: 'Transition d\'identité non signée par la clé actuelle.' };
+      }
+
+      const active = await tx.userDevice.findMany({ where: { userId }, select: { id: true, name: true, platform: true, devicePublicKey: true } });
+      const removed = active.filter((d) => toRemove.includes(d.id));
+      if (removed.length !== toRemove.length) return { status: 404, error: 'Appareil introuvable.' };
+      const remaining = active.filter((d) => !toRemove.includes(d.id));
+      const provided = devices.map((d) => d.deviceId).sort();
+      const expected = remaining.map((d) => d.id).sort();
+      if (provided.length !== expected.length || provided.some((id, i) => id !== expected[i])) {
+        return { status: 409, error: 'Les enveloppes ne couvrent pas exactement les appareils actifs.', activeDeviceIds: expected };
+      }
+      for (const d of devices) {
+        const known = remaining.find((r) => r.id === d.deviceId)!;
+        const ok = await verifyDeviceCertificate(newPublicSignKey, d.certificate, userId, { id: known.id, platform: known.platform, publicKey: known.devicePublicKey });
+        if (!ok) return { status: 400, error: "Certificat d'appareil invalide pour la nouvelle identité." };
+      }
+
+      const hasRecovery = !!(await tx.accountRecovery.findUnique({ where: { userId }, select: { userId: true } }));
+      if (hasRecovery && !recoveryEnvelope) return { status: 400, error: 'Une nouvelle enveloppe de récupération est requise.' };
+
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          publicKey: newPublicKey,
+          publicSignKey: newPublicSignKey,
+          encryptedPrivateKey: identity.encryptedPrivateKey,
+          keyIv: identity.keyIv,
+          encryptedSignPrivateKey: identity.encryptedSignPrivateKey,
+          signKeyIv: identity.signKeyIv,
+          identityArchive,
+        },
+      });
+      for (const d of devices) {
+        await tx.userDevice.update({ where: { id: d.deviceId }, data: { deviceEnvelope: d.envelope, certificate: d.certificate } });
+      }
+      if (removed.length) await tx.userDevice.deleteMany({ where: { userId, id: { in: removed.map((d) => d.id) } } });
+      if (hasRecovery && recoveryEnvelope) await tx.accountRecovery.update({ where: { userId }, data: { recoveryEnvelope } });
+      const pin = await tx.pinRecovery.findUnique({ where: { userId }, select: { envelope: true } });
+      let pinRecoveryDisabled = false;
+      if (pin?.envelope) {
+        if (pinRecoveryEnvelope) await tx.pinRecovery.update({ where: { userId }, data: { envelope: pinRecoveryEnvelope } });
+        else { await tx.pinRecovery.delete({ where: { userId } }); pinRecoveryDisabled = true; }
+      }
+      await tx.identityTransition.create({
+        data: { userId, seq, oldPublicSignKey: canonicalEc(account.publicSignKey) ?? account.publicSignKey, newPublicKey, newPublicSignKey, signature: transition.signature },
+      });
+      await tx.deviceLinkRequest.deleteMany({ where: { userId } });
+      return { status: 200, removedNames: removed.map((d) => d.name), pinRecoveryDisabled };
+    });
+
+    if (result.status !== 200) {
+      const { status, ...body } = result as { status: number } & Record<string, unknown>;
+      res.status(status).json(body);
+      return;
+    }
+    notifyDeviceEvent(userId, 'identity-rotated').catch(() => {});
+    for (const name of result.removedNames ?? []) notifyDeviceEvent(userId, 'removed', name).catch(() => {});
+    if (result.pinRecoveryDisabled) notifyDeviceEvent(userId, 'pin-recovery-disabled').catch(() => {});
+    res.json({ message: 'Identité renouvelée', pinRecoveryDisabled: !!result.pinRecoveryDisabled });
+  } catch (error) {
+    if (isUniqueViolation(error)) { res.status(409).json({ error: 'Une autre rotation a eu lieu entre-temps.' }); return; }
+    console.error('Erreur dans POST /e2ee/v4/rotate-identity:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/e2ee/v4/identity/archive — archive de ses propres anciennes clés (scellée par AK).
+router.get('/identity/archive', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const user = await prisma.user.findUnique({ where: { id: req.user!.sub }, select: { identityArchive: true } });
+    res.json({ identityArchive: user?.identityArchive ?? null });
+  } catch (error) {
+    console.error('Erreur dans GET /e2ee/v4/identity/archive:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/e2ee/v4/users/:id/transitions — chaîne publique des rotations d'identité d'un utilisateur
+// (clés publiques et signatures seulement). Le client la vérifie lui-même depuis la clé épinglée.
+router.get('/users/:id/transitions', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const transitions = await prisma.identityTransition.findMany({
+      where: { userId: String(req.params.id) },
+      orderBy: { seq: 'asc' },
+      select: { seq: true, oldPublicSignKey: true, newPublicKey: true, newPublicSignKey: true, signature: true, createdAt: true },
+    });
+    res.json(transitions);
+  } catch (error) {
+    console.error('Erreur dans GET /e2ee/v4/users/:id/transitions:', error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
