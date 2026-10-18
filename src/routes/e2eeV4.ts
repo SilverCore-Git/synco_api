@@ -7,6 +7,9 @@ import {
   canonicalJwkString, isV4Account, notifyDeviceEvent, verifyDeviceCertificate, verifyPinProof,
 } from '@/services/e2eeV4Service.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
+import {
+  PinRecoveryError, beginPinRecovery, commitPinRecovery, evaluatePinRecovery, pinRecoveryStatus, verifyPinRecovery,
+} from '@/services/pinRecoveryService.js';
 
 /**
  * E2EE v4 (multi-appareil) — doc/securite/13-e2ee-v4-multi-appareil.md (synco_app).
@@ -190,11 +193,12 @@ router.post('/devices', validateRequest(validators.v4AddDeviceSchema), async (re
 router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
-    const { removeDeviceId, removeDeviceIds, identity, recoveryEnvelope, envelopes } = req.body as {
+    const { removeDeviceId, removeDeviceIds, identity, recoveryEnvelope, pinRecoveryEnvelope, envelopes } = req.body as {
       removeDeviceId?: string;
       removeDeviceIds?: string[];
       identity: { encryptedPrivateKey: string; keyIv: string; encryptedSignPrivateKey: string; signKeyIv: string };
       recoveryEnvelope?: string;
+      pinRecoveryEnvelope?: string;
       envelopes: Array<{ deviceId: string; envelope: string }>;
     };
     const toRemove = [...new Set([...(removeDeviceIds ?? []), ...(removeDeviceId ? [removeDeviceId] : [])])];
@@ -232,10 +236,16 @@ router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: R
         await tx.userDevice.update({ where: { id: e.deviceId }, data: { deviceEnvelope: e.envelope } });
       }
       if (recoveryEnvelope && hasRecovery) await tx.accountRecovery.update({ where: { userId }, data: { recoveryEnvelope } });
+      const pinRecovery = await tx.pinRecovery.findUnique({ where: { userId }, select: { envelope: true } });
+      let pinRecoveryDisabled = false;
+      if (pinRecovery?.envelope) {
+        if (pinRecoveryEnvelope) await tx.pinRecovery.update({ where: { userId }, data: { envelope: pinRecoveryEnvelope } });
+        else { await tx.pinRecovery.delete({ where: { userId } }); pinRecoveryDisabled = true; }
+      }
       if (removed.length) await tx.userDevice.deleteMany({ where: { userId, id: { in: removed.map((d) => d.id) } } });
       // Les liaisons en cours portaient l'ancienne AK.
       await tx.deviceLinkRequest.deleteMany({ where: { userId } });
-      return { status: 200, removedNames: removed.map((d) => d.name) };
+      return { status: 200, removedNames: removed.map((d) => d.name), pinRecoveryDisabled };
     });
 
     if (result.status !== 200) {
@@ -244,7 +254,8 @@ router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: R
       return;
     }
     for (const name of result.removedNames ?? []) notifyDeviceEvent(userId, 'removed', name).catch(() => {});
-    res.json({ message: 'Clé de compte renouvelée' });
+    if (result.pinRecoveryDisabled) notifyDeviceEvent(userId, 'pin-recovery-disabled').catch(() => {});
+    res.json({ message: 'Clé de compte renouvelée', pinRecoveryDisabled: !!result.pinRecoveryDisabled });
   } catch (error) {
     console.error('Erreur dans POST /e2ee/v4/rotate:', error);
     res.status(500).json({ error: 'Internal Server Error' });
@@ -276,6 +287,7 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
       prisma.threadKey.deleteMany({ where: { userId } }),
       prisma.userDevice.deleteMany({ where: { userId } }),
       prisma.accountRecovery.deleteMany({ where: { userId } }),
+      prisma.pinRecovery.deleteMany({ where: { userId } }),
       prisma.deviceLinkRequest.deleteMany({ where: { userId } }),
       prisma.user.update({
         where: { id: userId },
@@ -302,6 +314,50 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
+
+// --- Récupération par PIN (acteur OPRF n° 1 ; le n° 2 est synco_keyguard) ---
+
+const pinRecoveryHandler = (fn: (userId: string, req: Request) => Promise<unknown>) =>
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const account = await loadAccount(req.user!.sub);
+      if (!isV4Account(account?.pinSalt)) { res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." }); return; }
+      res.json((await fn(req.user!.sub, req)) ?? { ok: true });
+    } catch (error) {
+      if (error instanceof PinRecoveryError) { res.status(error.status).json({ error: error.message, ...error.body }); return; }
+      console.error(`Erreur dans ${req.method} /e2ee/v4${req.path}:`, error);
+      res.status(500).json({ error: 'Internal Server Error' });
+    }
+  };
+
+router.get('/pin-recovery', pinRecoveryHandler((userId) => pinRecoveryStatus(userId)));
+
+router.post('/pin-recovery/begin', validateRequest(validators.v4PinRecoveryBeginSchema),
+  pinRecoveryHandler((userId, req) => beginPinRecovery(userId, req.body.blinded)));
+
+router.post('/pin-recovery/commit', validateRequest(validators.v4PinRecoveryCommitSchema),
+  pinRecoveryHandler(async (userId, req) => {
+    await commitPinRecovery(userId, req.body.setupId, req.body.verifyHash, req.body.envelope);
+    notifyDeviceEvent(userId, 'pin-recovery-enabled').catch(() => {});
+    return { message: 'Récupération par PIN activée' };
+  }));
+
+router.post('/pin-recovery/evaluate', validateRequest(validators.v4PinRecoveryEvaluateSchema),
+  pinRecoveryHandler(async (userId, req) => {
+    const result = await evaluatePinRecovery(userId, req.body.blinded);
+    // Chaque essai prévient le propriétaire : un intrus qui tente des PIN déclenche une alerte.
+    notifyDeviceEvent(userId, 'pin-recovery-attempt', String(result.attemptsLeft)).catch(() => {});
+    return result;
+  }));
+
+router.post('/pin-recovery/verify', validateRequest(validators.v4PinRecoveryVerifySchema),
+  pinRecoveryHandler((userId, req) => verifyPinRecovery(userId, req.body.token)));
+
+router.delete('/pin-recovery', pinRecoveryHandler(async (userId) => {
+  const { count } = await prisma.pinRecovery.deleteMany({ where: { userId } });
+  if (count) notifyDeviceEvent(userId, 'pin-recovery-disabled').catch(() => {});
+  return { message: 'Récupération par PIN désactivée' };
+}));
 
 // --- Clé de récupération ---------------------------------------------------
 

@@ -95,6 +95,7 @@ model User {
   // E2EE v4 (multi-appareil) — doc/securite/13-e2ee-v4-multi-appareil.md côté synco_app
   devices            UserDevice[]
   accountRecovery    AccountRecovery?
+  pinRecovery        PinRecovery?
   deviceLinkRequests DeviceLinkRequest[]
 
   activityReports ActivityReport[] @relation("UserActivityReports")
@@ -178,6 +179,33 @@ model UserDevice {
 }
 
 // E2EE v4 : enveloppe de la clé de compte sous la clé de récupération (que seul l'utilisateur connaît).
+// E2EE v4 — récupération par PIN (synco_app doc/securite/13 §6, §14). synco_api est l'un des deux
+// acteurs OPRF : il détient sa propre clé OPRF par utilisateur et l'enveloppe d'AK. L'autre clé vit
+// dans synco_keyguard (service isolé). Aucun des deux ne voit le PIN ni de quoi le tester seul.
+model PinRecovery {
+  userId String @id
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Clé OPRF active (scalaire P-256, base64).
+  oprfKey    String? /// @encrypted
+  /// SHA-256 (base64) du jeton de réussite dérivé de la clé de récupération complète.
+  verifyHash String?
+  /// AK enveloppée par la clé dérivée des deux sorties OPRF.
+  envelope   String? /// @encrypted
+  /// Évaluations non suivies d'une réussite prouvée.
+  failures   Int     @default(0)
+
+  /// Activation en cours : clé neuve, pas encore validée.
+  pendingId  String?
+  pendingKey String? /// @encrypted
+  pendingAt  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("pin_recoveries")
+}
+
 model AccountRecovery {
   userId String @id
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)

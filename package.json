@@ -26,6 +26,7 @@
   "dependencies": {
     "@googleapis/calendar": "20.0.0",
     "@keycloak/keycloak-admin-client": "26.7.4",
+    "@noble/curves": "2.4.0",
     "@parse/node-apn": "^8.1.0",
     "@prisma/adapter-pg": "^7.4.0",
     "@prisma/client": "^6.19.3",

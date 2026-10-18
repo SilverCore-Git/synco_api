@@ -331,12 +331,24 @@ export const v4RenameDeviceSchema = z.object({
   name: z.string().trim().min(1).max(64),
 }).strict();
 
+const v4B64_32 = z.string().length(44).regex(/^[A-Za-z0-9+/]+={0,2}$/);   // 32 octets
+const v4Blinded = z.string().length(44).regex(/^[A-Za-z0-9+/]+={0,2}$/);  // point P-256 compressé (33 octets)
+
+export const v4PinRecoveryBeginSchema = z.object({ blinded: v4Blinded }).strict();
+export const v4PinRecoveryCommitSchema = z.object({ setupId: z.string().uuid(), verifyHash: v4B64_32, envelope: v4Envelope }).strict();
+export const v4PinRecoveryEvaluateSchema = z.object({ blinded: v4Blinded }).strict();
+export const v4PinRecoveryVerifySchema = z.object({ token: v4B64_32 }).strict();
+
 export const v4RotateSchema = z.object({
   removeDeviceId: z.string().uuid().optional(),
   // Plusieurs appareils d'un coup (ex. appareils non certifiés par l'identité, à purger ensemble).
   removeDeviceIds: z.array(z.string().uuid()).max(20).optional(),
   identity: v4IdentitySchema,
   recoveryEnvelope: v4Envelope.optional(),
+  // Récupération par PIN active : AK rescellée sous la même clé (le client a refait les deux OPRF).
+  // Absente alors que la récupération par PIN existe : elle est désactivée (l'ancienne enveloppe
+  // ne contiendrait plus la bonne AK).
+  pinRecoveryEnvelope: v4Envelope.optional(),
   envelopes: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope }).strict()).min(1).max(30),
 }).strict();
 

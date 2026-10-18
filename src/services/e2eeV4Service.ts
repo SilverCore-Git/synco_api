@@ -79,13 +79,17 @@ export async function verifyPinProof(userId: string, submittedVerifier: string):
   return { ok: true };
 }
 
-export type DeviceEvent = 'added' | 'removed' | 'link-requested' | 'recovery-changed';
+export type DeviceEvent = 'added' | 'removed' | 'link-requested' | 'recovery-changed'
+  | 'pin-recovery-enabled' | 'pin-recovery-disabled' | 'pin-recovery-attempt';
 
 const MESSAGES: Record<DeviceEvent, (name?: string) => { title: string; body: string }> = {
   added: (n) => ({ title: 'Nouvel appareil ajouté', body: `L'appareil « ${n} » a été ajouté à votre compte.` }),
   removed: (n) => ({ title: 'Appareil déconnecté', body: `L'appareil « ${n} » a été retiré de votre compte.` }),
   'link-requested': (n) => ({ title: 'Demande de connexion d\'un appareil', body: `L'appareil « ${n} » demande à se connecter à votre compte. Ne la validez que si c'est bien vous.` }),
   'recovery-changed': () => ({ title: 'Clé de récupération modifiée', body: 'La clé de récupération de votre compte a été modifiée.' }),
+  'pin-recovery-enabled': () => ({ title: 'Récupération par code PIN activée', body: 'La récupération de vos messages par code PIN a été activée sur votre compte.' }),
+  'pin-recovery-disabled': () => ({ title: 'Récupération par code PIN désactivée', body: 'La récupération de vos messages par code PIN a été désactivée sur votre compte.' }),
+  'pin-recovery-attempt': (n) => ({ title: 'Tentative de récupération par code PIN', body: `Un appareil tente de récupérer vos messages avec votre code PIN (essais restants : ${n}). Si ce n'est pas vous, désactivez la récupération par PIN depuis un appareil connecté.` }),
 };
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
