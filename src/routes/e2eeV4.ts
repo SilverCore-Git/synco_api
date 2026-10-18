@@ -7,6 +7,7 @@ import {
   canonicalEc, canonicalJwkString, canonicalRsa, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
   verifyActionProof, verifyIdentityTransition, verifyPinProof, type ProofAction,
 } from '@/services/e2eeV4Service.js';
+import { io } from '../websocket/ws.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
 import {
   PinRecoveryError, beginPinRecovery, commitPinRecovery, evaluatePinRecovery, pinRecoveryStatus, verifyPinRecovery,
@@ -606,6 +607,9 @@ router.post('/link/:id/answer', validateRequest(validators.v4LinkAnswerSchema), 
       data: { responderPublicKey: req.body.responderPublicKey, envelope: req.body.envelope },
     });
     if (count === 0) { res.status(404).json({ error: 'Demande introuvable, expirée ou déjà traitée.' }); return; }
+    // Push vers le nouvel appareil (même compte) : évite qu'il interroge GET /link/:id en boucle.
+    // Aucun secret ni enveloppe dans l'événement : il ne sert qu'à déclencher la lecture.
+    io.to(`user:${req.user!.sub}`).emit('e2ee-link-answered', { requestId: String(req.params.id) });
     res.json({ message: 'Réponse enregistrée' });
   } catch (error) {
     console.error('Erreur dans POST /e2ee/v4/link/:id/answer:', error);
