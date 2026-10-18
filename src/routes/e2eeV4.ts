@@ -6,6 +6,7 @@ import {
   LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
   canonicalJwkString, isV4Account, notifyDeviceEvent, verifyDeviceCertificate, verifyPinProof,
 } from '@/services/e2eeV4Service.js';
+import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
 
 /**
  * E2EE v4 (multi-appareil) — doc/securite/13-e2ee-v4-multi-appareil.md (synco_app).
@@ -189,22 +190,24 @@ router.post('/devices', validateRequest(validators.v4AddDeviceSchema), async (re
 router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
-    const { removeDeviceId, identity, recoveryEnvelope, envelopes } = req.body as {
+    const { removeDeviceId, removeDeviceIds, identity, recoveryEnvelope, envelopes } = req.body as {
       removeDeviceId?: string;
+      removeDeviceIds?: string[];
       identity: { encryptedPrivateKey: string; keyIv: string; encryptedSignPrivateKey: string; signKeyIv: string };
       recoveryEnvelope?: string;
       envelopes: Array<{ deviceId: string; envelope: string }>;
     };
+    const toRemove = [...new Set([...(removeDeviceIds ?? []), ...(removeDeviceId ? [removeDeviceId] : [])])];
 
     const result = await prisma.$transaction(async (tx) => {
       const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true } });
       if (!isV4Account(account?.pinSalt)) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
 
       const active = await tx.userDevice.findMany({ where: { userId }, select: { id: true, name: true } });
-      const removed = removeDeviceId ? active.find((d) => d.id === removeDeviceId) : undefined;
-      if (removeDeviceId && !removed) return { status: 404, error: 'Appareil introuvable.' };
+      const removed = active.filter((d) => toRemove.includes(d.id));
+      if (removed.length !== toRemove.length) return { status: 404, error: 'Appareil introuvable.' };
 
-      const remaining = active.filter((d) => d.id !== removeDeviceId).map((d) => d.id).sort();
+      const remaining = active.filter((d) => !toRemove.includes(d.id)).map((d) => d.id).sort();
       const provided = envelopes.map((e) => e.deviceId).sort();
       if (provided.length !== remaining.length || provided.some((id, i) => id !== remaining[i])) {
         // Un appareil ajouté entre-temps, ou une enveloppe manquante : le client doit recommencer.
@@ -229,10 +232,10 @@ router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: R
         await tx.userDevice.update({ where: { id: e.deviceId }, data: { deviceEnvelope: e.envelope } });
       }
       if (recoveryEnvelope && hasRecovery) await tx.accountRecovery.update({ where: { userId }, data: { recoveryEnvelope } });
-      if (removed) await tx.userDevice.delete({ where: { id: removed.id } });
+      if (removed.length) await tx.userDevice.deleteMany({ where: { userId, id: { in: removed.map((d) => d.id) } } });
       // Les liaisons en cours portaient l'ancienne AK.
       await tx.deviceLinkRequest.deleteMany({ where: { userId } });
-      return { status: 200, removedName: removed?.name };
+      return { status: 200, removedNames: removed.map((d) => d.name) };
     });
 
     if (result.status !== 200) {
@@ -240,10 +243,62 @@ router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: R
       res.status(status).json(body);
       return;
     }
-    if (result.removedName) notifyDeviceEvent(userId, 'removed', result.removedName).catch(() => {});
+    for (const name of result.removedNames ?? []) notifyDeviceEvent(userId, 'removed', name).catch(() => {});
     res.json({ message: 'Clé de compte renouvelée' });
   } catch (error) {
     console.error('Erreur dans POST /e2ee/v4/rotate:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/e2ee/v4/reset — dernier recours d'un compte v4 qui n'a plus ni appareil ni clé de
+// récupération : nouvelle identité, premier appareil, l'historique devient illisible. Exige le code
+// reçu par e-mail (même garde-fou que /me/resetE2EE). Tous les appareils et la récupération
+// précédents disparaissent : ils enveloppaient l'ancienne AK.
+router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const { device, identity, recoveryEnvelope } = req.body;
+
+    const account = await loadAccount(userId);
+    if (!isV4Account(account?.pinSalt)) { res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." }); return; }
+
+    if (!(await verifyDeviceCertificate(identity.publicSignKey, device.certificate, userId, device))) {
+      res.status(400).json({ error: "Certificat d'appareil invalide." });
+      return;
+    }
+    if (!(await consumeVerifiedPinReset(userId))) {
+      res.status(403).json({ error: 'Validation par email requise avant de réinitialiser le chiffrement.', reason: 'email_validation_required' });
+      return;
+    }
+
+    await prisma.$transaction([
+      prisma.threadKey.deleteMany({ where: { userId } }),
+      prisma.userDevice.deleteMany({ where: { userId } }),
+      prisma.accountRecovery.deleteMany({ where: { userId } }),
+      prisma.deviceLinkRequest.deleteMany({ where: { userId } }),
+      prisma.user.update({
+        where: { id: userId },
+        data: {
+          publicKey: identity.publicKey,
+          publicSignKey: identity.publicSignKey,
+          encryptedPrivateKey: identity.encryptedPrivateKey,
+          keyIv: identity.keyIv,
+          encryptedSignPrivateKey: identity.encryptedSignPrivateKey,
+          signKeyIv: identity.signKeyIv,
+        },
+      }),
+      prisma.userDevice.create({
+        data: { id: device.id, userId, name: device.name, platform: device.platform, devicePublicKey: device.publicKey, certificate: device.certificate, deviceEnvelope: device.envelope, lastUsedAt: new Date() },
+      }),
+      ...(recoveryEnvelope ? [prisma.accountRecovery.create({ data: { userId, recoveryEnvelope } })] : []),
+    ]);
+
+    sendPinResetDoneNotice(userId).catch(() => {});
+    res.json({ message: 'Chiffrement réinitialisé. Vos anciens messages sont désormais illisibles.' });
+  } catch (error) {
+    if (isUniqueViolation(error)) { res.status(409).json({ error: 'Appareil déjà enregistré.' }); return; }
+    console.error('Erreur dans POST /e2ee/v4/reset:', error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });

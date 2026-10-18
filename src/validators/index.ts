@@ -312,6 +312,16 @@ export const v4InitSchema = z.object({
   verifier: z.string().min(20).max(200).optional(),
 }).strict();
 
+// Réinitialisation de dernier recours : même contenu qu'un compte neuf (nouvelle identité).
+export const v4ResetSchema = z.object({
+  device: v4DeviceSchema,
+  identity: v4IdentitySchema.extend({
+    publicKey: z.string().min(1).max(5000),
+    publicSignKey: z.string().min(1).max(2000),
+  }).strict(),
+  recoveryEnvelope: v4Envelope.optional(),
+}).strict();
+
 export const v4AddDeviceSchema = z.object({
   device: v4DeviceSchema,
   linkRequestId: z.string().uuid().optional(),
@@ -323,6 +333,8 @@ export const v4RenameDeviceSchema = z.object({
 
 export const v4RotateSchema = z.object({
   removeDeviceId: z.string().uuid().optional(),
+  // Plusieurs appareils d'un coup (ex. appareils non certifiés par l'identité, à purger ensemble).
+  removeDeviceIds: z.array(z.string().uuid()).max(20).optional(),
   identity: v4IdentitySchema,
   recoveryEnvelope: v4Envelope.optional(),
   envelopes: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope }).strict()).min(1).max(30),
