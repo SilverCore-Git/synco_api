@@ -16,6 +16,8 @@ mock.module('@/middleware/authMiddleware.js', () => ({
 
 const { prisma } = await import('@/lib/prisma.js');
 const { PIN_RECOVERY_MAX_ATTEMPTS } = await import('@/services/pinRecoveryService.js');
+const { withProof } = await import('./v4Proof.testutil.js');
+const signPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
 
 const RUN = `e4pin-${Date.now()}`;
 const V4 = `${RUN}-v4`;
@@ -46,7 +48,7 @@ async function evalPin(pin: string, path = '/pin-recovery/evaluate', user = V4) 
 
 async function enable(pin: string, token = crypto.getRandomValues(new Uint8Array(32)), envelope = env('a')) {
   const { body, out } = await evalPin(pin, '/pin-recovery/begin');
-  const commit = await send(V4, 'POST', '/pin-recovery/commit', { setupId: body.setupId, verifyHash: await sha(token), envelope });
+  const commit = await send(V4, 'POST', '/pin-recovery/commit', await withProof(signPair.privateKey, V4, 'pin-commit', { setupId: body.setupId!, verifyHash: await sha(token), envelope }));
   expect(commit.status).toBe(200);
   return { out: out!, token };
 }
@@ -65,7 +67,7 @@ beforeAll(async () => {
   const address = server.address();
   baseUrl = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
   for (const id of USERS) await prisma.user.create({ data: { id, email: `${id}@test.local`, name: id } });
-  await prisma.user.update({ where: { id: V4 }, data: { pinSalt: 'v4:' } });
+  await prisma.user.update({ where: { id: V4 }, data: { pinSalt: 'v4:', publicSignKey: JSON.stringify(await crypto.subtle.exportKey('jwk', signPair.publicKey)), encryptedPrivateKey: 'priv-' + 'd'.repeat(40) } });
   await prisma.user.update({ where: { id: V3 }, data: { pinSalt: 'v3:salt' } });
 });
 
@@ -110,7 +112,7 @@ describe('récupération par PIN (acteur synco_api)', () => {
     expect(probe.out).not.toEqual(out);
     expect((await evalPin('4821')).out).toEqual(out);
     await prisma.pinRecovery.update({ where: { userId: V4 }, data: { pendingAt: new Date(Date.now() - 11 * 60_000) } });
-    const late = await send(V4, 'POST', '/pin-recovery/commit', { setupId: probe.body.setupId, verifyHash: await sha(new Uint8Array(32)), envelope: env('x') });
+    const late = await send(V4, 'POST', '/pin-recovery/commit', await withProof(signPair.privateKey, V4, 'pin-commit', { setupId: probe.body.setupId!, verifyHash: await sha(new Uint8Array(32)), envelope: env('x') }));
     expect(late.status).toBe(409);
     expect((await evalPin('4821')).out).toEqual(out);
   });
@@ -120,18 +122,19 @@ describe('récupération par PIN (acteur synco_api)', () => {
     const id = crypto.randomUUID();
     await prisma.userDevice.create({ data: { id, userId: V4, name: 'a', platform: 'web', devicePublicKey: '{}', certificate: 'c', deviceEnvelope: 'e' } });
     const identity = { encryptedPrivateKey: 'p'.repeat(40), keyIv: 'i'.repeat(16), encryptedSignPrivateKey: 's'.repeat(40), signKeyIv: 'j'.repeat(16) };
-    const kept = await send(V4, 'POST', '/rotate', { identity, envelopes: [{ deviceId: id, envelope: env('d1') }], pinRecoveryEnvelope: env('pin2') });
+    const kept = await send(V4, 'POST', '/rotate', await withProof(signPair.privateKey, V4, 'rotate', { identity, envelopes: [{ deviceId: id, envelope: env('d1') }], pinRecoveryEnvelope: env('pin2') }));
     expect(await kept.json()).toEqual({ message: 'Clé de compte renouvelée', pinRecoveryDisabled: false });
     expect((await prisma.pinRecovery.findUnique({ where: { userId: V4 } }))?.envelope).toBe(env('pin2'));
 
-    const dropped = await send(V4, 'POST', '/rotate', { identity, envelopes: [{ deviceId: id, envelope: env('d2') }] });
+    const dropped = await send(V4, 'POST', '/rotate', await withProof(signPair.privateKey, V4, 'rotate', { identity, envelopes: [{ deviceId: id, envelope: env('d2') }] }));
     expect(((await dropped.json()) as { pinRecoveryDisabled: boolean }).pinRecoveryDisabled).toBe(true);
     expect(await prisma.pinRecovery.findUnique({ where: { userId: V4 } })).toBeNull();
   });
 
   test('désactivation', async () => {
     await enable('4821');
-    expect((await send(V4, 'DELETE', '/pin-recovery')).status).toBe(200);
+    expect((await send(V4, 'DELETE', '/pin-recovery')).status).toBe(403); // sans preuve
+    expect((await send(V4, 'DELETE', '/pin-recovery', await withProof(signPair.privateKey, V4, 'pin-delete', {}))).status).toBe(200);
     expect(await (await send(V4, 'GET', '/pin-recovery')).json()).toEqual({ enabled: false, attemptsLeft: 0, locked: false });
   });
 });

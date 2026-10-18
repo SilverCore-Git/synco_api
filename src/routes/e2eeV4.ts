@@ -5,7 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import {
   LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
   canonicalEc, canonicalJwkString, canonicalRsa, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
-  verifyIdentityTransition, verifyPinProof,
+  verifyActionProof, verifyIdentityTransition, verifyPinProof, type ProofAction,
 } from '@/services/e2eeV4Service.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
 import {
@@ -22,6 +22,16 @@ import {
 const router = Router();
 
 const isUniqueViolation = (e: unknown) => (e as { code?: string })?.code === 'P2002';
+
+/**
+ * Écriture destructrice de l'état chiffré : exige la preuve de possession de l'identité (audit
+ * V4A1). Une session Keycloak volée ne suffit plus à écraser enveloppes, récupération ou liaisons.
+ */
+async function requireProof(req: Request, res: Response, action: ProofAction): Promise<boolean> {
+  if (await verifyActionProof(req.user!.sub, action, req.body)) return true;
+  res.status(403).json({ error: "Preuve de possession de l'identité absente ou invalide.", reason: 'identity_proof_required' });
+  return false;
+}
 
 async function loadAccount(userId: string) {
   return prisma.user.findUnique({
@@ -194,6 +204,7 @@ router.post('/devices', validateRequest(validators.v4AddDeviceSchema), async (re
 router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
+    if (!(await requireProof(req, res, 'rotate'))) return;
     const { removeDeviceId, removeDeviceIds, identity, recoveryEnvelope, pinRecoveryEnvelope, identityArchive, envelopes } = req.body as {
       identityArchive?: string;
       removeDeviceId?: string;
@@ -333,6 +344,7 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
 router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
+    if (!(await requireProof(req, res, 'rotate-identity'))) return;
     const { transition, identity, devices, removeDeviceIds, recoveryEnvelope, pinRecoveryEnvelope, identityArchive } = req.body as {
       transition: { seq: number; publicKey: string; publicSignKey: string; signature: string };
       identity: { encryptedPrivateKey: string; keyIv: string; encryptedSignPrivateKey: string; signKeyIv: string };
@@ -471,6 +483,7 @@ router.post('/pin-recovery/begin', validateRequest(validators.v4PinRecoveryBegin
 
 router.post('/pin-recovery/commit', validateRequest(validators.v4PinRecoveryCommitSchema),
   pinRecoveryHandler(async (userId, req) => {
+    if (!(await verifyActionProof(userId, 'pin-commit', req.body))) throw new PinRecoveryError(403, "Preuve de possession de l'identité absente ou invalide.", { reason: 'identity_proof_required' });
     await commitPinRecovery(userId, req.body.setupId, req.body.verifyHash, req.body.envelope);
     notifyDeviceEvent(userId, 'pin-recovery-enabled').catch(() => {});
     return { message: 'Récupération par PIN activée' };
@@ -487,7 +500,8 @@ router.post('/pin-recovery/evaluate', validateRequest(validators.v4PinRecoveryEv
 router.post('/pin-recovery/verify', validateRequest(validators.v4PinRecoveryVerifySchema),
   pinRecoveryHandler((userId, req) => verifyPinRecovery(userId, req.body.token)));
 
-router.delete('/pin-recovery', pinRecoveryHandler(async (userId) => {
+router.delete('/pin-recovery', validateRequest(validators.v4ProofSchema), pinRecoveryHandler(async (userId, req) => {
+  if (!(await verifyActionProof(userId, 'pin-delete', req.body))) throw new PinRecoveryError(403, "Preuve de possession de l'identité absente ou invalide.", { reason: 'identity_proof_required' });
   const { count } = await prisma.pinRecovery.deleteMany({ where: { userId } });
   if (count) notifyDeviceEvent(userId, 'pin-recovery-disabled').catch(() => {});
   return { message: 'Récupération par PIN désactivée' };
@@ -511,6 +525,7 @@ router.put('/recovery', validateRequest(validators.v4RecoverySchema), async (req
     const userId = req.user!.sub;
     const account = await loadAccount(userId);
     if (!isV4Account(account?.pinSalt)) { res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." }); return; }
+    if (!(await requireProof(req, res, 'recovery-put'))) return;
     const { recoveryEnvelope } = req.body;
     await prisma.accountRecovery.upsert({ where: { userId }, create: { userId, recoveryEnvelope }, update: { recoveryEnvelope } });
     notifyDeviceEvent(userId, 'recovery-changed').catch(() => {});
@@ -521,9 +536,10 @@ router.put('/recovery', validateRequest(validators.v4RecoverySchema), async (req
   }
 });
 
-router.delete('/recovery', async (req: Request, res: Response): Promise<void> => {
+router.delete('/recovery', validateRequest(validators.v4ProofSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
+    if (!(await requireProof(req, res, 'recovery-delete'))) return;
     await prisma.accountRecovery.deleteMany({ where: { userId } });
     notifyDeviceEvent(userId, 'recovery-changed').catch(() => {});
     res.json({ message: 'Clé de récupération supprimée' });
@@ -579,6 +595,11 @@ router.get('/link/pending', async (req: Request, res: Response): Promise<void> =
 // POST /link/:id/answer — l'appareil connecté dépose l'enveloppe d'AK chiffrée vers le nouvel appareil.
 router.post('/link/:id/answer', validateRequest(validators.v4LinkAnswerSchema), async (req: Request, res: Response): Promise<void> => {
   try {
+    // La preuve couvre aussi l'identifiant de la demande (ajouté au corps signé).
+    if (!(await verifyActionProof(req.user!.sub, 'link-answer', { ...req.body, requestId: String(req.params.id) }))) {
+      res.status(403).json({ error: "Preuve de possession de l'identité absente ou invalide.", reason: 'identity_proof_required' });
+      return;
+    }
     const { count } = await prisma.deviceLinkRequest.updateMany({
       // Une seule réponse par demande : un second dépôt ne peut pas écraser le premier.
       where: { id: String(req.params.id), userId: req.user!.sub, expiresAt: { gt: new Date() }, envelope: null },

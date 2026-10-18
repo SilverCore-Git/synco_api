@@ -279,6 +279,9 @@ export const reactionSchema = z.object({
 // ---------------------------------------------------------------------------
 
 const v4Platform = z.enum(['web', 'ios', 'android', 'desktop']);
+// Preuve de possession de l'identité : signature ECDSA P-256 (64 octets) en base64 (audit V4A1).
+const v4Proof = z.string().min(80).max(200);
+export const v4ProofSchema = z.object({ proof: v4Proof.optional() }).strict().optional();
 const v4Jwk = z.string().min(50).max(1000);      // JWK ECDH P-256 sérialisé
 const v4Envelope = z.string().min(20).max(4096);
 const v4Blob = z.string().min(1).max(20000);
@@ -335,7 +338,7 @@ const v4B64_32 = z.string().length(44).regex(/^[A-Za-z0-9+/]+={0,2}$/);   // 32 
 const v4Blinded = z.string().length(44).regex(/^[A-Za-z0-9+/]+={0,2}$/);  // point P-256 compressé (33 octets)
 
 export const v4PinRecoveryBeginSchema = z.object({ blinded: v4Blinded }).strict();
-export const v4PinRecoveryCommitSchema = z.object({ setupId: z.string().uuid(), verifyHash: v4B64_32, envelope: v4Envelope }).strict();
+export const v4PinRecoveryCommitSchema = z.object({ setupId: z.string().uuid(), verifyHash: v4B64_32, envelope: v4Envelope, proof: v4Proof.optional() }).strict();
 export const v4PinRecoveryEvaluateSchema = z.object({ blinded: v4Blinded }).strict();
 export const v4PinRecoveryVerifySchema = z.object({ token: v4B64_32 }).strict();
 
@@ -351,6 +354,7 @@ export const v4RotateSchema = z.object({
   pinRecoveryEnvelope: v4Envelope.optional(),
   // Archive des anciennes clés d'identité, rescellée sous la nouvelle AK (obligatoire si elle existe).
   identityArchive: z.string().min(20).max(200000).optional(),
+  proof: v4Proof.optional(),
   envelopes: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope }).strict()).min(1).max(30),
 }).strict();
 
@@ -368,10 +372,12 @@ export const v4RotateIdentitySchema = z.object({
   recoveryEnvelope: v4Envelope.optional(),
   pinRecoveryEnvelope: v4Envelope.optional(),
   identityArchive: z.string().min(20).max(200000),
+  proof: v4Proof.optional(),
 }).strict();
 
 export const v4RecoverySchema = z.object({
   recoveryEnvelope: v4Envelope,
+  proof: v4Proof.optional(),
 }).strict();
 
 export const v4LinkCreateSchema = z.object({
@@ -384,4 +390,5 @@ export const v4LinkCreateSchema = z.object({
 export const v4LinkAnswerSchema = z.object({
   responderPublicKey: v4Jwk,
   envelope: v4Envelope,
+  proof: v4Proof.optional(),
 }).strict();

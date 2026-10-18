@@ -22,6 +22,7 @@ mock.module('@/middleware/authMiddleware.js', () => ({
 }));
 
 const { prisma } = await import('@/lib/prisma.js');
+const { withProof } = await import('./v4Proof.testutil.js');
 
 const RUN = `e4p4-${Date.now()}`;
 const V4 = `${RUN}-v4`;
@@ -129,13 +130,13 @@ describe('POST /rotate : plusieurs appareils retirés', () => {
     const bad2 = await addDevice('bad2');
 
     // il manque l'enveloppe d'un appareil restant
-    const partial = await send(V4, 'POST', '/api/e2ee/v4/rotate', { removeDeviceIds: [bad1], identity: rewrap(), envelopes: [{ deviceId: keep, envelope: envelope('k') }] });
+    const partial = await send(V4, 'POST', '/api/e2ee/v4/rotate', await withProof(signPair.privateKey, V4, 'rotate', { removeDeviceIds: [bad1], identity: rewrap(), envelopes: [{ deviceId: keep, envelope: envelope('k') }] }));
     expect(partial.status).toBe(409);
     // un identifiant inconnu fait échouer le tout
-    const unknown = await send(V4, 'POST', '/api/e2ee/v4/rotate', { removeDeviceIds: [bad1, bad2, uuid()], identity: rewrap(), envelopes: [{ deviceId: keep, envelope: envelope('k') }] });
+    const unknown = await send(V4, 'POST', '/api/e2ee/v4/rotate', await withProof(signPair.privateKey, V4, 'rotate', { removeDeviceIds: [bad1, bad2, uuid()], identity: rewrap(), envelopes: [{ deviceId: keep, envelope: envelope('k') }] }));
     expect(unknown.status).toBe(404);
 
-    const ok = await send(V4, 'POST', '/api/e2ee/v4/rotate', { removeDeviceIds: [bad1, bad2], identity: rewrap(), envelopes: [{ deviceId: keep, envelope: envelope('k2') }] });
+    const ok = await send(V4, 'POST', '/api/e2ee/v4/rotate', await withProof(signPair.privateKey, V4, 'rotate', { removeDeviceIds: [bad1, bad2], identity: rewrap(), envelopes: [{ deviceId: keep, envelope: envelope('k2') }] }));
     expect(ok.status).toBe(200);
     const left = await prisma.userDevice.findMany({ where: { userId: V4 }, select: { id: true, deviceEnvelope: true } });
     expect(left).toEqual([{ id: keep, deviceEnvelope: envelope('k2') }]);

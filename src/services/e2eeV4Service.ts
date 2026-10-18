@@ -164,3 +164,46 @@ export async function verifyIdentityTransition(
     return false;
   }
 }
+
+// --- Preuve de possession de l'identité (audit 2026-10-18, V4A1) -------------
+//
+// Une session Keycloak seule ne doit pas pouvoir écraser l'état chiffré d'un compte v4 (enveloppes,
+// identité scellée, récupération, récupération par PIN, réponses de liaison) : chaque écriture
+// destructrice porte une signature ECDSA de la clé de signature d'identité, sur l'action, le corps
+// exact de la requête et un ancrage (empreinte de l'identité scellée actuelle, qui change à chaque
+// rotation : une preuve ne se rejoue pas après une rotation).
+
+export type ProofAction = 'rotate' | 'rotate-identity' | 'recovery-put' | 'recovery-delete' | 'pin-commit' | 'pin-delete' | 'link-answer';
+
+/** JSON à clés triées récursivement, sans espaces : même sortie que synco_app (e2eeV4.ts, stableStringify). */
+export function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((v) => stableStringify(v === undefined ? null : v)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const sha256B64 = async (text: string) => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))).toString('base64');
+
+/** Message signé : mêmes octets que synco_app (e2eeV4.ts, actionProofMessage). */
+export async function actionProofMessage(userId: string, action: ProofAction, sealedIdentity: string, body: Record<string, unknown>): Promise<string> {
+  const { proof: _ignored, ...rest } = body;
+  return `synco-e4-proof|${userId}|${action}|${await sha256B64(sealedIdentity)}|${await sha256B64(stableStringify(rest))}`;
+}
+
+/** Vérifie la preuve contre la clé de signature et l'identité scellée ACTUELLES du compte. */
+export async function verifyActionProof(userId: string, action: ProofAction, body: Record<string, unknown> | undefined): Promise<boolean> {
+  const proof = body?.proof;
+  if (typeof proof !== 'string' || proof.length > 200) return false;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { publicSignKey: true, encryptedPrivateKey: true } });
+  if (!user?.publicSignKey || !user.encryptedPrivateKey) return false;
+  try {
+    const key = await crypto.subtle.importKey('jwk', JSON.parse(user.publicSignKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const message = new TextEncoder().encode(await actionProofMessage(userId, action, user.encryptedPrivateKey, body ?? {}));
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, Uint8Array.from(Buffer.from(proof, 'base64')), message);
+  } catch {
+    return false;
+  }
+}

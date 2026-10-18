@@ -15,6 +15,7 @@ mock.module('@/middleware/authMiddleware.js', () => ({
 
 const { prisma } = await import('@/lib/prisma.js');
 const { canonicalEc, canonicalRsa, identityTransitionMessage } = await import('@/services/e2eeV4Service.js');
+const { withProof } = await import('./v4Proof.testutil.js');
 
 const RUN = `e4id-${Date.now()}`;
 const U = `${RUN}-u`;
@@ -50,7 +51,8 @@ async function body(opts: { signer?: CryptoKey; seq?: number; certKey?: CryptoKe
   const devices = await Promise.all((opts.devices ?? [devA, devB]).map(async (deviceId) => ({
     deviceId, envelope: env(deviceId.slice(0, 4)), certificate: await certify(opts.certKey ?? next.privateKey, deviceId, 'web', deviceKey),
   })));
-  return { next, payload: { transition: { seq, publicKey: newPub, publicSignKey: newSign, signature }, identity, devices, identityArchive: opts.archive ?? env('archive'), ...(opts.remove ? { removeDeviceIds: opts.remove } : {}) } };
+  const raw = { transition: { seq, publicKey: newPub, publicSignKey: newSign, signature }, identity, devices, identityArchive: opts.archive ?? env('archive'), ...(opts.remove ? { removeDeviceIds: opts.remove } : {}) };
+  return { next, payload: await withProof(opts.signer ?? current.privateKey, U, 'rotate-identity', raw) };
 }
 
 beforeAll(async () => {
@@ -63,7 +65,7 @@ beforeAll(async () => {
   const address = server.address();
   baseUrl = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
   current = await ecPair();
-  await prisma.user.create({ data: { id: U, email: `${U}@test.local`, name: U, pinSalt: 'v4:', publicKey: await rsaPub(), publicSignKey: await jwk(current.publicKey) } });
+  await prisma.user.create({ data: { id: U, email: `${U}@test.local`, name: U, pinSalt: 'v4:', publicKey: await rsaPub(), publicSignKey: await jwk(current.publicKey), encryptedPrivateKey: 'priv-' + 'd'.repeat(40) } });
   for (const id of [devA, devB]) await prisma.userDevice.create({ data: { id, userId: U, name: id.slice(0, 4), platform: 'web', devicePublicKey: deviceKey, certificate: await certify(current.privateKey, id, 'web', deviceKey), deviceEnvelope: 'e' } });
 });
 
@@ -80,7 +82,11 @@ describe('POST /rotate-identity', () => {
   test('transition signée par une autre clé que la clé actuelle : refusée, rien ne change', async () => {
     const intruder = await ecPair();
     const { payload } = await body({ signer: intruder.privateKey });
-    expect((await send('POST', '/rotate-identity', payload)).status).toBe(400);
+    expect((await send('POST', '/rotate-identity', payload)).status).toBe(403);
+    // preuve valide (session + identité) mais transition signée par une autre clé : 400
+    const forged = await body({ signer: intruder.privateKey });
+    const reproved = await withProof(current.privateKey, U, 'rotate-identity', { ...forged.payload, proof: undefined });
+    expect((await send('POST', '/rotate-identity', reproved)).status).toBe(400);
     expect(await prisma.identityTransition.count({ where: { userId: U } })).toBe(0);
   });
 
@@ -108,15 +114,15 @@ describe('POST /rotate-identity', () => {
     expect(chain[0]!.newPublicSignKey).toBe(payload.transition.publicSignKey);
     expect(await (await send('GET', '/identity/archive')).json()).toEqual({ identityArchive: env('archive') });
 
-    // l'ancienne clé ne peut plus signer de transition
-    expect((await send('POST', '/rotate-identity', (await body({ devices: [devA] })).payload)).status).toBe(400);
+    // l'ancienne clé ne peut plus rien signer : ni preuve (403) ni transition
+    expect((await send('POST', '/rotate-identity', (await body({ devices: [devA] })).payload)).status).toBe(403);
     current = next;
   });
 
   test('rotation d\'AK après une rotation d\'identité : la nouvelle archive est obligatoire', async () => {
-    const without = await send('POST', '/rotate', { identity, envelopes: [{ deviceId: devA, envelope: env('r') }] });
+    const without = await send('POST', '/rotate', await withProof(current.privateKey, U, 'rotate', { identity, envelopes: [{ deviceId: devA, envelope: env('r') }] }));
     expect(without.status).toBe(400);
-    const ok = await send('POST', '/rotate', { identity, identityArchive: env('archive2'), envelopes: [{ deviceId: devA, envelope: env('r') }] });
+    const ok = await send('POST', '/rotate', await withProof(current.privateKey, U, 'rotate', { identity, identityArchive: env('archive2'), envelopes: [{ deviceId: devA, envelope: env('r') }] }));
     expect(ok.status).toBe(200);
     expect((await prisma.user.findUnique({ where: { id: U }, select: { identityArchive: true } }))?.identityArchive).toBe(env('archive2'));
   });

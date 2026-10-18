@@ -14,6 +14,7 @@ mock.module('@/middleware/authMiddleware.js', () => ({
 }));
 
 const { prisma } = await import('@/lib/prisma.js');
+const { withProof } = await import('./v4Proof.testutil.js');
 
 const RUN = `e4-${Date.now()}`;
 const ALICE = `${RUN}-alice`;
@@ -55,6 +56,12 @@ const rewrap = () => ({
   encryptedSignPrivateKey: 'new-sign-' + 'f'.repeat(40), signKeyIv: 'iv2-' + 'g'.repeat(20),
 });
 
+/** La preuve d'une réponse de liaison couvre aussi l'identifiant de la demande. */
+const answerProof = async (id: string, body: Record<string, unknown>) => {
+  const { proof } = await withProof(signPair.privateKey, ALICE, 'link-answer', { ...body, requestId: id });
+  return { ...body, proof };
+};
+
 const send = (user: string, method: string, path: string, body?: unknown) =>
   fetch(`${baseUrl}/api/e2ee/v4${path}`, {
     method,
@@ -78,7 +85,7 @@ beforeAll(async () => {
 
   for (const id of USERS) await prisma.user.create({ data: { id, email: `${id}@test.local`, name: id } });
   // Alice : compte déjà v4 avec un appareil et une récupération.
-  await prisma.user.update({ where: { id: ALICE }, data: { pinSalt: 'v4:', publicKey: '{"kty":"RSA"}', publicSignKey: SIGN_PUB } });
+  await prisma.user.update({ where: { id: ALICE }, data: { pinSalt: 'v4:', publicKey: '{"kty":"RSA"}', publicSignKey: SIGN_PUB, encryptedPrivateKey: 'alice-priv-' + 'd'.repeat(40) } });
   // V3 : compte au PIN v3 avec vérificateur.
   await prisma.user.update({ where: { id: V3 }, data: { pinSalt: 'v3:salt', publicKey: '{"kty":"RSA","n":"abc"}', publicSignKey: SIGN_PUB } });
   await prisma.userPinSecret.create({ data: { userId: V3, verifier: 'v'.repeat(44), wrapSecret: 'w'.repeat(44) } });
@@ -214,10 +221,11 @@ describe('liaison d\'un nouvel appareil', () => {
     expect((await (await send(ALICE, 'GET', `/link/${id}`)).json() as any).answered).toBe(false);
 
     const answer = { responderPublicKey: jwk('resp'), envelope: envelope('link') };
-    expect((await send(BOB, 'POST', `/link/${id}/answer`, answer)).status).toBe(404);
-    expect((await send(ALICE, 'POST', `/link/${id}/answer`, answer)).status).toBe(200);
+    expect((await send(BOB, 'POST', `/link/${id}/answer`, answer)).status).toBe(403);
+    expect((await send(ALICE, 'POST', `/link/${id}/answer`, answer)).status).toBe(403); // sans preuve
+    expect((await send(ALICE, 'POST', `/link/${id}/answer`, await answerProof(id, answer))).status).toBe(200);
     // une seule réponse : un second dépôt n'écrase pas le premier
-    expect((await send(ALICE, 'POST', `/link/${id}/answer`, { ...answer, envelope: envelope('other') })).status).toBe(404);
+    expect((await send(ALICE, 'POST', `/link/${id}/answer`, await answerProof(id, { ...answer, envelope: envelope('other') }))).status).toBe(404);
     const got = await (await send(ALICE, 'GET', `/link/${id}`)).json() as any;
     expect(got).toMatchObject({ answered: true, envelope: envelope('link') });
 
@@ -230,7 +238,7 @@ describe('liaison d\'un nouvel appareil', () => {
     const id = uuid();
     await prisma.deviceLinkRequest.create({ data: { id, userId: ALICE, devicePublicKey: jwk('old'), name: 'Vieux', platform: 'web', expiresAt: new Date(Date.now() - 1000) } });
     expect((await send(ALICE, 'GET', `/link/${id}`)).status).toBe(404);
-    expect((await send(ALICE, 'POST', `/link/${id}/answer`, { responderPublicKey: jwk('r'), envelope: envelope('e') })).status).toBe(404);
+    expect((await send(ALICE, 'POST', `/link/${id}/answer`, await answerProof(id, { responderPublicKey: jwk('r'), envelope: envelope('e') }))).status).toBe(404);
   });
 
   test('nombre de demandes ouvertes borné', async () => {
@@ -251,12 +259,12 @@ describe('POST /rotate', () => {
     await prisma.accountRecovery.upsert({ where: { userId: ALICE }, create: { userId: ALICE, recoveryEnvelope: 'old-rec' }, update: { recoveryEnvelope: 'old-rec' } });
 
     // enveloppe manquante
-    const missing = await send(ALICE, 'POST', '/rotate', { removeDeviceId: victim, identity: rewrap(), recoveryEnvelope: envelope('r2'), envelopes: [{ deviceId: rest[0]!, envelope: envelope('x') }] });
+    const missing = await send(ALICE, 'POST', '/rotate', await withProof(signPair.privateKey, ALICE, 'rotate', { removeDeviceId: victim, identity: rewrap(), recoveryEnvelope: envelope('r2'), envelopes: [{ deviceId: rest[0]!, envelope: envelope('x') }] }));
     expect(missing.status).toBe(rest.length === 1 ? 200 : 409);
     if (rest.length === 1) return;
 
     // appareil étranger glissé dans la liste
-    const foreign = await send(ALICE, 'POST', '/rotate', { removeDeviceId: victim, identity: rewrap(), recoveryEnvelope: envelope('r2'), envelopes: [...rest.map((deviceId) => ({ deviceId, envelope: envelope('x') })), { deviceId: uuid(), envelope: envelope('x') }] });
+    const foreign = await send(ALICE, 'POST', '/rotate', await withProof(signPair.privateKey, ALICE, 'rotate', { removeDeviceId: victim, identity: rewrap(), recoveryEnvelope: envelope('r2'), envelopes: [...rest.map((deviceId) => ({ deviceId, envelope: envelope('x') })), { deviceId: uuid(), envelope: envelope('x') }] }));
     expect(foreign.status).toBe(409);
   });
 
@@ -267,13 +275,13 @@ describe('POST /rotate', () => {
     const envelopes = rest.map((deviceId) => ({ deviceId, envelope: envelope(`rot-${deviceId.slice(0, 4)}`) }));
 
     // la récupération existe : sa nouvelle enveloppe est obligatoire
-    const noRec = await send(ALICE, 'POST', '/rotate', { removeDeviceId: victim, identity: rewrap(), envelopes });
+    const noRec = await send(ALICE, 'POST', '/rotate', await withProof(signPair.privateKey, ALICE, 'rotate', { removeDeviceId: victim, identity: rewrap(), envelopes }));
     expect(noRec.status).toBe(400);
     // Bob ne peut pas retirer un appareil d'Alice
-    expect((await send(BOB, 'POST', '/rotate', { removeDeviceId: victim, identity: rewrap(), envelopes })).status).toBe(409);
+    expect((await send(BOB, 'POST', '/rotate', { removeDeviceId: victim, identity: rewrap(), envelopes })).status).toBe(403);
 
     // un appareil lié entre-temps invalide la demande (course) ; il faut recommencer avec la liste à jour
-    const ok = await send(ALICE, 'POST', '/rotate', { removeDeviceId: victim, identity: rewrap(), recoveryEnvelope: envelope('r3'), envelopes });
+    const ok = await send(ALICE, 'POST', '/rotate', await withProof(signPair.privateKey, ALICE, 'rotate', { removeDeviceId: victim, identity: rewrap(), recoveryEnvelope: envelope('r3'), envelopes }));
     expect(ok.status).toBe(200);
     expect(await prisma.userDevice.findUnique({ where: { id: victim } })).toBeNull();
     for (const e of envelopes) {
@@ -288,7 +296,7 @@ describe('POST /rotate', () => {
 
   test('retirer un appareil inconnu → 404', async () => {
     const rest = (await prisma.userDevice.findMany({ where: { userId: ALICE }, select: { id: true } })).map((d) => ({ deviceId: d.id, envelope: envelope('x') }));
-    const res = await send(ALICE, 'POST', '/rotate', { removeDeviceId: uuid(), identity: rewrap(), recoveryEnvelope: envelope('r'), envelopes: rest });
+    const res = await send(ALICE, 'POST', '/rotate', await withProof(signPair.privateKey, ALICE, 'rotate', { removeDeviceId: uuid(), identity: rewrap(), recoveryEnvelope: envelope('r'), envelopes: rest }));
     expect(res.status).toBe(404);
   });
 });
@@ -296,10 +304,12 @@ describe('POST /rotate', () => {
 describe('clé de récupération', () => {
   test('lecture, remplacement, suppression ; isolée par compte', async () => {
     expect((await send(BOB, 'GET', '/recovery')).status).toBe(404);
-    expect((await send(ALICE, 'PUT', '/recovery', { recoveryEnvelope: envelope('rec-new') })).status).toBe(200);
+    expect((await send(ALICE, 'PUT', '/recovery', { recoveryEnvelope: envelope('rec-new') })).status).toBe(403); // sans preuve
+    expect((await send(ALICE, 'PUT', '/recovery', await withProof(signPair.privateKey, ALICE, 'recovery-put', { recoveryEnvelope: envelope('rec-new') }))).status).toBe(200);
     expect(await (await send(ALICE, 'GET', '/recovery')).json()).toEqual({ recoveryEnvelope: envelope('rec-new') });
     expect((await send(BOB, 'PUT', '/recovery', { recoveryEnvelope: envelope('b') })).status).toBe(409); // Bob n'est pas v4
-    expect((await send(ALICE, 'DELETE', '/recovery')).status).toBe(200);
+    expect((await send(ALICE, 'DELETE', '/recovery')).status).toBe(403); // sans preuve
+    expect((await send(ALICE, 'DELETE', '/recovery', await withProof(signPair.privateKey, ALICE, 'recovery-delete', {}))).status).toBe(200);
     expect((await send(ALICE, 'GET', '/recovery')).status).toBe(404);
   });
 });
