@@ -13,6 +13,12 @@ mock.module('@/middleware/authMiddleware.js', () => ({
   default: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 
+mock.module('@/websocket/ws.js', () => ({
+  io: { to: () => ({ emit: () => {} }), emit: () => {} },
+  disconnectBannedUser: async () => {},
+  notifyOrgBanned: () => {},
+  notifyOrgUnbanned: () => {},
+}));
 const { prisma } = await import('@/lib/prisma.js');
 const { canonicalEc, canonicalRsa, identityTransitionMessage } = await import('@/services/e2eeV4Service.js');
 const { withProof } = await import('./v4Proof.testutil.js');
