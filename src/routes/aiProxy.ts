@@ -4,6 +4,7 @@ import getPermission from '../utils/getPermission.js';
 import https from 'https';
 import http from 'http';
 import { validateProxyUrl } from '../utils/ssrfGuard.js';
+import { getProviderApiKey, resolveProvider } from '../services/ai/orgAiConfig.js';
 
 const router = Router();
 
@@ -26,7 +27,7 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
 
     const org = await prisma.organization.findUnique({
       where: { id: orgId },
-      select: { activeModules: true, aiApiKey: true, features: true }
+      select: { activeModules: true, aiApiKey: true, aiProviderKeys: true, features: true }
     });
 
     if (!org) {
@@ -50,12 +51,21 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    const aiConfig = activeModules.aiConfig || { provider: 'local' };
-    const provider = aiConfig.provider;
-    let apiKey = org.aiApiKey || '';
+    // Le provider vient du choix de l'utilisateur (?provider=), parmi ceux activés par l'org.
+    const resolved = resolveProvider(activeModules.aiConfig, req.query.provider);
+    if (!resolved.ok) {
+      res.status(resolved.status).json({ error: resolved.error });
+      return;
+    }
+    const provider = resolved.provider;
+    const aiConfig = resolved.entry;
+    const apiKey = getProviderApiKey(
+      { activeModulesAiConfig: activeModules.aiConfig, aiApiKey: org.aiApiKey, aiProviderKeys: org.aiProviderKeys },
+      provider,
+    ) || '';
 
-    if (provider === 'local') {
-      res.status(400).json({ error: 'Local AI does not use backend proxy' });
+    if (provider === 'local' || provider === 'gateway') {
+      res.status(400).json({ error: `Le provider "${provider}" n'utilise pas le proxy backend` });
       return;
     }
 

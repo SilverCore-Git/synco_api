@@ -8,6 +8,8 @@ import { sendEmail } from '@/services/emailService.js';
 import { renderShell, escapeHtml, renderMarkdownEmail, ctaButton, appDomain, TONES, BRAND_DARK } from '@/services/emailLayout.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
+import { isSupportStaff } from '@/services/supportService.js';
+import { z } from 'zod';
 
 const router = Router();
 
@@ -18,9 +20,63 @@ const getAdminsList = async (): Promise<string[]> => {
     return grants.map(g => g.userId);
 };
 
+const getModeratorsList = async (): Promise<string[]> => {
+    const grants = await prisma.moderatorGrant.findMany({ select: { userId: true } });
+    return grants.map(g => g.userId);
+};
+
 const isAdminUser = async (userId: string): Promise<boolean> => {
     if (userId === SUPER_ADMIN_ID) return true;
     return (await prisma.adminGrant.findUnique({ where: { userId }, select: { userId: true } })) !== null;
+};
+
+// Copie chiffrée (pour la personne nommée) de chaque version de la clé
+// d'équipe détenue par le super-admin — fournie par SON client, jamais
+// calculée côté serveur (SUPPORT_FEATURE.md §2.1 "Nomination"). Bornes
+// identiques à KeyIn (routes/support.ts) : encryptedPrivateKey chiffré par
+// encryptBufferForPeer peut être nettement plus long qu'une simple enveloppe
+// RSA-OAEP brute (clé privée pkcs8 entière), donc une borne plus généreuse.
+const staffKeySharesSchema = z.array(z.object({
+    version: z.number().int().positive(),
+    encryptedPrivateKey: z.string().min(1).max(16384),
+})).max(64).optional();
+
+/**
+ * Crée (jamais n'écrase) les shares de clé d'équipe fournis par le
+ * super-admin pour la personne nouvellement nommée. Même garde que
+ * distribute-thread-keys : createMany + skipDuplicates, ciblé sur des
+ * versions qui existent réellement.
+ */
+const createStaffKeySharesForNewMember = async (
+    createdBy: string,
+    userId: string,
+    shares: { version: number; encryptedPrivateKey: string }[] | undefined,
+): Promise<void> => {
+    if (!shares?.length) return;
+    const versions = [...new Set(shares.map((s) => s.version))];
+    const existing = await prisma.supportStaffKey.findMany({
+        where: { version: { in: versions } },
+        select: { version: true },
+    });
+    const validVersions = new Set(existing.map((k) => k.version));
+    const data = shares
+        .filter((s) => validVersions.has(s.version))
+        .map((s) => ({ version: s.version, userId, encryptedPrivateKey: s.encryptedPrivateKey, createdBy }));
+    if (data.length === 0) return;
+    await prisma.supportStaffKeyShare.createMany({ data, skipDuplicates: true });
+};
+
+/**
+ * Retrait du rôle (admin ou modérateur) : si la personne n'est plus membre de
+ * l'équipe support après le retrait, ses copies de clé d'équipe n'ont plus
+ * lieu d'être (SUPPORT_FEATURE.md §2.1 "Retrait") — le client du super-admin
+ * doit alors générer une nouvelle version et la repartager aux membres
+ * restants, mais ça reste une action cliente, pas quelque chose que le
+ * serveur peut faire à sa place (il ne voit jamais la clé en clair).
+ */
+const cleanupStaffKeySharesIfNotStaff = async (userId: string): Promise<void> => {
+    if (await isSupportStaff(userId)) return;
+    await prisma.supportStaffKeyShare.deleteMany({ where: { userId } });
 };
 
 router.get('/admins', async (_req: Request, res: Response): Promise<void> => {
@@ -50,6 +106,12 @@ router.post('/admins/:id', async (req: Request, res: Response): Promise<void> =>
         }
         const userId = String(req.params.id);
 
+        const parsedShares = staffKeySharesSchema.safeParse(req.body?.staffKeyShares);
+        if (!parsedShares.success) {
+            res.status(400).json({ error: 'staffKeyShares invalide' });
+            return;
+        }
+
         // Un identifiant qui ne correspond à aucun compte créerait un droit
         // admin fantôme, invisible dans la liste des utilisateurs du panel.
         const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, bannedAt: true } });
@@ -67,6 +129,7 @@ router.post('/admins/:id', async (req: Request, res: Response): Promise<void> =>
             update: {},
             create: { userId, grantedBy: req.user.sub },
         });
+        await createStaffKeySharesForNewMember(req.user.sub, userId, parsedShares.data);
         res.json({ success: true, admins: await getAdminsList() });
     } catch (error) {
         console.error('[ADMIN] Erreur lors de l\'ajout d\'un administrateur:', error);
@@ -86,9 +149,77 @@ router.delete('/admins/:id', async (req: Request, res: Response): Promise<void> 
             return;
         }
         await prisma.adminGrant.deleteMany({ where: { userId } });
+        await cleanupStaffKeySharesIfNotStaff(userId);
         res.json({ success: true, admins: await getAdminsList() });
     } catch (error) {
         console.error('[ADMIN] Erreur lors du retrait d\'un administrateur:', error);
+        res.status(500).json({ error: 'Erreur interne' });
+    }
+});
+
+// GET /api/admin/moderators - Liste des modérateurs (équipe support,
+// SUPPORT_FEATURE.md §5 "Admin")
+router.get('/moderators', async (_req: Request, res: Response): Promise<void> => {
+    res.json(await getModeratorsList());
+});
+
+// POST /api/admin/moderators/:id - Nommer un modérateur. Seul le super-admin
+// peut le faire (contrairement aux admins, un modérateur ne peut jamais en
+// nommer un autre, cf. §1 "Seul le super-admin nomme/retire les modérateurs").
+router.post('/moderators/:id', async (req: Request, res: Response): Promise<void> => {
+    try {
+        if (req.user?.sub !== SUPER_ADMIN_ID) {
+            res.status(403).json({ error: 'Accès refusé. Seul le super-admin peut nommer des modérateurs.' });
+            return;
+        }
+        const userId = String(req.params.id);
+
+        const parsedShares = staffKeySharesSchema.safeParse(req.body?.staffKeyShares);
+        if (!parsedShares.success) {
+            res.status(400).json({ error: 'staffKeyShares invalide' });
+            return;
+        }
+
+        const target = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, bannedAt: true } });
+        if (!target) {
+            res.status(404).json({ error: 'Utilisateur introuvable' });
+            return;
+        }
+        if (target.bannedAt) {
+            res.status(409).json({ error: 'Ce compte est banni. Levez le bannissement avant de le passer modérateur.' });
+            return;
+        }
+        if (userId === SUPER_ADMIN_ID || await isAdminUser(userId)) {
+            res.status(409).json({ error: 'Cette personne fait déjà partie de l\'équipe support (super-admin ou admin).' });
+            return;
+        }
+
+        await prisma.moderatorGrant.upsert({
+            where: { userId },
+            update: {},
+            create: { userId, grantedBy: req.user.sub },
+        });
+        await createStaffKeySharesForNewMember(req.user.sub, userId, parsedShares.data);
+        res.json({ success: true, moderators: await getModeratorsList() });
+    } catch (error) {
+        console.error('[ADMIN] Erreur lors de la nomination d\'un modérateur:', error);
+        res.status(500).json({ error: 'Erreur interne' });
+    }
+});
+
+// DELETE /api/admin/moderators/:id - Retirer le rôle modérateur.
+router.delete('/moderators/:id', async (req: Request, res: Response): Promise<void> => {
+    try {
+        if (req.user?.sub !== SUPER_ADMIN_ID) {
+            res.status(403).json({ error: 'Accès refusé. Seul le super-admin peut retirer des modérateurs.' });
+            return;
+        }
+        const userId = String(req.params.id);
+        await prisma.moderatorGrant.deleteMany({ where: { userId } });
+        await cleanupStaffKeySharesIfNotStaff(userId);
+        res.json({ success: true, moderators: await getModeratorsList() });
+    } catch (error) {
+        console.error('[ADMIN] Erreur lors du retrait d\'un modérateur:', error);
         res.status(500).json({ error: 'Erreur interne' });
     }
 });
@@ -143,6 +274,7 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
     }
 
     const adminsList = await getAdminsList();
+    const moderatorsList = await getModeratorsList();
 
     const formattedUsers = users.map(user => ({
       ...user,
@@ -151,6 +283,9 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
       orgMaxStorage: user.orgMaxStorage.toString(), // Convertir BigInt en String pour JSON
       isAdmin: adminsList.includes(user.id) || user.id === SUPER_ADMIN_ID,
       isSuperAdmin: user.id === SUPER_ADMIN_ID,
+      // Équipe support (SUPPORT_FEATURE.md §5) : affiché même pour un admin,
+      // qui est déjà dans l'équipe de fait — le panel décide quoi en montrer.
+      isModerator: moderatorsList.includes(user.id),
       isBanned: user.bannedAt !== null,
       bannedAt: user.bannedAt,
       bannedReason: user.bannedReason
@@ -259,8 +394,11 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
         await prisma.user.delete({ where: { id: userId } });
         void revokeUserTickets(userId);
 
-        // Remove any admin grant they held
+        // Remove any admin/moderator grant they held — le compte étant
+        // supprimé, onDelete: Cascade a déjà retiré ses SupportStaffKeyShare
+        // (FK sur User), mais pas ces deux lignes qui n'ont pas de FK vers User.
         await prisma.adminGrant.deleteMany({ where: { userId } });
+        await prisma.moderatorGrant.deleteMany({ where: { userId } });
 
         res.json({ success: true });
     } catch (error) {

@@ -8,12 +8,13 @@ import type { Notification } from '@prisma/client';
 
 /**
  * Types e-mailés en mode « mentions » (le défaut) : on est explicitement
- * sollicité (mention, invitation à un événement, tâche assignée). En mode
+ * sollicité (mention, invitation ou rappel d'événement, tâche assignée). En mode
  * « all », tout le reste part aussi, sous le gabarit GENERIC.
  */
 const EMAILED_TYPES: Record<string, NotificationEmailKind> = {
   MENTION: 'MENTION',
   EVENT_INVITE: 'EVENT_INVITE',
+  EVENT_REMINDER: 'EVENT_REMINDER',
   TASK_ASSIGNED: 'TASK_ASSIGNED',
 };
 
@@ -135,7 +136,7 @@ function emailContent(kind: NotificationEmailKind, metadata: Record<string, any>
   context: string | null;
   details: NotificationEmailDetail[];
 } {
-  if (kind === 'EVENT_INVITE') {
+  if (kind === 'EVENT_INVITE' || kind === 'EVENT_REMINDER') {
     return {
       context: metadata.spaceName || null,
       details: [

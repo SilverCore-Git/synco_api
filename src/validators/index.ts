@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { userProfileSchema } from '@/utils/userProfile.js';
 
 // Organization validators
 export const createOrgSchema = z.object({
@@ -50,6 +51,10 @@ export const initE2EESchema = z.object({
 });
 
 export const resetE2EESchema = initE2EESchema; // Same fields needed for reset
+
+export const pinResetConfirmSchema = z.object({
+  code: z.string().regex(/^\d{6}$/),
+}).strict();
 
 // Migration d'un compte au PIN legacy (4 chiffres, PBKDF2 100 000, tout
 // côté client) vers le schéma v3 assisté par le serveur (synco_app audit
@@ -220,6 +225,7 @@ export const updateUserSchema = z.object({
   // Keycloak puis la base — sans jamais sortir l'utilisateur de Synco.
   avatarUrl: z.string().optional(),
   job: z.string().optional().nullable(),
+  profile: userProfileSchema.optional(),
   description: z.string().optional().nullable(),
   notificationPreferences: z.object({
     push: z.boolean().optional(),
@@ -253,7 +259,7 @@ export const changePasswordSchema = z.object({
 // extraites côté client d'un message/tâche avant chiffrement — voir
 // src/services/referencesService.ts.
 export const referencesSidecarSchema = z.array(z.object({
-  type: z.enum(['user', 'thread', 'task', 'file', 'role']),
+  type: z.enum(['user', 'thread', 'task', 'file', 'folder', 'role']),
   id: z.string().min(1),
 })).max(50);
 

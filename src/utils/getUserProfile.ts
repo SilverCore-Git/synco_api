@@ -1,9 +1,14 @@
 import { getAdminClient } from "@/lib/keycloak.js";
 import { prisma } from "@/lib/prisma.js";
 import { User } from "@/types/types.js";
+import { parseStoredProfile } from "@/utils/userProfile.js";
 
 
-export default async function getUserProfile(userId: string, p?: { withE2EE?: boolean }) 
+// `withProfile` : profil pro complet, portées par org comprises — réservé
+// au propriétaire. Les autres appelants (salons, appels, GET /users/:id)
+// n'ont que `job`, le poste principal visible partout, et composent au
+// besoin une projection par org (cf. utils/userProfile.ts).
+export default async function getUserProfile(userId: string, p?: { withE2EE?: boolean; withProfile?: boolean }) 
 {
 
     const kcAdminClient = await getAdminClient();
@@ -75,6 +80,7 @@ export default async function getUserProfile(userId: string, p?: { withE2EE?: bo
       encryptedSignPrivateKey: p?.withE2EE ? user?.encryptedSignPrivateKey?.trim() || undefined : undefined,
 
       job: user.job || undefined,
+      profile: p?.withProfile ? parseStoredProfile(user.profile, user.job) : undefined,
       description: user.description || undefined,
       notificationPreferences: user.notificationPreferences || undefined,
 

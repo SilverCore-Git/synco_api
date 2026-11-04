@@ -18,6 +18,12 @@ import * as path from 'path';
 const emitted: { room: string; event: string; payload: any }[] = [];
 mock.module('@/websocket/ws.js', () => ({
     io: { to: (room: string) => ({ emit: (event: string, payload: any) => { emitted.push({ room, event, payload }); } }) },
+    // Stub ajouté pour compatibilité avec les autres fichiers mockant ce même
+    // module (voir src/security/support-feature.db.test.ts) : bun:test
+    // partage le registre de mocks entre tous les fichiers d'une exécution.
+    disconnectBannedUser: async () => {},
+    notifyOrgBanned: () => {},
+    notifyOrgUnbanned: () => {},
 }));
 
 const storageDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cdn-transfers-'));

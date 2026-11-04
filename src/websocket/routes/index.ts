@@ -9,6 +9,7 @@ import privateMeet from './privateMeet.js';
 import reactions from './reactions.js';
 import notifications from './notifications.js';
 import call from './call.js';
+import support from './support.js';
 
 export default [
     thread,
@@ -21,5 +22,6 @@ export default [
     privateMeet,
     reactions,
     notifications,
-    call
+    call,
+    support
 ]

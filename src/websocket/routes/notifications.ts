@@ -320,6 +320,49 @@ export default (io: Server, socket: Socket) => {
       }
     });
 
+    // Événement: Marquer les notifications d'un ticket de support comme lues
+    // (même mécanisme que mark-read-by-thread/dm ci-dessus, pour le rond
+    // rouge le long du chemin menu → panel → ticket côté app).
+    socket.on('notification:mark-read-by-support-ticket', async (payload: { ticketId: string }, callback: any) => {
+      try {
+        if (!socket.data.userId) {
+          throw new Error('Unauthorized');
+        }
+
+        const userId = socket.data.userId;
+        const { ticketId } = payload;
+
+        if (!ticketId) throw new Error('ticketId required');
+
+        const unread = await prisma.notification.findMany({
+          where: { userId, isRead: false }
+        });
+
+        const toMark = unread.filter(n => {
+          const d = n.data as any;
+          return d && d.ticketId === ticketId;
+        }).map(n => n.id);
+
+        if (toMark.length > 0) {
+          await prisma.notification.updateMany({
+            where: { id: { in: toMark } },
+            data: { isRead: true }
+          });
+        }
+
+        if (callback) {
+          callback({ success: true, count: toMark.length });
+        }
+
+        // Notifier le client pour synchro multi-onglets
+        socket.emit('notification:support-ticket-read', { ticketId, count: toMark.length });
+
+      } catch (error) {
+        console.error('Mark read by support ticket error:', error);
+        if (callback) callback({ success: false, error: 'Unknown error' });
+      }
+    });
+
     // Événement: Obtenir le nombre de notifications non lues
     socket.on('notification:get-unread-count', async (payload: any, rawCallback: unknown) => {
       const callback = toAck(rawCallback);

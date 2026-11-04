@@ -104,6 +104,17 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
         // Le dossier de destination doit appartenir à la même organisation :
         // sinon le fichier apparaîtrait dans le listing d'une autre.
         if (parsed.data.folderId) {
+            // Un fichier de support n'a pas d'orgId (SUPPORT_FEATURE.md §2.3)
+            // et n'est JAMAIS exposé au gestionnaire de fichiers : remplacer
+            // `orgId: null` par `undefined` dans le where ci-dessous aurait
+            // fait disparaître le filtre d'organisation (Prisma ignore un
+            // champ `undefined`), et `findFirst` aurait pu retrouver le
+            // dossier de N'IMPORTE QUELLE organisation — refus explicite
+            // plutôt qu'un filtre affaibli.
+            if (!file.orgId || file.supportMessageId || file.supportTicketId) {
+                res.status(403).json({ error: 'Invalid folder' });
+                return;
+            }
             // Et au même espace que le fichier (P18 / audit QI7) : sinon il
             // apparaissait dans l'arborescence d'un espace confidentiel.
             const folder = await prisma.folder.findFirst({

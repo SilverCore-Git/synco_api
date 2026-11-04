@@ -6,6 +6,12 @@ import type { Server } from 'http';
 // après sa création). Base réelle, serveur WebSocket remplacé.
 mock.module('@/websocket/ws.js', () => ({
     io: { to: () => ({ emit: () => {} }), emit: () => {}, in: () => ({ socketsLeave: () => {} }) },
+    // Stub ajouté pour compatibilité avec les autres fichiers mockant ce même
+    // module (voir src/security/support-feature.db.test.ts) : bun:test
+    // partage le registre de mocks entre tous les fichiers d'une exécution.
+    disconnectBannedUser: async () => {},
+    notifyOrgBanned: () => {},
+    notifyOrgUnbanned: () => {},
 }));
 
 const { prisma } = await import('@/lib/prisma.js');

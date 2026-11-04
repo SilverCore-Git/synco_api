@@ -53,6 +53,7 @@ const updateTaskSchema = z.object({
     tagIds: z.array(z.string()).max(20).optional(),
     todoListId: z.string().optional().nullable(), // For moving tasks between lists
     archived: z.boolean().optional(),
+    stackId: z.string().uuid().optional().nullable(), // Pile Kanban (null = hors pile)
     references: referencesSidecarSchema.optional()
 });
 

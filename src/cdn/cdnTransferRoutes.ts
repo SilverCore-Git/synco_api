@@ -27,13 +27,22 @@ const contentSchema = {
     iv: z.string().min(1).max(128),
 };
 
+const optionalChannel = z.enum(['PUBLIC', 'INTERNAL']).optional();
+
+// orgId est requis pour toute destination "classique", mais absent pour une
+// pièce jointe de ticket de support (SUPPORT_FEATURE.md §2.3/§6) : ce
+// conteneur n'appartient à aucune organisation. La cohérence (orgId XOR
+// supportTicketId) est revérifiée dans openCreateTransfer.
 const createSchema = z.object({
-    orgId: z.string().min(1).max(64),
+    orgId: z.string().min(1).max(64).optional(),
     workspaceId: optionalId,
     messageId: optionalId,
     dmMessageId: optionalId,
     folderId: optionalId,
     taskId: optionalId,
+    supportTicketId: z.string().uuid().optional(),
+    supportChannel: optionalChannel,
+    supportMessageId: optionalId,
     fileName: z.string().min(1).max(255),
     ...contentSchema,
 }).strict();

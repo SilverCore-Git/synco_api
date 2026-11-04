@@ -281,6 +281,60 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
 );
 
+const transferOriginQuerySchema = z.object({
+  kind: z.enum(['thread', 'dm']),
+  id: z.string().min(1),
+});
+
+// GET /api/messages/transfer-origin - Résout la destination de navigation
+// ("Voir l'original") d'un message transféré, par LECTEUR du message
+// transféré — pas par l'émetteur qui a construit le pointeur à l'envoi (voir
+// messageTransferService.validateTransferOrigin). Un pointeur valide à
+// l'envoi peut ne plus l'être pour un lecteur donné (salon privé, DM dont il
+// n'est pas participant) : 403 plutôt que 404 pour ne pas confirmer
+// l'existence de l'original à un lecteur sans accès.
+router.get('/transfer-origin', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const parsed = transferOriginQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid query' });
+      return;
+    }
+    const { kind, id } = parsed.data;
+
+    if (kind === 'thread') {
+      const message = await prisma.message.findUnique({
+        where: { id },
+        select: { threadId: true, thread: { select: { workspaceId: true } } },
+      });
+      if (!message) {
+        res.status(403).json({ error: 'Accès refusé.' });
+        return;
+      }
+      const access = await requireThreadAccess(userId, message.threadId);
+      if (!access.ok || !access.perm.permissions['READ']) {
+        res.status(403).json({ error: 'Accès refusé.' });
+        return;
+      }
+      res.json({ nav: { kind: 'thread', threadId: message.threadId, spaceId: message.thread.workspaceId, messageId: id } });
+      return;
+    }
+
+    const dm = await prisma.dMMessage.findUnique({ where: { id }, select: { senderId: true, recipientId: true } });
+    if (!dm || (dm.senderId !== userId && dm.recipientId !== userId)) {
+      res.status(403).json({ error: 'Accès refusé.' });
+      return;
+    }
+    const peerId = dm.senderId === userId ? dm.recipientId : dm.senderId;
+    res.json({ nav: { kind: 'dm', peerId, messageId: id } });
+
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // DELETE /api/messages/:messageId - Delete message
 router.delete('/message/:messageId', async (req: Request, res: Response): Promise<void> => {
   

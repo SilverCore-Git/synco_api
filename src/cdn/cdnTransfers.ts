@@ -76,7 +76,9 @@ export interface E2eeContent {
 }
 
 export interface CreateTransferInput extends E2eeContent, UploadTargetInput {
-    orgId: string;
+    // Requis sauf pour une pièce jointe de ticket de support (orgId absent,
+    // supportTicketId présent) — revérifié dans openCreateTransfer.
+    orgId?: string;
     fileName: string;
 }
 
@@ -144,13 +146,21 @@ async function open(
 /** Ouvre l'envoi d'un nouveau fichier. */
 export async function openCreateTransfer(ownerId: string, input: CreateTransferInput): Promise<TransferTicket> {
     validateContent(input);
-    const target = await resolveUploadTarget(ownerId, input);
+
+    // Exactement une destination « organisation » OU « ticket de support »
+    // (jamais les deux, jamais aucune) : orgId est requis par resolveUploadTarget
+    // pour toute autre destination, et absent pour un ticket de support.
+    if (!input.supportTicketId && !input.orgId) {
+        throw new TransferError(400, 'orgId requis.');
+    }
+
+    const target = await resolveUploadTarget(ownerId, input, input.size);
     if (!target.ok) throw new TransferError(target.status, target.error);
 
     return open(ownerId, target.maxStorage, {
         fileId: randomUUID(),
         replace: false,
-        orgId: input.orgId,
+        orgId: input.supportTicketId ? null : (input.orgId as string),
         size: BigInt(input.size),
         partSize: input.partSize,
         workspaceId: input.workspaceId ?? null,
@@ -159,6 +169,9 @@ export async function openCreateTransfer(ownerId: string, input: CreateTransferI
         messageId: input.messageId ?? null,
         dmMessageId: input.dmMessageId ?? null,
         taskId: input.taskId ?? null,
+        supportTicketId: input.supportTicketId ?? null,
+        supportMessageId: input.supportMessageId ?? null,
+        supportChannel: input.supportChannel ?? null,
         originalName: input.fileName,
         mimeType: sanitizeMimeType(input.mimeType),
         encryptedFileKey: input.encryptedFileKey,
@@ -173,7 +186,7 @@ export async function openReplaceTransfer(ownerId: string, fileId: string, input
     const file = await prisma.storedFile.findUnique({ where: { id: fileId } });
     if (!file) throw new TransferError(404, 'Fichier introuvable');
 
-    const rights = await checkReplaceRights(ownerId, file);
+    const rights = await checkReplaceRights(ownerId, file, input.size);
     if (!rights.ok) throw new TransferError(rights.status, rights.error);
 
     return open(ownerId, rights.maxStorage, {
@@ -193,11 +206,18 @@ export async function openReplaceTransfer(ownerId: string, fileId: string, input
 
 type Rights = { ok: true; maxStorage: bigint; folderId?: string | null } | { ok: false; status: number; error: string };
 
-async function checkReplaceRights(userId: string, file: StoredFile): Promise<Rights> {
+async function checkReplaceRights(userId: string, file: StoredFile, size: number): Promise<Rights> {
+    // Remplacer le CONTENU d'une pièce jointe de support n'est pas un
+    // parcours prévu par la spec (seule l'édition des fichiers attachés —
+    // ajout/retrait — existe, via support:edit-message-files) : un fichier
+    // sans orgId n'a de toute façon aucune destination "classique" valide ici.
+    if (file.supportMessageId || file.supportTicketId) {
+        return { ok: false, status: 403, error: 'Remplacement impossible pour une pièce jointe de support.' };
+    }
     if (!(await canWriteStoredFile(userId, file))) {
         return { ok: false, status: 403, error: 'Interdit : vous n\'avez pas la permission d\'éditer ce fichier' };
     }
-    const target = await resolveUploadTarget(userId, { orgId: file.orgId, workspaceId: file.workspaceId ?? undefined });
+    const target = await resolveUploadTarget(userId, { orgId: file.orgId ?? undefined, workspaceId: file.workspaceId ?? undefined }, size);
     return target.ok ? { ok: true, maxStorage: target.maxStorage } : target;
 }
 
@@ -206,17 +226,20 @@ async function checkTransferRights(transfer: CdnTransfer): Promise<Rights> {
     if (transfer.replace) {
         const file = await prisma.storedFile.findUnique({ where: { id: transfer.fileId } });
         if (!file) return { ok: false, status: 409, error: 'Le fichier a été supprimé pendant l\'envoi.' };
-        return checkReplaceRights(transfer.ownerId, file);
+        return checkReplaceRights(transfer.ownerId, file, Number(transfer.size));
     }
     const target = await resolveUploadTarget(transfer.ownerId, {
-        orgId: transfer.orgId,
+        orgId: transfer.orgId ?? undefined,
         workspaceId: transfer.workspaceId ?? undefined,
         messageId: transfer.messageId ?? undefined,
         dmMessageId: transfer.dmMessageId ?? undefined,
         // Pièce jointe de tâche : le dossier a été choisi à l'ouverture.
         folderId: transfer.taskId ? undefined : transfer.folderId ?? undefined,
         taskId: transfer.taskId ?? undefined,
-    });
+        supportMessageId: transfer.supportMessageId ?? undefined,
+        supportTicketId: transfer.supportTicketId ?? undefined,
+        supportChannel: transfer.supportChannel ?? undefined,
+    }, Number(transfer.size));
     if (!target.ok) return target;
     return { ok: true, maxStorage: target.maxStorage, folderId: transfer.taskId ? target.taskAttachmentFolderId ?? null : transfer.folderId };
 }
@@ -326,6 +349,8 @@ export async function completeTransfer(tid: string, body: CompleteBody): Promise
                     messageId: transfer.messageId,
                     dmMessageId: transfer.dmMessageId,
                     taskId: transfer.taskId,
+                    supportMessageId: transfer.supportMessageId,
+                    supportTicketId: transfer.supportTicketId,
                 },
             });
         });

@@ -235,6 +235,7 @@ export interface UpdateTaskInput {
     tagIds?: string[];
     todoListId?: string | null;
     archived?: boolean;
+    stackId?: string | null;
     references?: RawReference[];
 }
 
@@ -251,7 +252,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
 
     if (!isCreator && !perm?.isOwner) {
         const { assigneeIds, ...taskData } = input;
-        const statusLikeKeys = ['status', 'archived'];
+        const statusLikeKeys = ['status', 'archived', 'stackId'];
         const onlyStatusUpdate = Object.keys(taskData).length > 0 && Object.keys(taskData).every(k => statusLikeKeys.includes(k)) && !assigneeIds;
 
         if (onlyStatusUpdate) {
@@ -294,12 +295,26 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         if (!list) return fail(400, 'Liste invalide pour cette tâche.');
     }
 
+    if (taskData.stackId) {
+        // Une pile ne peut regrouper que des tâches de la même organisation :
+        // sans ça, un stackId réutilisé depuis un autre tenant rattacherait la
+        // tâche à une pile étrangère. (Entre espaces d'une même org c'est voulu :
+        // « Mes tâches » mélange tous les espaces.)
+        const foreign = await prisma.task.findFirst({
+            where: { stackId: taskData.stackId, organizationId: { not: orgId } },
+            select: { id: true },
+        });
+        if (foreign) return fail(400, 'Pile invalide pour cette tâche.');
+    }
+
     const task = await prisma.task.update({
         where: { id: taskId },
         data: {
             ...taskData,
             ...(statusChanged ? { statusChangedAt: new Date() } : {}),
             ...(archivedChanged ? { archivedAt: taskData.archived ? new Date() : null } : {}),
+            // Une tâche archivée quitte sa pile (sinon elle y reviendrait à la restauration).
+            ...(archivedChanged && taskData.archived ? { stackId: null } : {}),
             assignees: validAssigneeIds ? { set: validAssigneeIds.map(id => ({ id })) } : undefined,
             tags: validTagIds ? { set: validTagIds.map(id => ({ id })) } : undefined
         },

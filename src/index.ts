@@ -76,6 +76,7 @@ import googleCalendarIntegrationRouter from './routes/googleCalendarIntegration.
 import agendaFeedRouter from './routes/agendaFeed.js';
 import mentionsRouter from './routes/mentions.js';
 import activityReportsRouter from './routes/activityReports.js';
+import supportRouter from './routes/support.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -201,6 +202,9 @@ app.use(cors({
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization'],
+  // Sans ça, le navigateur masque Retry-After au front (cross-origin), qui ne
+  // pourrait alors pas afficher le décompte d'un 429.
+  exposedHeaders: ['Retry-After', 'RateLimit-Reset'],
   optionsSuccessStatus: 200
 }));
 
@@ -346,6 +350,7 @@ app.use('/api/orgs', rolesRouter);
 app.use('/api/orgs', agendaRouter);
 app.use('/api/orgs', calendarAccessRouter);
 app.use('/api/orgs', externalCalendarConnectionsRouter);
+app.use('/api/support', supportRouter);
 
 // Routes Admin
 app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);

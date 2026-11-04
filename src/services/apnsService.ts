@@ -1,4 +1,4 @@
-import * as apn from 'apn';
+import * as apn from '@parse/node-apn';
 import crypto from 'crypto';
 import { getAPNProvider, getAPNSTopic, isAPNSConfigured } from '../config/apns.js';
 import { prisma } from '../lib/prisma.js';

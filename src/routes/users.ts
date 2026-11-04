@@ -4,11 +4,12 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
+import { parseStoredProfile, profileForOrg, profileForOrgs, profileHeadline, publicProfileFields, sanitizeProfile } from '@/utils/userProfile.js';
 import { updateUserSettings, getAdminClient, verifyUserPassword } from '@/lib/keycloak.js';
 import { z } from 'zod';
 import { io } from '../websocket/ws.js';
 import { safeEquals } from '@/utils/safeCompare.js';
-import { syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
+import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinResetDoneNotice, syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
@@ -83,7 +84,7 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const userProfile = await getUserProfile(userId, { withE2EE: true });
+    const userProfile = await getUserProfile(userId, { withE2EE: true, withProfile: true });
     res.json(userProfile);
 
   } 
@@ -173,6 +174,40 @@ router.post('/me/initE2EE', validateRequest(validators.initE2EESchema), async (r
 
 });
 
+// POST /api/users/me/pin/reset/request - envoie le code de confirmation par email
+router.post('/me/pin/reset/request', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await requestPinReset(req.user!.sub);
+    if (!result) { res.status(400).json({ error: 'Aucune adresse email associée au compte.' }); return; }
+    if (!result.ok) {
+      res.status(429).json({ error: `Un code vient d'être envoyé. Réessayez dans ${result.retryAfterSeconds}s.`, retryAfterSeconds: result.retryAfterSeconds });
+      return;
+    }
+    res.status(200).json({ message: 'Code envoyé par email' });
+  } catch (error) {
+    console.error('Erreur dans /me/pin/reset/request:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/users/me/pin/reset/confirm - valide le code reçu par email
+router.post('/me/pin/reset/confirm', validateRequest(validators.pinResetConfirmSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await confirmPinReset(req.user!.sub, req.body.code);
+    if (result === 'ok') { res.status(200).json({ message: 'Code validé' }); return; }
+    const messages: Record<string, string> = {
+      invalid: 'Code incorrect.',
+      expired: 'Code expiré, demandez-en un nouveau.',
+      too_many: 'Trop d\'essais. Demandez un nouveau code.',
+      none: 'Aucune demande de réinitialisation en cours.',
+    };
+    res.status(result === 'too_many' ? 429 : 422).json({ error: messages[result], reason: result });
+  } catch (error) {
+    console.error('Erreur dans /me/pin/reset/confirm:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // POST /api/users/me/resetE2EE - reset E2EE keys (when PIN is forgotten)
 router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async (req: Request, res: Response): Promise<void> => {
 
@@ -193,6 +228,14 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
       return;
     }
 
+    // Garde-fou : la réinitialisation est destructive, elle exige un code
+    // email validé (usage unique, fenêtre de 10 min).
+    if (!(await consumeVerifiedPinReset(userId)))
+    {
+      res.status(403).json({ error: 'Validation par email requise avant de réinitialiser le code PIN.', reason: 'email_validation_required' });
+      return;
+    }
+
     // Delete all thread keys for this user to make old messages undecipherable
     await prisma.threadKey.deleteMany({
       where: { userId: userId }
@@ -210,6 +253,7 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
     });
 
     await syncPinSecret(userId, pinSalt, verifier, wrapSecret);
+    sendPinResetDoneNotice(userId).catch(() => {});
 
     res.status(200).json({
       message: 'Security reset completed. Your old messages are now undecipherable. Thread access will be regenerated on next access.',
@@ -484,7 +528,7 @@ router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
     const userId = String(req.params.userId);
     const requesterId = req.user!.sub;
 
-    const response = await getUserProfile(userId);
+    const response = await getUserProfile(userId, { withProfile: userId === requesterId });
 
     if (!response) {
       res.status(404).json({ error: 'User not found' });
@@ -497,15 +541,15 @@ router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
     // authentifié pouvait énumérer les infos personnelles de toute la plateforme
     // (cf. audit HIGH-B).
     if (userId !== requesterId) {
-      const sharedOrg = await prisma.orgMember.findFirst({
+      const sharedOrgs = await prisma.orgMember.findMany({
         where: {
           userId: requesterId,
           organization: { members: { some: { userId } } },
         },
-        select: { id: true },
+        select: { organizationId: true },
       });
 
-      if (!sharedOrg) {
+      if (sharedOrgs.length === 0) {
         res.json({
           id: response.id,
           name: response.name,
@@ -514,6 +558,12 @@ router.get('/:userId', async (req: Request, res: Response): Promise<void> => {
         });
         return;
       }
+
+      // Seulement les blocs visibles dans une org commune aux deux.
+      const stored = await prisma.user.findUnique({ where: { id: userId }, select: { profile: true, job: true } });
+      const visible = profileForOrgs(parseStoredProfile(stored?.profile, stored?.job), sharedOrgs.map(o => o.organizationId));
+      res.json({ ...response, profile: visible, job: profileHeadline(visible) ?? undefined });
+      return;
     }
 
     res.json(response);
@@ -613,7 +663,7 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
   try {
 
       const userId = req.user!.sub;
-      const { name, avatarUrl, job, description, notificationPreferences } = req.body;
+      const { name, avatarUrl, job, profile, description, notificationPreferences } = req.body;
 
       if (!userId) 
       {
@@ -647,12 +697,30 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         };
       }
 
+      const userOrgs = await prisma.orgMember.findMany({
+        where: { userId: user.id },
+        select: { organizationId: true }
+      });
+
+      // Le titre `job` suit le poste principal des blocs visibles partout :
+      // un poste réservé à une org n'a pas à fuiter dans les messages privés.
+      let profileUpdate: { profile: string; job: string | null } | null = null;
+      if (profile) {
+        const clean = sanitizeProfile(profile, userOrgs.map(o => o.organizationId));
+        profileUpdate = {
+          profile: JSON.stringify(clean),
+          job: profileHeadline(profileForOrg(clean, null)),
+        };
+      }
+
       user = await prisma.user.update({
         where: { id: user.id },
         data: { 
           ...(name && { name }), 
           ...(avatarUrl && { avatarUrl }), 
-          ...(job !== undefined && { job }), 
+          // Anciens clients : `job` seul n'écrase pas un profil déjà composé.
+          ...(job !== undefined && !profileUpdate && !user.profile && { job }),
+          ...(profileUpdate ?? {}),
           ...(description !== undefined && { description }),
           ...(notificationPreferences && { notificationPreferences: newNotificationPreferences }),
           ...(data && { data: newData })
@@ -664,6 +732,7 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         email: user.email,
         name: user.name || 'Inconnu',
         job: user.job || undefined,
+        profile: parseStoredProfile(user.profile, user.job),
         description: user.description || undefined,
         publicKey: user.publicKey || undefined,
         notificationPreferences: user.notificationPreferences || undefined,
@@ -671,20 +740,17 @@ router.patch('/me', validateRequest(validators.updateUserSchema), async (req: Re
         updatedAt: user.updatedAt,
       };
 
-      // Emit WS event to all orgs the user is part of
-      const userOrgs = await prisma.orgMember.findMany({
-        where: { userId: user.id },
-        select: { organizationId: true }
-      });
-
+      // Emit WS event to all orgs the user is part of — profil filtré par
+      // org : chaque salle ne reçoit que les blocs qui lui sont destinés.
+      const updated = user;
       userOrgs.forEach(org => {
         io.to(`org:${org.organizationId}`).emit('user-data-updated', {
-          userId: user.id,
+          userId: updated.id,
           data: {
-            name: user.name,
-            avatarUrl: user.avatarUrl,
-            job: user.job,
-            description: user.description
+            name: updated.name,
+            avatarUrl: updated.avatarUrl,
+            description: updated.description,
+            ...publicProfileFields(updated, org.organizationId),
           }
         });
       });
@@ -812,7 +878,7 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
     // pour un enregistrement qui ne change rien (le front renvoie le champ
     // tel quel dès que l'utilisateur touche au poste ou à la description).
     if (previousEmail.toLowerCase() === email) {
-      res.status(200).json(await getUserProfile(userId));
+      res.status(200).json(await getUserProfile(userId, { withProfile: true }));
       return;
     }
 
@@ -879,7 +945,7 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
       }).catch(err => console.error('[users/me/email] Alerte à l\'ancienne adresse non envoyée:', err));
     }
 
-    res.status(200).json(await getUserProfile(userId));
+    res.status(200).json(await getUserProfile(userId, { withProfile: true }));
 
   }
   catch (error) {

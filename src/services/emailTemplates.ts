@@ -17,7 +17,7 @@ import {
 
 export { escapeHtml };
 
-export type NotificationEmailKind = 'MENTION' | 'EVENT_INVITE' | 'TASK_ASSIGNED' | 'GENERIC';
+export type NotificationEmailKind = 'MENTION' | 'EVENT_INVITE' | 'EVENT_REMINDER' | 'TASK_ASSIGNED' | 'GENERIC';
 
 export interface NotificationEmailSender {
     name?: string | null;
@@ -74,6 +74,11 @@ const THEMES: Record<NotificationEmailKind, KindTheme> = {
         headline: (senderName, _context, fallback) =>
             senderName ? `${senderName} vous a invité à un événement` : fallback,
     },
+    EVENT_REMINDER: {
+        eyebrow: 'Rappel',
+        ctaText: "Voir l'événement",
+        headline: (_senderName, _context, fallback) => fallback,
+    },
     TASK_ASSIGNED: {
         eyebrow: 'Tâche assignée',
         ctaText: 'Voir la tâche',
@@ -98,6 +103,7 @@ function buildSubject(input: NotificationEmailInput, senderName: string | null):
     const what = input.body.trim() || input.title;
 
     if (input.kind === 'EVENT_INVITE') return `Invitation : ${what}`;
+    if (input.kind === 'EVENT_REMINDER') return `Rappel : ${input.body.trim() || input.title}`;
     if (input.kind === 'TASK_ASSIGNED') return `Nouvelle tâche : ${what}`;
     if (input.kind === 'GENERIC') return input.title;
 
