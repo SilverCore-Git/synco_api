@@ -32,6 +32,10 @@ CMD ["bun", "run", "--hot", "src/index.ts"]
 
 # ── build : compile le serveur pour la prod ──────────────────────────────
 FROM deps AS build
+# bun build fige process.env.NODE_ENV dans le bundle : sans ça il vaut
+# "development" et toutes les branches prod sautent (erreurs détaillées
+# exposées, garde SSRF et contrôle des variables requises désactivés).
+ENV NODE_ENV=production
 COPY . .
 RUN bunx prisma generate
 RUN bun run build
