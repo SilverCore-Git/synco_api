@@ -7,12 +7,6 @@ const kcAdminClient = new KcAdminClient({
     realmName: process.env.KEYCLOAK_REALM || 'master-dev',
 });
 
-kcAdminClient.auth({
-    grantType: 'client_credentials',
-    clientId: process.env.KEYCLOAK_ADMIN_CLIENT_ID!,
-    clientSecret: KEYCLOAK_ADMIN_CLIENT_SECRET,
-});
-
 
 async function updateUserSettings(userId: string, attributes: Record<string, string | string[]>)
 {
