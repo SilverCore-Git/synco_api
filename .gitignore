@@ -12,6 +12,8 @@ migration_lock.toml
 /cdn
 certs/*.key
 certs/*.crt
+certs/*.srl
+certs/backup-*/
 CLAUDE.md
 data/
 graphify-out/cache/
