@@ -20,6 +20,16 @@ export const BRAND_DARK = '#0d7551';
 /** Bandeau d'en-tête : la bannière est blanche, elle exige un fond sombre. */
 export const BRAND_DEEP = '#062d1f';
 
+/** Encres et surfaces du contenu de la carte — seule source des gris, pour
+ *  que tous les e-mails partagent exactement la même typographie. Le thème
+ *  sombre les remplace via les classes de EMAIL_STYLE. */
+export const INK = '#141b22';
+export const INK_BODY = '#3f4b54';
+export const INK_SOFT = '#5b6472';
+export const INK_FAINT = '#9aa3ad';
+export const RULE = '#e9ecef';
+export const SURFACE = '#f6f7f8';
+
 /** Tons sémantiques des puces et liserés. Assez contrastés pour rester
  *  lisibles sur fond clair comme sur fond sombre, les clients e-mail
  *  n'appliquant pas tous le thème sombre aux couleurs inline. */
@@ -130,6 +140,8 @@ export const EMAIL_STYLE = `body, table, td, a { -webkit-text-size-adjust:100%; 
       .item-meta { color:#9ca3af !important; }
       .section-rule { border-color:#26292b !important; }
       .intro { background-color:#1d2021 !important; color:#d4d4d8 !important; }
+      .body-text { color:#d4d4d8 !important; }
+      .code-box { background-color:#1d2021 !important; border-color:#3a3f42 !important; color:#f4f4f5 !important; }
     }
     [data-ogsc] .body-bg { background-color:#0b0c0d !important; }
     [data-ogsc] .card { background-color:#151718 !important; border-color:#26292b !important; }
@@ -139,7 +151,11 @@ export const EMAIL_STYLE = `body, table, td, a { -webkit-text-size-adjust:100%; 
     [data-ogsc] .footer { background-color:#101112 !important; border-color:#26292b !important; color:#8b9096 !important; }
     [data-ogsc] .section-title, [data-ogsc] .item-label { color:#f4f4f5 !important; }
     [data-ogsc] .item-meta { color:#9ca3af !important; }
-    [data-ogsc] .intro { background-color:#1d2021 !important; color:#d4d4d8 !important; }`;
+    [data-ogsc] .intro { background-color:#1d2021 !important; color:#d4d4d8 !important; }
+    [data-ogsc] .body-text { color:#d4d4d8 !important; }
+    [data-ogsc] .code-box { background-color:#1d2021 !important; border-color:#3a3f42 !important; color:#f4f4f5 !important; }
+    [data-ogsc] .section-rule { border-color:#26292b !important; }
+    [data-ogsc] .link-fallback { color:#8b9096 !important; }`;
 
 /**
  * Racine absolue de l'application, servant les liens et la bannière.
