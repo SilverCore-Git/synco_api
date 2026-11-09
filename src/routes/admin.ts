@@ -6,19 +6,13 @@ import { invalidateOrgBanState } from '@/services/orgBanService.js';
 import { disconnectBannedUser, notifyOrgBanned, notifyOrgUnbanned } from '@/websocket/ws.js';
 import { sendEmail } from '@/services/emailService.js';
 import { appDomain } from '@/services/emailLayout.js';
-import { buildEmail, type Rich } from '@/services/emailBuilder.js';
+import { buildOrgBannedEmail, buildOrgUnbannedEmail } from '@/services/emailTemplates.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 import { isSupportStaff } from '@/services/supportService.js';
 import { z } from 'zod';
 
 const router = Router();
-
-/** Pied des e-mails de modération adressés au propriétaire d'une organisation. */
-const ownerFooter = (orgName: string): Rich => [
-    "Vous recevez cet e-mail en tant que propriétaire de l'organisation « ", { strong: orgName },
-    " ». Pour toute question, contactez le support à l'adresse support@silvercore.fr.",
-];
 
 const userSelect = { id: true, name: true, email: true, avatarUrl: true } as const;
 
@@ -739,19 +733,7 @@ router.post('/organizations/:id/ban', async (req: Request, res: Response): Promi
 
                 return sendEmail({
                     to: owner.email,
-                    ...buildEmail({
-                        subject: `Synco : votre organisation « ${target.name} » a été bannie`,
-                        eyebrow: 'Modération',
-                        title: 'Organisation bannie',
-                        subtitle: target.name,
-                        preview: `Votre organisation ${target.name} a été bannie.`,
-                        blocks: [
-                            { type: 'paragraph', text: ['Un administrateur Synco a banni votre organisation ', { strong: target.name }, ". Elle n'est plus accessible, ni pour vous ni pour ses membres : impossible de l'ouvrir, d'y écrire ou de la modifier. Ses données restent conservées."] },
-                            ...(org.bannedReason ? [{ type: 'callout' as const, tone: 'danger' as const, title: "Motif indiqué par l'administrateur", markdown: org.bannedReason }] : []),
-                            { type: 'paragraph', text: ["Pour toute demande à ce sujet, contactez le support à l'adresse ", { link: 'mailto:support@silvercore.fr', label: 'support@silvercore.fr' }, '.'] },
-                        ],
-                        footer: ownerFooter(target.name),
-                    }),
+                    ...buildOrgBannedEmail(target.name, org.bannedReason),
                 });
             })
             .catch(err => console.error(`[ADMIN] Alerte de bannissement non envoyée au propriétaire de l'organisation ${orgId}:`, err));
@@ -791,18 +773,7 @@ router.delete('/organizations/:id/ban', async (req: Request, res: Response): Pro
 
                 return sendEmail({
                     to: owner.email,
-                    ...buildEmail({
-                        subject: `Synco : votre organisation « ${target.name} » n'est plus bannie`,
-                        eyebrow: 'Modération',
-                        title: 'Bannissement levé',
-                        subtitle: target.name,
-                        preview: `Le bannissement de ${target.name} a été levé.`,
-                        blocks: [
-                            { type: 'paragraph', text: ['Un administrateur Synco a levé le bannissement de votre organisation ', { strong: target.name }, '. Elle est de nouveau accessible normalement, pour vous comme pour ses membres.'] },
-                        ],
-                        cta: { label: 'Ouvrir l’organisation', url: `${appDomain()}/${target.id}` },
-                        footer: ownerFooter(target.name),
-                    }),
+                    ...buildOrgUnbannedEmail(target.name, `${appDomain()}/${target.id}`),
                 });
             })
             .catch(err => console.error(`[ADMIN] Alerte de débannissement non envoyée au propriétaire de l'organisation ${orgId}:`, err));

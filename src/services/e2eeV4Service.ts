@@ -1,8 +1,7 @@
 import { prisma } from '@/lib/prisma.js';
 import { safeEquals } from '@/utils/safeCompare.js';
 import { sendEmail } from './emailService.js';
-import { buildEmail, SECURITY_FOOTER } from './emailBuilder.js';
-import { appDomain } from './emailLayout.js';
+import { buildDeviceEventEmail } from './securityEmails.js';
 import { computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from './pinSecurityService.js';
 
 export const MAX_DEVICES = 20;
@@ -111,17 +110,7 @@ export async function notifyDeviceEvent(userId: string, event: DeviceEvent, devi
   if (!user.email) return;
   await sendEmail({
     to: user.email,
-    ...buildEmail({
-      subject: `Synco : ${title.toLowerCase()}`,
-      eyebrow: 'Sécurité',
-      title,
-      blocks: [
-        { type: 'paragraph', text: body },
-        { type: 'callout', tone: 'warning', title: "Ce n'était pas vous ?", text: 'Retirez cet appareil depuis les paramètres de sécurité et changez votre mot de passe.' },
-      ],
-      cta: { label: 'Ouvrir Synco', url: appDomain() },
-      footer: SECURITY_FOOTER,
-    }),
+    ...buildDeviceEventEmail(title, body),
   }).catch(() => {});
 }
 

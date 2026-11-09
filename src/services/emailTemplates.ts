@@ -7,7 +7,7 @@
  * en page vient des blocs de emailBuilder.ts.
  */
 
-import { buildEmail, type BuiltEmail } from './emailBuilder.js';
+import { buildEmail, type BuiltEmail, type Rich } from './emailBuilder.js';
 
 export type NotificationEmailKind = 'MENTION' | 'EVENT_INVITE' | 'EVENT_REMINDER' | 'TASK_ASSIGNED' | 'GENERIC';
 
@@ -162,5 +162,43 @@ export function buildOrgInviteEmail(input: OrgInviteEmailInput): BuiltNotificati
             { strong: orgName },
             ' sur Synco. Si vous ne connaissez pas cette organisation, vous pouvez ignorer ce message.',
         ],
+    });
+}
+
+/** Pied des e-mails de modération adressés au propriétaire d'une organisation. */
+const ownerFooter = (orgName: string): Rich => [
+    "Vous recevez cet e-mail en tant que propriétaire de l'organisation « ", { strong: orgName },
+    " ». Pour toute question, contactez le support à l'adresse support@silvercore.fr.",
+];
+
+/** Bannissement d'une organisation, envoyé à son propriétaire. `reason` : markdown saisi par l'administrateur. */
+export function buildOrgBannedEmail(orgName: string, reason?: string | null): BuiltEmail {
+    return buildEmail({
+        subject: `Synco : votre organisation « ${orgName} » a été bannie`,
+        eyebrow: 'Modération',
+        title: 'Organisation bannie',
+        subtitle: orgName,
+        preview: `Votre organisation ${orgName} a été bannie.`,
+        blocks: [
+            { type: 'paragraph', text: ['Un administrateur Synco a banni votre organisation ', { strong: orgName }, ". Elle n'est plus accessible, ni pour vous ni pour ses membres : impossible de l'ouvrir, d'y écrire ou de la modifier. Ses données restent conservées."] },
+            ...(reason ? [{ type: 'callout' as const, tone: 'danger' as const, title: "Motif indiqué par l'administrateur", markdown: reason }] : []),
+            { type: 'paragraph', text: ["Pour toute demande à ce sujet, contactez le support à l'adresse ", { link: 'mailto:support@silvercore.fr', label: 'support@silvercore.fr' }, '.'] },
+        ],
+        footer: ownerFooter(orgName),
+    });
+}
+
+export function buildOrgUnbannedEmail(orgName: string, orgUrl: string): BuiltEmail {
+    return buildEmail({
+        subject: `Synco : votre organisation « ${orgName} » n'est plus bannie`,
+        eyebrow: 'Modération',
+        title: 'Bannissement levé',
+        subtitle: orgName,
+        preview: `Le bannissement de ${orgName} a été levé.`,
+        blocks: [
+            { type: 'paragraph', text: ['Un administrateur Synco a levé le bannissement de votre organisation ', { strong: orgName }, '. Elle est de nouveau accessible normalement, pour vous comme pour ses membres.'] },
+        ],
+        cta: { label: 'Ouvrir l’organisation', url: orgUrl },
+        footer: ownerFooter(orgName),
     });
 }

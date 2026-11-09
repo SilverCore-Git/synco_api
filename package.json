@@ -13,7 +13,8 @@
     "dev": "bun run --hot src/index.ts",
     "build": "bun build ./src/index.ts --outdir ./dist --minify --sourcemap=external --target=node --format=esm",
     "start": "bun dist/index.js",
-    "test": "bun test"
+    "test": "bun test",
+    "email:preview": "bun scripts/email-preview.ts"
   },
   "keywords": [
     "api",
