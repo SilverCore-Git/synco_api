@@ -11,6 +11,8 @@ import { io } from '../websocket/ws.js';
 import { safeEquals } from '@/utils/safeCompare.js';
 import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinResetDoneNotice, syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
+import { buildEmail, SECURITY_FOOTER } from '@/services/emailBuilder.js';
+import { appDomain } from '@/services/emailLayout.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
@@ -958,9 +960,17 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
     if (previousEmail) {
       sendEmail({
         to: previousEmail,
-        subject: "Synco : l'adresse e-mail de votre compte a changé",
-        html: `<p>L'adresse e-mail de votre compte Synco vient d'être remplacée par <strong>${email}</strong>.</p><p>Si vous n'êtes pas à l'origine de ce changement, votre compte est probablement compromis : connectez-vous immédiatement et changez votre mot de passe.</p>`,
-        text: `L'adresse e-mail de votre compte Synco vient d'être remplacée par ${email}. Si vous n'êtes pas à l'origine de ce changement, connectez-vous immédiatement et changez votre mot de passe.`,
+        ...buildEmail({
+          subject: "Synco : l'adresse e-mail de votre compte a changé",
+          eyebrow: 'Sécurité',
+          title: "Adresse e-mail modifiée",
+          blocks: [
+            { type: 'paragraph', text: ["L'adresse e-mail de votre compte Synco vient d'être remplacée par ", { strong: email }, '.'] },
+            { type: 'callout', tone: 'danger', title: "Ce n'était pas vous ?", text: 'Votre compte est probablement compromis : connectez-vous immédiatement et changez votre mot de passe.' },
+          ],
+          cta: { label: 'Ouvrir Synco', url: appDomain() },
+          footer: SECURITY_FOOTER,
+        }),
       }).catch(err => console.error('[users/me/email] Alerte à l\'ancienne adresse non envoyée:', err));
     }
 

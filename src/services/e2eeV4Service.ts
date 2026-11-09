@@ -1,6 +1,8 @@
 import { prisma } from '@/lib/prisma.js';
 import { safeEquals } from '@/utils/safeCompare.js';
 import { sendEmail } from './emailService.js';
+import { buildEmail, SECURITY_FOOTER } from './emailBuilder.js';
+import { appDomain } from './emailLayout.js';
 import { computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from './pinSecurityService.js';
 
 export const MAX_DEVICES = 20;
@@ -93,8 +95,6 @@ const MESSAGES: Record<DeviceEvent, (name?: string) => { title: string; body: st
   'pin-recovery-attempt': (n) => ({ title: 'Tentative de récupération par code PIN', body: `Un appareil tente de récupérer vos messages avec votre code PIN (essais restants : ${n}). Si ce n'est pas vous, désactivez la récupération par PIN depuis un appareil connecté.` }),
 };
 
-const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
-
 /**
  * Alerte l'utilisateur (notification in-app + e-mail) d'un changement de ses appareils. Un intrus
  * qui lie un appareil ou modifie la récupération déclenche ainsi un signal chez le propriétaire.
@@ -111,9 +111,17 @@ export async function notifyDeviceEvent(userId: string, event: DeviceEvent, devi
   if (!user.email) return;
   await sendEmail({
     to: user.email,
-    subject: `Synco : ${title.toLowerCase()}`,
-    html: `<p>${escapeHtml(body)}</p><p>Si ce n'était pas vous, retirez cet appareil depuis les paramètres de sécurité et changez votre mot de passe.</p>`,
-    text: `${body} Si ce n'était pas vous, retirez cet appareil depuis les paramètres de sécurité et changez votre mot de passe.`,
+    ...buildEmail({
+      subject: `Synco : ${title.toLowerCase()}`,
+      eyebrow: 'Sécurité',
+      title,
+      blocks: [
+        { type: 'paragraph', text: body },
+        { type: 'callout', tone: 'warning', title: "Ce n'était pas vous ?", text: 'Retirez cet appareil depuis les paramètres de sécurité et changez votre mot de passe.' },
+      ],
+      cta: { label: 'Ouvrir Synco', url: appDomain() },
+      footer: SECURITY_FOOTER,
+    }),
   }).catch(() => {});
 }
 
