@@ -3,19 +3,11 @@
  * événement, tâche assignée — et GENERIC pour tout le reste quand
  * l'utilisateur a choisi de recevoir toutes ses notifications par e-mail).
  *
- * La coque — en-tête, pied, thème sombre, bouton, échappement — vit dans
- * emailLayout.ts et est partagée avec les rapports d'activité.
+ * Ces gabarits ne font que choisir les mots (objet, titre, bouton) : la mise
+ * en page vient des blocs de emailBuilder.ts.
  */
 
-import {
-    BRAND,
-    escapeHtml,
-    safeUrl,
-    ctaButton,
-    renderShell,
-} from './emailLayout.js';
-
-export { escapeHtml };
+import { buildEmail, type BuiltEmail } from './emailBuilder.js';
 
 export type NotificationEmailKind = 'MENTION' | 'EVENT_INVITE' | 'EVENT_REMINDER' | 'TASK_ASSIGNED' | 'GENERIC';
 
@@ -43,11 +35,7 @@ export interface NotificationEmailInput {
     ctaLink: string;
 }
 
-export interface BuiltNotificationEmail {
-    subject: string;
-    html: string;
-    text: string;
-}
+export type BuiltNotificationEmail = BuiltEmail;
 
 interface KindTheme {
     /** Libellé en capitales au-dessus du titre. */
@@ -113,133 +101,31 @@ function buildSubject(input: NotificationEmailInput, senderName: string | null):
         : `${who} vous a mentionné sur Synco`;
 }
 
-/**
- * Même repli que côté client (ChatUserBtn.vue, Notifications.vue...) quand
- * l'expéditeur n'a pas de photo : des initiales générées. Pas de <img @error>
- * pour rattraper en e-mail, donc l'URL doit être bonne du premier coup.
- */
-function avatarUrl(sender: NotificationEmailSender | null | undefined): string {
-    if (sender?.avatarUrl) return safeUrl(sender.avatarUrl);
-    const name = sender?.name?.trim() || 'Synco';
-    return safeUrl(`https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=128a60&color=fff&size=96`);
-}
-
-function detailRows(details: NotificationEmailDetail[]): string {
-    if (details.length === 0) return '';
-    const rows = details.map(({ label, value }) => `
-        <tr>
-          <td class="detail-label" style="padding:0 0 4px 0;font-size:12px;line-height:16px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#71717a;">
-            ${escapeHtml(label)}
-          </td>
-        </tr>
-        <tr>
-          <td class="detail-value" style="padding:0 0 16px 0;font-size:15px;line-height:22px;color:#18181b;">
-            ${escapeHtml(value)}
-          </td>
-        </tr>
-    `).join('');
-
-    return `
-      <tr>
-        <td style="padding:0 32px;">
-          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-            ${rows}
-            <tr><td style="padding:0 0 8px 0;"></td></tr>
-          </table>
-        </td>
-      </tr>
-    `;
-}
-
 export function buildNotificationEmail(input: NotificationEmailInput): BuiltNotificationEmail {
     const theme = THEMES[input.kind];
     const senderName = input.sender?.name?.trim() || null;
     const context = input.context?.trim() || null;
-    const details = input.details?.filter(d => d.value?.trim()) ?? [];
     const headline = theme.headline(senderName, context, input.title);
-    const subject = buildSubject(input, senderName);
-    const href = safeUrl(input.ctaLink);
 
-    const senderBlock = senderName ? `
-      <tr>
-        <td style="padding:0 32px 20px 32px;">
-          <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-            <tr>
-              <td width="40" style="padding-right:12px;">
-                <img src="${avatarUrl(input.sender)}" width="40" height="40" alt=""
-                  style="display:block;width:40px;height:40px;border-radius:20px;border:0;outline:none;text-decoration:none;" />
-              </td>
-              <td valign="middle">
-                <div class="sender-name" style="font-size:15px;line-height:20px;font-weight:600;color:#18181b;">${escapeHtml(senderName)}</div>
-                ${context ? `<div class="muted" style="font-size:13px;line-height:18px;color:#71717a;">${escapeHtml(context)}</div>` : ''}
-              </td>
-            </tr>
-          </table>
-        </td>
-      </tr>
-    ` : '';
-
-    // Le corps porte le contenu réel (extrait du message, intitulé de la tâche) :
-    // liseré à gauche pour le détacher du texte de service qui l'entoure.
-    const bodyBlock = input.body.trim() ? `
-      <tr>
-        <td style="padding:0 32px 24px 32px;">
-          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-            <tr>
-              <td class="quote" style="padding:16px 18px;background-color:#f6f7f8;border-left:3px solid ${BRAND};border-radius:0 8px 8px 0;font-size:15px;line-height:23px;color:#3f3f46;">
-                ${escapeHtml(input.body).replace(/\r?\n/g, '<br />')}
-              </td>
-            </tr>
-          </table>
-        </td>
-      </tr>
-    ` : '';
-
-    const body = `${senderBlock}
-${bodyBlock}
-${detailRows(details)}
-
-          <tr>
-            <td class="pad-x" style="padding:4px 32px 28px 32px;">
-              ${ctaButton(input.ctaLink, theme.ctaText)}
-            </td>
-          </tr>
-
-          <tr>
-            <td class="pad-x link-fallback" style="padding:0 32px 28px 32px;font-size:12px;line-height:18px;color:#a1a1aa;word-break:break-all;">
-              Le bouton ne fonctionne pas ? Copiez ce lien : ${href}
-            </td>
-          </tr>`;
-
-    const headlineRow = `          <tr>
-            <td class="pad-x headline" style="padding:0 32px 20px 32px;font-size:22px;line-height:30px;font-weight:700;letter-spacing:-0.4px;color:#18181b;">
-              ${escapeHtml(headline)}
-            </td>
-          </tr>`;
-
-    const html = renderShell({
-        subject,
+    return buildEmail({
+        subject: buildSubject(input, senderName),
         eyebrow: theme.eyebrow,
+        title: headline,
         preview: input.body.trim() || headline,
-        body: headlineRow + '\n' + body,
-        footer: 'Vous recevez cet e-mail parce que les notifications par e-mail sont activées sur votre compte Synco. '
-            + 'Vous pouvez les désactiver dans <strong>Paramètres &rsaquo; Notifications</strong>.',
+        blocks: [
+            ...(senderName ? [{ type: 'sender' as const, name: senderName, avatarUrl: input.sender?.avatarUrl, context }] : []),
+            // Le corps porte le contenu réel (extrait du message, intitulé de la
+            // tâche) : cité, pour le détacher du texte de service qui l'entoure.
+            { type: 'quote', text: input.body },
+            { type: 'details', items: input.details ?? [] },
+        ],
+        cta: { label: theme.ctaText, url: input.ctaLink },
+        footer: [
+            'Vous recevez cet e-mail parce que les notifications par e-mail sont activées sur votre compte Synco. Vous pouvez les désactiver dans ',
+            { strong: 'Paramètres › Notifications' },
+            '.',
+        ],
     });
-
-    const textLines = [
-        headline,
-        '',
-        ...(input.body.trim() ? [input.body.trim(), ''] : []),
-        ...details.map(d => `${d.label} : ${d.value}`),
-        ...(details.length > 0 ? [''] : []),
-        `${theme.ctaText} : ${input.ctaLink}`,
-        '',
-        '—',
-        'Vous recevez cet e-mail parce que les notifications par e-mail sont activées sur votre compte Synco.',
-        'Vous pouvez les désactiver dans Paramètres > Notifications.',
-    ];
-
-    return { subject, html, text: textLines.join('\n') };
 }
 
 export interface OrgInviteEmailInput {
@@ -262,46 +148,19 @@ export function buildOrgInviteEmail(input: OrgInviteEmailInput): BuiltNotificati
     const headline = inviter
         ? `${inviter} vous invite à rejoindre ${orgName}`
         : `Vous êtes invité à rejoindre ${orgName}`;
-    const subject = `Invitation à rejoindre ${orgName} sur Synco`;
-    const href = safeUrl(input.inviteUrl);
 
-    const body = `
-      <tr>
-        <td class="pad-x headline" style="padding:0 32px 20px 32px;font-size:22px;line-height:30px;font-weight:700;letter-spacing:-0.4px;color:#18181b;">
-          ${escapeHtml(headline)}
-        </td>
-      </tr>
-      <tr>
-        <td class="pad-x" style="padding:0 32px 24px 32px;font-size:15px;line-height:23px;color:#3f3f46;">
-          Cliquez sur le bouton ci-dessous pour accepter l'invitation. Ce lien est personnel : il n'est utilisable qu'avec cette adresse e-mail, et expire sous 7 jours.
-        </td>
-      </tr>
-      <tr>
-        <td class="pad-x" style="padding:4px 32px 28px 32px;">
-          ${ctaButton(input.inviteUrl, "Rejoindre l'organisation")}
-        </td>
-      </tr>
-      <tr>
-        <td class="pad-x link-fallback" style="padding:0 32px 28px 32px;font-size:12px;line-height:18px;color:#a1a1aa;word-break:break-all;">
-          Le bouton ne fonctionne pas ? Copiez ce lien : ${href}
-        </td>
-      </tr>`;
-
-    const html = renderShell({
-        subject,
+    return buildEmail({
+        subject: `Invitation à rejoindre ${orgName} sur Synco`,
         eyebrow: 'Invitation',
-        preview: headline,
-        body,
-        footer: `Vous recevez cet e-mail car quelqu'un vous a invité à rejoindre <strong>${escapeHtml(orgName)}</strong> sur Synco. Si vous ne connaissez pas cette organisation, vous pouvez ignorer ce message.`,
+        title: headline,
+        blocks: [
+            { type: 'paragraph', text: "Cliquez sur le bouton ci-dessous pour accepter l'invitation. Ce lien est personnel : il n'est utilisable qu'avec cette adresse e-mail, et expire sous 7 jours." },
+        ],
+        cta: { label: "Rejoindre l'organisation", url: input.inviteUrl },
+        footer: [
+            "Vous recevez cet e-mail car quelqu'un vous a invité à rejoindre ",
+            { strong: orgName },
+            ' sur Synco. Si vous ne connaissez pas cette organisation, vous pouvez ignorer ce message.',
+        ],
     });
-
-    const text = [
-        headline,
-        '',
-        `Rejoindre : ${input.inviteUrl}`,
-        '',
-        'Ce lien est personnel et expire sous 7 jours.',
-    ].join('\n');
-
-    return { subject, html, text };
 }

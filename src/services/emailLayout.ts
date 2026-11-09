@@ -69,11 +69,12 @@ export function renderMarkdownEmail(text: string): string {
     return html.replace(/href="\s*javascript:[^"]*"/gi, 'href="#"');
 }
 
-/** Les URL partent dans href/src : on bloque tout ce qui n'est pas http(s) (javascript:, data:...). */
+/** Les URL partent dans href/src : on bloque tout ce qui n'est pas http(s) ou
+ *  mailto (javascript:, data:...). */
 export function safeUrl(url: string): string {
     try {
         const parsed = new URL(url);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '#';
+        if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) return '#';
         return escapeHtml(parsed.toString());
     } catch {
         return '#';

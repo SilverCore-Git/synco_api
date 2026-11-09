@@ -5,13 +5,20 @@ import { invalidateBanState } from '@/services/banService.js';
 import { invalidateOrgBanState } from '@/services/orgBanService.js';
 import { disconnectBannedUser, notifyOrgBanned, notifyOrgUnbanned } from '@/websocket/ws.js';
 import { sendEmail } from '@/services/emailService.js';
-import { renderShell, escapeHtml, renderMarkdownEmail, ctaButton, appDomain, TONES, BRAND_DARK } from '@/services/emailLayout.js';
+import { appDomain } from '@/services/emailLayout.js';
+import { buildEmail, type Rich } from '@/services/emailBuilder.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 import { isSupportStaff } from '@/services/supportService.js';
 import { z } from 'zod';
 
 const router = Router();
+
+/** Pied des e-mails de modération adressés au propriétaire d'une organisation. */
+const ownerFooter = (orgName: string): Rich => [
+    "Vous recevez cet e-mail en tant que propriétaire de l'organisation « ", { strong: orgName },
+    " ». Pour toute question, contactez le support à l'adresse support@silvercore.fr.",
+];
 
 const userSelect = { id: true, name: true, email: true, avatarUrl: true } as const;
 
@@ -724,66 +731,27 @@ router.post('/organizations/:id/ban', async (req: Request, res: Response): Promi
         // Le propriétaire est le seul destinataire : c'est lui qui peut
         // engager une démarche auprès du support, pas chaque membre.
         //
-        // Tout texte venant de la base (nom d'organisation, motif saisi par
-        // l'administrateur) passe par escapeHtml() avant d'entrer dans le
-        // HTML — même règle que le reste des e-mails Synco (cf. emailLayout.ts).
+        // Nom d'organisation et motif viennent de la base : buildEmail les
+        // échappe (le motif, en markdown, passe par renderMarkdownEmail).
         prisma.user.findUnique({ where: { id: target.ownerId }, select: { email: true } })
             .then(owner => {
                 if (!owner?.email) return;
 
-                const orgName = escapeHtml(target.name);
-                const reasonBlock = org.bannedReason
-                    ? `
-          <tr>
-            <td class="pad-x" style="padding:0 32px 22px 32px;">
-              <div class="intro" style="padding:14px 16px;background-color:${TONES.danger.bg};border-left:3px solid ${TONES.danger.solid};border-radius:0 8px 8px 0;font-size:14px;line-height:21px;color:#3f4b54;">
-                <strong>Motif indiqué par l'administrateur</strong><br />${renderMarkdownEmail(org.bannedReason)}
-              </div>
-            </td>
-          </tr>`
-                    : '';
-
-                const body = `
-          <tr>
-            <td class="pad-x headline" style="padding:28px 32px 4px 32px;font-size:22px;line-height:29px;font-weight:700;letter-spacing:-0.4px;color:#141b22;">
-              Organisation bannie
-            </td>
-          </tr>
-          <tr>
-            <td class="pad-x muted" style="padding:0 32px 22px 32px;font-size:13px;line-height:19px;color:#5b6472;">
-              ${orgName}
-            </td>
-          </tr>
-          <tr>
-            <td class="pad-x" style="padding:0 32px 22px 32px;font-size:14px;line-height:21px;color:#141b22;">
-              Un administrateur Synco a banni votre organisation <strong>${orgName}</strong>. Elle n'est plus accessible, ni pour vous ni pour ses membres : impossible de l'ouvrir, d'y écrire ou de la modifier. Ses données restent conservées.
-            </td>
-          </tr>${reasonBlock}
-          <tr>
-            <td class="pad-x" style="padding:2px 32px 30px 32px;font-size:14px;line-height:21px;color:#141b22;">
-              Pour toute demande à ce sujet, contactez le support à l'adresse <a href="mailto:support@silvercore.fr" style="color:${BRAND_DARK};font-weight:600;">support@silvercore.fr</a>.
-            </td>
-          </tr>`;
-
-                const html = renderShell({
-                    subject: `Organisation bannie — ${target.name}`,
-                    eyebrow: 'Modération',
-                    preview: `Votre organisation ${target.name} a été bannie.`,
-                    body,
-                    footer: `Vous recevez cet e-mail en tant que propriétaire de l'organisation «&nbsp;${orgName}&nbsp;». `
-                        + 'Pour toute question, contactez le support à l\'adresse support@silvercore.fr.',
-                });
-
-                const text = `Votre organisation ${target.name} a été bannie par un administrateur Synco. `
-                    + `Elle n'est plus accessible, ni pour vous ni pour ses membres. Ses données sont conservées.`
-                    + (org.bannedReason ? ` Motif indiqué : ${org.bannedReason}.` : '')
-                    + ` Pour toute demande, contactez le support à l'adresse support@silvercore.fr.`;
-
                 return sendEmail({
                     to: owner.email,
-                    subject: `Synco : votre organisation « ${target.name} » a été bannie`,
-                    html,
-                    text,
+                    ...buildEmail({
+                        subject: `Synco : votre organisation « ${target.name} » a été bannie`,
+                        eyebrow: 'Modération',
+                        title: 'Organisation bannie',
+                        subtitle: target.name,
+                        preview: `Votre organisation ${target.name} a été bannie.`,
+                        blocks: [
+                            { type: 'paragraph', text: ['Un administrateur Synco a banni votre organisation ', { strong: target.name }, ". Elle n'est plus accessible, ni pour vous ni pour ses membres : impossible de l'ouvrir, d'y écrire ou de la modifier. Ses données restent conservées."] },
+                            ...(org.bannedReason ? [{ type: 'callout' as const, tone: 'danger' as const, title: "Motif indiqué par l'administrateur", markdown: org.bannedReason }] : []),
+                            { type: 'paragraph', text: ["Pour toute demande à ce sujet, contactez le support à l'adresse ", { link: 'mailto:support@silvercore.fr', label: 'support@silvercore.fr' }, '.'] },
+                        ],
+                        footer: ownerFooter(target.name),
+                    }),
                 });
             })
             .catch(err => console.error(`[ADMIN] Alerte de bannissement non envoyée au propriétaire de l'organisation ${orgId}:`, err));
@@ -821,46 +789,20 @@ router.delete('/organizations/:id/ban', async (req: Request, res: Response): Pro
             .then(owner => {
                 if (!owner?.email) return;
 
-                const orgName = escapeHtml(target.name);
-                const body = `
-          <tr>
-            <td class="pad-x headline" style="padding:28px 32px 4px 32px;font-size:22px;line-height:29px;font-weight:700;letter-spacing:-0.4px;color:#141b22;">
-              Bannissement levé
-            </td>
-          </tr>
-          <tr>
-            <td class="pad-x muted" style="padding:0 32px 22px 32px;font-size:13px;line-height:19px;color:#5b6472;">
-              ${orgName}
-            </td>
-          </tr>
-          <tr>
-            <td class="pad-x" style="padding:0 32px 26px 32px;font-size:14px;line-height:21px;color:#141b22;">
-              Un administrateur Synco a levé le bannissement de votre organisation <strong>${orgName}</strong>. Elle est de nouveau accessible normalement, pour vous comme pour ses membres.
-            </td>
-          </tr>
-          <tr>
-            <td class="pad-x" style="padding:2px 32px 30px 32px;">
-              ${ctaButton(`${appDomain()}/${target.id}`, 'Ouvrir l’organisation')}
-            </td>
-          </tr>`;
-
-                const html = renderShell({
-                    subject: `Organisation débannie — ${target.name}`,
-                    eyebrow: 'Modération',
-                    preview: `Le bannissement de ${target.name} a été levé.`,
-                    body,
-                    footer: `Vous recevez cet e-mail en tant que propriétaire de l'organisation «&nbsp;${orgName}&nbsp;». `
-                        + 'Pour toute question, contactez le support à l\'adresse support@silvercore.fr.',
-                });
-
-                const text = `Le bannissement de votre organisation ${target.name} a été levé par un administrateur Synco. `
-                    + `Elle est de nouveau accessible normalement.`;
-
                 return sendEmail({
                     to: owner.email,
-                    subject: `Synco : votre organisation « ${target.name} » n'est plus bannie`,
-                    html,
-                    text,
+                    ...buildEmail({
+                        subject: `Synco : votre organisation « ${target.name} » n'est plus bannie`,
+                        eyebrow: 'Modération',
+                        title: 'Bannissement levé',
+                        subtitle: target.name,
+                        preview: `Le bannissement de ${target.name} a été levé.`,
+                        blocks: [
+                            { type: 'paragraph', text: ['Un administrateur Synco a levé le bannissement de votre organisation ', { strong: target.name }, '. Elle est de nouveau accessible normalement, pour vous comme pour ses membres.'] },
+                        ],
+                        cta: { label: 'Ouvrir l’organisation', url: `${appDomain()}/${target.id}` },
+                        footer: ownerFooter(target.name),
+                    }),
                 });
             })
             .catch(err => console.error(`[ADMIN] Alerte de débannissement non envoyée au propriétaire de l'organisation ${orgId}:`, err));
