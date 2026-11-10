@@ -215,6 +215,7 @@ router.post('/me/pin/reset/confirm', validateRequest(validators.pinResetConfirmS
   try {
     const result = await confirmPinReset(req.user!.sub, req.body.code);
     if (result === 'ok') { res.status(200).json({ message: 'Code validé' }); return; }
+    if (result === 'dev') { res.status(200).json({ message: 'Mode développement : code de test accepté, aucun e-mail vérifié.', dev: true }); return; }
     const messages: Record<string, string> = {
       invalid: 'Code incorrect.',
       expired: 'Code expiré, demandez-en un nouveau.',

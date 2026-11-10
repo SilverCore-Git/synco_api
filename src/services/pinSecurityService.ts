@@ -110,9 +110,28 @@ export async function requestPinReset(userId: string): Promise<ResetRequestResul
   return { ok: true };
 }
 
-export type ResetConfirmResult = 'ok' | 'invalid' | 'expired' | 'too_many' | 'none';
+export type ResetConfirmResult = 'ok' | 'dev' | 'invalid' | 'expired' | 'too_many' | 'none';
+
+// Développement local uniquement (NODE_ENV=development, strictement) : ce code valide la
+// réinitialisation sans e-mail, même sans demande en cours. Toute autre valeur de NODE_ENV,
+// absence comprise, le traite comme un code ordinaire, donc presque toujours faux.
+export const DEV_RESET_CODE = '454545';
 
 export async function confirmPinReset(userId: string, code: string): Promise<ResetConfirmResult> {
+  if (process.env.NODE_ENV === 'development' && code === DEV_RESET_CODE) {
+    const data = {
+      // Hash d'un code aléatoire jamais envoyé : la ligne reste conforme au schéma.
+      codeHash: hashResetCode(userId, String(randomInt(0, 1_000_000)).padStart(6, '0')),
+      expiresAt: new Date(Date.now() + RESET_CODE_TTL_MS),
+      attempts: 0,
+      verifiedAt: new Date(),
+      createdAt: new Date(),
+    };
+    await prisma.pinResetRequest.upsert({ where: { userId }, create: { userId, ...data }, update: data });
+    console.warn(`[API] Réinitialisation validée par le code de développement pour ${userId} (NODE_ENV=development).`);
+    return 'dev';
+  }
+
   const req = await prisma.pinResetRequest.findUnique({ where: { userId } });
   if (!req) return 'none';
   if (req.expiresAt.getTime() < Date.now()) {
