@@ -3,7 +3,7 @@ import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import type { ServiceResult } from '../services/ai/serviceResult.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import {
-    createLink, downloadForRecipient, getLink, listCandidates, listLinks, listReceived, lookupRecipient, openForRecipient,
+    canShareTarget, createLink, downloadForRecipient, getLink, listCandidates, listLinks, listReceived, lookupRecipient, openForRecipient,
     publicDownload, publicInfo, publicOpen, revokeLink, updateLink,
 } from '../services/shareLinks/shareLinkService.js';
 import {
@@ -60,6 +60,12 @@ orgLinksRouter.post('/recipients/lookup', lookupLimiter, handle('lookup', async 
     const parsed = lookupRecipientSchema.safeParse(req.body);
     if (!parsed.success) return void invalid(res);
     send(res, await lookupRecipient(req.user!.sub, String(req.params.orgId), parsed.data.email));
+}));
+
+orgLinksRouter.get('/can-share', handle('can-share', async (req, res) => {
+    const parsed = candidatesQuerySchema.safeParse(req.query);
+    if (!parsed.success) return void invalid(res);
+    send(res, await canShareTarget(req.user!.sub, String(req.params.orgId), parsed.data));
 }));
 
 orgLinksRouter.get('/candidates', handle('candidates', async (req, res) => {

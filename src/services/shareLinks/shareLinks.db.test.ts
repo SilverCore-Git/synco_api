@@ -206,6 +206,17 @@ describe('candidats', () => {
         expect(result.data.files.find(f => f.id === files.alice)?.path).toBe('');
     });
 
+    test('can-share suit la même règle', async () => {
+        const check = async (actor: string, target: { fileId?: string; folderId?: string }) => {
+            const r = await svc.canShareTarget(actor, ORG, target);
+            return r.ok && r.data.canShare;
+        };
+        expect(await check(ALICE, { fileId: files.alice })).toBe(true);
+        expect(await check(ADMIN, { folderId: F })).toBe(true);
+        expect(await check(BOB, { fileId: files.alice })).toBe(false);
+        expect(await check(BOB, { folderId: F })).toBe(false);
+    });
+
     test('refusé à qui ne peut pas partager', async () => {
         expect((await svc.listCandidates(BOB, ORG, { folderId: F })).ok).toBe(false);
         expect((await svc.listCandidates(BOB, ORG, { fileId: files.alice })).ok).toBe(false);

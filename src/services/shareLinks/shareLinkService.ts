@@ -84,6 +84,17 @@ export async function lookupRecipient(actorId: string, orgId: string, email: str
     return ok({ userId: user.id, name: user.name, avatarUrl: user.avatarUrl ?? null, publicKey: user.publicKey, fingerprint: publicKeyFingerprint(user.publicKey) });
 }
 
+/** L'acteur peut-il créer un lien sur cet élément ? (affichage de l'action dans l'app) */
+export async function canShareTarget(actorId: string, orgId: string, target: { fileId?: string; folderId?: string }): Promise<ServiceResult<{ canShare: boolean }>> {
+    const ranks = new RankCache();
+    if (target.fileId) {
+        const file = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: shareableFileSelect });
+        return ok({ canShare: !!file && file.orgId === orgId && await canShareFile(actorId, file, ranks) });
+    }
+    const folder = await prisma.folder.findUnique({ where: { id: target.folderId! }, select: shareableFolderSelect });
+    return ok({ canShare: !!folder && folder.orgId === orgId && await canShareFolder(actorId, folder, ranks) });
+}
+
 export interface LinkCandidate {
     id: string;
     originalName: string;
