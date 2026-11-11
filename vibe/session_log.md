@@ -661,3 +661,47 @@ ff5ec5a Ajoute le WebSocket du SAV intégré
 2. Mise en place réelle de la clé d'équipe v1 : à faire depuis le panel admin du super-admin (génération client + `POST /api/support/staff-key`), jamais côté serveur.
 3. Vérification de signature FC4 de `SupportStaffKey` : uniquement côté client (TOFU sur le signataire) — le serveur stocke sans vérifier, comme documenté dans la spec.
 4. Pas de test WebSocket automatisé (join INTERNAL refusé à un client, etc.) : couvert par la projection DTO côté REST, mais pas par un vrai client socket.io dans ce dépôt — à ajouter si une dépendance `socket.io-client` est acceptée côté dev.
+
+## 📅 **11 novembre 2026 - Statistiques des tâches et des fichiers d'un space**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐ (Haute)  
+**Complexité** : Élevée  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Page Statistiques par space (tâches, fichiers, par membre, par tag). Spec : `synco_api/vibe/features/SPACE_STATS_FEATURE.md`.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/services/taskEvents.ts` (+ test) | Historique des tâches (TaskEvent) |
+| `src/services/spaceStats/*` | Période, calculs tâches / fichiers, droits, types, tests |
+| `vibe/features/SPACE_STATS_FEATURE.md` | Spécification |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `prisma/schema.prisma` | Modèle `TaskEvent` + enum (`prisma db push` fait sur la base locale) |
+| `src/config/permissions.config.ts` | Permission `STATS_MEMBERS` (aussi côté synco_app) |
+| `src/services/tasksService.ts`, `src/routes/tasks.ts` | Écriture de l'historique, route stats tâches |
+| `src/routes/spaces.ts` | Route stats fichiers |
+
+### **Fonctionnalités Implémentées**
+✅ **API** : deux routes filtrables (période, fuseau, membres, tags), droits STATS_MEMBERS / ORG_STORAGE / visibilité des fichiers.  
+✅ **Historique** : TaskEvent pour temps de cycle et réouvertures.  
+✅ **Front** : page `SpaceStats.vue` + composants `SpaceStats/` (synco_app).  
+✅ **Tests** : 17 tests (`bun test src/services/spaceStats src/services/taskEvents.test.ts`), type-check propre hors 4 erreurs préexistantes.
+
+### **Commits**
+```
+2e94d46 feat(tasks): historique des tâches (TaskEvent) pour les statistiques
+2d7e509 feat(permissions): STATS_MEMBERS, statistiques par membre d'un space
+31989e1 feat(stats): statistiques des tâches et des fichiers d'un space
+```
+
+### **Prochaines Étapes**
+1. Déplacement de tâche entre spaces : reporter le nouveau `spaceId` sur ses `TaskEvent`.
+2. Export CSV, section « statistiques » dans les rapports d'activité, vue agrégée organisation.
