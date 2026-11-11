@@ -134,7 +134,8 @@ export async function resolveUploadTarget(ownerId: string, input: UploadTargetIn
         return resolveSupportUploadTarget(ownerId, supportTicketId, supportChannel, supportMessageId, size ?? 0);
     }
 
-    const perm = await getPermission(ownerId, { orgId, spaceId: workspaceId });
+    // Dans un dossier : ses accès comptent (lecture seule → pas de dépôt).
+    const perm = await getPermission(ownerId, { orgId, spaceId: workspaceId, folderId: folderId || undefined });
     if (!perm) {
         return { ok: false, status: 403, error: "Unauthorized" };
     }

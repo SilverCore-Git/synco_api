@@ -111,7 +111,10 @@ export async function canAccessStoredFile(
         return await canAccessSupportFile(userId, file.supportMessageId, permission);
     }
 
+    // Résolu sur le fichier lui-même (et donc son dossier) : les accès réglés
+    // dans « Gérer les accès » s'appliquent au téléchargement.
     const perm = await getPermission(userId, {
+        fileId: file.id,
         spaceId: file.workspaceId || undefined,
         orgId: file.orgId || undefined,
     });
@@ -144,6 +147,7 @@ export async function canAccessFolder(
     if (folder.ownerId === userId) return true;
 
     const perm = await getPermission(userId, {
+        folderId: folder.id,
         spaceId: folder.workspaceId || undefined,
         orgId: folder.orgId || undefined,
     });

@@ -6,6 +6,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { WorkSpace } from '@/types/types.js';
 import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
+import { filterVisibleFileTree } from '@/utils/resolvePermission.js';
 import { isSpaceMember, requireSpaceAccess } from '@/utils/access.js';
 import { revokeSpaceMembership } from '@/services/membershipRevocation.js';
 import { emitFileDeleted, emitFolderEvent, emitFolderDeleted } from '@/cdn/fileEvents.js';
@@ -358,7 +359,7 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
       return;
     }
 
-    const [folders, files] = await Promise.all([
+    const [allFolders, allFiles, space] = await Promise.all([
       prisma.folder.findMany({
         where: { workspaceId: spaceId },
         include: { _count: { select: { folderPermissions: true } } }
@@ -367,8 +368,15 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
         where: { workspaceId: spaceId },
         include: { _count: { select: { filePermissions: true } } },
         orderBy: { createdAt: 'desc' }
-      })
+      }),
+      prisma.workSpace.findUnique({ where: { id: spaceId }, select: { orgId: true } }),
     ]);
+
+    // « Aucun accès » posé dans Gérer les accès : l'élément (et, pour un
+    // dossier, son contenu) disparaît de la liste.
+    const { folders, files } = space
+      ? await filterVisibleFileTree(userId, space.orgId, perm, allFolders, allFiles)
+      : { folders: [], files: [] };
 
     const formatFiles = (files: any[]) => {
       return files.map((file) => ({
@@ -902,9 +910,13 @@ router.get('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Res
       return;
     }
 
-    const folders = await prisma.folder.findMany({
-      where: { workspaceId: spaceId, parentId: null }
-    });
+    const [rootFolders, space] = await Promise.all([
+      prisma.folder.findMany({ where: { workspaceId: spaceId, parentId: null } }),
+      prisma.workSpace.findUnique({ where: { id: spaceId }, select: { orgId: true } }),
+    ]);
+    const { folders } = space
+      ? await filterVisibleFileTree(userId, space.orgId, perm, rootFolders, [])
+      : { folders: [] as typeof rootFolders };
     
     folders.sort((a, b) => a.name.localeCompare(b.name));
 
