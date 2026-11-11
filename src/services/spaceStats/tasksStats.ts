@@ -181,14 +181,14 @@ export function computeTaskStats(input: TaskStatsInput): Computed {
         .filter(t => t.status === 'IN_PROGRESS' && now.getTime() - t.statusChangedAt.getTime() > STUCK_AFTER_DAYS * DAY_MS)
         .sort((a, b) => a.statusChangedAt.getTime() - b.statusChangedAt.getTime())
         .slice(0, LIST_LIMIT)
-        .map(t => ({ id: t.id, title: t.title, since: t.statusChangedAt.toISOString(), assigneeIds: t.assigneeIds }));
+        .map(t => ({ id: t.id, title: t.title, spaceId: t.spaceId, since: t.statusChangedAt.toISOString(), assigneeIds: t.assigneeIds }));
 
     const overdueTasks = open
         .filter(listable)
         .filter(overdue)
         .sort((a, b) => a.dueDate!.getTime() - b.dueDate!.getTime())
         .slice(0, LIST_LIMIT)
-        .map(t => ({ id: t.id, title: t.title, dueDate: t.dueDate!.toISOString(), assigneeIds: t.assigneeIds }));
+        .map(t => ({ id: t.id, title: t.title, spaceId: t.spaceId, dueDate: t.dueDate!.toISOString(), assigneeIds: t.assigneeIds }));
 
     // ── Par membre ──────────────────────────────────────────────────────────
     const memberIds = new Set(input.memberIds);

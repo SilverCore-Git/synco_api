@@ -150,7 +150,7 @@ export function computeFileStats(input: FileStatsInput): Computed {
         .slice(0, LIST_LIMIT);
 
     const largest = files.filter(f => !input.listableFileIds || input.listableFileIds.has(f.id)).sort((a, b) => b.size - a.size).slice(0, LIST_LIMIT).map(f => ({
-        id: f.id, name: f.name, mimeType: f.mimeType, size: f.size, ownerId: f.ownerId, createdAt: f.createdAt.toISOString(),
+        id: f.id, name: f.name, mimeType: f.mimeType, size: f.size, ownerId: f.ownerId, spaceId: f.spaceId, folderId: f.folderId, createdAt: f.createdAt.toISOString(),
     }));
 
     const origin: Computed['origin'] = {

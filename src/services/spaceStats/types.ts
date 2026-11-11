@@ -68,8 +68,8 @@ export interface TaskStatsResponse {
     };
     flow: Array<{ bucket: string; created: number; completed: number; open: number }>;
     age: Array<{ label: string; count: number }>;
-    stuck: Array<{ id: string; title: string; since: string; assigneeIds: string[] }>;
-    overdueTasks: Array<{ id: string; title: string; dueDate: string; assigneeIds: string[] }>;
+    stuck: Array<{ id: string; title: string; spaceId: string | null; since: string; assigneeIds: string[] }>;
+    overdueTasks: Array<{ id: string; title: string; spaceId: string | null; dueDate: string; assigneeIds: string[] }>;
     members: Array<{
         userId: string;
         open: number;
@@ -113,7 +113,7 @@ export interface FileStatsResponse {
     members: Array<{ userId: string; files: number; bytes: number; added: number; lastAt: string | null }>;
     /** Dossiers de premier niveau, totaux sous-dossiers compris ; id null = racine de l'espace. */
     folders: Array<{ id: string | null; name: string; color: string | null; files: number; bytes: number }>;
-    largest: Array<{ id: string; name: string; mimeType: string; size: number; ownerId: string; createdAt: string }>;
+    largest: Array<{ id: string; name: string; mimeType: string; size: number; ownerId: string; spaceId: string | null; folderId: string | null; createdAt: string }>;
     origin: Record<'space' | 'messages' | 'tasks', { files: number; bytes: number }>;
     /** Portée organisation seulement : une ligne par space (spaceId null = hors space : DM, dossiers d'organisation…). */
     spaces: Array<{ spaceId: string | null; files: number; bytes: number }>;
