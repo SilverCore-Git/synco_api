@@ -15,9 +15,11 @@ import { OPEN_TRANSFER_GRACE_MS } from './cdnTransfers.js';
  *    StoredFile ni un transfert OPEN, inchangé depuis plus de 6 h. Couvre
  *    les suppressions en cascade (message, organisation, compte) qui
  *    retirent la ligne sans passer par fileManager.deleteFile().
+ * 4. Journal d'accès des liens de téléchargement de plus de 90 jours.
  */
 
 const INTERVAL_MS = 10 * 60 * 1000;
+const LINK_EVENTS_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const FINISHED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 /** Bien au-delà de toute finalisation en cours (rappels du CDN compris). */
 export const ORPHAN_MIN_AGE_MS = 6 * 60 * 60 * 1000;
@@ -72,10 +74,16 @@ export async function sweepOrphanBlobs(now = Date.now()): Promise<number> {
     return removed;
 }
 
+export async function purgeLinkEvents(now = Date.now()): Promise<number> {
+    const { count } = await prisma.shareLinkEvent.deleteMany({ where: { createdAt: { lt: new Date(now - LINK_EVENTS_RETENTION_MS) } } });
+    return count;
+}
+
 async function runOnce(): Promise<void> {
     try {
         const expired = await expireTransfers();
         const orphans = await sweepOrphanBlobs();
+        await purgeLinkEvents();
         if (expired || orphans) {
             console.log(`[CdnMaintenance] ${expired} transfert(s) expiré(s), ${orphans} blob(s) orphelin(s) supprimé(s)`);
         }

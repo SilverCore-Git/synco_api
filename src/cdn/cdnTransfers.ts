@@ -399,6 +399,10 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
             });
             // Annule le passage à COMPLETED : on relit et on recommence.
             if (swapped.count === 0) throw new RetrySwap();
+            // Nouvelle DEK : les emballages des liens de téléchargement ne
+            // l'ouvrent plus. L'élément n'est plus servi tant qu'un membre
+            // de l'espace ne l'a pas ré-emballé (DOWNLOAD_LINKS_FEATURE.md §5.1).
+            await tx.shareLinkItem.updateMany({ where: { fileId: transfer.fileId }, data: { stale: true } });
             return tx.storedFile.findUniqueOrThrow({ where: { id: transfer.fileId } });
         }).catch((error) => {
             if (error instanceof RetrySwap) return 'retry' as const;
