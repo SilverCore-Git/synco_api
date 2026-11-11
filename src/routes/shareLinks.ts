@@ -3,11 +3,11 @@ import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import type { ServiceResult } from '../services/ai/serviceResult.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import {
-    createLink, downloadForRecipient, getLink, listLinks, listReceived, lookupRecipient, openForRecipient,
+    createLink, downloadForRecipient, getLink, listCandidates, listLinks, listReceived, lookupRecipient, openForRecipient,
     publicDownload, publicInfo, publicOpen, revokeLink, updateLink,
 } from '../services/shareLinks/shareLinkService.js';
 import {
-    createLinkSchema, linkAuthSchema, linkIdSchema, listLinksQuerySchema, lookupRecipientSchema, updateLinkSchema,
+    candidatesQuerySchema, createLinkSchema, linkAuthSchema, linkIdSchema, listLinksQuerySchema, lookupRecipientSchema, updateLinkSchema,
 } from '../services/shareLinks/schemas.js';
 
 /**
@@ -60,6 +60,12 @@ orgLinksRouter.post('/recipients/lookup', lookupLimiter, handle('lookup', async 
     const parsed = lookupRecipientSchema.safeParse(req.body);
     if (!parsed.success) return void invalid(res);
     send(res, await lookupRecipient(req.user!.sub, String(req.params.orgId), parsed.data.email));
+}));
+
+orgLinksRouter.get('/candidates', handle('candidates', async (req, res) => {
+    const parsed = candidatesQuerySchema.safeParse(req.query);
+    if (!parsed.success) return void invalid(res);
+    send(res, await listCandidates(req.user!.sub, String(req.params.orgId), parsed.data));
 }));
 
 orgLinksRouter.post('/', handle('create', async (req, res) => {

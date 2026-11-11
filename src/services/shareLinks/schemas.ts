@@ -83,6 +83,11 @@ export const listLinksQuerySchema = z.object({
     scope: z.enum(['mine', 'all']).default('mine'),
 }).strict();
 
+export const candidatesQuerySchema = z.object({
+    fileId: z.string().min(1).max(64).optional(),
+    folderId: z.string().min(1).max(64).optional(),
+}).strict().refine(q => !!q.fileId !== !!q.folderId, 'Un fichier ou un dossier, exactement.');
+
 export const lookupRecipientSchema = z.object({
     email: z.string().trim().toLowerCase().email().max(254),
 }).strict();

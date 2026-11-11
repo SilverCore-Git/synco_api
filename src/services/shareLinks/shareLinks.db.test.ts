@@ -191,6 +191,27 @@ describe('qui peut partager', () => {
     });
 });
 
+describe('candidats', () => {
+    test('dossier : fichiers partageables avec leur chemin, les autres comptés', async () => {
+        const result = await svc.listCandidates(ALICE, ORG, { folderId: F });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        const ids = result.data.files.map(f => f.id);
+        expect(ids).toContain(files.alice);
+        expect(ids).toContain(files.alice2);
+        expect(ids).not.toContain(files.bob);
+        expect(ids).not.toContain(files.other);
+        expect(result.data.excluded).toBe(2); // Bob (même rang), propriétaire de l'org
+        expect(result.data.files.find(f => f.id === files.alice2)?.path).toBe('F2');
+        expect(result.data.files.find(f => f.id === files.alice)?.path).toBe('');
+    });
+
+    test('refusé à qui ne peut pas partager', async () => {
+        expect((await svc.listCandidates(BOB, ORG, { folderId: F })).ok).toBe(false);
+        expect((await svc.listCandidates(BOB, ORG, { fileId: files.alice })).ok).toBe(false);
+    });
+});
+
 describe('accès public', () => {
     test('mauvaise preuve : 404 et journal ; bonne preuve : éléments', async () => {
         const { id, auth: a, result } = await publicLink(ALICE, files.alice);

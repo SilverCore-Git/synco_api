@@ -84,6 +84,78 @@ export async function lookupRecipient(actorId: string, orgId: string, email: str
     return ok({ userId: user.id, name: user.name, avatarUrl: user.avatarUrl ?? null, publicKey: user.publicKey, fingerprint: publicKeyFingerprint(user.publicKey) });
 }
 
+export interface LinkCandidate {
+    id: string;
+    originalName: string;
+    mimeType: string;
+    size: number;
+    iv: string;
+    encryptedFileKey: string;
+    keyVersion: number;
+    /** Chemin relatif dans le dossier partagé ("" pour sa racine ou un lien de fichier). */
+    path: string;
+}
+
+/**
+ * Ce qu'un lien sur `target` peut couvrir pour l'acteur : les fichiers qu'il
+ * a le droit de partager, avec leur DEK emballée par la clé d'espace, pour que
+ * son navigateur la ré-emballe sous la clé du lien. `excluded` compte les
+ * fichiers du dossier qu'il ne peut pas partager (propriétaire au-dessus de lui).
+ */
+export async function listCandidates(
+    actorId: string,
+    orgId: string,
+    target: { fileId?: string; folderId?: string },
+): Promise<ServiceResult<{ workspaceId: string; files: LinkCandidate[]; excluded: number; truncated: boolean }>> {
+    const ranks = new RankCache();
+    const fileSelect = { ...shareableFileSelect, originalName: true, mimeType: true, size: true, iv: true, encryptedFileKey: true, keyVersion: true } as const;
+    const toCandidate = (f: Prisma.StoredFileGetPayload<{ select: typeof fileSelect }>, path: string): LinkCandidate => ({
+        id: f.id, originalName: f.originalName, mimeType: f.mimeType, size: Number(f.size), iv: f.iv,
+        encryptedFileKey: f.encryptedFileKey, keyVersion: f.keyVersion, path,
+    });
+
+    if (target.fileId) {
+        const file = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: fileSelect });
+        if (!file || file.orgId !== orgId || !(await canShareFile(actorId, file, ranks))) {
+            return fail(403, 'Seul le propriétaire du fichier, ou un rôle au-dessus du sien, peut le partager.');
+        }
+        return ok({ workspaceId: file.workspaceId!, files: [toCandidate(file, '')], excluded: 0, truncated: false });
+    }
+
+    const folder = target.folderId
+        ? await prisma.folder.findUnique({ where: { id: target.folderId }, select: shareableFolderSelect })
+        : null;
+    if (!folder || folder.orgId !== orgId || !(await canShareFolder(actorId, folder, ranks))) {
+        return fail(403, 'Seul le propriétaire du dossier, ou un rôle au-dessus du sien, peut le partager.');
+    }
+    const workspaceId = folder.workspaceId!;
+    const subtree = await folderSubtree(folder.id, workspaceId);
+    const folders = await prisma.folder.findMany({ where: { id: { in: [...subtree] } }, select: { id: true, name: true, parentId: true } });
+    const byId = new Map(folders.map(f => [f.id, f]));
+    const pathOf = (folderId: string): string => {
+        const parts: string[] = [];
+        for (let id: string | null = folderId; id && id !== folder.id; id = byId.get(id)?.parentId ?? null) {
+            parts.unshift(byId.get(id)?.name ?? '');
+        }
+        return parts.join('/');
+    };
+
+    const files = await prisma.storedFile.findMany({
+        where: { folderId: { in: [...subtree] }, workspaceId },
+        select: fileSelect,
+        orderBy: { createdAt: 'asc' },
+        take: LINK_LIMITS.maxItems + 1000,
+    });
+    const shareable: LinkCandidate[] = [];
+    let excluded = 0;
+    for (const file of files) {
+        if (await canShareFile(actorId, file, ranks)) shareable.push(toCandidate(file, pathOf(file.folderId!)));
+        else excluded++;
+    }
+    const truncated = shareable.length > LINK_LIMITS.maxItems;
+    return ok({ workspaceId, files: shareable.slice(0, LINK_LIMITS.maxItems), excluded, truncated });
+}
+
 /** Les destinataires existent, ne sont pas bannis, et la clé utilisée est leur clé actuelle. */
 async function checkRecipients(actorId: string, recipients: RecipientInput[]): Promise<string | null> {
     if (recipients.length === 0) return null;
