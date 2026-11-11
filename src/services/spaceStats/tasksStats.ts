@@ -19,6 +19,7 @@ export interface TaskRow {
     creatorId: string;
     parentTaskId: string | null;
     todoListId: string | null;
+    spaceId: string | null;
     assigneeIds: string[];
     tagIds: string[];
     hasFiles: boolean;
@@ -41,9 +42,13 @@ export interface TaskStatsInput {
     /** Membres à faire figurer même sans activité. */
     memberIds: string[];
     historySince: Date | null;
+    /** Ventiler par space (portée organisation). */
+    bySpace?: boolean;
+    /** Tâches dont le titre peut apparaître dans les listes (null = toutes). */
+    listableTaskIds?: Set<string> | null;
 }
 
-type Computed = Omit<TaskStatsResponse, 'canSeeMembers' | 'users' | 'tagsMeta'>;
+type Computed = Omit<TaskStatsResponse, 'scope' | 'canSeeMembers' | 'users' | 'tagsMeta' | 'spacesMeta'>;
 
 const isOpen = (t: TaskRow) => !t.archived && t.status !== 'DONE';
 /** Instant de complétion : statusChangedAt est le dernier changement, donc le passage à DONE. */
@@ -170,13 +175,16 @@ export function computeTaskStats(input: TaskStatsInput): Computed {
     }
 
     // ── Listes de vigilance ─────────────────────────────────────────────────
+    const listable = (t: TaskRow) => !input.listableTaskIds || input.listableTaskIds.has(t.id);
     const stuck = live
+        .filter(listable)
         .filter(t => t.status === 'IN_PROGRESS' && now.getTime() - t.statusChangedAt.getTime() > STUCK_AFTER_DAYS * DAY_MS)
         .sort((a, b) => a.statusChangedAt.getTime() - b.statusChangedAt.getTime())
         .slice(0, LIST_LIMIT)
         .map(t => ({ id: t.id, title: t.title, since: t.statusChangedAt.toISOString(), assigneeIds: t.assigneeIds }));
 
     const overdueTasks = open
+        .filter(listable)
         .filter(overdue)
         .sort((a, b) => a.dueDate!.getTime() - b.dueDate!.getTime())
         .slice(0, LIST_LIMIT)
@@ -227,6 +235,20 @@ export function computeTaskStats(input: TaskStatsInput): Computed {
         return { id: l.id, title: l.title, total: inList.length, done: inList.filter(t => t.status === 'DONE').length };
     });
 
+    // ── Par space (portée organisation) ────────────────────────────────────
+    const spaceRows = new Map<string | null, Computed['spaces'][number]>();
+    if (input.bySpace) {
+        for (const t of tasks) {
+            let row = spaceRows.get(t.spaceId);
+            if (!row) spaceRows.set(t.spaceId, row = { spaceId: t.spaceId, total: 0, open: 0, completed: 0, overdue: 0 });
+            if (!t.archived) row.total++;
+            if (isOpen(t)) row.open++;
+            if (completedInPeriod(t)) row.completed++;
+            if (overdue(t)) row.overdue++;
+        }
+    }
+    const spaces = [...spaceRows.values()].sort((a, b) => b.total - a.total);
+
     // ── Rythme (jour × heure, heure locale) ─────────────────────────────────
     const heatmap = { created: grid(), completed: grid() };
     for (const t of tasks) {
@@ -252,6 +274,7 @@ export function computeTaskStats(input: TaskStatsInput): Computed {
         members,
         tags,
         lists,
+        spaces,
         heatmap,
     };
 }

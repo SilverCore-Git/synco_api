@@ -52,7 +52,7 @@ describe('période', () => {
 function task(over: Partial<TaskRow> & { id: string }): TaskRow {
     return {
         title: over.id, status: 'TODO', statusChangedAt: d('2026-11-01T10:00:00Z'), createdAt: d('2026-11-01T10:00:00Z'),
-        dueDate: null, archived: false, archivedAt: null, creatorId: 'alice', parentTaskId: null, todoListId: null,
+        dueDate: null, archived: false, archivedAt: null, creatorId: 'alice', parentTaskId: null, todoListId: null, spaceId: 's1',
         assigneeIds: [], tagIds: [], hasFiles: false, ...over,
     };
 }
@@ -132,7 +132,7 @@ describe('statistiques des fichiers', () => {
     const period = resolvePeriod({ from: '2026-11-02T00:00:00Z', to: '2026-11-11T12:00:00Z' }, NOW);
     const file = (over: Partial<FileRow> & { id: string }): FileRow => ({
         name: over.id, mimeType: 'application/octet-stream', size: 100, ownerId: 'alice', folderId: null,
-        messageId: null, taskId: null, createdAt: d('2026-11-05T10:00:00Z'), updatedAt: d('2026-11-05T10:00:00Z'), ...over,
+        messageId: null, dmMessageId: null, taskId: null, spaceId: 's1', createdAt: d('2026-11-05T10:00:00Z'), updatedAt: d('2026-11-05T10:00:00Z'), ...over,
     });
     const stats = computeFileStats({
         period, now: NOW,
@@ -172,5 +172,47 @@ describe('statistiques des fichiers', () => {
         expect(stats.tasks).toEqual({ filesLinkedToTasks: 2, tasksWithFiles: 1, tasksTotal: 1 });
         expect(stats.tags).toEqual([{ tagId: 't1', files: 2, bytes: 1050 }]);
         expect(stats.members.find(m => m.userId === 'bob')).toMatchObject({ files: 1, bytes: 500, added: 0 });
+    });
+});
+
+describe('portée organisation', () => {
+    const period = resolvePeriod({ from: '2026-11-02T00:00:00Z', to: '2026-11-11T12:00:00Z' }, NOW);
+
+    test('tâches : ventilation par space, titres limités aux tâches lisibles', () => {
+        const stats = computeTaskStats({
+            period, now: NOW, lists: [], statusEvents: [], memberIds: [], historySince: null, bySpace: true,
+            tasks: [
+                task({ id: 'mine', spaceId: 's1', dueDate: d('2026-11-03T00:00:00Z') }),
+                task({ id: 'secret', spaceId: 's2', dueDate: d('2026-11-01T00:00:00Z') }),
+                task({ id: 'home', spaceId: null }),
+            ],
+            listableTaskIds: new Set(['mine']),
+        });
+        expect(stats.spaces.map(s => [s.spaceId, s.total, s.overdue])).toEqual([['s1', 1, 1], ['s2', 1, 1], [null, 1, 0]]);
+        expect(stats.kpis.overdue).toBe(2);
+        expect(stats.overdueTasks.map(t => t.id)).toEqual(['mine']);
+    });
+
+    test('portée space : pas de ventilation', () => {
+        const stats = computeTaskStats({ period, now: NOW, lists: [], statusEvents: [], memberIds: [], historySince: null, tasks: [task({ id: 'a' })] });
+        expect(stats.spaces).toEqual([]);
+    });
+
+    test('fichiers : par space, DM comptés en messages, gros fichiers lisibles seulement', () => {
+        const base = { mimeType: 'image/png', ownerId: 'alice', folderId: null, messageId: null, dmMessageId: null, taskId: null,
+            createdAt: d('2026-11-05T10:00:00Z'), updatedAt: d('2026-11-05T10:00:00Z') };
+        const stats = computeFileStats({
+            period, now: NOW, folders: [], tasks: [], memberIds: [], quota: null, bySpace: true,
+            files: [
+                { ...base, id: 'a', name: 'a', size: 300, spaceId: 's1' },
+                { ...base, id: 'b', name: 'b', size: 900, spaceId: 's2' },
+                { ...base, id: 'dm', name: 'dm', size: 50, spaceId: null, dmMessageId: 'm1' },
+            ],
+            listableFileIds: new Set(['a']),
+        });
+        expect(stats.spaces).toEqual([{ spaceId: 's2', files: 1, bytes: 900 }, { spaceId: 's1', files: 1, bytes: 300 }, { spaceId: null, files: 1, bytes: 50 }]);
+        expect(stats.origin.messages).toEqual({ files: 1, bytes: 50 });
+        expect(stats.largest.map(f => f.id)).toEqual(['a']);
+        expect(stats.folders).toEqual([]);
     });
 });

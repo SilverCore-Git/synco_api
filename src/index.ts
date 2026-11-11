@@ -64,6 +64,7 @@ import { isWebhookReceptionPath } from './utils/webhookRouting.js';
 import webhooksRouter from './routes/webhooks.js';
 import notificationsRouter from './routes/notifications.js';
 import tasksRouter from './routes/tasks.js';
+import statsRouter from './routes/stats.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import aiSessionsRouter from './routes/aiSessions.js';
@@ -341,6 +342,7 @@ app.use('/api/orgs/:orgId/ai', aiChatRouter);
 // l'URL (espaces, salons, messages, tâches, fichiers...) sont couvertes par
 // le même refus posé dans resolvePermissionsFull (utils/resolvePermission.ts).
 app.use('/api/orgs/:orgId', orgBanMiddleware);
+app.use('/api/orgs/:orgId/stats', statsRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);

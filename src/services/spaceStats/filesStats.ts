@@ -13,7 +13,9 @@ export interface FileRow {
     ownerId: string;
     folderId: string | null;
     messageId: string | null;
+    dmMessageId: string | null;
     taskId: string | null;
+    spaceId: string | null;
     createdAt: Date;
     updatedAt: Date;
 }
@@ -40,9 +42,13 @@ export interface FileStatsInput {
     tasks: FileTaskRow[];
     memberIds: string[];
     quota: { orgUsed: number; orgMax: number } | null;
+    /** Ventiler par space plutôt que par dossier (portée organisation). */
+    bySpace?: boolean;
+    /** Fichiers dont le nom peut apparaître dans « Plus gros fichiers » (null = tous). */
+    listableFileIds?: Set<string> | null;
 }
 
-type Computed = Omit<FileStatsResponse, 'canSeeMembers' | 'users' | 'tagsMeta'>;
+type Computed = Omit<FileStatsResponse, 'scope' | 'canSeeMembers' | 'users' | 'tagsMeta' | 'spacesMeta'>;
 
 /** Famille d'un type MIME (déclaré par le client : indicatif, jamais vérifié). */
 export function fileFamily(mime: string): FileFamily {
@@ -135,7 +141,7 @@ export function computeFileStats(input: FileStatsInput): Computed {
         row.bytes += f.size;
         folderTotals.set(top, row);
     }
-    const folders = [...folderTotals.entries()]
+    const folders = input.bySpace ? [] : [...folderTotals.entries()]
         .map(([id, t]) => {
             const folder = id ? folderById.get(id) : undefined;
             return { id, name: folder?.name ?? 'Racine', color: folder?.color ?? null, ...t };
@@ -143,7 +149,7 @@ export function computeFileStats(input: FileStatsInput): Computed {
         .sort((a, b) => b.bytes - a.bytes)
         .slice(0, LIST_LIMIT);
 
-    const largest = [...files].sort((a, b) => b.size - a.size).slice(0, LIST_LIMIT).map(f => ({
+    const largest = files.filter(f => !input.listableFileIds || input.listableFileIds.has(f.id)).sort((a, b) => b.size - a.size).slice(0, LIST_LIMIT).map(f => ({
         id: f.id, name: f.name, mimeType: f.mimeType, size: f.size, ownerId: f.ownerId, createdAt: f.createdAt.toISOString(),
     }));
 
@@ -153,10 +159,21 @@ export function computeFileStats(input: FileStatsInput): Computed {
         tasks: { files: 0, bytes: 0 },
     };
     for (const f of files) {
-        const o = f.messageId ? origin.messages : f.taskId ? origin.tasks : origin.space;
+        const o = f.messageId || f.dmMessageId ? origin.messages : f.taskId ? origin.tasks : origin.space;
         o.files++;
         o.bytes += f.size;
     }
+
+    const spaceTotals = new Map<string | null, { spaceId: string | null; files: number; bytes: number }>();
+    if (input.bySpace) {
+        for (const f of files) {
+            let row = spaceTotals.get(f.spaceId);
+            if (!row) spaceTotals.set(f.spaceId, row = { spaceId: f.spaceId, files: 0, bytes: 0 });
+            row.files++;
+            row.bytes += f.size;
+        }
+    }
+    const spaces = [...spaceTotals.values()].sort((a, b) => b.bytes - a.bytes);
 
     // ── Lien avec les tâches et les tags ────────────────────────────────────
     const fileById = new Map(files.map(f => [f.id, f]));
@@ -197,6 +214,7 @@ export function computeFileStats(input: FileStatsInput): Computed {
         folders,
         largest,
         origin,
+        spaces,
         tasks: { filesLinkedToTasks: linked.size, tasksWithFiles, tasksTotal: input.tasks.length },
         tags,
     };

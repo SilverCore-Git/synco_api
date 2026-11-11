@@ -8,8 +8,6 @@ import { createAndSendNotification } from '../services/notificationService.js';
 import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, canEditTodoList, actsAsTaskCreator, notifyTaskAssignment, canAccessTaskScope, emitTaskEvent } from '../services/tasksService.js';
 import { referencesSidecarSchema } from '../validators/index.js';
 import { recordTaskEvents, creationEvents } from '../services/taskEvents.js';
-import { getSpaceTaskStats } from '../services/spaceStats/index.js';
-import { statsQuerySchema } from '../services/spaceStats/period.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -146,20 +144,6 @@ router.get('/:orgId/spaces/:spaceId/lists', checkTodoEnabled, async (req: Reques
         res.json({ lists, unlistedTasks });
     } catch (error) {
         console.error(error);
-        res.status(500).json({ error: 'Server error' });
-    }
-});
-
-// GET /:orgId/spaces/:spaceId/stats - Statistiques des tâches de l'espace
-router.get('/:orgId/spaces/:spaceId/stats', checkTodoEnabled, async (req: Request | any, res: Response | any) => {
-    try {
-        const parsed = statsQuerySchema.safeParse(req.query);
-        if (!parsed.success) return res.status(400).json({ error: 'Paramètres invalides.' });
-        const result = await getSpaceTaskStats(req.user!.sub, String(req.params.orgId), String(req.params.spaceId), parsed.data);
-        if (!result.ok) return res.status(result.status).json({ error: result.error });
-        res.json(result.data);
-    } catch (error) {
-        console.error('[tasks/stats]', error);
         res.status(500).json({ error: 'Server error' });
     }
 });

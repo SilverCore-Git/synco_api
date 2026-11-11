@@ -18,6 +18,8 @@ export const statsQuerySchema = z.object({
     from: z.string().datetime().optional(),
     to: z.string().datetime().optional(),
     tz: z.string().max(64).optional(),
+    /** Portée space ; absent = toute l'organisation. */
+    space: z.string().max(64).optional(),
     members: z.string().max(4000).optional(),
     tags: z.string().max(2000).optional(),
 });
