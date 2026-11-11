@@ -114,9 +114,24 @@ export function emitTaskEvent(
     io.to(rooms).emit(event, payload);
 }
 
-export async function canEditTask(userId: string, orgId: string, task: { creatorId: string }): Promise<boolean> {
+/**
+ * Créateur ou assigné : une personne à qui la tâche est confiée a les mêmes
+ * droits dessus que si elle l'avait créée (modifier, statut, sous-tâches,
+ * suppression). Les assignés sont relus en base s'ils ne sont pas fournis.
+ */
+export async function actsAsTaskCreator(
+    userId: string,
+    task: { id: string; creatorId: string; assignees?: { id: string }[] }
+): Promise<boolean> {
     if (task.creatorId === userId) return true;
-    const perm = await getPermission(userId, { orgId });
+    if (task.assignees) return task.assignees.some(a => a.id === userId);
+    const assigned = await prisma.task.count({ where: { id: task.id, assignees: { some: { id: userId } } } });
+    return assigned > 0;
+}
+
+export async function canEditTask(userId: string, orgId: string, task: { id: string; creatorId: string; spaceId?: string | null; assignees?: { id: string }[] }): Promise<boolean> {
+    if (await actsAsTaskCreator(userId, task)) return true;
+    const perm = await getPermission(userId, { orgId, spaceId: task.spaceId ?? undefined });
     if (perm?.isOwner) return true;
     if (perm?.permissions['TASK_UPDATE_ALL']) return true;
     if (perm?.permissions['TASK_UPDATE_LOWER']) {
@@ -173,7 +188,7 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
         const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
         if (!parentTask) return fail(404, 'Parent task not found');
 
-        const isCreator = parentTask.creatorId === userId;
+        const isCreator = await actsAsTaskCreator(userId, parentTask);
         const perm = await getPermission(userId, { orgId, spaceId: parentTask.spaceId ?? undefined });
 
         if (!isCreator && !perm?.isOwner) {
@@ -253,7 +268,8 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
     if (!existingTask) return fail(404, 'Task not found');
     if (!(await canAccessTaskScope(userId, orgId, existingTask.spaceId))) return fail(403, "Vous n'avez pas accès à cet espace.");
 
-    const isCreator = existingTask.creatorId === userId;
+    // L'assigné a les droits du créateur (actsAsTaskCreator).
+    const isCreator = await actsAsTaskCreator(userId, existingTask);
     const perm = await getPermission(userId, { orgId, spaceId: existingTask.spaceId ?? undefined });
 
     if (!isCreator && !perm?.isOwner) {
@@ -373,7 +389,8 @@ export async function deleteTask(userId: string, orgId: string, taskId: string):
     if (!existingTask) return fail(404, 'Task not found');
     if (!(await canAccessTaskScope(userId, orgId, existingTask.spaceId))) return fail(403, "Vous n'avez pas accès à cet espace.");
 
-    const isCreator = existingTask.creatorId === userId;
+    // L'assigné a les droits du créateur (actsAsTaskCreator).
+    const isCreator = await actsAsTaskCreator(userId, existingTask);
     const perm = await getPermission(userId, { orgId, spaceId: existingTask.spaceId ?? undefined });
 
     if (!isCreator && !perm?.isOwner) {

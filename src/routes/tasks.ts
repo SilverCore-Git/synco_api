@@ -5,7 +5,7 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import { checkTodoEnabled } from '../middleware/todoModule.js';
 import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
-import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, canEditTodoList, notifyTaskAssignment, canAccessTaskScope, emitTaskEvent } from '../services/tasksService.js';
+import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, canEditTodoList, actsAsTaskCreator, notifyTaskAssignment, canAccessTaskScope, emitTaskEvent } from '../services/tasksService.js';
 import { referencesSidecarSchema } from '../validators/index.js';
 
 const router = Router();
@@ -420,7 +420,7 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
             const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
             if (!parentTask) return res.status(404).json({ error: 'Parent task not found' });
 
-            const isCreator = parentTask.creatorId === userId;
+            const isCreator = await actsAsTaskCreator(userId, parentTask);
             const perm = await getPermission(userId, { orgId, spaceId: parentTask.spaceId ?? undefined });
 
             if (!isCreator && !perm?.isOwner) {
