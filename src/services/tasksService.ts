@@ -163,12 +163,18 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
     const membership = await canAccessTaskScope(userId, orgId, input.spaceId);
     if (!membership) return fail(403, "Vous n'avez pas accès à cet espace.");
 
+    // Résolu sur le space de la tâche : ses surcharges comptent.
+    const scopePerm = await getPermission(userId, { orgId, spaceId: input.spaceId ?? undefined });
+    if (!parentTaskId && !scopePerm?.isOwner && !scopePerm?.permissions['TASK_CREATE']) {
+        return fail(403, "Vous n'avez pas la permission de créer une tâche.");
+    }
+
     if (parentTaskId) {
         const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
         if (!parentTask) return fail(404, 'Parent task not found');
 
         const isCreator = parentTask.creatorId === userId;
-        const perm = await getPermission(userId, { orgId });
+        const perm = await getPermission(userId, { orgId, spaceId: parentTask.spaceId ?? undefined });
 
         if (!isCreator && !perm?.isOwner) {
             if (!perm?.permissions['TASK_SUBTASK_ALL']) {
@@ -248,7 +254,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
     if (!(await canAccessTaskScope(userId, orgId, existingTask.spaceId))) return fail(403, "Vous n'avez pas accès à cet espace.");
 
     const isCreator = existingTask.creatorId === userId;
-    const perm = await getPermission(userId, { orgId });
+    const perm = await getPermission(userId, { orgId, spaceId: existingTask.spaceId ?? undefined });
 
     if (!isCreator && !perm?.isOwner) {
         const { assigneeIds, ...taskData } = input;
@@ -368,7 +374,7 @@ export async function deleteTask(userId: string, orgId: string, taskId: string):
     if (!(await canAccessTaskScope(userId, orgId, existingTask.spaceId))) return fail(403, "Vous n'avez pas accès à cet espace.");
 
     const isCreator = existingTask.creatorId === userId;
-    const perm = await getPermission(userId, { orgId });
+    const perm = await getPermission(userId, { orgId, spaceId: existingTask.spaceId ?? undefined });
 
     if (!isCreator && !perm?.isOwner) {
         if (!perm?.permissions['TASK_DELETE_ALL']) {

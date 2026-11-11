@@ -131,8 +131,12 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
       }
 
       const perm = await getPermission(userId, { orgId });
-      if (!perm || !perm.permissions['FOLDER_CREATE']) {
+      if (!perm || !perm.permissions['THREAD_CREATE']) {
         res.status(403).json({ error: 'Forbidden: you cannot create threads in this organization' });
+        return;
+      }
+      if (isPrivate && !perm.permissions['THREAD_CREATE_PRIVATE']) {
+        res.status(403).json({ error: 'Vous ne pouvez pas créer de thread privé ici' });
         return;
       }
 
@@ -248,11 +252,15 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
       }
 
       const perm = await getPermission(userId, { spaceId });
-      if (!perm || !perm.permissions['FOLDER_CREATE']) {
+      if (!perm || !perm.permissions['THREAD_CREATE']) {
         res.status(403).json({ error: 'Forbidden: you cannot create threads in this space' });
         return;
       }
-      // FOLDER_CREATE est accordé à MEMBER par défaut : sans ce contrôle, tout
+      if (isPrivate && !perm.permissions['THREAD_CREATE_PRIVATE']) {
+        res.status(403).json({ error: 'Vous ne pouvez pas créer de thread privé dans ce space' });
+        return;
+      }
+      // THREAD_CREATE est accordé à MEMBER par défaut : sans ce contrôle, tout
       // membre de l'org créait des salons dans un espace restreint (audit QA12).
       if (!(await isSpaceMember(userId, spaceId, perm))) {
         res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
@@ -482,7 +490,7 @@ router.patch(
       }
 
       // Accès réel au salon (privé, espace) avant toute gestion : un porteur
-      // de FOLDER_MANAGE renommait un salon privé dont il n'était pas membre
+      // de THREAD_MANAGE renommait un salon privé dont il n'était pas membre
       // et en recevait la liste des membres (audit QA13).
       const access = await requireThreadAccess(userId, threadId);
       if (!access.ok) {
@@ -490,18 +498,24 @@ router.patch(
         return;
       }
       const perm = access.perm;
-      if (!perm.isOwner && !perm.permissions['FOLDER_MANAGE']) {
+      // Le créateur gère toujours son thread ; THREAD_MANAGE porte sur ceux des autres.
+      const isThreadOwner = existing.ownerId === userId;
+      if (!perm.isOwner && !isThreadOwner && !perm.permissions['THREAD_MANAGE']) {
         res.status(403).json({ error: 'Forbidden: You do not have permission to update this thread' });
         return;
       }
 
-      // Rendre public un salon privé n'est pas une opération de gestion
-      // ordinaire : FOLDER_MANAGE est une permission d'organisation, pas une
-      // permission sur CE salon. Réservé au propriétaire du salon et au
-      // propriétaire de l'organisation (audit P19).
+      // Changer la confidentialité n'est pas une opération de gestion
+      // ordinaire : THREAD_MANAGE ne porte pas sur CE salon. Réservé au
+      // propriétaire du salon et au propriétaire de l'organisation (audit
+      // P19) ; le rendre privé demande en plus THREAD_CREATE_PRIVATE.
       if (isPrivate !== undefined && isPrivate !== existing.isPrivate) {
-        if (existing.ownerId !== userId && !perm.isOwner) {
+        if (!isThreadOwner && !perm.isOwner) {
           res.status(403).json({ error: 'Seul le propriétaire du salon peut changer sa confidentialité' });
+          return;
+        }
+        if (isPrivate && !perm.isOwner && !perm.permissions['THREAD_CREATE_PRIVATE']) {
+          res.status(403).json({ error: 'Vous ne pouvez pas rendre ce thread privé' });
           return;
         }
       }
@@ -578,15 +592,17 @@ router.delete('/:threadId', async (req: Request, res: Response): Promise<void> =
       return;
     }
     const perm = access.perm;
-    if (!perm.isOwner && !perm.permissions['FOLDER_DELETE']) {
-      res.status(403).json({ error: 'Forbidden: You do not have permission to delete this thread' });
-      return;
-    }
 
     const thread = await prisma.thread.findUnique({
       where: { id: threadId },
-      select: { organizationId: true, workspaceId: true },
+      select: { organizationId: true, workspaceId: true, ownerId: true },
     });
+
+    // Le créateur supprime toujours son thread ; THREAD_DELETE porte sur ceux des autres.
+    if (thread && !perm.isOwner && thread.ownerId !== userId && !perm.permissions['THREAD_DELETE']) {
+      res.status(403).json({ error: 'Forbidden: You do not have permission to delete this thread' });
+      return;
+    }
     if (!thread) {
       res.status(404).json({ error: 'Thread not found' });
       return;

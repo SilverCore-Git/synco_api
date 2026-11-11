@@ -141,7 +141,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
         const fileId = String(req.params.id);
         const file = await fileManager.getMetadata(fileId);
 
-        if (!(await canAccessStoredFile(req.user!.sub, file, 'CONTENT_DELETE'))) {
+        if (!(await canAccessStoredFile(req.user!.sub, file, 'DELETE'))) {
             res.status(403).json({ error: "Forbidden: You do not have permission to delete this file" });
             return;
         }

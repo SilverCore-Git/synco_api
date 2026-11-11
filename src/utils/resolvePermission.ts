@@ -2,8 +2,13 @@ import { prisma } from '@/lib/prisma.js';
 import {
   type Permission,
   type PermissionValue,
+  type OverrideLevel,
   PERMISSION_KEYS,
+  SPACE_PERMISSION_KEYS,
   SYSTEM_ROLE_DEFAULTS,
+  mergePermissionValues,
+  normalizeOverrides,
+  normalizePermissionValues,
 } from '@/config/permissions.config.js';
 
 // ─── Types de résultat ──────────────────────────────────────────────────────
@@ -38,6 +43,9 @@ export interface FullResolvedPermissions {
  *   3. Override espace (SpacePermission)
  *   4. Permissions par défaut du/des rôle(s) (RolePermission)
  *   5. Permissions système par défaut (SYSTEM_ROLE_DEFAULTS)
+ *
+ * Les permissions d'organisation (scope `org`) ne viennent que des rôles :
+ * chaque niveau de surcharge n'accepte que ses propres clés (OVERRIDABLE_KEYS).
  *
  * Règle multi-rôles : DENY > ALLOW > INHERIT
  *
@@ -123,17 +131,6 @@ export async function resolvePermissionsFull(
     };
   }
 
-  if (targetOwnerId === userId) {
-    // L'utilisateur est le propriétaire du fichier/dossier/espace : FULL ACCESS
-    return {
-      role: member.role,
-      isOrgOwner: false,
-      permissions: Object.fromEntries(
-        PERMISSION_KEYS.map(k => [k, true])
-      ) as ResolvedPermissions,
-    };
-  }
-
   // ── 1. Collecter les rôles de l'utilisateur ──────────────────────────────
   const userRoles = member.memberRoles.map(mr => mr.role);
 
@@ -170,14 +167,17 @@ export async function resolvePermissionsFull(
 
   const roleDefaults: Record<string, PermissionValue> = {};
 
+  // Lignes en base lues au format actuel (anciennes clés FOLDER_* converties).
+  const normalizedRoles = userRoles.map(role => ({ name: role.name, values: normalizePermissionValues(role.permissions) }));
+
   for (const perm of PERMISSION_KEYS) {
     const values: PermissionValue[] = [];
 
-    for (const role of userRoles) {
+    for (const role of normalizedRoles) {
       // D'abord chercher dans les RolePermission DB
-      const dbPerm = role.permissions.find(rp => rp.permission === perm);
-      if (dbPerm) {
-        values.push(dbPerm.value as PermissionValue);
+      const dbValue = role.values[perm];
+      if (dbValue !== undefined) {
+        values.push(dbValue);
       } else {
         // Fallback sur les defaults système
         const systemDefaults = SYSTEM_ROLE_DEFAULTS[role.name];
@@ -195,7 +195,7 @@ export async function resolvePermissionsFull(
       }
     }
 
-    roleDefaults[perm] = mergeValues(values);
+    roleDefaults[perm] = mergePermissionValues(values);
   }
 
   // ── 3. Collecter les overrides (du plus général au plus spécifique) ──────
@@ -213,7 +213,7 @@ export async function resolvePermissionsFull(
         ],
       },
     });
-    spaceOverrides = buildOverrideMap(spacePerms, userId);
+    spaceOverrides = buildOverrideMap(spacePerms, userId, 'space');
   }
 
   // 3b. Overrides Dossier (+ remontée des parents)
@@ -236,7 +236,7 @@ export async function resolvePermissionsFull(
         ],
       },
     });
-    fileOverrides = buildOverrideMap(filePerms, userId);
+    fileOverrides = buildOverrideMap(filePerms, userId, 'file');
   }
 
   // ── 4. Résolution finale ────────────────────────────────────────────────
@@ -251,6 +251,13 @@ export async function resolvePermissionsFull(
       roleDefaults,     // Priorité 4 (plus général)
     ]);
     result[perm] = finalValue === 'ALLOW';
+  }
+
+  // Propriétaire du space, du dossier ou du fichier : tout ce qui se règle à
+  // ce niveau lui est acquis. Les permissions d'organisation restent celles
+  // de ses rôles — être propriétaire d'un space ne donne pas ORG_ROLES.
+  if (targetOwnerId === userId) {
+    for (const perm of SPACE_PERMISSION_KEYS) result[perm] = true;
   }
 
   return {
@@ -279,24 +286,17 @@ export async function hasPermission(
 // ─── Fonctions utilitaires internes ─────────────────────────────────────────
 
 /**
- * Fusionne les valeurs de permission de plusieurs rôles.
- * Règle : DENY > ALLOW > INHERIT
- */
-function mergeValues(values: PermissionValue[]): PermissionValue {
-  if (values.includes('DENY')) return 'DENY';
-  if (values.includes('ALLOW')) return 'ALLOW';
-  return 'INHERIT';
-}
-
-/**
  * Construit une map permission → valeur à partir d'une liste d'overrides.
  * Les overrides individuels (userId) ont priorité sur les overrides de rôle.
  */
 function buildOverrideMap(
-  perms: Array<{ permission: string; value: string; roleId: string | null; userId: string | null }>,
-  targetUserId: string
+  rawPerms: Array<{ permission: string; value: string; roleId: string | null; userId: string | null }>,
+  targetUserId: string,
+  level: OverrideLevel
 ): Record<string, PermissionValue> {
   const map: Record<string, PermissionValue> = {};
+  // Format actuel, et seulement les clés que ce niveau accepte.
+  const perms = normalizeOverrides(rawPerms, level);
 
   // D'abord les overrides de rôle (moins prioritaires)
   const rolePerms = perms.filter(p => p.roleId && !p.userId);
@@ -305,7 +305,7 @@ function buildOverrideMap(
       .filter(p => p.permission === perm)
       .map(p => p.value as PermissionValue);
     if (values.length > 0) {
-      map[perm] = mergeValues(values);
+      map[perm] = mergePermissionValues(values);
     }
   }
 
@@ -362,7 +362,7 @@ async function resolveFolderOverrides(
 
   for (const fid of folderChain.reverse()) {
     const folderPerms = allPerms.filter(p => p.folderId === fid);
-    const folderMap = buildOverrideMap(folderPerms, userId);
+    const folderMap = buildOverrideMap(folderPerms, userId, 'folder');
     for (const [perm, val] of Object.entries(folderMap)) {
       if (val !== 'INHERIT') {
         result[perm] = val;

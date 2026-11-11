@@ -71,7 +71,7 @@ router.post('/token', async (req: Request, res: Response) => {
             && !(thread.isReadOnly
                 && thread.ownerId !== userId
                 && !thread.writersId.includes(userId)
-                && !perm.permissions['FOLDER_MANAGE']);
+                && !perm.permissions['THREAD_MANAGE']);
 
         at.addGrant({
             roomJoin: true,

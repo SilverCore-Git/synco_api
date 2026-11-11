@@ -408,6 +408,12 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         // La liste peut appartenir à un autre espace que celui déclaré.
         if (!(await canAccessTaskScope(userId, orgId, list.spaceId))) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
+        // Même règle que createTask() : TASK_CREATE, résolu sur le space visé.
+        const createPerm = await getPermission(userId, { orgId, spaceId: validated.spaceId ?? undefined });
+        if (!validated.parentTaskId && !createPerm?.isOwner && !createPerm?.permissions['TASK_CREATE']) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de créer une tâche." });
+        }
+
         const { assigneeIds, tagIds, parentTaskId, ...taskData } = validated;
 
         if (parentTaskId) {
@@ -415,7 +421,7 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
             if (!parentTask) return res.status(404).json({ error: 'Parent task not found' });
 
             const isCreator = parentTask.creatorId === userId;
-            const perm = await getPermission(userId, { orgId });
+            const perm = await getPermission(userId, { orgId, spaceId: parentTask.spaceId ?? undefined });
 
             if (!isCreator && !perm?.isOwner) {
                 if (!perm?.permissions['TASK_SUBTASK_ALL']) {

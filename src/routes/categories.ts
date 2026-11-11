@@ -111,7 +111,7 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
       }
 
       const perm = await getPermission(userId, { orgId });
-      if (!perm || !perm.permissions['FOLDER_CREATE']) {
+      if (!perm || !perm.permissions['CATEGORY_MANAGE']) {
         res.status(403).json({ error: 'Forbidden' });
         return;
       }
@@ -161,7 +161,7 @@ router.post('/space/:spaceId', validateRequest(validators.createCategorySchema),
 
       const perm = await getPermission(userId, { spaceId });
       // Membre de l'espace, pas seulement de l'org (audit QA12).
-      if (!perm || !perm.permissions['FOLDER_CREATE'] || !(await isSpaceMember(userId, spaceId, perm))) {
+      if (!perm || !perm.permissions['CATEGORY_MANAGE'] || !(await isSpaceMember(userId, spaceId, perm))) {
         res.status(403).json({ error: 'Forbidden' });
         return;
       }
@@ -205,7 +205,7 @@ router.patch('/:catId', validateRequest(validators.updateCategorySchema), async 
         return;
       }
 
-      if (!perm || !perm.permissions['FOLDER_MANAGE']) {
+      if (!perm || !perm.permissions['CATEGORY_MANAGE']) {
         res.status(403).json({ error: 'Forbidden' });
         return;
       }
@@ -246,7 +246,7 @@ router.delete('/:catId', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    if (!perm || !perm.permissions['FOLDER_DELETE']) {
+    if (!perm || !perm.permissions['CATEGORY_MANAGE']) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
