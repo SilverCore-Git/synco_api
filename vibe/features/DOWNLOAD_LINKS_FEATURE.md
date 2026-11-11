@@ -2,12 +2,21 @@
 
 Statut : **conception, rien n'est codé**. Branche `feature/download-links`
 (synco_api, synco_app). synco_cdn : aucune modification de code prévue,
-seulement de la configuration (§6).
+seulement de la configuration (§7).
 
-Objectif : un membre d'une organisation crée un lien vers un fichier ou un
-dossier du gestionnaire de fichiers. Une personne **sans compte Synco** ouvre
-le lien et télécharge le contenu. Le serveur ne voit jamais le clair, comme
-pour le reste des fichiers.
+Objectif : un membre d'une organisation crée et gère des liens de
+téléchargement vers un fichier ou un dossier du gestionnaire de fichiers.
+Les liens sont ouverts sur **`share.synco.one`**, qui affiche
+**l'organisation** (nom et logo) qui partage. Le serveur ne voit jamais le
+clair, comme pour le reste des fichiers.
+
+Décisions prises :
+
+- page publique sur `share.synco.one` ;
+- l'organisation est affichée (jamais de partage anonyme) ;
+- trois types de lien (§2) : **public**, **privé par mot de passe**,
+  **privé réservé à des utilisateurs Synco** choisis par e-mail ;
+- sécurité maximale à chaque étape.
 
 ---
 
@@ -21,27 +30,39 @@ pour le reste des fichiers.
   Le manifeste (nom, type, taille) est authentifié par la DEK.
 - Téléchargement : `GET /api/cdn/meta/:id` vérifie `canAccessStoredFile`,
   puis signe un **ticket Ed25519** `down` de 15 min (`fid`, `sub`, `size`,
-  `mtime`). Le CDN vérifie le ticket seul, sert le blob chiffré, sans
-  cookies, ticket dans `Authorization`, CORS en liste blanche.
-- Révocation CDN par `sub` déjà disponible (`POST /internal/v1/revocations`).
-- Permissions : `SHARE` existe déjà au niveau fichier et dossier.
+  `mtime`). Le CDN vérifie le ticket seul et sert le blob chiffré. Pas de
+  cookies (ticket dans `Authorization`), CORS en liste blanche.
+- Révocation CDN par `sub` (tickets émis avant `until`) déjà disponible
+  (`POST /internal/v1/revocations`).
+- Chaque utilisateur a une paire RSA-OAEP (`User.publicKey`, clé privée
+  déverrouillée par PIN) : c'est ainsi que les clés d'espace et de salon
+  sont distribuées (`encryptSpaceKeyForMember`).
+- `Organization.name` / `logo` : chiffrés au repos par le serveur (pas
+  E2EE), donc affichables sur la page publique.
+- `User.email` : chiffré au repos, non déterministe, donc impossible de
+  chercher dessus en base. Keycloak : `username == email`.
 
-Le destinataire anonyme n'a aucune KEK. Tout le problème est là.
+## 2. Les trois types de lien
 
-## 2. Principe cryptographique
+| Type | URL | Ce qu'il faut pour ouvrir | Contrôle serveur |
+|------|-----|---------------------------|------------------|
+| **Public** | `share.synco.one/l/<id>#<S>` | L'URL complète | Preuve de connaissance de `S` |
+| **Privé, mot de passe** | `share.synco.one/l/<id>#<S>` | L'URL complète **et** le mot de passe | Preuve de `S` + mot de passe, essais limités |
+| **Privé, utilisateurs** | `share.synco.one/l/<id>` (aucun secret) | Être connecté avec un des comptes Synco choisis | Compte authentifié ∈ destinataires |
 
-### 2.1 Le secret vit dans le fragment de l'URL
+Dans les trois cas, un fichier n'est déchiffrable qu'avec la clé du lien
+`KEK_lien`, que le serveur ne connaît pas.
 
-```
-https://share.synco.one/l/<linkId>#<S>
-```
+Le lien « utilisateurs » est le plus sûr : une URL transférée, publiée ou
+interceptée ne donne rien, et l'accès est lié à un compte (révocable,
+traçable, banni avec le compte).
 
-- `linkId` : 16 octets aléatoires en base64url (pas un cuid, pas devinable).
-- `S` : 32 octets aléatoires en base64url, tirés par le **navigateur du
-  créateur**. Le fragment n'est jamais envoyé au serveur (ni dans la requête,
-  ni dans le `Referer`). Le serveur ne connaît donc jamais `S`.
+## 3. Cryptographie
 
-### 2.2 Dérivation
+### 3.1 Secret du lien et dérivation
+
+Le navigateur du créateur tire `S` (32 octets aléatoires). `linkId` :
+16 octets aléatoires en base64url (pas un cuid).
 
 ```
 P    = mot de passe ? PBKDF2-SHA256(mot de passe, salt, 600 000) : vide
@@ -51,309 +72,379 @@ AUTH_lien = HKDF-SHA256(IKM, info = "synco-link-auth-v1|" + linkId)
 ```
 
 - `KEK_lien` emballe les DEK. Ne quitte jamais le navigateur.
-- `AUTH_lien` prouve au serveur qu'on connaît le lien complet (et le mot de
-  passe). Le serveur ne stocke que `SHA-256(AUTH_lien)` et compare en temps
-  constant.
-- PBKDF2 plutôt qu'Argon2 : natif dans WebCrypto, pas de nouvelle
-  dépendance WASM. Paramètres stockés avec le lien pour pouvoir les monter
-  plus tard (format rétrocompatible : on lit les anciens paramètres).
+- `AUTH_lien` (liens public et mot de passe) prouve au serveur qu'on a le
+  lien complet et le mot de passe. Le serveur ne stocke que
+  `SHA-256(AUTH_lien)` et compare en temps constant.
+- PBKDF2 plutôt qu'Argon2 : natif dans WebCrypto, aucune nouvelle dépendance.
+  Les paramètres sont stockés avec le lien : on pourra les augmenter (lire
+  les anciens paramètres, écrire les nouveaux).
+- Le mot de passe protège aussi contre le serveur : sans lui, on ne
+  dérive pas `KEK_lien`, même avec la base et l'URL.
 
-Conséquences :
+### 3.2 Où vit `S` selon le type
 
-| Fuite | Effet |
-|-------|-------|
-| `linkId` seul (journaux nginx, historique de chemin) | Rien : sans `AUTH_lien`, l'API répond 404. |
-| Base de données | DEK emballées sous `KEK_lien` inconnue : rien de lisible. Le vérificateur ne permet pas de retrouver `S` (256 bits). |
-| URL complète, lien avec mot de passe | Il faut encore le mot de passe ; l'essai en ligne est limité par l'API (§5.3). |
-| URL complète, lien sans mot de passe | Accès au contenu jusqu'à expiration ou révocation. C'est le contrat d'un lien. |
+- **Public / mot de passe** : dans le fragment `#`. Les navigateurs ne
+  l'envoient jamais au serveur (ni requête, ni `Referer`).
+- **Utilisateurs** : jamais dans l'URL. `S` est chiffré pour la clé publique
+  RSA-OAEP de chaque destinataire, avec le label OAEP
+  `"synco-link-recipient-v1|" + linkId + "|" + userId`. Le label lie le
+  chiffré au lien et au destinataire : le serveur ne peut pas le recopier sur
+  un autre lien ou pour un autre utilisateur. Stocké dans
+  `ShareLinkRecipient.wrappedSecret`.
 
-### 2.3 Ré-emballage des DEK par le créateur
+### 3.3 Ré-emballage des DEK
 
 À la création, le client du créateur (qui détient la KEK du conteneur) :
 
 1. ouvre la DEK de chaque fichier (`openChunkedFileKey`, contrôle du
    manifeste compris) ;
 2. la ré-emballe sous `KEK_lien` :
-   `l1:` + b64(iv ‖ AES-GCM(KEK_lien, DEK ; aad = "synco-link-dek-v1|" + linkId + "|" + fileUid))`
-   — la DEK est liée au lien **et** au fichier : impossible de la
-   transplanter sur un autre élément ou un autre lien ;
+   `l1:` + b64(iv ‖ AES-GCM(KEK_lien, DEK ; aad = "synco-link-dek-v1|" + linkId + "|" + fileUid))`.
+   La DEK est liée au lien **et** au fichier : impossible de la transplanter
+   sur un autre élément ou un autre lien ;
 3. scelle sous `KEK_lien` les métadonnées de l'élément
-   (`{ name, mime, size, path }`, `path` = chemin relatif dans le dossier
-   partagé). Nécessaire pour les fichiers antérieurs au v3 (sans manifeste)
-   et pour les noms de sous-dossiers.
+   (`{ name, mime, size, path }`, `path` = chemin relatif dans le dossier).
 
 Le destinataire vérifie en plus, pour un fichier v3, que le manifeste
-(scellé par la DEK, renvoyé par le serveur) correspond aux métadonnées du
-lien : le serveur ne peut pas substituer un fichier à un autre
-(même garantie que `FileSubstitutedError`).
+(scellé par la DEK) correspond aux métadonnées du lien : le serveur ne peut
+pas substituer un fichier à un autre (garantie de `FileSubstitutedError`).
 
-Le blob n'est **pas** rechiffré : même DEK, même fichier sur disque, aucun
-coût de stockage ni de quota.
+Le blob n'est **pas** rechiffré : même DEK, même fichier sur disque, rien
+de dupliqué, aucun coût de quota.
 
-### 2.4 Conserver le lien côté organisation
+### 3.4 Garder le lien maintenable par l'organisation
 
-`S` est aussi stocké **emballé par la KEK du conteneur** (clé d'espace,
+`S ‖ P` est aussi stocké **emballé par la KEK du conteneur** (clé d'espace,
 version courante) dans `ShareLink.wrappedSecret`. Sert à :
 
-- réafficher / recopier le lien plus tard ;
-- maintenir le lien (nouvelle DEK après remplacement du contenu, nouveau
-  fichier dans un dossier partagé, §4.3) depuis n'importe quel client qui a
-  la clé d'espace.
+- réafficher et recopier un lien public ou mot de passe ;
+- ajouter un destinataire à un lien « utilisateurs » (emballer `S` pour sa
+  clé publique) ;
+- ré-emballer une DEK après remplacement du contenu, ou un fichier ajouté à
+  un dossier partagé (§5).
 
-Ce n'est pas une perte de confidentialité : quiconque a la clé d'espace lit
-déjà les fichiers. Le serveur, lui, ne l'a toujours pas. L'API ne renvoie
-`wrappedSecret` qu'aux personnes autorisées à gérer le lien (§3.2).
+On stocke `P` (dérivé), jamais le mot de passe. Ce n'est pas une perte de
+confidentialité : quiconque a la clé d'espace lit déjà les fichiers. Le
+serveur, lui, ne l'a toujours pas. L'API ne renvoie `wrappedSecret` qu'aux
+personnes autorisées à gérer le lien (§4.2).
 
-Mot de passe : jamais stocké. Un lien protégé ne peut être maintenu que si
-le mot de passe est ressaisi — ou on stocke `P` emballé avec `S`
-(à trancher, §8).
+### 3.5 Limites cryptographiques assumées
 
-## 3. Propriété et autorisations
+- Clé publique d'un destinataire servie par le serveur : même modèle de
+  confiance que la distribution des clés d'espace aujourd'hui (FC4). On
+  affiche l'empreinte de la clé dans la fenêtre de partage pour qui veut
+  vérifier.
+- E2EE dans le navigateur = confiance dans le JavaScript servi par Synco.
+  Atténué par une origine séparée, minimale, à CSP stricte (§8).
 
-### 3.1 Créer un lien
+## 4. Propriété et autorisations
+
+### 4.1 Créer un lien
 
 Autorisé si **toutes** les conditions suivantes sont vraies :
 
-1. l'organisation autorise les liens publics (réglage org, désactivé par
-   défaut ou activé — §8) ;
-2. l'élément est un fichier ou dossier **du gestionnaire de fichiers**
-   (espace ou dossier d'organisation). Exclus en v1 : pièces jointes de DM,
-   de salon, de tâche, de SAV — elles ont leurs propres frontières (audit QI5)
-   et ne doivent pas sortir de leur conversation par un lien ;
-3. le créateur a `READ` (via `canAccessStoredFile` / `canAccessFolder`, donc
-   conteneur compris) **et** la permission de partage public (§8 : nouvelle
-   clé `PUBLIC_LINK` ou `SHARE`) sur l'élément ;
+1. l'organisation autorise ce **type** de lien (réglage par type : public,
+   mot de passe, utilisateurs ; §10) ;
+2. l'élément est un fichier ou un dossier **du gestionnaire de fichiers**
+   (espace ou dossier d'organisation). Exclus : pièces jointes de DM, de
+   salon, de tâche, de SAV. Elles ont leurs propres frontières (audit QI5) et
+   ne doivent pas sortir de leur conversation par un lien ;
+3. le créateur a `READ` (`canAccessStoredFile` / `canAccessFolder`,
+   conteneur compris) **et** la permission `SHARE_LINK` (nouvelle clé,
+   §10) sur l'élément ;
 4. pour un dossier : seuls les fichiers que le créateur peut lire entrent
-   dans le lien (overrides `FilePermission` / `FolderPermission` compris).
+   dans le lien (overrides `FilePermission` / `FolderPermission` compris) ;
+   l'API revérifie la liste envoyée par le client ;
+5. lien « utilisateurs » : chaque destinataire a un compte Synco actif et
+   une clé publique (PIN déjà configuré). Sinon, refus explicite pour ce
+   destinataire.
 
-Le propriétaire du fichier n'a pas de passe-droit sur le réglage org : un
-admin qui interdit les liens les interdit à tous.
+Le propriétaire du fichier n'a pas de passe-droit sur le réglage de l'org.
 
-### 3.2 Gérer un lien
+### 4.2 Gérer un lien
 
-- **Créateur** : voir, recopier, modifier (expiration, limite), révoquer.
-- **Admin de l'organisation** (nouvelle permission org `PUBLIC_LINK_MANAGE`
-  ou `ORG_MANAGE`) : liste de tous les liens de l'org, révocation. Il ne voit
-  pas l'URL complète s'il n'a pas la clé d'espace (le secret est E2EE).
-- Révocation = `revokedAt` + révocation CDN du `sub` du lien (§6) : les
-  tickets déjà émis meurent immédiatement, pas au bout de 15 min.
+- **Créateur** : voir, recopier, modifier (expiration, limite, mot de
+  passe = nouveau lien, destinataires), révoquer.
+- **Admin de l'organisation** (nouvelle permission org
+  `SHARE_LINK_MANAGE`) : liste de tous les liens de l'org, révocation.
+  L'URL complète n'est visible qu'avec la clé d'espace (le secret est E2EE).
+- Changer le mot de passe = régénérer `S` et ré-emballer : l'ancienne URL
+  meurt. Pas de « changement » qui laisserait l'ancien secret valable.
 
-### 3.3 Le lien agit avec les droits de son créateur, plafonnés
+### 4.3 Le lien agit avec les droits de son créateur, plafonnés
 
-À **chaque** accès public, l'API revérifie :
+À **chaque** accès (ouverture, ticket, renouvellement), l'API revérifie :
 
 - lien ni révoqué, ni expiré, limite de téléchargements non atteinte ;
-- réglage org toujours actif ;
-- créateur toujours membre de l'org, et a toujours `READ` + partage public
-  sur l'élément (et sur chaque fichier servi) ;
-- fichier toujours dans le dossier partagé (déplacé hors du dossier → plus
-  servi ; supprimé → cascade).
+- type de lien toujours autorisé par l'org ;
+- créateur toujours membre de l'org, toujours `READ` + `SHARE_LINK` sur
+  l'élément et sur chaque fichier servi ;
+- fichier toujours dans le dossier partagé (déplacé → plus servi,
+  supprimé → cascade) ;
+- lien « utilisateurs » : l'utilisateur connecté est destinataire, et son
+  compte n'est ni banni ni supprimé.
 
-Ainsi un membre exclu, un espace dont il sort, une permission retirée
-désactivent ses liens sans tâche de nettoyage. Pas d'élévation possible :
-le lien ne donne jamais plus que ce que son créateur a aujourd'hui.
+Un membre exclu, une permission retirée, un type de lien interdit
+désactivent les liens concernés sans tâche de nettoyage. Le lien ne donne
+jamais plus que ce que son créateur a **aujourd'hui**.
 
-Rotation de la clé d'espace (départ d'un membre) : les DEK ne changent pas,
-le lien reste valide. Cohérent avec le point précédent : c'est le contrôle
-d'accès au créateur qui fait foi.
-
-## 4. Modèle de données (Prisma, `db push`)
+## 5. Modèle de données (Prisma, `db push`)
 
 ```prisma
+enum ShareLinkMode { PUBLIC PASSWORD USERS }
+
 model ShareLink {
-  id            String    @id          // 16 octets aléatoires, base64url
+  id            String        @id         // 16 octets aléatoires, base64url
+  mode          ShareLinkMode
   orgId         String
   createdById   String
-  fileId        String?                // exactement un des deux
+  fileId        String?                    // exactement un des deux
   folderId      String?
-  // Conteneur dont la clé emballe wrappedSecret
-  workspaceId   String?
+  workspaceId   String?                    // conteneur dont la clé emballe wrappedSecret
   keyVersion    Int
-  wrappedSecret String    @db.Text     // S sous la KEK du conteneur (E2EE)
-  authHash      String                 // SHA-256(AUTH_lien), hex
-  kdf           Json?                  // { alg: "pbkdf2-sha256", salt, iter } si mot de passe
-  expiresAt     DateTime               // obligatoire
+  wrappedSecret String        @db.Text     // S ‖ P sous la KEK du conteneur (E2EE)
+  authHash      String?                    // SHA-256(AUTH_lien) ; null pour USERS
+  kdf           Json?                      // { alg: "pbkdf2-sha256", salt, iter } pour PASSWORD
+  expiresAt     DateTime                   // obligatoire
   maxDownloads  Int?
-  downloadCount Int       @default(0)
+  downloadCount Int           @default(0)
   revokedAt     DateTime?
   lastAccessAt  DateTime?
-  createdAt     DateTime  @default(now())
+  createdAt     DateTime      @default(now())
   items         ShareLinkItem[]
+  recipients    ShareLinkRecipient[]
   @@index([orgId]) @@index([createdById]) @@index([fileId]) @@index([folderId])
 }
 
 model ShareLinkItem {
-  id         String    @id @default(uuid())
+  id         String     @id @default(uuid())
   linkId     String
-  link       ShareLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  link       ShareLink  @relation(fields: [linkId], references: [id], onDelete: Cascade)
   fileId     String
   file       StoredFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
-  wrappedDek String    @db.Text        // "l1:..." sous KEK_lien
-  sealedMeta String    @db.Text        // { name, mime, size, path } sous KEK_lien
-  stale      Boolean   @default(false) // DEK remplacée, à ré-emballer
+  wrappedDek String     @db.Text          // "l1:..." sous KEK_lien
+  sealedMeta String     @db.Text          // { name, mime, size, path } sous KEK_lien
+  stale      Boolean    @default(false)   // DEK remplacée, à ré-emballer
   @@unique([linkId, fileId])
+}
+
+model ShareLinkRecipient {
+  id            String    @id @default(uuid())
+  linkId        String
+  link          ShareLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  wrappedSecret String    @db.Text        // S sous la clé publique RSA du destinataire
+  keyFingerprint String                   // empreinte de la clé utilisée
+  createdAt     DateTime  @default(now())
+  @@unique([linkId, userId])
+  @@index([userId])
+}
+
+model ShareLinkEvent {                    // journal d'accès, pour le créateur et l'admin
+  id        String   @id @default(uuid())
+  linkId    String                         // pas de cascade : le journal survit à la révocation
+  type      String                         // OPEN | DOWNLOAD | AUTH_FAILED | REVOKED…
+  itemId    String?
+  userId    String?                        // lien USERS
+  ipHash    String?                        // HMAC(secret serveur, IP), purgé après 30 j (RGPD)
+  createdAt DateTime @default(now())
+  @@index([linkId, createdAt])
 }
 ```
 
-Relations Cascade depuis `StoredFile`, `Folder`, `Organization`.
-
-### 4.1 Remplacement du contenu d'un fichier
+### 5.1 Remplacement du contenu d'un fichier
 
 Une modification écrit un nouveau blob et une nouvelle `encryptedFileKey`.
-Si la DEK change, `wrappedDek` ne déchiffre plus : l'API marque l'élément
-`stale` et ne le sert plus. Le client qui fait la modification (il a la clé
-d'espace, donc `wrappedSecret` → `S`) ré-emballe la nouvelle DEK pour les
-liens actifs dans la même opération. Sans mot de passe stocké, un lien
-protégé reste `stale` jusqu'à ressaisie (cf. §2.4).
+Si la DEK change, l'ancien `wrappedDek` ne déchiffre plus : l'API marque
+l'élément `stale` et ne le sert plus. Le client qui fait la modification (il
+a la clé d'espace, donc `wrappedSecret` → `S ‖ P`) ré-emballe la nouvelle DEK
+pour les liens actifs dans la même opération.
 
-### 4.2 Lien de fichier = toujours la version courante
+### 5.2 Lien de fichier = toujours la version courante
 
-Pas d'instantané : le lien suit le fichier. (Un instantané figé obligerait
-à garder l'ancien blob hors quota — non.)
+Pas d'instantané figé (il faudrait garder l'ancien blob hors quota).
 
-### 4.3 Dossier : instantané + rattrapage
+### 5.3 Dossier
 
-v1 : instantané des fichiers à la création, récursif. Un fichier ajouté
-plus tard n'apparaît pas tant qu'un client ayant la clé ne l'a pas
-ré-emballé ; v2 : le client qui envoie un fichier dans un dossier partagé
-l'ajoute aux liens actifs (même mécanique que §4.1).
+Instantané des fichiers à la création, récursif. Un fichier envoyé ensuite
+dans un dossier partagé est ajouté aux liens actifs par le client qui
+l'envoie (même mécanique que §5.1). Un fichier sans ré-emballage n'est
+simplement pas visible.
 
-## 5. API
+## 6. API
 
-### 5.1 Authentifiées (Keycloak, routes d'organisation)
+### 6.1 Authentifiées (app.synco.one)
 
 | Méthode | Route | Rôle |
 |---------|-------|------|
-| `POST` | `/api/orgs/:orgId/links` | Créer (items, authHash, kdf, wrappedSecret, expiresAt…) |
-| `GET` | `/api/orgs/:orgId/links?fileId=&folderId=` | Mes liens / tous (admin) |
-| `PATCH` | `/api/orgs/:orgId/links/:id` | Expiration, limite, items ré-emballés |
+| `POST` | `/api/orgs/:orgId/links/recipients/lookup` | E-mail → `{ userId, name, avatar, publicKey, fingerprint }` |
+| `POST` | `/api/orgs/:orgId/links` | Créer |
+| `GET` | `/api/orgs/:orgId/links?fileId=&folderId=&scope=mine\|all` | Lister |
+| `GET` | `/api/orgs/:orgId/links/:id` | Détail + journal d'accès |
+| `PATCH` | `/api/orgs/:orgId/links/:id` | Expiration, limite, items ré-emballés, destinataires |
 | `DELETE` | `/api/orgs/:orgId/links/:id` | Révoquer (+ révocation CDN) |
+| `GET` | `/api/links/received` | Liens « utilisateurs » reçus (toutes orgs) |
+| `POST` | `/api/links/:id/open` | Destinataire connecté → `wrappedSecret` + items |
+| `POST` | `/api/links/:id/items/:itemId/download` | Destinataire connecté → ticket CDN |
 
-Validation zod `.strict()` (pas d'assignation de masse, cf. M9). L'API
-vérifie que les `fileId` reçus sont bien dans le dossier et lisibles par le
-créateur : le client ne choisit pas ce que le lien couvre au-delà de ses
-droits.
+Recherche d'un destinataire par e-mail : l'e-mail est chiffré en base de
+façon non déterministe, donc synco_api interroge l'API d'administration
+Keycloak (`username == email`, recherche exacte), côté serveur. Aucun écran
+Keycloak pour l'utilisateur. Contre l'énumération des comptes Synco :
+réservé aux détenteurs de `SHARE_LINK`, limité (20 recherches / 10 min par
+utilisateur), recherche exacte uniquement (pas de préfixe), journalisé.
 
-### 5.2 Publiques (sans compte)
+Validation zod `.strict()` partout (pas d'assignation de masse, cf. M9).
+
+### 6.2 Publiques (share.synco.one, sans compte)
 
 | Méthode | Route | Rôle |
 |---------|-------|------|
-| `GET` | `/api/public/links/:id` | `{ kdf }` seulement (sel, itérations) |
-| `POST` | `/api/public/links/:id/open` | `AUTH_lien` en en-tête → items (wrappedDek, sealedMeta, iv, fileUid, manifeste, taille) + expiration |
-| `POST` | `/api/public/links/:id/items/:itemId/download` | `AUTH_lien` → ticket CDN `down` + URL ; compte le téléchargement |
+| `GET` | `/api/public/links/:id` | `{ mode, kdf?, org: { name, logo } }` |
+| `POST` | `/api/public/links/:id/open` | `AUTH_lien` en en-tête → items + expiration |
+| `POST` | `/api/public/links/:id/items/:itemId/download` | `AUTH_lien` → ticket CDN + URL |
 
 - `AUTH_lien` dans un en-tête (`X-Link-Auth`), jamais dans l'URL.
-- Réponse **identique (404)** pour : lien inconnu, révoqué, expiré, mauvais
-  `AUTH_lien`, créateur sans droits. Pas d'oracle.
-- `GET /:id` sur un lien inconnu renvoie un faux `kdf` déterministe
-  (`HMAC(secret serveur, id)`) pour ne pas révéler l'existence d'un lien.
-- Aucun champ interne exposé : ni `orgId`, ni `createdById`, ni `blobId`
-  hors ticket, ni nom d'organisation (§8 : afficher « partagé par X » ?).
+- Lien `USERS` : les routes `open`/`download` publiques répondent 404. Seules
+  les routes authentifiées le servent.
+- **Affichage de l'organisation** : `GET /api/public/links/:id` renvoie le
+  nom et le logo de l'org **seulement si le lien est actif**. Un lien inconnu,
+  révoqué ou expiré renvoie le même 404 générique : on ne révèle pas
+  quelle org a partagé quoi à partir d'un identifiant mort.
+  `linkId` fait 128 bits aléatoires : impossible de le deviner pour découvrir
+  des organisations.
+- Aucun autre champ interne exposé : ni `orgId`, ni `createdById`, ni
+  `blobId` hors ticket, ni nombre de destinataires.
+- Réponse **identique (404)** pour un mauvais `AUTH_lien`, un créateur sans
+  droits, un lien expiré : pas d'oracle.
 
-### 5.3 Limitations
+### 6.3 Limitations
 
 - `express-rate-limit` dédié aux routes publiques, par IP **et** par lien.
-- Échecs d'`AUTH_lien` (mauvais mot de passe) : 10 / 15 min par lien et par
-  IP, puis 429. Journalisé.
-- Plafond de création : N liens actifs par utilisateur, M par org.
-- `downloadCount` incrémenté à l'émission du ticket, avec une fenêtre de
-  dédoublonnage (même item, même IP, < 15 min) : une reprise ou un
-  téléchargement par plages parallèles ne consomme pas plusieurs crédits.
-  C'est approximatif par nature (le CDN ne rappelle pas l'API en lecture) :
-  `maxDownloads` est une limite d'usage, pas une garantie cryptographique.
+- Échecs d'`AUTH_lien` (mauvais mot de passe) : 10 par 15 min par lien et
+  par IP, puis 429. Au-delà de 100 échecs par lien sur 24 h, le lien est
+  **suspendu** et le créateur prévenu (attaque en cours sur une URL qui a
+  fuité). Journalisé.
+- Plafonds : liens actifs par utilisateur et par org, destinataires par lien.
+- `downloadCount` incrémenté à l'émission du ticket, avec dédoublonnage
+  (même item, même IP ou même compte, < 15 min) : une reprise ne consomme
+  pas plusieurs crédits. Limite d'usage, pas garantie cryptographique.
 
-## 6. CDN
+## 7. CDN
 
-**Pas de changement de code** :
+**Pas de changement de code.**
 
-- ticket `down` normal, `sub = "link:<linkId>"` (≤ 64 caractères), émis
-  par l'API après les contrôles §3.3. Durée : 15 min, renouvelé par un
-  nouvel appel `/download` (qui revérifie tout) pour les gros fichiers ;
-- révocation du lien → `POST /internal/v1/revocations { sub: "link:<id>",
-  until: now }` : coupe les tickets en cours ;
-- `size`/`mtime` du ticket : un contenu remplacé pendant le téléchargement
-  donne `409 file_changed`, le client recharge l'élément (§4.1) ;
-- le CDN ne sert que du chiffré, en `application/octet-stream` : aucune
-  exécution possible dans son origine.
+- Ticket `down` normal, `sub = "link:<linkId>"` (27 caractères ≤ 64), émis
+  après les contrôles §4.3. 15 min, renouvelé par un nouvel appel
+  `/download` qui revérifie tout.
+- **Révocation immédiate** : `POST /internal/v1/revocations { sub:
+  "link:<id>", until: now }` coupe tous les tickets déjà émis pour ce lien.
+  Utilisé à la révocation du lien, au retrait d'un destinataire, au
+  bannissement d'un destinataire et à la suspension. Les destinataires
+  restants redemandent un ticket sans s'en rendre compte (tickets émis après
+  `until` acceptés).
+- `size`/`mtime` du ticket : un contenu remplacé en cours de
+  téléchargement donne `409 file_changed`, le client recharge l'élément.
+- Le CDN ne sert que du chiffré, en `application/octet-stream` : rien ne
+  s'exécute dans son origine.
 
-**Configuration** : ajouter l'origine de la page publique à la liste
-blanche CORS du CDN (`SIGHUP`) et de l'API.
+**Configuration** : ajouter `https://share.synco.one` à la liste blanche
+CORS du CDN (`SIGHUP`) et de l'API.
 
-Abus de bande passante (un lien diffusé massivement) : quota de sortie par
-org et par jour, compté à l'émission des tickets (`size`), visible dans
-Paramètres → Stockage. Option ultérieure : demander au CDN un plafond de
-débit par `sub` préfixé `link:` (seul vrai changement CDN envisageable).
+Abus de bande passante : quota de sortie par org et par jour, compté à
+l'émission des tickets (`size`), visible dans Paramètres → Stockage.
 
-## 7. Page publique (synco_app)
+## 8. share.synco.one
 
-### 7.1 Origine séparée — recommandé
+Build Vite séparé dans synco_app (point d'entrée dédié, sans Keycloak ni
+store d'org), déployé par front-app-hoster.
 
-`share.synco.one` plutôt qu'une route `/l/:id` dans `app.synco.one` :
+### 8.1 Pourquoi une origine séparée
 
-- la page manipule du contenu **choisi par un tiers** et déchiffré dans le
-  navigateur ; sur l'origine de l'app, une faille de rendu exposerait la
-  session Keycloak, les clés en IndexedDB, les clés privées ;
-- même code (build Vite à part, point d'entrée dédié, pas de Keycloak, pas
-  de store d'org), déployé par front-app-hoster.
+La page déchiffre du contenu choisi par un tiers. Sur `app.synco.one`, une
+faille de rendu exposerait la session, les clés en IndexedDB et la clé privée
+de l'utilisateur. Sur `share.synco.one`, il n'y a rien à voler.
 
-### 7.2 Règles
+### 8.2 Parcours
 
-- Lire le fragment puis `history.replaceState` pour le retirer de la barre
-  d'adresse (limite les fuites par capture d'écran, copie, extension).
-- `Referrer-Policy: no-referrer`, CSP stricte (`script-src 'self'`, pas de
-  tiers, `connect-src` API + CDN), pas d'analytics.
-- **Aucun rendu en ligne** du contenu en v1 : déchiffrement en flux et
-  enregistrement (réutiliser `downloadFile.ts` / le worker de chiffrement).
-  Plus tard un aperçu d'image en `<img src=blob:>` uniquement, jamais SVG,
-  HTML ou PDF en ligne.
-- Le nom de fichier vient des métadonnées déchiffrées : l'assainir avant de
-  le donner au téléchargement.
-- Dossier : liste des fichiers, téléchargement fichier par fichier en v1 ;
-  archive zip en flux côté client en v2 (dépendance à choisir, ≥ 7 jours).
+- **Public** : en-tête « Partagé par *Organisation* » (nom + logo), liste
+  des fichiers (noms déchiffrés localement), taille, date d'expiration,
+  bouton Télécharger.
+- **Mot de passe** : même en-tête, champ mot de passe, puis idem.
+- **Utilisateurs** : en-tête de l'org et bouton « Ouvrir dans Synco ».
+  Il mène à `app.synco.one/shared/<linkId>`, où l'utilisateur est connecté
+  et sa clé privée déverrouillée. La clé privée n'entre **jamais** sur
+  `share.synco.one`. Le destinataire retrouve aussi ses liens dans
+  « Partagés avec moi » et reçoit une notification dans l'app + un e-mail
+  (`buildEmail()`) à la création.
+
+### 8.3 Règles de sécurité de la page
+
+- Lire le fragment, puis `history.replaceState` pour le retirer de la barre
+  d'adresse.
+- `Referrer-Policy: no-referrer`, CSP stricte (`script-src 'self'`,
+  `connect-src` API + CDN, `img-src 'self' blob: data:` pour le logo),
+  `frame-ancestors 'none'`, aucun tiers, aucun analytics.
+- Le logo de l'org est servi en données inertes (image uniquement, jamais
+  SVG en ligne). Le nom de l'org est échappé (texte, jamais `v-html`).
+- **Aucun rendu en ligne** du contenu partagé : déchiffrement en flux et
+  enregistrement (réutiliser `downloadFile.ts` et le worker de chiffrement).
+  Le nom de fichier est assaini avant l'enregistrement.
+- Dossier : téléchargement fichier par fichier ; archive zip en flux côté
+  client plus tard (dépendance ≥ 7 jours).
 - Messages d'erreur génériques (« lien invalide ou expiré »).
-- Bouton « Signaler un abus » (§7.3).
+- Bouton « Signaler un abus ».
 
-### 7.3 Abus
+### 8.4 Usurpation
 
-Le serveur ne peut pas analyser le contenu (E2EE) : Synco peut devenir un
-hébergeur de fichiers malveillants. Atténuations : créateurs authentifiés et
-membres d'une org, expiration obligatoire (défaut 7 j, max 90 j), réglage
-org, plafonds, signalement (formulaire → SAV), et révocation par le
-super-admin (synco_admin) de tous les liens d'un compte ou d'une org.
+Afficher l'org rend le phishing plus crédible (« Partagé par *Banque
+X* »). Une org est créée librement dans Synco. Atténuations : mention fixe
+« Fichier partagé par une organisation Synco, contenu non vérifié par
+Synco », pas de texte libre du créateur sur la page en v1, signalement,
+révocation par le super-admin (synco_admin) de tous les liens d'une org.
 
-### 7.4 Limite inhérente
+## 9. Interface dans l'app (synco_app)
 
-Le chiffrement de bout en bout dans le navigateur repose sur le JavaScript
-servi par Synco : un serveur compromis pourrait servir une page qui exfiltre
-le fragment. Même limite que l'app web ; le fait de séparer l'origine et de
-garder la page minimale réduit la surface.
+- Gestionnaire de fichiers, menu d'un fichier ou dossier : « Créer un lien ».
+  Fenêtre avec le choix du type (Public / Mot de passe / Utilisateurs),
+  l'expiration (obligatoire, défaut 7 j, max 90 j), une limite de
+  téléchargements facultative.
+  Destinataires : champ e-mail avec recherche (pas de rangée de boutons,
+  cf. échelle 100 utilisateurs), puce par destinataire avec empreinte de clé.
+- Badge « lien actif » sur les éléments partagés.
+- Panneau « Liens » d'un élément : liste, copier, modifier, journal
+  d'accès, révoquer (ConfirmDelete, jamais `confirm()`).
+- Paramètres → « Liens de partage » : mes liens ; tous les liens de l'org
+  pour `SHARE_LINK_MANAGE` ; réglages de l'org (types autorisés, durée
+  maximale).
+- « Partagés avec moi » : liens « utilisateurs » reçus.
 
-## 8. Décisions à prendre
+## 10. Décisions restantes
 
-1. **Permission** : nouvelle clé `PUBLIC_LINK` (fichier, dossier, espace,
-   org ; par défaut admins seulement) — recommandé, partager hors de l'org
-   n'est pas « inviter dans un thread » — ou réutiliser `SHARE`.
-2. **Réglage org** : liens publics désactivés par défaut ?
-3. **Origine** : `share.synco.one` (recommandé) ou route dans l'app.
-4. **Mot de passe** : facultatif (recommandé), ou obligatoire. Et
-   stocker `P` emballé pour la maintenance automatique (§2.4) ?
-5. **Dossiers en v1** ou fichiers seulement d'abord (recommandé : fichiers
-   d'abord, dossiers ensuite).
-6. **Affichage** sur la page : nom de l'org / du créateur, ou rien
-   (anonymat par défaut).
-7. **Notifications** au créateur à chaque téléchargement (e-mail via
-   `buildEmail()`) : oui / non / au premier seulement.
+1. **Permission** : nouvelle clé `SHARE_LINK` (fichier, dossier, espace,
+   org ; par défaut admins) plutôt que réutiliser `SHARE` (« inviter dans un
+   thread »). Recommandé.
+2. **Réglage de l'org par type** : défaut proposé : Utilisateurs activé,
+   Mot de passe activé, Public **désactivé** jusqu'à activation par un admin.
+3. **Destinataires** : n'importe quel utilisateur Synco (comme demandé),
+   avec une option d'org « membres de l'organisation seulement » ?
+4. Afficher **aussi le créateur** (nom) sous l'organisation ?
+5. **Notifications au créateur** à chaque téléchargement : toujours / au
+   premier / jamais (le journal d'accès est disponible dans tous les cas).
 
-## 9. Découpage proposé
+## 11. Découpage proposé
 
-1. synco_api : modèle, routes authentifiées, contrôles §3, tests d'accès.
-2. synco_api : routes publiques, limitations, ticket `link:`, révocation CDN.
-3. synco_app : crypto du lien (dérivation, emballage) + tests unitaires
-   (vecteurs aller-retour, AAD liée au lien et au fichier, mauvais mot de
-   passe).
-4. synco_app : fenêtre « Créer un lien » dans le gestionnaire de fichiers,
-   liste et révocation (ConfirmDelete), section dans Paramètres.
-5. synco_app : page publique (entrée Vite séparée).
-6. Configuration CORS CDN/API, déploiement de l'origine publique.
-7. Pentest ciblé : oracle d'existence, contournement des droits du
-   créateur, rejeu de ticket après révocation, substitution de fichier.
+1. synco_api : modèles, permissions `SHARE_LINK` / `SHARE_LINK_MANAGE`,
+   réglages d'org, routes de gestion, contrôles §4, tests d'accès.
+2. synco_api : routes publiques et destinataires, limitations, ticket
+   `link:`, révocation CDN, journal d'accès.
+3. synco_app : crypto du lien (dérivation, emballages DEK et RSA, AAD et
+   labels) + tests unitaires (aller-retour, mauvais mot de passe, transplant
+   d'une DEK sur un autre lien ou fichier refusé).
+4. synco_app : création et gestion des liens, « Partagés avec moi ».
+5. synco_app : entrée Vite `share` et page publique.
+6. Configuration CORS CDN/API, déploiement de `share.synco.one`.
+7. Pentest ciblé : oracle d'existence, énumération par e-mail, contournement
+   des droits du créateur, rejeu de ticket après révocation, substitution de
+   fichier, brute force du mot de passe, XSS par nom d'org ou de fichier.
