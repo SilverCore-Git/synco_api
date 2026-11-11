@@ -41,6 +41,7 @@ import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './middleware/cdnRateLimits.js';
 
 import { handleErrors } from './middleware/auth.js';
+import { orgLinksRouter, publicLinksRouter, receivedLinksRouter } from './routes/shareLinks.js';
 
 import orgsRouter from './routes/orgs.js';
 import aiProxyRouter from './routes/aiProxy.js';
@@ -204,7 +205,8 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  // X-Link-Auth : preuve d'accès d'un lien de téléchargement (share.synco.one).
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Link-Auth'],
   // Sans ça, le navigateur masque Retry-After au front (cross-origin), qui ne
   // pourrait alors pas afficher le décompte d'un 429.
   exposedHeaders: ['Retry-After', 'RateLimit-Reset'],
@@ -317,6 +319,11 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'OK' });
 });
 
+// Liens de téléchargement ouverts sur share.synco.one, sans compte : la
+// preuve d'accès (X-Link-Auth) remplace le JWT. Le secret du lien ne quitte
+// jamais le navigateur (DOWNLOAD_LINKS_FEATURE.md §3).
+app.use('/api/public/links', publicLinksRouter);
+
 // Auth middleware for all /api routes
 app.use('/api', authMiddleware);
 
@@ -343,6 +350,8 @@ app.use('/api/orgs/:orgId/ai', aiChatRouter);
 // le même refus posé dans resolvePermissionsFull (utils/resolvePermission.ts).
 app.use('/api/orgs/:orgId', orgBanMiddleware);
 app.use('/api/orgs/:orgId/stats', statsRouter);
+app.use('/api/orgs/:orgId/links', orgLinksRouter);
+app.use('/api/links', receivedLinksRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);
