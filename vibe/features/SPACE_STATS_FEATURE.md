@@ -1,38 +1,52 @@
-# Statistiques d'un space (tâches et fichiers)
+# Statistiques (tâches et fichiers) — organisation et spaces
 
 ## Où
 
-Page dédiée `/:orgId/:spaceId/stats` (synco_app, `SpaceStats.vue`), ouverte depuis :
-la barre du space (bouton « Statistiques » sous Fichiers / Tâches), le menu ⋯ du space,
-et une icône dans les en-têtes Tâches et Fichiers (ouvre le bon onglet).
-Pas dans Paramètres : c'est de la consultation, pas de la configuration, et une page
-pleine largeur donne la place aux graphiques, un lien partageable et des filtres dans l'URL
-(`?tab=tasks|files&range=7d|30d|90d|12m&member=<id>&tags=<id,id>`).
+Paramètres > Statistiques (synco_app, `views/settings/views/StatsSettings.vue`). Sélecteur de
+portée : « Toute l'organisation » ou un space ; onglets Tâches / Fichiers ; filtres dans l'URL
+(`?scope=org|<spaceId>&tab=tasks|files&range=7d|30d|90d|12m&member=<id>&tags=<id,id>`).
+Le menu ⋯ d'un space ouvre ses statistiques. Les paramètres s'ouvrent aussi à qui n'a que
+`SPACE_STATS` (`composables/useSettingsAccess.ts`, qui interroge `/stats/scopes`).
 
-## API
+## API — `src/routes/stats.ts`, monté sur `/api/orgs/:orgId/stats`
 
 | Route | Garde |
 |---|---|
-| `GET /api/tasks/:orgId/spaces/:spaceId/stats` | module Tâches (`checkTodoEnabled`) |
-| `GET /api/spaces/:spaceId/stats/files` | module Fichiers (`checkFilesEnabled`) |
+| `GET /scopes` | membre de l'org → `{ org: boolean, spaces: [{ id, name, logo }] }` |
+| `GET /tasks` | module Tâches (`checkTodoEnabled`) |
+| `GET /files` | module Fichiers (`checkFilesEnabled`) |
 
-Paramètres (Zod, `statsQuerySchema`) : `from`, `to` (ISO, 30 j par défaut, 2 ans max,
-jamais dans le futur), `tz` (IANA, Europe/Paris si invalide), `members`, `tags` (listes « a,b »).
+Paramètres (Zod, `statsQuerySchema`) : `space` (absent = organisation), `from`, `to` (ISO,
+30 j par défaut, 2 ans max, jamais dans le futur), `tz` (IANA), `members`, `tags` (« a,b »).
 Granularité automatique : jour ≤ 31 j, semaine ≤ 186 j, mois au-delà.
 
-Code : `src/services/spaceStats/` — `period.ts` (période, tranches, fuseau),
-`tasksStats.ts` / `filesStats.ts` (calcul pur, testé dans `spaceStats.test.ts`),
-`index.ts` (droits + requêtes Prisma, aucun SQL brut), `types.ts` (miroir dans
-`synco_app/src/views/OrgSpace/components/SpaceStats/statsTypes.ts`).
+Code : `src/services/spaceStats/` — `period.ts`, `tasksStats.ts` / `filesStats.ts` (calcul pur,
+testé dans `spaceStats.test.ts`), `index.ts` (droits + requêtes Prisma, aucun SQL brut),
+`types.ts` (miroir dans `synco_app/.../SpaceStats/statsTypes.ts`).
 
 ## Droits
 
-- Membre du space + `VIEW` (comme le gestionnaire de fichiers).
-- Détail des autres membres : nouvelle permission de space `STATS_MEMBERS` (OWNER/ADMIN par
-  défaut). Sans elle, `members` ne contient que la ligne du demandeur et filtrer sur un autre
-  membre renvoie 403.
-- Quota de l'organisation : seulement avec `ORG_STORAGE` (sinon `quota: null`).
-- Fichiers : `filterVisibleFileTree` appliqué, un dossier / fichier en « aucun accès » ne compte pas.
+| Permission | Niveau | Effet |
+|---|---|---|
+| `ORG_STATS` | organisation | portée organisation, détail par space et par membre |
+| `SPACE_STATS` | space | portée space (membre du space requis) |
+| `STATS_MEMBERS` | space | détail des autres membres en portée space (sinon : sa propre ligne ; filtrer sur autrui → 403) |
+| `ORG_STORAGE` | organisation | quota de l'organisation (sinon `quota: null`) |
+
+Toutes accordées par défaut à OWNER / ADMIN seulement.
+
+- Portée space : `filterVisibleFileTree` appliqué (un dossier / fichier en « aucun accès » ne compte pas).
+- Portée organisation : tout compte, mais titres de tâches, listes et noms de fichiers n'apparaissent
+  que si l'utilisateur pourrait déjà les ouvrir (space dont il est membre ; tâche hors space dont il
+  est créateur / assigné ; `canAccessStoredFile(..., 'READ')` pour les plus gros fichiers). Les pièces
+  jointes de DM comptent avec les messages.
+
+## Export (côté client, `SpaceStats/statsExport.ts`)
+
+Excel `.xlsx` (SpreadsheetML écrit à la main + writer ZIP maison, une feuille par tableau, en-tête
+gras et figé), CSV en `.zip` (un fichier par tableau, « ; », virgule décimale, BOM UTF-8) et JSON
+(données brutes + portée + filtres). Valeurs brutes (octets, heures). Vérifié : le `.xlsx` s'ouvre
+dans LibreOffice (11 feuilles).
 
 ## Historique des tâches (`TaskEvent`)
 
