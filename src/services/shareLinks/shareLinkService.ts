@@ -309,14 +309,18 @@ const linkSummarySelect = {
     createdBy: { select: { id: true, name: true, avatarUrl: true } },
     recipients: { select: { userId: true, user: { select: { name: true, avatarUrl: true } } } },
     items: { select: { stale: true } },
+    file: { select: { originalName: true } },
+    folder: { select: { name: true } },
 } as const satisfies Prisma.ShareLinkSelect;
 
 type LinkSummaryRow = Prisma.ShareLinkGetPayload<{ select: typeof linkSummarySelect }>;
 
 function toSummary(link: LinkSummaryRow, revealSecret: boolean) {
-    const { items, recipients, wrappedSecret, kdfSalt, kdfIterations, ...rest } = link;
+    const { items, recipients, wrappedSecret, kdfSalt, kdfIterations, file, folder, ...rest } = link;
     return {
         ...rest,
+        // Nom de l'élément : comme le secret, seulement pour les membres de son espace.
+        targetName: revealSecret ? (file?.originalName ?? folder?.name ?? null) : null,
         // Le secret reste chiffré par la clé d'espace : on ne le donne
         // qu'aux membres de l'espace, les seuls à pouvoir l'ouvrir.
         wrappedSecret: revealSecret ? wrappedSecret : null,

@@ -393,6 +393,7 @@ describe('gestion', () => {
         const { id } = await publicLink(ALICE, files.alice);
         const forAdmin = await svc.listLinks(ADMIN, ORG, { scope: 'all' });
         expect(forAdmin.ok && forAdmin.data.find(l => l.id === id)?.wrappedSecret).toBe('c2VjcmV0');
+        expect(forAdmin.ok && forAdmin.data.find(l => l.id === id)?.targetName).toBe('alice.bin');
         const forBob = await svc.listLinks(BOB, ORG, { scope: 'all' });
         expect(forBob.ok && forBob.data.some(l => l.id === id)).toBe(false);
     });
