@@ -1,19 +1,23 @@
 # Liens de téléchargement — conception
 
-Statut : **conception, rien n'est codé**. Branche `feature/download-links`
+Statut : **implémenté** (§12). Branche `feature/download-links`
 (synco_api, synco_app). synco_cdn : aucune modification de code prévue,
 seulement de la configuration (§7).
 
 Objectif : un membre d'une organisation crée et gère des liens de
 téléchargement vers un fichier ou un dossier du gestionnaire de fichiers.
-Les liens sont ouverts sur **`share.synco.one`**, qui affiche
-**l'organisation** (nom et logo) qui partage. Le serveur ne voit jamais le
-clair, comme pour le reste des fichiers.
+Les liens sont ouverts sur **`share.synco.one`**, page **anonyme** qui ne
+fait que télécharger. Le serveur ne voit jamais le clair, comme pour le
+reste des fichiers.
 
 Décisions prises :
 
 - page publique sur `share.synco.one` ;
-- l'organisation est affichée (jamais de partage anonyme) ;
+- la page publique est anonyme : ni organisation, ni créateur, ni nom de
+  fichier côté serveur — seulement les fichiers, déchiffrés localement ;
+- seul le **propriétaire** du fichier ou du dossier, ou un membre dont le
+  **rang est strictement au-dessus** du sien, peut le partager (pas de
+  permission dédiée) ;
 - trois types de lien (§2) : **public**, **privé par mot de passe**,
   **privé réservé à des utilisateurs Synco** choisis par e-mail ;
 - sécurité maximale à chaque étape.
@@ -143,15 +147,17 @@ personnes autorisées à gérer le lien (§4.2).
 
 Autorisé si **toutes** les conditions suivantes sont vraies :
 
-1. l'organisation autorise ce **type** de lien (réglage par type : public,
-   mot de passe, utilisateurs ; §10) ;
+1. l'organisation a le module Fichiers et n'est pas bannie ;
 2. l'élément est un fichier ou un dossier **du gestionnaire de fichiers**
    (espace ou dossier d'organisation). Exclus : pièces jointes de DM, de
    salon, de tâche, de SAV. Elles ont leurs propres frontières (audit QI5) et
    ne doivent pas sortir de leur conversation par un lien ;
-3. le créateur a `READ` (`canAccessStoredFile` / `canAccessFolder`,
-   conteneur compris) **et** la permission `SHARE_LINK` (nouvelle clé,
-   §10) sur l'élément ;
+3. le créateur est le propriétaire de l'élément ou le dépasse dans la
+   hiérarchie (`getMemberRank`), est membre de l'espace (ou propriétaire de
+   l'org) et a `READ` (`canAccessStoredFile` / `canAccessFolder`). Être
+   membre de l'espace est exigé en plus : le propriétaire d'un fichier garde
+   l'accès à son fichier même sorti de l'espace, mais ne peut plus le
+   publier ;
 4. pour un dossier : seuls les fichiers que le créateur peut lire entrent
    dans le lien (overrides `FilePermission` / `FolderPermission` compris) ;
    l'API revérifie la liste envoyée par le client ;
@@ -165,8 +171,8 @@ Le propriétaire du fichier n'a pas de passe-droit sur le réglage de l'org.
 
 - **Créateur** : voir, recopier, modifier (expiration, limite, mot de
   passe = nouveau lien, destinataires), révoquer.
-- **Admin de l'organisation** (nouvelle permission org
-  `SHARE_LINK_MANAGE`) : liste de tous les liens de l'org, révocation.
+- **Membres au-dessus du créateur** (même règle de rang) : liste et
+  révocation, Paramètres → Liens de partage (onglet ouvert par `ORG_STORAGE`).
   L'URL complète n'est visible qu'avec la clé d'espace (le secret est E2EE).
 - Changer le mot de passe = régénérer `S` et ré-emballer : l'ancienne URL
   meurt. Pas de « changement » qui laisserait l'ancien secret valable.
@@ -301,19 +307,15 @@ Validation zod `.strict()` partout (pas d'assignation de masse, cf. M9).
 
 | Méthode | Route | Rôle |
 |---------|-------|------|
-| `GET` | `/api/public/links/:id` | `{ mode, kdf?, org: { name, logo } }` |
+| `GET` | `/api/public/links/:id` | `{ mode, kdf }` — rien d'autre |
 | `POST` | `/api/public/links/:id/open` | `AUTH_lien` en en-tête → items + expiration |
 | `POST` | `/api/public/links/:id/items/:itemId/download` | `AUTH_lien` → ticket CDN + URL |
 
 - `AUTH_lien` dans un en-tête (`X-Link-Auth`), jamais dans l'URL.
 - Lien `USERS` : les routes `open`/`download` publiques répondent 404. Seules
   les routes authentifiées le servent.
-- **Affichage de l'organisation** : `GET /api/public/links/:id` renvoie le
-  nom et le logo de l'org **seulement si le lien est actif**. Un lien inconnu,
-  révoqué ou expiré renvoie le même 404 générique : on ne révèle pas
-  quelle org a partagé quoi à partir d'un identifiant mort.
-  `linkId` fait 128 bits aléatoires : impossible de le deviner pour découvrir
-  des organisations.
+- **Anonymat** : aucune route publique ne renvoie l'organisation, le
+  créateur ou un nom de fichier en clair.
 - Aucun autre champ interne exposé : ni `orgId`, ni `createdById`, ni
   `blobId` hors ticket, ni nombre de destinataires.
 - Réponse **identique (404)** pour un mauvais `AUTH_lien`, un créateur sans
@@ -368,10 +370,9 @@ de l'utilisateur. Sur `share.synco.one`, il n'y a rien à voler.
 
 ### 8.2 Parcours
 
-- **Public** : en-tête « Partagé par *Organisation* » (nom + logo), liste
-  des fichiers (noms déchiffrés localement), taille, date d'expiration,
-  bouton Télécharger.
-- **Mot de passe** : même en-tête, champ mot de passe, puis idem.
+- **Public** : liste des fichiers (noms déchiffrés localement), taille,
+  date d'expiration, bouton Télécharger. Aucune information sur l'origine.
+- **Mot de passe** : champ mot de passe, puis idem.
 - **Utilisateurs** : en-tête de l'org et bouton « Ouvrir dans Synco ».
   Il mène à `app.synco.one/shared/<linkId>`, où l'utilisateur est connecté
   et sa clé privée déverrouillée. La clé privée n'entre **jamais** sur
@@ -398,11 +399,8 @@ de l'utilisateur. Sur `share.synco.one`, il n'y a rien à voler.
 
 ### 8.4 Usurpation
 
-Afficher l'org rend le phishing plus crédible (« Partagé par *Banque
-X* »). Une org est créée librement dans Synco. Atténuations : mention fixe
-« Fichier partagé par une organisation Synco, contenu non vérifié par
-Synco », pas de texte libre du créateur sur la page en v1, signalement,
-révocation par le super-admin (synco_admin) de tous les liens d'une org.
+Page anonyme : rien à usurper. Mention fixe « contenu non vérifié : n'ouvrez
+que des fichiers que vous attendiez ».
 
 ## 9. Interface dans l'app (synco_app)
 
@@ -420,18 +418,15 @@ révocation par le super-admin (synco_admin) de tous les liens d'une org.
   maximale).
 - « Partagés avec moi » : liens « utilisateurs » reçus.
 
-## 10. Décisions restantes
+## 10. Décisions
 
-1. **Permission** : nouvelle clé `SHARE_LINK` (fichier, dossier, espace,
-   org ; par défaut admins) plutôt que réutiliser `SHARE` (« inviter dans un
-   thread »). Recommandé.
-2. **Réglage de l'org par type** : défaut proposé : Utilisateurs activé,
-   Mot de passe activé, Public **désactivé** jusqu'à activation par un admin.
-3. **Destinataires** : n'importe quel utilisateur Synco (comme demandé),
-   avec une option d'org « membres de l'organisation seulement » ?
-4. Afficher **aussi le créateur** (nom) sous l'organisation ?
-5. **Notifications au créateur** à chaque téléchargement : toujours / au
-   premier / jamais (le journal d'accès est disponible dans tous les cas).
+Prises : trois types de lien ; page anonyme sur `share.synco.one` ;
+partage réservé au propriétaire et aux rangs au-dessus ; destinataires =
+n'importe quel compte Synco avec une clé publique ; expiration obligatoire
+(1, 7, 30 ou 90 jours) ; journal d'accès sans adresse IP, purgé à 90 jours.
+
+Ouvertes : notification au créateur à chaque téléchargement (aujourd'hui :
+seulement à la suspension) ; archive zip d'un dossier.
 
 ## 11. Découpage proposé
 
@@ -448,3 +443,31 @@ révocation par le super-admin (synco_admin) de tous les liens d'une org.
 7. Pentest ciblé : oracle d'existence, énumération par e-mail, contournement
    des droits du créateur, rejeu de ticket après révocation, substitution de
    fichier, brute force du mot de passe, XSS par nom d'org ou de fichier.
+
+## 12. État de l'implémentation
+
+synco_api (`feature/download-links`) :
+- modèles `ShareLink`, `ShareLinkItem`, `ShareLinkRecipient`, `ShareLinkEvent`
+  (`prisma db push` à appliquer en production) ;
+- `src/services/shareLinks/` (droits, service, schémas zod) et
+  `src/routes/shareLinks.ts` : `/api/orgs/:orgId/links` (+ `candidates`,
+  `can-share`, `recipients/lookup`), `/api/links`, `/api/public/links` ;
+- éléments marqués périmés au remplacement du contenu (`cdnTransfers.ts`),
+  purge du journal (`cdnMaintenance.ts`), révocation CDN par `sub = link:<id>` ;
+- tests : `shareLinks.db.test.ts` (base locale).
+
+synco_app (`feature/download-links`) :
+- `src/assets/utils/linkCrypto.ts` (+ tests), `src/services/shareLinks/`,
+  moteur de téléchargement sans authentification (`cdnHttp.ts`,
+  `chunkedDownloadCore.ts`) ;
+- fenêtre « Lien de téléchargement » (fichiers, dossiers), « Partagés avec
+  moi » (`/shared`), Paramètres → Liens de partage ;
+- page publique : `share/`, `vite.share.config.ts`, `npm run build:share`,
+  image Docker `prod-share`, `docker/nginx-share.conf`.
+
+Déploiement :
+- `ALLOWED_ORIGINS` de synco_api et liste CORS de synco_cdn : ajouter
+  `https://share.synco.one` (CDN : `SIGHUP`) ;
+- build de l'app : `VITE_SHARE_URL` ; build de la page : `VITE_API_URL`,
+  `VITE_CDN_URL`, `VITE_APP_URL` ;
+- synco_cdn : aucun changement de code.
