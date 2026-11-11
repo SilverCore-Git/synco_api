@@ -17,6 +17,8 @@ import { fileManager } from '@/cdn/FileManager.js';
 import { io } from '@/websocket/ws.js';
 import { createSpaceMeta, updateSpaceMeta } from '../services/spacesService.js';
 import { createAndSendNotification } from '../services/notificationService.js';
+import { getSpaceFileStats } from '../services/spaceStats/index.js';
+import { statsQuerySchema } from '../services/spaceStats/period.js';
 
 const router = Router();
 
@@ -397,6 +399,26 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
     res.status(500).json({ error: 'Internal Server Error' });
   }
 
+});
+
+// GET /api/spaces/:spaceId/stats/files - Statistiques des fichiers de l'espace
+router.get('/:spaceId/stats/files', checkFilesEnabled, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const parsed = statsQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Paramètres invalides.' });
+      return;
+    }
+    const result = await getSpaceFileStats(req.user!.sub, String(req.params.spaceId), parsed.data);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (error) {
+    console.error('[spaces/stats/files]', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
 });
 
 // DELETE /api/spaces/:spaceId/files/:fileId - Delete a file
