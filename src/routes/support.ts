@@ -974,7 +974,7 @@ router.get('/tickets/:id/requester', async (req: Request, res: Response): Promis
         where: { userId: user.id },
         include: {
             organization: { select: { id: true, name: true } },
-            memberRoles: { include: { role: { select: { id: true, name: true, color: true, icon: true } } } },
+            memberRoles: { include: { role: { select: { id: true, name: true, color: true, icon: true, position: true } } } },
         },
     });
     res.json({
@@ -983,7 +983,7 @@ router.get('/tickets/:id/requester', async (req: Request, res: Response): Promis
         createdAt: user.createdAt.toISOString(), publicSignKey: user.publicSignKey,
         organizations: memberships.map((m) => ({
             id: m.organization.id, name: m.organization.name, role: m.role,
-            roles: m.memberRoles.map((mr) => mr.role),
+            roles: m.memberRoles.map((mr) => mr.role).sort((a, b) => b.position - a.position),
             joinedAt: m.createdAt.toISOString(),
         })),
     });
