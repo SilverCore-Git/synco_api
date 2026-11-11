@@ -9,6 +9,7 @@ import { canAccessTaskScope } from '@/utils/access.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import { validateReferences, replaceReferences, notifyMentionedUsers, type RawReference } from './referencesService.js';
+import { recordTaskEvents, creationEvents, updateEvents } from './taskEvents.js';
 
 const userSelect = { id: true, name: true, avatarUrl: true } as const;
 const tagSelect = { id: true, name: true, color: true } as const;
@@ -221,6 +222,8 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
         include: taskInclude
     });
 
+    await recordTaskEvents(task, userId, creationEvents(task.status, validAssigneeIds ?? []));
+
     if (validAssigneeIds && validAssigneeIds.length > 0) {
         await notifyTaskAssignment(task, validAssigneeIds, userId);
     }
@@ -349,6 +352,11 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
             _count: { select: { attachments: true } }
         }
     });
+
+    await recordTaskEvents(task, userId, updateEvents(
+        { status: existingTask.status, archived: existingTask.archived, assigneeIds: existingTask.assignees.map(a => a.id) },
+        { status: task.status, archived: task.archived, assigneeIds: validAssigneeIds },
+    ));
 
     // Les anciens assignés d'une tâche hors espace apprennent aussi le changement.
     emitTaskEvent('todo-updated', { ...task, assignees: [...task.assignees, ...existingTask.assignees] }, { task });

@@ -7,6 +7,7 @@ import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
 import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, canEditTodoList, actsAsTaskCreator, notifyTaskAssignment, canAccessTaskScope, emitTaskEvent } from '../services/tasksService.js';
 import { referencesSidecarSchema } from '../validators/index.js';
+import { recordTaskEvents, creationEvents } from '../services/taskEvents.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -459,6 +460,8 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
                 tags: { select: tagSelect }
             }
         });
+
+        await recordTaskEvents(task, userId, creationEvents(task.status, validAssigneeIds ?? []));
 
         if (validAssigneeIds && validAssigneeIds.length > 0) {
             await notifyTaskAssignment(task, validAssigneeIds, userId);

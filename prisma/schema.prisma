@@ -1304,6 +1304,9 @@ model Task {
   // description (le titre n'est pas scanné, voir useReferences.ts côté front).
   descriptionReferences MessageReference[] @relation("TaskDescriptionReferences")
 
+  // Historique des transitions (statistiques de l'espace).
+  events TaskEvent[]
+
   // Sous-dossier (dans <espace>/Tâches/<titre>) où les pièces jointes de
   // cette tâche sont rangées dans le gestionnaire de fichiers — créé à la
   // volée au premier upload, pas de relation Prisma formelle (simple id
@@ -1320,6 +1323,48 @@ model Task {
   @@index([archived])
   @@index([stackId])
   @@map("tasks")
+}
+
+/// Type d'un évènement de l'historique d'une tâche.
+enum TaskEventType {
+  CREATED
+  STATUS_CHANGED
+  ARCHIVED
+  UNARCHIVED
+  ASSIGNED
+  UNASSIGNED
+}
+
+/// Historique d'une tâche, en ajout seul, pour les statistiques de l'espace
+/// (temps de cycle, réouvertures, flux réel). Task.statusChangedAt ne garde
+/// que le dernier changement : sans cette table, on ne sait ni quand une
+/// tâche est passée « en cours » ni combien de fois elle a été rouverte.
+/// Pas de rattrapage possible du passé : l'historique commence au premier
+/// évènement enregistré. Supprimer la tâche supprime son historique.
+/// actorId / targetUserId sans relation formelle, même convention que
+/// Message.webhookCreatorId : ce ne sont que des identifiants.
+model TaskEvent {
+  id     String @id @default(cuid())
+  taskId String
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  // Copiés de la tâche pour filtrer sans jointure (tâche déplacée = rare).
+  organizationId String
+  spaceId        String?
+
+  type       TaskEventType
+  actorId    String?
+  fromStatus String?
+  toStatus   String?
+  // ASSIGNED / UNASSIGNED : la personne concernée.
+  targetUserId String?
+
+  createdAt DateTime @default(now())
+
+  @@index([spaceId, createdAt])
+  @@index([taskId, createdAt])
+  @@index([organizationId, createdAt])
+  @@map("task_events")
 }
 
 model Tag {
