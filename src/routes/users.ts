@@ -11,6 +11,7 @@ import { io } from '../websocket/ws.js';
 import { safeEquals } from '@/utils/safeCompare.js';
 import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinResetDoneNotice, syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
+import { buildEmailChangedEmail } from '@/services/securityEmails.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
@@ -18,6 +19,25 @@ import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 import { signPeerTicket } from '@/utils/peerTicket.js';
 
 const router = Router();
+
+// E2EE v4 : un compte v4 n'a plus de PIN côté serveur et ses clés d'identité sont enveloppées par sa
+// clé de compte (routes /api/e2ee/v4). Les routes PIN et clés ci-dessous écraseraient cet état : une
+// session Keycloak volée pourrait remplacer publicSignKey (et faire accepter ses propres appareils
+// par le serveur), réintroduire un PIN testable hors ligne ou rendre l'identité illisible.
+const V4_LOCKED_ROUTES = ['/me/initE2EE', '/me/resetE2EE', '/me/pin/migrate', '/me/pin/unlock', '/me/signKey', '/me/publicKey'];
+router.use(V4_LOCKED_ROUTES, async (req: Request, res: Response, next) => {
+  try {
+    const account = await prisma.user.findUnique({ where: { id: req.user!.sub }, select: { pinSalt: true } });
+    if (account?.pinSalt?.startsWith('v4:')) {
+      res.status(409).json({ error: 'Ce compte utilise le chiffrement v4 : gérez vos clés depuis « Appareils et sécurité ».' });
+      return;
+    }
+    next();
+  } catch (error) {
+    console.error('Erreur dans la garde v4 :', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
 
 // GET /api/users/me/organizations - Get all organizations for the current user
 router.get('/me/organizations', async (req: Request, res: Response): Promise<void> => {
@@ -195,6 +215,7 @@ router.post('/me/pin/reset/confirm', validateRequest(validators.pinResetConfirmS
   try {
     const result = await confirmPinReset(req.user!.sub, req.body.code);
     if (result === 'ok') { res.status(200).json({ message: 'Code validé' }); return; }
+    if (result === 'dev') { res.status(200).json({ message: 'Mode développement : code de test accepté, aucun e-mail vérifié.', dev: true }); return; }
     const messages: Record<string, string> = {
       invalid: 'Code incorrect.',
       expired: 'Code expiré, demandez-en un nouveau.',
@@ -939,9 +960,7 @@ router.patch('/me/email', validateRequest(validators.updateUserEmailSchema), asy
     if (previousEmail) {
       sendEmail({
         to: previousEmail,
-        subject: "Synco : l'adresse e-mail de votre compte a changé",
-        html: `<p>L'adresse e-mail de votre compte Synco vient d'être remplacée par <strong>${email}</strong>.</p><p>Si vous n'êtes pas à l'origine de ce changement, votre compte est probablement compromis : connectez-vous immédiatement et changez votre mot de passe.</p>`,
-        text: `L'adresse e-mail de votre compte Synco vient d'être remplacée par ${email}. Si vous n'êtes pas à l'origine de ce changement, connectez-vous immédiatement et changez votre mot de passe.`,
+        ...buildEmailChangedEmail(email),
       }).catch(err => console.error('[users/me/email] Alerte à l\'ancienne adresse non envoyée:', err));
     }
 

@@ -43,6 +43,9 @@ model User {
   // déchiffrer avec le même PIN, pas seulement celui qui l'a générée.
   encryptedSignPrivateKey String? @db.Text /// @encrypted
   signKeyIv               String? /// @encrypted
+  // E2EE v4 — anciennes clés privées RSA après une rotation d'identité, scellées par la clé de
+  // compte (AK) : les appareils légitimes relisent l'historique ; le serveur ne peut rien en faire.
+  identityArchive         String? @db.Text /// @encrypted
 
   messages           Message[]
   messageReactions   MessageReaction[]
@@ -91,6 +94,13 @@ model User {
 
   pinSecret UserPinSecret?
   pinResetRequest PinResetRequest?
+
+  // E2EE v4 (multi-appareil) — doc/securite/13-e2ee-v4-multi-appareil.md côté synco_app
+  devices            UserDevice[]
+  accountRecovery    AccountRecovery?
+  pinRecovery        PinRecovery?
+  identityTransitions IdentityTransition[]
+  deviceLinkRequests DeviceLinkRequest[]
 
   activityReports ActivityReport[] @relation("UserActivityReports")
 
@@ -150,6 +160,108 @@ model PinResetRequest {
   createdAt  DateTime  @default(now())
 
   @@map("pin_reset_requests")
+}
+
+// E2EE v4 : un appareil enregistré. Le serveur ne stocke que sa clé publique et l'enveloppe
+// de la clé de compte (AK) chiffrée vers cette clé publique : rien qui permette de l'ouvrir.
+model UserDevice {
+  id     String @id // UUID choisi par le client (entre dans l'AAD de l'enveloppe)
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name            String /// @encrypted
+  platform        String // 'web' | 'ios' | 'android' | 'desktop'
+  devicePublicKey String /// @encrypted  // JWK ECDH P-256
+  certificate     String /// @encrypted  // signature de la clé de signature d'identité sur (user, appareil, plateforme, clé publique)
+  deviceEnvelope  String /// @encrypted  // enveloppe d'AK vers devicePublicKey
+
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+
+  @@index([userId])
+  @@map("user_devices")
+}
+
+// E2EE v4 : enveloppe de la clé de compte sous la clé de récupération (que seul l'utilisateur connaît).
+// E2EE v4 — récupération par PIN (synco_app doc/securite/13 §6, §14). synco_api est l'un des deux
+// acteurs OPRF : il détient sa propre clé OPRF par utilisateur et l'enveloppe d'AK. L'autre clé vit
+// dans synco_keyguard (service isolé). Aucun des deux ne voit le PIN ni de quoi le tester seul.
+model PinRecovery {
+  userId String @id
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Clé OPRF active (scalaire P-256, base64).
+  oprfKey    String? /// @encrypted
+  /// SHA-256 (base64) du jeton de réussite dérivé de la clé de récupération complète.
+  verifyHash String?
+  /// AK enveloppée par la clé dérivée des deux sorties OPRF.
+  envelope   String? /// @encrypted
+  /// Évaluations non suivies d'une réussite prouvée.
+  failures   Int     @default(0)
+
+  /// Activation en cours : clé neuve, pas encore validée.
+  pendingId  String?
+  pendingKey String? /// @encrypted
+  pendingAt  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("pin_recoveries")
+}
+
+// E2EE v4 — rotation d'identité : chaque changement de clés publiques est signé par la clé de
+// signature PRÉCÉDENTE. Les autres membres suivent la chaîne depuis la clé qu'ils ont épinglée et
+// acceptent la nouvelle clé sans alerte ; une clé changée sans chaîne valide reste refusée.
+model IdentityTransition {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Rang dans la chaîne (0 pour la première rotation).
+  seq              Int
+  oldPublicSignKey String @db.Text
+  newPublicKey     String @db.Text
+  newPublicSignKey String @db.Text
+  /// ECDSA P-256 (base64) par l'ancienne clé de signature.
+  signature        String
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, seq])
+  @@map("identity_transitions")
+}
+
+model AccountRecovery {
+  userId String @id
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  recoveryEnvelope String /// @encrypted
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("account_recoveries")
+}
+
+// E2EE v4 : liaison d'un nouvel appareil. Durée de vie courte, usage unique.
+model DeviceLinkRequest {
+  id     String @id // requestId choisi par le nouvel appareil
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  devicePublicKey String /// @encrypted  // clé publique éphémère du nouvel appareil
+  name            String /// @encrypted
+  platform        String
+
+  responderPublicKey String? /// @encrypted
+  envelope           String? /// @encrypted
+
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("device_link_requests")
 }
 
 model UserPinSecret {

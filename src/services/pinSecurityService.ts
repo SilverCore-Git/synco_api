@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma.js';
 import { createHash, randomInt } from 'node:crypto';
 import { sendEmail } from './emailService.js';
+import { buildPinLockoutEmail, buildPinResetCodeEmail, buildPinResetDoneEmail } from './securityEmails.js';
 import { safeEquals } from '@/utils/safeCompare.js';
 
 // 5 premiers échecs gratuits (faute de frappe) avant tout verrou.
@@ -65,9 +66,7 @@ export async function sendPinLockoutAlert(userId: string): Promise<void> {
 
   await sendEmail({
     to: user.email,
-    subject: 'Synco : tentatives suspectes sur votre code PIN',
-    html: `<p>Plusieurs tentatives incorrectes de déverrouillage de votre code PIN ont été détectées sur votre compte.</p><p>Si ce n'était pas vous, réinitialisez votre code PIN dès que possible depuis l'application.</p>`,
-    text: "Plusieurs tentatives incorrectes de déverrouillage de votre code PIN ont été détectées. Si ce n'était pas vous, réinitialisez votre code PIN dès que possible.",
+    ...buildPinLockoutEmail(),
   }).catch(() => {});
 }
 
@@ -106,16 +105,33 @@ export async function requestPinReset(userId: string): Promise<ResetRequestResul
 
   await sendEmail({
     to: user.email,
-    subject: 'Synco : confirmez la réinitialisation de votre code PIN',
-    html: `<p>Une réinitialisation de votre code PIN a été demandée.</p><p><strong>Attention : si vous la confirmez, tous vos messages déjà envoyés et reçus deviendront définitivement illisibles.</strong></p><p>Code de confirmation : <strong style="font-size:20px;letter-spacing:4px">${code}</strong></p><p>Ce code expire dans 15 minutes. Si vous n'êtes pas à l'origine de cette demande, ignorez cet email et changez votre mot de passe.</p>`,
-    text: `Une réinitialisation de votre code PIN a été demandée. Si vous la confirmez, tous vos messages deviendront définitivement illisibles. Code de confirmation : ${code} (valable 15 minutes). Si vous n'êtes pas à l'origine de cette demande, ignorez cet email et changez votre mot de passe.`,
+    ...buildPinResetCodeEmail(code),
   });
   return { ok: true };
 }
 
-export type ResetConfirmResult = 'ok' | 'invalid' | 'expired' | 'too_many' | 'none';
+export type ResetConfirmResult = 'ok' | 'dev' | 'invalid' | 'expired' | 'too_many' | 'none';
+
+// Développement local uniquement (NODE_ENV=development, strictement) : ce code valide la
+// réinitialisation sans e-mail, même sans demande en cours. Toute autre valeur de NODE_ENV,
+// absence comprise, le traite comme un code ordinaire, donc presque toujours faux.
+export const DEV_RESET_CODE = '454545';
 
 export async function confirmPinReset(userId: string, code: string): Promise<ResetConfirmResult> {
+  if (process.env.NODE_ENV === 'development' && code === DEV_RESET_CODE) {
+    const data = {
+      // Hash d'un code aléatoire jamais envoyé : la ligne reste conforme au schéma.
+      codeHash: hashResetCode(userId, String(randomInt(0, 1_000_000)).padStart(6, '0')),
+      expiresAt: new Date(Date.now() + RESET_CODE_TTL_MS),
+      attempts: 0,
+      verifiedAt: new Date(),
+      createdAt: new Date(),
+    };
+    await prisma.pinResetRequest.upsert({ where: { userId }, create: { userId, ...data }, update: data });
+    console.warn(`[API] Réinitialisation validée par le code de développement pour ${userId} (NODE_ENV=development).`);
+    return 'dev';
+  }
+
   const req = await prisma.pinResetRequest.findUnique({ where: { userId } });
   if (!req) return 'none';
   if (req.expiresAt.getTime() < Date.now()) {
@@ -145,8 +161,6 @@ export async function sendPinResetDoneNotice(userId: string): Promise<void> {
   if (!user?.email) return;
   await sendEmail({
     to: user.email,
-    subject: 'Synco : votre code PIN a été réinitialisé',
-    html: `<p>Votre code PIN vient d'être réinitialisé. Vos anciens messages sont désormais illisibles.</p><p>Si ce n'était pas vous, changez immédiatement votre mot de passe.</p>`,
-    text: "Votre code PIN vient d'être réinitialisé. Vos anciens messages sont désormais illisibles. Si ce n'était pas vous, changez immédiatement votre mot de passe.",
+    ...buildPinResetDoneEmail(),
   }).catch(() => {});
 }
