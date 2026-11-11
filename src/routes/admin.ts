@@ -10,6 +10,7 @@ import { buildOrgBannedEmail, buildOrgUnbannedEmail } from '@/services/emailTemp
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 import { isSupportStaff } from '@/services/supportService.js';
+import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
 import { z } from 'zod';
 
 const router = Router();
@@ -663,6 +664,8 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
         maxUsers: true, maxStorage: true, features: true, activeModules: true, memberCount: true,
       },
     });
+
+    if (features !== undefined) emitOrgModulesUpdated(id, org.features, org.activeModules);
 
     res.json({
       ...org,
