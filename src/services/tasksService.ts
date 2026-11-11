@@ -260,6 +260,8 @@ export interface UpdateTaskInput {
     todoListId?: string | null;
     archived?: boolean;
     stackId?: string | null;
+    /** Déplacer la tâche : id d'un space, ou null pour « Général ». */
+    spaceId?: string | null;
     references?: RawReference[];
 }
 
@@ -303,7 +305,34 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         }
     }
 
-    const { assigneeIds, tagIds, references, ...taskData } = input;
+    const { assigneeIds, tagIds, references, spaceId: requestedSpaceId, ...taskData } = input;
+
+    // ── Déplacement vers un autre space (ou vers Général) ─────────────────
+    // Les droits d'édition viennent d'être vérifiés ci-dessus (un champ
+    // autre que le statut est modifié) ; on vérifie en plus qu'on pourrait
+    // CRÉER la tâche là où on l'envoie.
+    const targetSpaceId = requestedSpaceId === undefined ? existingTask.spaceId : requestedSpaceId;
+    const moving = targetSpaceId !== existingTask.spaceId;
+    if (moving) {
+        if (existingTask.parentTaskId) return fail(400, 'Une sous-tâche suit sa tâche parente : déplacez la tâche parente.');
+        if (!(await canAccessTaskScope(userId, orgId, targetSpaceId))) return fail(403, "Vous n'avez pas accès à ce space.");
+        const targetPerm = await getPermission(userId, { orgId, spaceId: targetSpaceId ?? undefined });
+        if (!targetPerm?.isOwner && !targetPerm?.permissions['TASK_CREATE']) {
+            return fail(403, "Vous ne pouvez pas créer de tâche dans ce space.");
+        }
+        // Les images jointes sont chiffrées avec la clé du space d'origine :
+        // ailleurs, plus personne ne pourrait les lire.
+        const attachments = await prisma.storedFile.count({ where: { taskId } });
+        if (attachments > 0) return fail(400, 'Les images jointes sont chiffrées avec la clé de ce space : retirez-les avant de déplacer la tâche.');
+        // Un assigné doit pouvoir voir la tâche là où elle va.
+        if (targetSpaceId) {
+            const space = await prisma.workSpace.findFirst({ where: { id: targetSpaceId, orgId }, select: { membersId: true } });
+            const finalAssignees = assigneeIds ?? existingTask.assignees.map(a => a.id);
+            const outside = finalAssignees.filter(id => !space?.membersId.includes(id));
+            if (outside.length > 0) return fail(400, 'Certains assignés ne font pas partie de ce space.');
+        }
+    }
+
     const statusChanged = 'status' in taskData && taskData.status !== existingTask.status;
     const archivedChanged = 'archived' in taskData && taskData.archived !== existingTask.archived;
     const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
@@ -314,7 +343,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         // espace) que la tâche — comme assigneeIds/tagIds ci-dessus, sinon
         // une tâche peut être rattachée à la liste d'un autre tenant (audit QA15).
         const list = await prisma.todoList.findFirst({
-            where: { id: taskData.todoListId, organizationId: orgId, spaceId: existingTask.spaceId },
+            where: { id: taskData.todoListId, organizationId: orgId, spaceId: targetSpaceId },
             select: { id: true },
         });
         if (!list) return fail(400, 'Liste invalide pour cette tâche.');
@@ -340,6 +369,8 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
             ...(archivedChanged ? { archivedAt: taskData.archived ? new Date() : null } : {}),
             // Une tâche archivée quitte sa pile (sinon elle y reviendrait à la restauration).
             ...(archivedChanged && taskData.archived ? { stackId: null } : {}),
+            // Les listes appartiennent à un space : la tâche quitte la sienne.
+            ...(moving ? { spaceId: targetSpaceId, ...(taskData.todoListId === undefined ? { todoListId: null } : {}) } : {}),
             assignees: validAssigneeIds ? { set: validAssigneeIds.map(id => ({ id })) } : undefined,
             tags: validTagIds ? { set: validTagIds.map(id => ({ id })) } : undefined
         },
@@ -348,6 +379,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
             creator: { select: userSelect },
             subtasks: true,
             todoList: { select: { id: true, title: true } },
+            space: { select: { id: true, name: true } },
             tags: { select: tagSelect },
             _count: { select: { attachments: true } }
         }
@@ -357,6 +389,17 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
         { status: existingTask.status, archived: existingTask.archived, assigneeIds: existingTask.assignees.map(a => a.id) },
         { status: task.status, archived: task.archived, assigneeIds: validAssigneeIds },
     ));
+
+    if (moving) {
+        // Les sous-tâches suivent leur tâche parente.
+        const subtasks = await prisma.task.findMany({ where: { parentTaskId: taskId, organizationId: orgId }, select: { id: true } });
+        if (subtasks.length) {
+            await prisma.task.updateMany({ where: { parentTaskId: taskId, organizationId: orgId }, data: { spaceId: targetSpaceId, todoListId: null } });
+        }
+        // Retirée de là où elle était (space d'origine ou « Général » de ses assignés).
+        emitTaskEvent('todo-deleted', existingTask, { taskId });
+        for (const sub of subtasks) emitTaskEvent('todo-deleted', existingTask, { taskId: sub.id });
+    }
 
     // Les anciens assignés d'une tâche hors espace apprennent aussi le changement.
     emitTaskEvent('todo-updated', { ...task, assignees: [...task.assignees, ...existingTask.assignees] }, { task });
