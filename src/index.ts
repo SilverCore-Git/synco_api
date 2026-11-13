@@ -54,6 +54,7 @@ import messagesRouter from './routes/messages.js';
 import linkPreviewRouter from './routes/linkPreview.js';
 import linkPreviewImageRouter from './routes/linkPreviewImage.js';
 import usersRouter from './routes/users.js';
+import e2eeV4Router from './routes/e2eeV4.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
@@ -63,12 +64,14 @@ import { isWebhookReceptionPath } from './utils/webhookRouting.js';
 import webhooksRouter from './routes/webhooks.js';
 import notificationsRouter from './routes/notifications.js';
 import tasksRouter from './routes/tasks.js';
+import statsRouter from './routes/stats.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import aiSessionsRouter from './routes/aiSessions.js';
 import aiSessionKeyRouter from './routes/aiSessionKey.js';
 import aiChatRouter from './routes/aiChat.js';
 import rolesRouter from './routes/roles.js';
+import itemAccessRouter from './routes/itemAccess.js';
 import agendaRouter from './routes/agenda.js';
 import calendarAccessRouter from './routes/calendarAccess.js';
 import externalCalendarConnectionsRouter from './routes/externalCalendarConnections.js';
@@ -262,6 +265,16 @@ const linkPreviewLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// E2EE v4 : liaison d'appareils, rotation, récupération. Quota par utilisateur authentifié.
+const e2eeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  message: { error: 'Trop de requêtes, réessayez dans un instant.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 app.use('/api', apiLimiter);
 app.use('/api/users/me/password', passwordLimiter);
 app.use('/api/cdn', cdnAuthFailureLimiter);
@@ -329,6 +342,7 @@ app.use('/api/orgs/:orgId/ai', aiChatRouter);
 // l'URL (espaces, salons, messages, tâches, fichiers...) sont couvertes par
 // le même refus posé dans resolvePermissionsFull (utils/resolvePermission.ts).
 app.use('/api/orgs/:orgId', orgBanMiddleware);
+app.use('/api/orgs/:orgId/stats', statsRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);
@@ -339,6 +353,7 @@ app.use('/api/threads', threadsRouter);
 app.use('/api/messages', messagesRouter);
 app.use('/api/link-preview', linkPreviewLimiter, linkPreviewRouter);
 app.use('/api/users', usersRouter);
+app.use('/api/e2ee/v4', e2eeLimiter, e2eeV4Router);
 app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
@@ -347,6 +362,7 @@ app.use('/api/mentions', mentionsRouter);
 app.use('/api/activity-reports', activityReportsRouter);
 app.use('/api/search-index', searchIndexRouter);
 app.use('/api/orgs', rolesRouter);
+app.use('/api/orgs', itemAccessRouter);
 app.use('/api/orgs', agendaRouter);
 app.use('/api/orgs', calendarAccessRouter);
 app.use('/api/orgs', externalCalendarConnectionsRouter);

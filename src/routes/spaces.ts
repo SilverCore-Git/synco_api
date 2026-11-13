@@ -6,6 +6,7 @@ import { validateRequest } from '../middleware/validation.js';
 import { WorkSpace } from '@/types/types.js';
 import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
 import getPermission from '@/utils/getPermission.js';
+import { filterVisibleFileTree } from '@/utils/resolvePermission.js';
 import { isSpaceMember, requireSpaceAccess } from '@/utils/access.js';
 import { revokeSpaceMembership } from '@/services/membershipRevocation.js';
 import { emitFileDeleted, emitFolderEvent, emitFolderDeleted } from '@/cdn/fileEvents.js';
@@ -358,7 +359,7 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
       return;
     }
 
-    const [folders, files] = await Promise.all([
+    const [allFolders, allFiles, space] = await Promise.all([
       prisma.folder.findMany({
         where: { workspaceId: spaceId },
         include: { _count: { select: { folderPermissions: true } } }
@@ -367,8 +368,15 @@ router.get('/:spaceId/files', checkFilesEnabled, async (req: Request, res: Respo
         where: { workspaceId: spaceId },
         include: { _count: { select: { filePermissions: true } } },
         orderBy: { createdAt: 'desc' }
-      })
+      }),
+      prisma.workSpace.findUnique({ where: { id: spaceId }, select: { orgId: true } }),
     ]);
+
+    // « Aucun accès » posé dans Gérer les accès : l'élément (et, pour un
+    // dossier, son contenu) disparaît de la liste.
+    const { folders, files } = space
+      ? await filterVisibleFileTree(userId, space.orgId, perm, allFolders, allFiles)
+      : { folders: [], files: [] };
 
     const formatFiles = (files: any[]) => {
       return files.map((file) => ({
@@ -402,7 +410,7 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
 
     const perm = await getPermission(userId, { spaceId });
 
-    if (!perm || !perm.permissions['CONTENT_DELETE']) {
+    if (!perm) {
       res.status(403).json({ error: 'Unauthorized' });
       return;
     }
@@ -425,6 +433,12 @@ router.delete('/:spaceId/files/:fileId', checkFilesEnabled, async (req: Request,
 
     if (!file) {
       res.status(404).json({ error: 'File not found' });
+      return;
+    }
+
+    // Chacun supprime ses propres fichiers ; FILE_DELETE porte sur ceux des autres.
+    if (file.ownerId !== userId && !perm.permissions['FILE_DELETE']) {
+      res.status(403).json({ error: 'Unauthorized' });
       return;
     }
 
@@ -587,8 +601,8 @@ router.patch('/:spaceId/files/move', checkFilesEnabled, validateRequest(validato
     }
 
     // Déplacer un fichier n'exigeait AUCUNE permission (audit P7).
-    if (!perm.permissions['FOLDER_MANAGE']) {
-      res.status(403).json({ error: 'Unauthorized: permission FOLDER_MANAGE requise' });
+    if (!perm.permissions['FILE_ORGANIZE']) {
+      res.status(403).json({ error: 'Unauthorized: permission FILE_ORGANIZE requise' });
       return;
     }
 
@@ -658,8 +672,8 @@ router.patch('/:spaceId/folders/move', checkFilesEnabled, async (req: Request, r
     }
 
     // Déplacer un dossier n'exigeait AUCUNE permission (audit P7).
-    if (!perm.permissions['FOLDER_MANAGE']) {
-      res.status(403).json({ error: 'Unauthorized: permission FOLDER_MANAGE requise' });
+    if (!perm.permissions['FILE_ORGANIZE']) {
+      res.status(403).json({ error: 'Unauthorized: permission FILE_ORGANIZE requise' });
       return;
     }
 
@@ -711,7 +725,8 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
 
     const perm = await getPermission(userId, { spaceId, orgId });
 
-    if (!perm || !perm.permissions['FOLDER_CREATE'])
+    // Créer un dossier, c'est déposer du contenu : UPLOAD.
+    if (!perm || !perm.permissions['UPLOAD'])
     {
       res.status(403).json({ error: 'Unauthorized: You do not have permission to create folders' });
       return;
@@ -771,9 +786,9 @@ router.patch('/:spaceId/folders/:folderId', checkFilesEnabled, validateRequest(v
     // de dossier comptent.
     const perm = await getPermission(userId, { spaceId, folderId });
 
-    // FOLDER_MANAGE et appartenance à l'espace : être membre de l'org
+    // FILE_ORGANIZE et appartenance à l'espace : être membre de l'org
     // suffisait (audit QA12).
-    if (!perm || !perm.permissions['FOLDER_MANAGE'] || !(await isSpaceMember(userId, spaceId, perm)))
+    if (!perm || !perm.permissions['FILE_ORGANIZE'] || !(await isSpaceMember(userId, spaceId, perm)))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -819,7 +834,7 @@ router.delete('/:spaceId/folders/:folderId', checkFilesEnabled, async (req: Requ
 
     const perm = await getPermission(userId, { spaceId });
     // Membre de l'espace, pas seulement de l'org (audit QA12).
-    if (!perm || !perm.permissions['FOLDER_DELETE'] || !(await isSpaceMember(userId, spaceId, perm)))
+    if (!perm || !perm.permissions['FILE_DELETE'] || !(await isSpaceMember(userId, spaceId, perm)))
     {
       res.status(403).json({ error: 'Unauthorized' });
       return;
@@ -895,9 +910,13 @@ router.get('/:spaceId/folders', checkFilesEnabled, async (req: Request, res: Res
       return;
     }
 
-    const folders = await prisma.folder.findMany({
-      where: { workspaceId: spaceId, parentId: null }
-    });
+    const [rootFolders, space] = await Promise.all([
+      prisma.folder.findMany({ where: { workspaceId: spaceId, parentId: null } }),
+      prisma.workSpace.findUnique({ where: { id: spaceId }, select: { orgId: true } }),
+    ]);
+    const { folders } = space
+      ? await filterVisibleFileTree(userId, space.orgId, perm, rootFolders, [])
+      : { folders: [] as typeof rootFolders };
     
     folders.sort((a, b) => a.name.localeCompare(b.name));
 

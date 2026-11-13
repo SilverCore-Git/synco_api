@@ -5,8 +5,9 @@ import authMiddleware from '../middleware/authMiddleware.js';
 import { checkTodoEnabled } from '../middleware/todoModule.js';
 import { io } from '../websocket/ws.js';
 import { createAndSendNotification } from '../services/notificationService.js';
-import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, canEditTodoList, notifyTaskAssignment, canAccessTaskScope, emitTaskEvent } from '../services/tasksService.js';
+import { getUserMaxRolePosition, createTask, updateTask, deleteTask, getTask, listMyTasks, filterOrgTagIds, canEditTask, canEditTodoList, actsAsTaskCreator, notifyTaskAssignment, canAccessTaskScope, emitTaskEvent } from '../services/tasksService.js';
 import { referencesSidecarSchema } from '../validators/index.js';
+import { recordTaskEvents, creationEvents } from '../services/taskEvents.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -54,6 +55,7 @@ const updateTaskSchema = z.object({
     todoListId: z.string().optional().nullable(), // For moving tasks between lists
     archived: z.boolean().optional(),
     stackId: z.string().uuid().optional().nullable(), // Pile Kanban (null = hors pile)
+    spaceId: z.string().optional().nullable(), // Déplacer la tâche (null = Général)
     references: referencesSidecarSchema.optional()
 });
 
@@ -408,14 +410,20 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
         // La liste peut appartenir à un autre espace que celui déclaré.
         if (!(await canAccessTaskScope(userId, orgId, list.spaceId))) return res.status(403).json({ error: "Vous n'avez pas accès à cet espace." });
 
+        // Même règle que createTask() : TASK_CREATE, résolu sur le space visé.
+        const createPerm = await getPermission(userId, { orgId, spaceId: validated.spaceId ?? undefined });
+        if (!validated.parentTaskId && !createPerm?.isOwner && !createPerm?.permissions['TASK_CREATE']) {
+            return res.status(403).json({ error: "Vous n'avez pas la permission de créer une tâche." });
+        }
+
         const { assigneeIds, tagIds, parentTaskId, ...taskData } = validated;
 
         if (parentTaskId) {
             const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
             if (!parentTask) return res.status(404).json({ error: 'Parent task not found' });
 
-            const isCreator = parentTask.creatorId === userId;
-            const perm = await getPermission(userId, { orgId });
+            const isCreator = await actsAsTaskCreator(userId, parentTask);
+            const perm = await getPermission(userId, { orgId, spaceId: parentTask.spaceId ?? undefined });
 
             if (!isCreator && !perm?.isOwner) {
                 if (!perm?.permissions['TASK_SUBTASK_ALL']) {
@@ -453,6 +461,8 @@ router.post('/:orgId/lists/:listId/tasks', checkTodoEnabled, async (req: Request
                 tags: { select: tagSelect }
             }
         });
+
+        await recordTaskEvents(task, userId, creationEvents(task.status, validAssigneeIds ?? []));
 
         if (validAssigneeIds && validAssigneeIds.length > 0) {
             await notifyTaskAssignment(task, validAssigneeIds, userId);

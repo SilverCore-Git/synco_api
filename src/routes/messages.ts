@@ -125,7 +125,7 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
             // Même règle que le chemin WebSocket : `role === 'ADMIN'` n'était
             // jamais écrit dans OrgMember.role, les administrateurs étaient
             // refusés (audit QA20).
-            if (perm && (perm.isOwner || perm.permissions['FOLDER_MANAGE'])) {
+            if (perm && (perm.isOwner || perm.permissions['THREAD_MANAGE'])) {
                 canWrite = true;
             }
         }
@@ -359,13 +359,13 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
     }
 
     // Vérifier que l'utilisateur est le propriétaire du message (le créateur du
-    // webhook pour un message webhook) OU a la permission CONTENT_DELETE sur le thread
+    // webhook pour un message webhook) OU a la permission MESSAGE_DELETE sur le thread
     const isOwner = message.isWebhook
       ? message.webhookCreatorId === userId
       : message.senderId === userId;
 
     const perm = await getPermission(userId, { threadId: message.threadId });
-    if (!perm || (!isOwner && !perm.permissions['CONTENT_DELETE'])) {
+    if (!perm || (!isOwner && !perm.permissions['MESSAGE_DELETE'])) {
       res.status(403).json({ error: 'Forbidden: You do not have permission to delete this message' });
       return;
     }

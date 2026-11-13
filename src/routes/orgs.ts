@@ -7,6 +7,7 @@ import getPermission from '@/utils/getPermission.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
 import { applyAiConfigUpdate, AiConfigError } from '@/services/ai/orgAiConfig.js';
+import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
 
 
 const router = Router();
@@ -294,7 +295,11 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         include: orgViewInclude(userId),
       });
 
-      res.json(parsePrismaOrg(org));
+      const parsed = parsePrismaOrg(org);
+
+      if (activeModules) emitOrgModulesUpdated(orgId, parsed.features, parsed.activeModules);
+
+      res.json(parsed);
 
     } 
     catch (error) {

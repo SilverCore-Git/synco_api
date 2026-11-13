@@ -121,16 +121,18 @@ const getUser = async (userId: string) => {
 async function getThreadManagePermission(userId: string, threadId: string, orgId: string) {
     const target = await prisma.thread.findUnique({
         where: { id: threadId },
-        select: { organizationId: true, workspaceId: true, workspace: { select: { orgId: true } } },
+        select: { organizationId: true, workspaceId: true, ownerId: true, workspace: { select: { orgId: true } } },
     });
     const realOrgId = target?.organizationId ?? target?.workspace?.orgId;
     if (!target || !realOrgId || realOrgId !== orgId) return null;
 
     // Accès réel au salon (privé, espace) en plus des droits : un porteur de
-    // FOLDER_MANAGE / FOLDER_DELETE gérait un salon privé sans en être membre
+    // THREAD_MANAGE / THREAD_DELETE gérait un salon privé sans en être membre
     // (audit QA13). requireThreadAccess résout déjà les surcharges d'espace.
     const access = await requireThreadAccess(userId, threadId);
-    return access.ok ? access.perm : null;
+    // Le créateur d'un thread le gère et le supprime toujours ; THREAD_MANAGE
+    // et THREAD_DELETE portent sur les threads des autres.
+    return access.ok ? { ...access.perm, isThreadOwner: target.ownerId === userId } : null;
 }
 
 export default (io: Server, socket: Socket) => {
@@ -486,7 +488,7 @@ export default (io: Server, socket: Socket) => {
                 const canWrite = thread.ownerId === userId ||
                                  thread.writersId.includes(userId) ||
                                  perms.isOwner ||
-                                 perms.permissions['FOLDER_MANAGE'];
+                                 perms.permissions['THREAD_MANAGE'];
                 if (!canWrite) {
                     if (callback) callback({ error: "Ce salon est en lecture seule" });
                     return socket.emit("error", "Ce salon est en lecture seule.");
@@ -823,7 +825,7 @@ export default (io: Server, socket: Socket) => {
         try {
 
             const perms = await getThreadManagePermission(userId, threadId, orgId);
-            if (!perms || (!perms.isOwner && !perms.permissions['FOLDER_DELETE'])) {
+            if (!perms || (!perms.isOwner && !perms.isThreadOwner && !perms.permissions['THREAD_DELETE'])) {
                 return socket.emit("error", "Interdit.");
             }
 
@@ -860,7 +862,7 @@ export default (io: Server, socket: Socket) => {
         try {
 
             const perms = await getThreadManagePermission(userId, threadId, orgId);
-            if (!perms || (!perms.isOwner && !perms.permissions['FOLDER_MANAGE'])) {
+            if (!perms || (!perms.isOwner && !perms.isThreadOwner && !perms.permissions['THREAD_MANAGE'])) {
                 return socket.emit("error", "Interdit.");
             }
 

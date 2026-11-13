@@ -3,6 +3,7 @@ import {
   SYSTEM_ROLES,
   SYSTEM_ROLE_DEFAULTS,
   PERMISSION_KEYS,
+  normalizePermissionValues,
   type Permission,
   type PermissionValue,
 } from '@/config/permissions.config.js';
@@ -154,16 +155,24 @@ export async function resolveRoleEffectivePermissions(
   roleName: string
 ): Promise<Record<Permission, PermissionValue>> {
   const dbPerms = await prisma.rolePermission.findMany({ where: { roleId } });
-  const systemDefaults = SYSTEM_ROLE_DEFAULTS[roleName];
+  return effectiveRoleValues(dbPerms, roleName);
+}
 
+/**
+ * Valeurs d'un rôle au format actuel : lignes en base (anciennes clés
+ * converties), complétées par les defaults système pour les clés absentes
+ * ou laissées à `INHERIT`.
+ */
+export function effectiveRoleValues(
+  rows: ReadonlyArray<{ permission: string; value: string }>,
+  roleName: string
+): Record<Permission, PermissionValue> {
+  const stored = normalizePermissionValues(rows);
+  const systemDefaults = SYSTEM_ROLE_DEFAULTS[roleName];
   const effective = {} as Record<Permission, PermissionValue>;
   for (const key of PERMISSION_KEYS) {
-    const dbPerm = dbPerms.find(p => p.permission === key);
-    if (dbPerm && dbPerm.value !== 'INHERIT') {
-      effective[key] = dbPerm.value as PermissionValue;
-    } else {
-      effective[key] = systemDefaults?.[key] ?? 'INHERIT';
-    }
+    const value = stored[key];
+    effective[key] = value && value !== 'INHERIT' ? value : (systemDefaults?.[key] ?? 'INHERIT');
   }
   return effective;
 }
@@ -245,6 +254,7 @@ export async function checkOverrideChange(
   perm: { isOwner: boolean; permissions: Partial<Record<string, boolean>> },
   previous: OverrideInput[],
   next: OverrideInput[],
+  options: { allowEqualRank?: boolean } = {},
 ): Promise<{ status: number; error: string; permissions?: string[] } | null> {
   const roleIds = [...new Set(next.map(o => o.roleId).filter((id): id is string => !!id))];
   const userIds = [...new Set(next.map(o => o.userId).filter((id): id is string => !!id))];
@@ -269,7 +279,9 @@ export async function checkOverrideChange(
     return { status: 403, error: 'Vous ne pouvez pas modifier une surcharge portant sur une permission que vous ne possédez pas', permissions: notHeld };
   }
 
-  const actorRank = await getMemberRank(orgId, actorId);
+  // Le propriétaire d'un space règle aussi les rôles de son propre rang (un
+  // simple membre propriétaire configure MEMBER chez lui) ; jamais au-dessus.
+  const actorRank = (await getMemberRank(orgId, actorId)) + (options.allowEqualRank ? 1 : 0);
   const changedRoleIds = [...new Set(changed.map(o => o.roleId).filter((id): id is string => !!id))];
   if (changedRoleIds.length) {
     const roles = await prisma.role.findMany({ where: { id: { in: changedRoleIds } }, select: { position: true } });

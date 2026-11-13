@@ -2,8 +2,13 @@ import { prisma } from '@/lib/prisma.js';
 import {
   type Permission,
   type PermissionValue,
+  type OverrideLevel,
   PERMISSION_KEYS,
+  SPACE_PERMISSION_KEYS,
   SYSTEM_ROLE_DEFAULTS,
+  mergePermissionValues,
+  normalizeOverrides,
+  normalizePermissionValues,
 } from '@/config/permissions.config.js';
 
 // ─── Types de résultat ──────────────────────────────────────────────────────
@@ -39,6 +44,9 @@ export interface FullResolvedPermissions {
  *   4. Permissions par défaut du/des rôle(s) (RolePermission)
  *   5. Permissions système par défaut (SYSTEM_ROLE_DEFAULTS)
  *
+ * Les permissions d'organisation (scope `org`) ne viennent que des rôles :
+ * chaque niveau de surcharge n'accepte que ses propres clés (OVERRIDABLE_KEYS).
+ *
  * Règle multi-rôles : DENY > ALLOW > INHERIT
  *
  * @returns null si l'utilisateur n'est pas membre de l'organisation
@@ -56,9 +64,19 @@ export async function resolvePermissions(
  * déjà chargés — évite à getPermission() de refaire un orgMember.findFirst
  * identique juste après (c'était une requête dupliquée sur chaque appel).
  */
+export interface ResolveOptions {
+  /**
+   * Ignore les surcharges individuelles de l'utilisateur posées sur CET
+   * élément : sert à afficher ce qu'il aurait « par défaut » dans la
+   * fenêtre Gérer les accès.
+   */
+  ignoreUserOverrideOn?: { fileId?: string; folderId?: string };
+}
+
 export async function resolvePermissionsFull(
   userId: string,
-  target: PermissionTarget
+  target: PermissionTarget,
+  options: ResolveOptions = {}
 ): Promise<FullResolvedPermissions | null> {
 
   // ── 0. Vérifier l'appartenance à l'organisation ──────────────────────────
@@ -97,10 +115,14 @@ export async function resolvePermissionsFull(
   // (cf. audit CRIT-A). On résout donc systématiquement l'orgId réel de la
   // ressource avant tout bypass, et on refuse en cas de désaccord.
   let targetOwnerId: string | null = null;
+  // Un fichier hérite des surcharges de son dossier (et de ses parents) :
+  // sans ça, « aucun accès » sur un dossier laissait ses fichiers ouverts.
+  let folderForChain = target.folderId;
   if (target.fileId) {
-    const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { ownerId: true, orgId: true } });
+    const f = await prisma.storedFile.findUnique({ where: { id: target.fileId }, select: { ownerId: true, orgId: true, folderId: true } });
     if (!f || f.orgId !== target.orgId) return null;
     targetOwnerId = f.ownerId;
+    folderForChain ??= f.folderId ?? undefined;
   } else if (target.folderId) {
     const f = await prisma.folder.findUnique({ where: { id: target.folderId }, select: { ownerId: true, orgId: true } });
     if (!f || f.orgId !== target.orgId) return null;
@@ -117,17 +139,6 @@ export async function resolvePermissionsFull(
     return {
       role: member.role,
       isOrgOwner: true,
-      permissions: Object.fromEntries(
-        PERMISSION_KEYS.map(k => [k, true])
-      ) as ResolvedPermissions,
-    };
-  }
-
-  if (targetOwnerId === userId) {
-    // L'utilisateur est le propriétaire du fichier/dossier/espace : FULL ACCESS
-    return {
-      role: member.role,
-      isOrgOwner: false,
       permissions: Object.fromEntries(
         PERMISSION_KEYS.map(k => [k, true])
       ) as ResolvedPermissions,
@@ -170,14 +181,17 @@ export async function resolvePermissionsFull(
 
   const roleDefaults: Record<string, PermissionValue> = {};
 
+  // Lignes en base lues au format actuel (anciennes clés FOLDER_* converties).
+  const normalizedRoles = userRoles.map(role => ({ name: role.name, values: normalizePermissionValues(role.permissions) }));
+
   for (const perm of PERMISSION_KEYS) {
     const values: PermissionValue[] = [];
 
-    for (const role of userRoles) {
+    for (const role of normalizedRoles) {
       // D'abord chercher dans les RolePermission DB
-      const dbPerm = role.permissions.find(rp => rp.permission === perm);
-      if (dbPerm) {
-        values.push(dbPerm.value as PermissionValue);
+      const dbValue = role.values[perm];
+      if (dbValue !== undefined) {
+        values.push(dbValue);
       } else {
         // Fallback sur les defaults système
         const systemDefaults = SYSTEM_ROLE_DEFAULTS[role.name];
@@ -195,7 +209,7 @@ export async function resolvePermissionsFull(
       }
     }
 
-    roleDefaults[perm] = mergeValues(values);
+    roleDefaults[perm] = mergePermissionValues(values);
   }
 
   // ── 3. Collecter les overrides (du plus général au plus spécifique) ──────
@@ -213,14 +227,14 @@ export async function resolvePermissionsFull(
         ],
       },
     });
-    spaceOverrides = buildOverrideMap(spacePerms, userId);
+    spaceOverrides = buildOverrideMap(spacePerms, userId, 'space');
   }
 
   // 3b. Overrides Dossier (+ remontée des parents)
   let folderOverrides: Record<string, PermissionValue> = {};
-  if (target.folderId) {
+  if (folderForChain) {
     folderOverrides = await resolveFolderOverrides(
-      target.folderId, roleIds, userId
+      folderForChain, roleIds, userId, options.ignoreUserOverrideOn?.folderId
     );
   }
 
@@ -236,7 +250,8 @@ export async function resolvePermissionsFull(
         ],
       },
     });
-    fileOverrides = buildOverrideMap(filePerms, userId);
+    const ignored = options.ignoreUserOverrideOn?.fileId === target.fileId;
+    fileOverrides = buildOverrideMap(ignored ? filePerms.filter(p => p.userId !== userId) : filePerms, userId, 'file');
   }
 
   // ── 4. Résolution finale ────────────────────────────────────────────────
@@ -251,6 +266,13 @@ export async function resolvePermissionsFull(
       roleDefaults,     // Priorité 4 (plus général)
     ]);
     result[perm] = finalValue === 'ALLOW';
+  }
+
+  // Propriétaire du space, du dossier ou du fichier : tout ce qui se règle à
+  // ce niveau lui est acquis. Les permissions d'organisation restent celles
+  // de ses rôles — être propriétaire d'un space ne donne pas ORG_ROLES.
+  if (targetOwnerId === userId) {
+    for (const perm of SPACE_PERMISSION_KEYS) result[perm] = true;
   }
 
   return {
@@ -279,24 +301,17 @@ export async function hasPermission(
 // ─── Fonctions utilitaires internes ─────────────────────────────────────────
 
 /**
- * Fusionne les valeurs de permission de plusieurs rôles.
- * Règle : DENY > ALLOW > INHERIT
- */
-function mergeValues(values: PermissionValue[]): PermissionValue {
-  if (values.includes('DENY')) return 'DENY';
-  if (values.includes('ALLOW')) return 'ALLOW';
-  return 'INHERIT';
-}
-
-/**
  * Construit une map permission → valeur à partir d'une liste d'overrides.
  * Les overrides individuels (userId) ont priorité sur les overrides de rôle.
  */
 function buildOverrideMap(
-  perms: Array<{ permission: string; value: string; roleId: string | null; userId: string | null }>,
-  targetUserId: string
+  rawPerms: Array<{ permission: string; value: string; roleId: string | null; userId: string | null }>,
+  targetUserId: string,
+  level: OverrideLevel
 ): Record<string, PermissionValue> {
   const map: Record<string, PermissionValue> = {};
+  // Format actuel, et seulement les clés que ce niveau accepte.
+  const perms = normalizeOverrides(rawPerms, level);
 
   // D'abord les overrides de rôle (moins prioritaires)
   const rolePerms = perms.filter(p => p.roleId && !p.userId);
@@ -305,7 +320,7 @@ function buildOverrideMap(
       .filter(p => p.permission === perm)
       .map(p => p.value as PermissionValue);
     if (values.length > 0) {
-      map[perm] = mergeValues(values);
+      map[perm] = mergePermissionValues(values);
     }
   }
 
@@ -327,7 +342,8 @@ function buildOverrideMap(
 async function resolveFolderOverrides(
   folderId: string,
   roleIds: string[],
-  userId: string
+  userId: string,
+  ignoreUserOverrideOnFolderId?: string
 ): Promise<Record<string, PermissionValue>> {
   // Collecter la chaîne de dossiers (enfant → racine)
   const folderChain: string[] = [];
@@ -361,8 +377,9 @@ async function resolveFolderOverrides(
   const result: Record<string, PermissionValue> = {};
 
   for (const fid of folderChain.reverse()) {
-    const folderPerms = allPerms.filter(p => p.folderId === fid);
-    const folderMap = buildOverrideMap(folderPerms, userId);
+    const folderPerms = allPerms.filter(p => p.folderId === fid
+      && !(fid === ignoreUserOverrideOnFolderId && p.userId === userId));
+    const folderMap = buildOverrideMap(folderPerms, userId, 'folder');
     for (const [perm, val] of Object.entries(folderMap)) {
       if (val !== 'INHERIT') {
         result[perm] = val;
@@ -389,4 +406,68 @@ function resolveChain(
   }
   // Aucun override explicite — deny par défaut (sécurité)
   return 'DENY';
+}
+
+// ─── Visibilité d'une arborescence de fichiers (en lot) ─────────────────────
+
+/**
+ * Filtre les dossiers et fichiers d'un space que l'utilisateur peut voir
+ * (VIEW), en tenant compte des surcharges de dossier (héritées par leur
+ * contenu) et de fichier. `base` est le résultat déjà résolu au niveau du
+ * space. Une requête par table, quel que soit le nombre d'éléments : la liste
+ * des fichiers d'un space ne doit pas coûter une résolution par fichier.
+ */
+export async function filterVisibleFileTree<
+  F extends { id: string; parentId: string | null; ownerId: string },
+  S extends { id: string; folderId: string | null; ownerId: string },
+>(
+  userId: string,
+  orgId: string,
+  base: { isOwner: boolean; permissions: ResolvedPermissions },
+  folders: F[],
+  files: S[],
+): Promise<{ folders: F[]; files: S[] }> {
+  if (base.isOwner) return { folders, files };
+
+  const member = await prisma.orgMember.findFirst({
+    where: { userId, organizationId: orgId },
+    select: { role: true, memberRoles: { select: { roleId: true } } },
+  });
+  let roleIds = member?.memberRoles.map(mr => mr.roleId) ?? [];
+  if (roleIds.length === 0 && member?.role) {
+    const legacy = await prisma.role.findFirst({ where: { orgId, name: member.role }, select: { id: true } });
+    if (legacy) roleIds = [legacy.id];
+  }
+  const who = { OR: [{ roleId: { in: roleIds } }, { userId }] };
+
+  const [folderRows, fileRows] = await Promise.all([
+    folders.length ? prisma.folderPermission.findMany({ where: { folderId: { in: folders.map(f => f.id) }, ...who } }) : [],
+    files.length ? prisma.filePermission.findMany({ where: { fileId: { in: files.map(f => f.id) }, ...who } }) : [],
+  ]);
+
+  const baseValue: Record<string, PermissionValue> = {};
+  for (const perm of PERMISSION_KEYS) baseValue[perm] = base.permissions[perm] ? 'ALLOW' : 'DENY';
+
+  // Surcharges effectives d'un dossier : celles de ses parents, écrasées par les siennes.
+  const folderById = new Map(folders.map(f => [f.id, f]));
+  const effective = new Map<string, Record<string, PermissionValue>>();
+  const folderEffective = (id: string, depth = 0): Record<string, PermissionValue> => {
+    const cached = effective.get(id);
+    if (cached) return cached;
+    const folder = folderById.get(id);
+    const parent = folder?.parentId && depth < 20 ? folderEffective(folder.parentId, depth + 1) : baseValue;
+    const own = buildOverrideMap(folderRows.filter(r => r.folderId === id), userId, 'folder');
+    const merged = { ...parent, ...own };
+    effective.set(id, merged);
+    return merged;
+  };
+
+  const visibleFolders = folders.filter(f => f.ownerId === userId || folderEffective(f.id)['VIEW'] === 'ALLOW');
+  const visibleFiles = files.filter(file => {
+    if (file.ownerId === userId) return true;
+    const inherited = file.folderId ? folderEffective(file.folderId) : baseValue;
+    const own = buildOverrideMap(fileRows.filter(r => r.fileId === file.id), userId, 'file');
+    return ({ ...inherited, ...own })['VIEW'] === 'ALLOW';
+  });
+  return { folders: visibleFolders, files: visibleFiles };
 }

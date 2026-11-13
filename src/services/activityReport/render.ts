@@ -12,7 +12,7 @@
  */
 
 import type { ActivityReportDisplayMode, ActivityReportSectionType } from '@prisma/client';
-import { BRAND, TONES, escapeHtml, safeUrl, ctaButton, renderShell, type Tone } from '../emailLayout.js';
+import { BRAND, INK, INK_BODY, INK_SOFT, RULE, TONES, escapeHtml, safeUrl, ctaButton, renderShell, type Tone } from '../emailLayout.js';
 import { SECTION_LABEL, type SectionItem, type SectionResult } from './types.js';
 
 export interface RenderSection {
@@ -41,10 +41,6 @@ export interface RenderedReport {
     html: string;
     text: string;
 }
-
-const INK = '#141b22';
-const INK_SOFT = '#5b6472';
-const RULE = '#e9ecef';
 
 function absolute(appDomain: string, route?: string): string | undefined {
     if (!route) return undefined;
@@ -266,7 +262,7 @@ export function renderReport(input: RenderReportInput): RenderedReport {
         ? `
           <tr>
             <td class="pad-x" style="padding:0 32px 22px 32px;">
-              <div class="intro" style="padding:14px 16px;background-color:#f1f8f5;border-left:3px solid ${BRAND};border-radius:0 8px 8px 0;font-size:14px;line-height:21px;color:#3f4b54;">
+              <div class="intro" style="padding:14px 16px;background-color:#f1f8f5;border-left:3px solid ${BRAND};border-radius:0 8px 8px 0;font-size:14px;line-height:21px;color:${INK_BODY};">
                 ${escapeHtml(input.introText.trim()).replace(/\r?\n/g, '<br />')}
               </div>
             </td>

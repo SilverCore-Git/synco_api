@@ -3,6 +3,9 @@ import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember, requireThreadAccess } from '@/utils/access.js';
 import { getSupportRole } from '@/services/supportService.js';
 
+/** Lire, ou supprimer (FILE_DELETE ; MESSAGE_DELETE pour une pièce jointe). */
+export type FileAction = 'READ' | 'DELETE';
+
 export type FileScope = {
     id?: string;
     ownerId?: string | null;
@@ -22,7 +25,7 @@ export type FileScope = {
  * permission READ comme le reste des fichiers (un fichier de support n'a pas
  * d'orgId sur lequel accrocher une permission).
  *
- * READ est ouvert à tout ce cercle (le ticket est partagé). CONTENT_DELETE
+ * READ est ouvert à tout ce cercle (le ticket est partagé). DELETE
  * est plus restreint : "tout le monde peut écrire dans tout ticket" ne doit
  * pas dire "n'importe qui peut supprimer la pièce jointe d'un autre" — le
  * propriétaire du fichier (déjà court-circuité par canAccessStoredFile avant
@@ -32,7 +35,7 @@ export type FileScope = {
 async function canAccessSupportFile(
     userId: string,
     supportMessageId: string,
-    permission: 'READ' | 'CONTENT_DELETE',
+    permission: FileAction,
 ): Promise<boolean> {
     const message = await prisma.supportMessage.findUnique({
         where: { id: supportMessageId },
@@ -41,7 +44,7 @@ async function canAccessSupportFile(
     if (!message) return false;
 
     const role = await getSupportRole(userId);
-    if (permission === 'CONTENT_DELETE') return role === 'admin' || role === 'superadmin';
+    if (permission === 'DELETE') return role === 'admin' || role === 'superadmin';
 
     if (role !== null) return true; // équipe : PUBLIC + INTERNAL
     return message.channel === 'PUBLIC' && message.ticket.creatorId === userId;
@@ -100,7 +103,7 @@ export async function fileContainerAllows(
 export async function canAccessStoredFile(
     userId: string,
     file: FileScope,
-    permission: 'READ' | 'CONTENT_DELETE'
+    permission: FileAction
 ): Promise<boolean> {
     if (file.ownerId === userId) return true;
 
@@ -108,11 +111,16 @@ export async function canAccessStoredFile(
         return await canAccessSupportFile(userId, file.supportMessageId, permission);
     }
 
+    // Résolu sur le fichier lui-même (et donc son dossier) : les accès réglés
+    // dans « Gérer les accès » s'appliquent au téléchargement.
     const perm = await getPermission(userId, {
+        fileId: file.id,
         spaceId: file.workspaceId || undefined,
         orgId: file.orgId || undefined,
     });
-    if (!perm || !perm.permissions[permission]) return false;
+    // Supprimer la pièce jointe d'un message, c'est modérer le message.
+    const key = permission === 'READ' ? 'READ' : (file.messageId || file.dmMessageId ? 'MESSAGE_DELETE' : 'FILE_DELETE');
+    if (!perm || !perm.permissions[key]) return false;
 
     return await fileContainerAllows(userId, file, perm);
 }
@@ -134,15 +142,16 @@ export type FolderScope = {
 export async function canAccessFolder(
     userId: string,
     folder: FolderScope,
-    permission: 'READ' | 'CONTENT_DELETE'
+    permission: FileAction
 ): Promise<boolean> {
     if (folder.ownerId === userId) return true;
 
     const perm = await getPermission(userId, {
+        folderId: folder.id,
         spaceId: folder.workspaceId || undefined,
         orgId: folder.orgId || undefined,
     });
-    if (!perm || !perm.permissions[permission]) return false;
+    if (!perm || !perm.permissions[permission === 'READ' ? 'READ' : 'FILE_DELETE']) return false;
 
     if (folder.workspaceId) return await isSpaceMember(userId, folder.workspaceId, perm);
     return true; // dossier d'organisation : contrôle org-level déjà fait ci-dessus

@@ -5,8 +5,16 @@ import getPermission, { invalidateUserPermissions } from '@/utils/getPermission.
 import {
   PERMISSION_KEYS,
   PERMISSION_REGISTRY,
-  permissionSchema,
+  PERMISSION_GROUPS,
+  OVERRIDABLE_KEYS,
+  permissionInputSchema,
   permissionValueSchema,
+  expandPermissionInput,
+  normalizeOverrides,
+  isPermissionKey,
+  type OverrideLevel,
+  type Permission,
+  type PermissionValue,
 } from '@/config/permissions.config.js';
 import { io } from '@/websocket/ws.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
@@ -15,6 +23,7 @@ import {
   canActOnMember,
   canActOnRole,
   checkOverrideChange,
+  effectiveRoleValues,
   getMemberRank,
   isSystemRole,
 } from '@/services/roleService.js';
@@ -48,11 +57,17 @@ router.get('/:orgId/roles', async (req: Request, res: Response): Promise<void> =
       orderBy: { position: 'desc' },
     });
 
-    res.json(roles.map(r => ({
-      ...r,
-      memberCount: r._count.memberRoles,
-      _count: undefined,
-    })));
+    // Permissions au format actuel et complètes : anciennes clés converties,
+    // clés jamais écrites remplacées par la valeur effective du rôle système.
+    res.json(roles.map(r => {
+      const values = effectiveRoleValues(r.permissions, r.name);
+      return {
+        ...r,
+        permissions: PERMISSION_KEYS.map(permission => ({ permission, value: values[permission] })),
+        memberCount: r._count.memberRoles,
+        _count: undefined,
+      };
+    }));
 
   } catch (error) {
     console.error('GET Roles Error:', error);
@@ -69,7 +84,7 @@ const createRoleSchema = z.object({
   // explicit decision from someone entitled to make it (see audit H2).
   position: z.number().int().min(1).max(89).optional(),
   permissions: z.record(
-    permissionSchema,
+    permissionInputSchema,
     permissionValueSchema
   ).optional(),
 });
@@ -91,7 +106,8 @@ router.post('/:orgId/roles', async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const { name, color, icon, position, permissions: permOverrides } = parsed.data;
+    const { name, color, icon, position } = parsed.data;
+    const permOverrides = parsed.data.permissions ? expandPermissionInput(parsed.data.permissions) : undefined;
 
     // On ne peut pas accorder à un rôle une permission qu'on ne détient pas
     // soi-même. Sans cette borne, ORG_ROLES devient une prise de contrôle
@@ -156,7 +172,7 @@ const updateRoleSchema = z.object({
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().nullable(),
   icon: z.string().max(32).optional().nullable(),
   permissions: z.record(
-    permissionSchema,
+    permissionInputSchema,
     permissionValueSchema
   ).optional(),
 });
@@ -191,7 +207,8 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
       return;
     }
 
-    const { name, color, icon, permissions: permUpdates } = parsed.data;
+    const { name, color, icon } = parsed.data;
+    const permUpdates = parsed.data.permissions ? expandPermissionInput(parsed.data.permissions) : undefined;
 
     if (!perm.isOwner) {
       // Hiérarchie : un délégué ne modifie que les rôles strictement en
@@ -206,9 +223,9 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
       // retrait : toute valeur modifiée (ALLOW, DENY ou INHERIT) sur une
       // permission que l'acteur ne détient pas est refusée (audit QA6).
       const current = await prisma.rolePermission.findMany({ where: { roleId }, select: { permission: true, value: true } });
-      const currentValue = new Map(current.map(p => [p.permission, p.value]));
+      const currentValue = effectiveRoleValues(current, role.name);
       const touching = Object.entries(permUpdates ?? {})
-        .filter(([k, v]) => (currentValue.get(k) ?? 'INHERIT') !== v && !perm.permissions[k as keyof typeof perm.permissions]);
+        .filter(([k, v]) => currentValue[k as Permission] !== v && !perm.permissions[k as Permission]);
       if (touching.length > 0) {
         res.status(403).json({
           error: 'Vous ne pouvez pas modifier une permission que vous ne possédez pas',
@@ -231,7 +248,7 @@ router.patch('/:orgId/roles/:roleId', async (req: Request, res: Response): Promi
     // Mettre à jour les permissions si fournies
     if (permUpdates) {
       for (const [permKey, value] of Object.entries(permUpdates)) {
-        if (!PERMISSION_KEYS.includes(permKey as any)) continue;
+        if (!isPermissionKey(permKey)) continue;
         await prisma.rolePermission.upsert({
           where: { roleId_permission: { roleId, permission: permKey } },
           create: { roleId, permission: permKey, value },
@@ -579,12 +596,9 @@ router.get('/:orgId/spaces/:spaceId/permissions', async (req: Request, res: Resp
       return;
     }
 
-    const permissions = await prisma.spacePermission.findMany({
-      where: { spaceId },
-      include: { role: { select: { id: true, name: true, color: true } } },
-    });
+    const permissions = await prisma.spacePermission.findMany({ where: { spaceId } });
 
-    res.json(permissions);
+    res.json(await presentOverrides(permissions, 'space'));
 
   } catch (error) {
     console.error('GET Space Permissions Error:', error);
@@ -597,10 +611,62 @@ const setPermissionsSchema = z.object({
   overrides: z.array(z.object({
     roleId: z.string().optional().nullable(),
     userId: z.string().optional().nullable(),
-    permission: permissionSchema,
+    // Ancienne clé acceptée (client pas encore à jour) : convertie ci-dessous.
+    permission: permissionInputSchema,
     value: permissionValueSchema,
   })),
 });
+
+type ParsedOverride = { roleId: string | null; userId: string | null; permission: Permission; value: PermissionValue };
+
+/**
+ * Corps d'une requête de surcharges → liste au format actuel, sans INHERIT.
+ * Refuse toute clé que le niveau n'accepte pas : une permission
+ * d'organisation ne se redéfinit pas dans un space, un dossier ou un fichier.
+ */
+function parseOverrides(body: unknown, level: OverrideLevel):
+  { ok: true; overrides: ParsedOverride[] } | { ok: false; status: number; body: Record<string, unknown> } {
+  const parsed = setPermissionsSchema.safeParse(body);
+  if (!parsed.success) {
+    return { ok: false, status: 400, body: { error: 'Données invalides', details: parsed.error.flatten() } };
+  }
+  const byTarget = new Map<string, { roleId: string | null; userId: string | null; input: Record<string, PermissionValue> }>();
+  for (const o of parsed.data.overrides) {
+    const k = `${o.roleId || ''}|${o.userId || ''}`;
+    let g = byTarget.get(k);
+    if (!g) byTarget.set(k, g = { roleId: o.roleId || null, userId: o.userId || null, input: {} });
+    g.input[o.permission] = o.value;
+  }
+  const overrides: ParsedOverride[] = [];
+  const refused = new Set<string>();
+  for (const g of byTarget.values()) {
+    for (const [permission, value] of Object.entries(expandPermissionInput(g.input)) as [Permission, PermissionValue][]) {
+      if (!OVERRIDABLE_KEYS[level].has(permission)) {
+        refused.add(permission);
+        continue;
+      }
+      if (value !== 'INHERIT') overrides.push({ roleId: g.roleId, userId: g.userId, permission, value });
+    }
+  }
+  if (refused.size > 0) {
+    return { ok: false, status: 400, body: { error: 'Ces permissions ne se règlent pas à ce niveau', permissions: [...refused] } };
+  }
+  return { ok: true, overrides };
+}
+
+/** Surcharges stockées → format actuel, avec le rôle joint pour l'affichage. */
+async function presentOverrides(
+  rows: Array<{ roleId: string | null; userId: string | null; permission: string; value: string }>,
+  level: OverrideLevel
+) {
+  const normalized = normalizeOverrides(rows, level);
+  const roleIds = [...new Set(normalized.map(o => o.roleId).filter((id): id is string => !!id))];
+  const roles = roleIds.length
+    ? await prisma.role.findMany({ where: { id: { in: roleIds } }, select: { id: true, name: true, color: true } })
+    : [];
+  const roleById = new Map(roles.map(r => [r.id, r]));
+  return normalized.map(o => ({ ...o, role: o.roleId ? roleById.get(o.roleId) ?? null : null }));
+}
 
 router.put('/:orgId/spaces/:spaceId/permissions', async (req: Request, res: Response): Promise<void> => {
   try {
@@ -608,55 +674,66 @@ router.put('/:orgId/spaces/:spaceId/permissions', async (req: Request, res: Resp
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
-    // Résolu au niveau org, sans spaceId : une surcharge déjà obtenue ne doit
-    // pas justifier la suivante (audit QA3).
-    const perm = await getPermission(userId, { orgId });
-    if (!perm || (!perm.isOwner && !perm.permissions['ORG_ROLES'])) {
-      res.status(403).json({ error: 'Seuls les administrateurs peuvent modifier les permissions' });
-      return;
-    }
-
-    const space = await prisma.workSpace.findFirst({ where: { id: spaceId, orgId }, select: { id: true } });
+    const space = await prisma.workSpace.findFirst({ where: { id: spaceId, orgId }, select: { id: true, ownerId: true } });
     if (!space) {
       res.status(404).json({ error: 'Espace introuvable dans cette organisation' });
       return;
     }
 
-    const parsed = setPermissionsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Données invalides', details: parsed.error.flatten() });
+    // Qui règle les permissions d'un space :
+    //   - le propriétaire de l'org, ou ORG_ROLES (résolu au niveau org, sans
+    //     spaceId : une surcharge déjà obtenue ne doit pas justifier la
+    //     suivante, audit QA3) ;
+    //   - le propriétaire du space, jusqu'à son propre rang ;
+    //   - un membre du space qui y détient SPACE_PERMISSIONS, strictement
+    //     sous son rang. checkOverrideChange borne dans les deux derniers cas
+    //     ce qu'il peut toucher aux permissions qu'il détient dans CE space.
+    const orgPerm = await getPermission(userId, { orgId });
+    if (!orgPerm) {
+      res.status(403).json({ error: 'Unauthorized' });
+      return;
+    }
+    let actorPerm: { isOwner: boolean; permissions: Partial<Record<string, boolean>> } = orgPerm;
+    let allowEqualRank = false;
+    if (!orgPerm.isOwner && !orgPerm.permissions['ORG_ROLES']) {
+      const spacePerm = await getPermission(userId, { orgId, spaceId });
+      const isSpaceOwner = space.ownerId === userId;
+      if (!spacePerm || !(await isSpaceMember(userId, spaceId, spacePerm))
+          || (!isSpaceOwner && !spacePerm.permissions['SPACE_PERMISSIONS'])) {
+        res.status(403).json({ error: 'Vous ne pouvez pas modifier les permissions de ce space' });
+        return;
+      }
+      actorPerm = spacePerm;
+      allowEqualRank = isSpaceOwner;
+    }
+
+    const parsed = parseOverrides(req.body, 'space');
+    if (!parsed.ok) {
+      res.status(parsed.status).json(parsed.body);
       return;
     }
 
-    const previous = await prisma.spacePermission.findMany({ where: { spaceId } });
-    const refusal = await checkOverrideChange(orgId, userId, perm, previous, parsed.data.overrides);
+    const previous = normalizeOverrides(await prisma.spacePermission.findMany({ where: { spaceId } }), 'space');
+    const refusal = await checkOverrideChange(orgId, userId, actorPerm, previous, parsed.overrides, { allowEqualRank });
     if (refusal) {
       res.status(refusal.status).json(refusal);
       return;
     }
 
-    // Remplacer tous les overrides de cet espace
+    // Remplacer tous les overrides de cet espace (les anciennes clés partent
+    // avec : on n'écrit que le format actuel).
     await prisma.$transaction(async (tx) => {
       await tx.spacePermission.deleteMany({ where: { spaceId } });
-      if (parsed.data.overrides.length > 0) {
+      if (parsed.overrides.length > 0) {
         await tx.spacePermission.createMany({
-          data: parsed.data.overrides.map(o => ({
-            spaceId,
-            roleId: o.roleId || null,
-            userId: o.userId || null,
-            permission: o.permission,
-            value: o.value,
-          })),
+          data: parsed.overrides.map(o => ({ spaceId, ...o })),
         });
       }
     });
 
-    const result = await prisma.spacePermission.findMany({
-      where: { spaceId },
-      include: { role: { select: { id: true, name: true, color: true } } },
-    });
+    io.to(`org:${orgId}`).emit('space:permissions-updated', { spaceId });
 
-    res.json(result);
+    res.json(await presentOverrides(await prisma.spacePermission.findMany({ where: { spaceId } }), 'space'));
 
   } catch (error) {
     console.error('PUT Space Permissions Error:', error);
@@ -696,12 +773,9 @@ router.get('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
       return;
     }
 
-    const permissions = await prisma.folderPermission.findMany({
-      where: { folderId },
-      include: { role: { select: { id: true, name: true, color: true } } },
-    });
+    const permissions = await prisma.folderPermission.findMany({ where: { folderId } });
 
-    res.json(permissions);
+    res.json(await presentOverrides(permissions, 'folder'));
 
   } catch (error) {
     console.error('GET Folder Permissions Error:', error);
@@ -738,14 +812,14 @@ router.put('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
       return;
     }
 
-    const parsed = setPermissionsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Données invalides', details: parsed.error.flatten() });
+    const parsed = parseOverrides(req.body, 'folder');
+    if (!parsed.ok) {
+      res.status(parsed.status).json(parsed.body);
       return;
     }
 
-    const previous = await prisma.folderPermission.findMany({ where: { folderId } });
-    const refusal = await checkOverrideChange(orgId, userId, perm, previous, parsed.data.overrides);
+    const previous = normalizeOverrides(await prisma.folderPermission.findMany({ where: { folderId } }), 'folder');
+    const refusal = await checkOverrideChange(orgId, userId, perm, previous, parsed.overrides);
     if (refusal) {
       res.status(refusal.status).json(refusal);
       return;
@@ -753,25 +827,14 @@ router.put('/:orgId/spaces/:spaceId/folders/:folderId/permissions', async (req: 
 
     await prisma.$transaction(async (tx) => {
       await tx.folderPermission.deleteMany({ where: { folderId } });
-      if (parsed.data.overrides.length > 0) {
+      if (parsed.overrides.length > 0) {
         await tx.folderPermission.createMany({
-          data: parsed.data.overrides.map(o => ({
-            folderId,
-            roleId: o.roleId || null,
-            userId: o.userId || null,
-            permission: o.permission,
-            value: o.value,
-          })),
+          data: parsed.overrides.map(o => ({ folderId, ...o })),
         });
       }
     });
 
-    const result = await prisma.folderPermission.findMany({
-      where: { folderId },
-      include: { role: { select: { id: true, name: true, color: true } } },
-    });
-
-    res.json(result);
+    res.json(await presentOverrides(await prisma.folderPermission.findMany({ where: { folderId } }), 'folder'));
 
   } catch (error) {
     console.error('PUT Folder Permissions Error:', error);
@@ -808,12 +871,9 @@ router.get('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
       return;
     }
 
-    const permissions = await prisma.filePermission.findMany({
-      where: { fileId },
-      include: { role: { select: { id: true, name: true, color: true } } },
-    });
+    const permissions = await prisma.filePermission.findMany({ where: { fileId } });
 
-    res.json(permissions);
+    res.json(await presentOverrides(permissions, 'file'));
 
   } catch (error) {
     console.error('GET File Permissions Error:', error);
@@ -846,14 +906,14 @@ router.put('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
       return;
     }
 
-    const parsed = setPermissionsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Données invalides', details: parsed.error.flatten() });
+    const parsed = parseOverrides(req.body, 'file');
+    if (!parsed.ok) {
+      res.status(parsed.status).json(parsed.body);
       return;
     }
 
-    const previous = await prisma.filePermission.findMany({ where: { fileId } });
-    const refusal = await checkOverrideChange(orgId, userId, perm, previous, parsed.data.overrides);
+    const previous = normalizeOverrides(await prisma.filePermission.findMany({ where: { fileId } }), 'file');
+    const refusal = await checkOverrideChange(orgId, userId, perm, previous, parsed.overrides);
     if (refusal) {
       res.status(refusal.status).json(refusal);
       return;
@@ -861,25 +921,14 @@ router.put('/:orgId/files/:fileId/permissions', async (req: Request, res: Respon
 
     await prisma.$transaction(async (tx) => {
       await tx.filePermission.deleteMany({ where: { fileId } });
-      if (parsed.data.overrides.length > 0) {
+      if (parsed.overrides.length > 0) {
         await tx.filePermission.createMany({
-          data: parsed.data.overrides.map(o => ({
-            fileId,
-            roleId: o.roleId || null,
-            userId: o.userId || null,
-            permission: o.permission,
-            value: o.value,
-          })),
+          data: parsed.overrides.map(o => ({ fileId, ...o })),
         });
       }
     });
 
-    const result = await prisma.filePermission.findMany({
-      where: { fileId },
-      include: { role: { select: { id: true, name: true, color: true } } },
-    });
-
-    res.json(result);
+    res.json(await presentOverrides(await prisma.filePermission.findMany({ where: { fileId } }), 'file'));
 
   } catch (error) {
     console.error('PUT File Permissions Error:', error);
@@ -911,6 +960,7 @@ router.get('/:orgId/my-permissions', async (req: Request, res: Response): Promis
     res.json({
       permissions: resolved,
       registry: PERMISSION_REGISTRY,
+      groups: PERMISSION_GROUPS,
     });
 
   } catch (error) {
