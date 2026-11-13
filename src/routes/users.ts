@@ -13,6 +13,7 @@ import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinReset
 import { sendEmail } from '@/services/emailService.js';
 import { buildEmailChangedEmail } from '@/services/securityEmails.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
+import { deleteSupportNotificationsForCreator } from '@/services/supportService.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
 import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
@@ -1076,6 +1077,11 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
     await kcAdminClient.users.del({ id: userId });
 
     void revokeUserTickets(userId);
+
+    // Ses tickets SAV partent en cascade : retirer d'abord les notifications
+    // qui les visent, sinon elles restent non lues chez les modérateurs.
+    await deleteSupportNotificationsForCreator(userId).catch((err) =>
+      console.error('[users/me] Nettoyage des notifications SAV:', err));
 
     try {
       await prisma.user.delete({ where: { id: userId } });

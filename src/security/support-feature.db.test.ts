@@ -29,6 +29,7 @@ mock.module('@/middleware/authMiddleware.js', () => ({
 
 const { prisma } = await import('@/lib/prisma.js');
 const { SUPER_ADMIN_ID } = await import('@/config/admin.config.js');
+const { deleteSupportTicketNotifications } = await import('@/services/supportService.js');
 
 const RUN = `supportfeat-${Date.now()}`;
 const CLIENT_A = `${RUN}-client-a`;
@@ -115,6 +116,12 @@ afterAll(async () => {
     server?.close();
     await prisma.supportTicketTag.deleteMany({ where: { tag: { name: { startsWith: RUN } } } });
     await prisma.supportTag.deleteMany({ where: { name: { startsWith: RUN } } });
+    // Les tickets créés par POST /tickets ont notifié la VRAIE équipe support
+    // (super-admin, admins, modérateurs de la base de dev) : sans ce
+    // nettoyage, chaque exécution laissait chez eux des notifications non
+    // lues vers des tickets supprimés, impossibles à marquer lues ensuite.
+    const tickets = await prisma.supportTicket.findMany({ where: { creatorId: { in: USERS } }, select: { id: true } });
+    await deleteSupportTicketNotifications(tickets.map((t) => t.id));
     await prisma.supportTicket.deleteMany({ where: { creatorId: { in: USERS } } });
     await prisma.supportStaffKeyShare.deleteMany({ where: { userId: { in: USERS } } });
     await prisma.supportStaffKey.deleteMany({ where: { signerId: SUPER_ADMIN_ID, version: { in: [1, 2, 3] } } });
