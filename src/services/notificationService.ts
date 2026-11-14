@@ -286,10 +286,18 @@ export async function sendPushNotification(
     ? `https://ui-avatars.com/api/?name=${encodeURIComponent(metadata.senderName)}&background=128a60&color=fff`
     : undefined);
 
+  // L'app mobile ouvre la notification au tap (nativePush.ts, synco_app) : elle a besoin de son id
+  // (marquer comme lue) et de son type (route à suivre), en plus de data.route.
+  const pushData = {
+    ...((notification.data as Record<string, unknown> | null) ?? {}),
+    notificationId: notification.id,
+    type: notification.type,
+  };
+
   const fcmResult = await sendFCMNotification(userId, {
     title: pushTitle,
     body: pushBody,
-    data: notification.data as Record<string, unknown>,
+    data: pushData,
     badge: 1,
     sound: prefs.sound ? 'default' : undefined,
     // Affiche l'avatar de l'expéditeur (ou ses initiales à défaut) sur la
@@ -304,7 +312,7 @@ export async function sendPushNotification(
   const apnsResult = await sendAPNSNotification(userId, {
     title: pushTitle,
     body: pushBody,
-    data: notification.data as Record<string, unknown>,
+    data: pushData,
     badge: 1,
     sound: prefs.sound ? 'default' : undefined,
   });
