@@ -242,7 +242,7 @@ export async function sendFCMToTopic(
         title: validated.title,
         body: validated.body
       },
-      data: validated.data,
+      data: toFcmData(validated.data),
       topic: topic
     };
 
