@@ -29,6 +29,7 @@ mock.module('@/middleware/authMiddleware.js', () => ({
 
 const { prisma } = await import('@/lib/prisma.js');
 const { SUPER_ADMIN_ID } = await import('@/config/admin.config.js');
+const { deleteSupportTicketNotifications } = await import('@/services/supportService.js');
 
 const RUN = `supportfeat-${Date.now()}`;
 const CLIENT_A = `${RUN}-client-a`;
@@ -115,6 +116,12 @@ afterAll(async () => {
     server?.close();
     await prisma.supportTicketTag.deleteMany({ where: { tag: { name: { startsWith: RUN } } } });
     await prisma.supportTag.deleteMany({ where: { name: { startsWith: RUN } } });
+    // Les tickets créés par POST /tickets ont notifié la VRAIE équipe support
+    // (super-admin, admins, modérateurs de la base de dev) : sans ce
+    // nettoyage, chaque exécution laissait chez eux des notifications non
+    // lues vers des tickets supprimés, impossibles à marquer lues ensuite.
+    const tickets = await prisma.supportTicket.findMany({ where: { creatorId: { in: USERS } }, select: { id: true } });
+    await deleteSupportTicketNotifications(tickets.map((t) => t.id));
     await prisma.supportTicket.deleteMany({ where: { creatorId: { in: USERS } } });
     await prisma.supportStaffKeyShare.deleteMany({ where: { userId: { in: USERS } } });
     await prisma.supportStaffKey.deleteMany({ where: { signerId: SUPER_ADMIN_ID, version: { in: [1, 2, 3] } } });
@@ -241,5 +248,27 @@ describe('6. les shares de clé d\'équipe ne s\'écrasent jamais', () => {
             where: { version_userId: { version: 1, userId: MODERATOR_2 } },
         });
         expect(stored?.encryptedPrivateKey).toBe('premiere-valeur');
+    });
+});
+
+describe('7. suppression d\'un ticket', () => {
+    test('DELETE /tickets/:id : refusé au client, permis au modérateur, notifications comprises', async () => {
+        const ticketId = await createTicket(CLIENT_B, 1); // CLIENT_A a déjà atteint la limite horaire
+        // POST /tickets a notifié l'équipe (MODERATOR compris).
+        const notifWhere = { data: { path: ['ticketId'], equals: ticketId } };
+        expect(await prisma.notification.count({ where: { ...notifWhere, userId: MODERATOR } })).toBeGreaterThan(0);
+
+        const asClient = await send(CLIENT_B, 'DELETE', `/api/support/tickets/${ticketId}`);
+        expect(asClient.status).toBe(403);
+        expect(await prisma.supportTicket.count({ where: { id: ticketId } })).toBe(1);
+
+        const asModerator = await send(MODERATOR, 'DELETE', `/api/support/tickets/${ticketId}`);
+        expect(asModerator.status).toBe(200);
+        expect(await prisma.supportTicket.count({ where: { id: ticketId } })).toBe(0);
+        expect(await prisma.supportMessage.count({ where: { ticketId } })).toBe(0);
+        expect(await prisma.notification.count({ where: notifWhere })).toBe(0);
+
+        const again = await send(MODERATOR, 'DELETE', `/api/support/tickets/${ticketId}`);
+        expect(again.status).toBe(404);
     });
 });

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
 import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
-import { getSupportRole, getSupportStaffIds, isSupportStaff, type SupportRole } from '@/services/supportService.js';
+import { deleteSupportTicketNotifications, getSupportRole, getSupportStaffIds, isSupportStaff, type SupportRole } from '@/services/supportService.js';
 import { createAndSendNotification } from '@/services/notificationService.js';
 import type { Prisma, SupportTicketPriority, SupportTicketStatus } from '@prisma/client';
 import { supportMessageInclude, toSupportMessageDTO } from '@/services/supportMessageDto.js';
@@ -884,6 +884,42 @@ router.patch('/tickets/:id', async (req: Request, res: Response): Promise<void> 
     }
 
     res.json(updated ? toStaffDTO(updated) : { success: true });
+});
+
+/**
+ * Suppression définitive d'un ticket — toute l'équipe support (modérateurs
+ * compris). Clés, messages, événements et tags partent en cascade ; les
+ * pièces jointes aussi (StoredFile.supportMessage onDelete: Cascade), leurs
+ * blobs étant balayés par cdnMaintenance. Les notifications, elles, n'ont
+ * pas de FK vers le ticket : on les retire explicitement, sinon elles
+ * resteraient non lues pour toujours chez le client et l'équipe.
+ */
+router.delete('/tickets/:id', async (req: Request, res: Response): Promise<void> => {
+    if (!(await requireStaff(req, res))) return;
+    const ticketId = String(req.params.id);
+
+    const ticket = await prisma.supportTicket.findUnique({ where: { id: ticketId }, select: { creatorId: true } });
+    if (!ticket) {
+        res.status(404).json({ error: 'Ticket introuvable' });
+        return;
+    }
+
+    await deleteSupportTicketNotifications([ticketId]);
+    await prisma.supportTicket.delete({ where: { id: ticketId } });
+
+    // Un seul emit sur l'union des rooms (socket.io déduplique) : le client,
+    // chaque membre de l'équipe même hors du panel (pour retirer ses
+    // notifications en mémoire), et quiconque a le ticket ouvert.
+    const staffIds = await getSupportStaffIds();
+    io.to([
+        `user:${ticket.creatorId}`,
+        ...staffIds.map((id) => `user:${id}`),
+        'support-staff',
+        `support:${ticketId}`,
+        `support:${ticketId}:internal`,
+    ]).emit('support:ticket-deleted', { ticketId });
+
+    res.json({ success: true });
 });
 
 router.put('/tickets/:id/tags', async (req: Request, res: Response): Promise<void> => {

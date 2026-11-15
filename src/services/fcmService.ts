@@ -7,6 +7,23 @@ type SendFCMNotification = z.infer<typeof SendFCMNotificationSchema>;
 type FCMResult = z.infer<typeof FCMResultSchema>;
 
 /**
+ * FCM n'accepte que des chaînes dans `data` : une seule valeur d'un autre type (nombre, booléen, objet)
+ * et Google rejette tout le message. Les objets sont envoyés en JSON, null/undefined sont omis.
+ */
+function toFcmData(data: Record<string, unknown> | undefined): Record<string, string> | undefined {
+  if (!data) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (value === undefined || value === null) continue;
+    out[key] = typeof value === 'string' ? value : JSON.stringify(value);
+  }
+  return out;
+}
+
+/** Canal Android créé par l'app (nativePush.ts dans synco_app) : priorité haute, son et bandeau. */
+const ANDROID_CHANNEL_ID = 'synco';
+
+/**
  * Envoyer une notification FCM à un token spécifique
  */
 export async function sendFCMToToken(
@@ -32,7 +49,16 @@ export async function sendFCMToToken(
         body: validated.body,
         imageUrl: validated.imageUrl
       },
-      data: validated.data,
+      data: toFcmData(validated.data),
+      // Priorité haute : remise immédiate même en Doze (messages, appels), comme Urgency pour le web.
+      android: {
+        priority: 'high' as const,
+        notification: {
+          channelId: ANDROID_CHANNEL_ID,
+          sound: validated.sound,
+          tag: validated.tag,
+        },
+      },
       webpush: {
         headers: {
           Urgency: 'high'

@@ -9,7 +9,7 @@ import { appDomain } from '@/services/emailLayout.js';
 import { buildOrgBannedEmail, buildOrgUnbannedEmail } from '@/services/emailTemplates.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
-import { isSupportStaff } from '@/services/supportService.js';
+import { deleteSupportNotificationsForCreator, isSupportStaff } from '@/services/supportService.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
 import { z } from 'zod';
 
@@ -391,6 +391,12 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
         } catch (kcError: any) {
             console.error('[ADMIN] Erreur suppression Keycloak (peut-être déjà supprimé):', kcError.message);
         }
+
+        // Ses tickets SAV partent en cascade : retirer d'abord les
+        // notifications qui les visent, sinon elles restent non lues chez
+        // les modérateurs.
+        await deleteSupportNotificationsForCreator(userId).catch((err) =>
+            console.error('[ADMIN] Nettoyage des notifications SAV:', err));
 
         // Delete from DB
         await prisma.user.delete({ where: { id: userId } });

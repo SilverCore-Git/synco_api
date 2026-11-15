@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma.js";
 import { createAndSendNotification } from "@/services/notificationService.js";
 import { sharesOrgWith } from "./dm.js";
 import { LRUCache } from "lru-cache";
+import { sendCallEndedPush, sendIncomingCallPush } from "@/services/callPushService.js";
 
 // Alimenté par privateMeet:call, consommé par accept/decline/cancel : sans
 // cette trace, n'importe qui pouvait émettre accept/decline/cancel vers
@@ -10,6 +11,8 @@ import { LRUCache } from "lru-cache";
 // (audit QW7).
 const pendingCalls = new LRUCache<string, true>({ max: 10_000, ttl: 120_000 });
 const pendingKey = (callerId: string, recipientId: string) => `${callerId}:${recipientId}`;
+// Invitations renvoyées à la demande du destinataire (privateMeet:ready) : pas de nouveau push.
+const redialing = new LRUCache<string, true>({ max: 10_000, ttl: 30_000 });
 
 export default (io: Server, socket: Socket) => {
 
@@ -41,8 +44,27 @@ export default (io: Server, socket: Socket) => {
             meetSecret: secret,
         });
 
+        // Une nouvelle composition (privateMeet:redial ci-dessous) ne refait pas sonner : le destinataire
+        // vient justement de répondre à la notification.
+        if (!redialing.has(pendingKey(userId, recipientId))) {
+            void sendIncomingCallPush(recipientId, userId, 'meet');
+        }
+        redialing.delete(pendingKey(userId, recipientId));
+
         return 0;
 
+    })
+
+    // Destinataire qui vient d'ouvrir l'app depuis la notification d'invitation : l'invitation socket
+    // est partie pendant que l'app était fermée. On demande à l'appelant de la renvoyer, avec son
+    // secret de session, qui ne transite jamais par le push (usePrivatMeet.ts).
+    socket.on('privateMeet:ready', async (payload: { callerId?: unknown }) => {
+        const recipientId = socket.data.userId;
+        const callerId = typeof payload?.callerId === 'string' ? payload.callerId : null;
+        if (!callerId || !pendingCalls.has(pendingKey(callerId, recipientId))) return 0;
+        redialing.set(pendingKey(callerId, recipientId), true);
+        io.to(`user:${callerId}`).emit('privateMeet:redial', { recipientId });
+        return 0;
     })
 
     socket.on('privateMeet:accept', async (payload: { callerId?: unknown }) => {
@@ -102,6 +124,9 @@ export default (io: Server, socket: Socket) => {
         socket.to(`user:${targetUserId}`).emit('privateMeet:cancelled', {
             fromUserId
         });
+
+        // Arrête la sonnerie d'un téléphone qui sonne app fermée (push « invitation »).
+        if (pending) void sendCallEndedPush(targetUserId, fromUserId, 'meet');
 
         // Persiste une trace consultable sur l'accueil, au-delà du signal
         // temps réel ci-dessus qui ne fait que débloquer l'UI de l'instant —
