@@ -1,4 +1,7 @@
-import admin from 'firebase-admin';
+// Imports modulaires : `import admin from 'firebase-admin'` n'a pas d'export par défaut une fois
+// bundlé par `bun build --format=esm` (admin.credential valait undefined en prod, aucun push ne partait).
+import { cert, deleteApp, initializeApp, type App, type AppOptions } from 'firebase-admin/app';
+import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 
 // Vérifier que les variables d'environnement sont définies
 const requiredEnvVars = [
@@ -14,9 +17,9 @@ for (const varName of requiredEnvVars) {
 }
 
 // Configuration Firebase Admin
-function getFirebaseConfig(): admin.AppOptions {
+function getFirebaseConfig(): AppOptions {
   return {
-    credential: admin.credential.cert({
+    credential: cert({
       projectId: process.env.FIREBASE_PROJECT_ID,
       clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
       // Remplacer les \n par des sauts de ligne réels
@@ -27,9 +30,9 @@ function getFirebaseConfig(): admin.AppOptions {
 }
 
 // Singleton pour l'application Firebase
-let firebaseApp: admin.app.App | null = null;
+let firebaseApp: App | null = null;
 
-export function getFirebaseApp(): admin.app.App | null {
+export function getFirebaseApp(): App | null {
   if (!process.env.FIREBASE_PROJECT_ID || !process.env.FIREBASE_CLIENT_EMAIL || !process.env.FIREBASE_PRIVATE_KEY) {
     console.warn('[FCM] Firebase is not configured. Check your environment variables.');
     return null;
@@ -37,7 +40,7 @@ export function getFirebaseApp(): admin.app.App | null {
 
   if (!firebaseApp) {
     try {
-      firebaseApp = admin.initializeApp(getFirebaseConfig());
+      firebaseApp = initializeApp(getFirebaseConfig());
       console.log('[FCM] Firebase Admin initialized successfully');
     } catch (error) {
       console.error('[FCM] Failed to initialize Firebase Admin:', error);
@@ -47,21 +50,19 @@ export function getFirebaseApp(): admin.app.App | null {
   return firebaseApp;
 }
 
-export function getFirebaseMessaging(): admin.messaging.Messaging | null {
+export function getFirebaseMessaging(): Messaging | null {
   const app = getFirebaseApp();
-  return app ? app.messaging() : null;
+  return app ? getMessaging(app) : null;
 }
 
 // Pour les tests : réinitialiser l'application
 export function resetFirebaseApp(): void {
   if (firebaseApp) {
-    try {
-      firebaseApp.delete();
-      firebaseApp = null;
-      console.log('[FCM] Firebase Admin app deleted');
-    } catch (error) {
-      console.error('[FCM] Error deleting Firebase app:', error);
-    }
+    const app = firebaseApp;
+    firebaseApp = null;
+    deleteApp(app)
+      .then(() => console.log('[FCM] Firebase Admin app deleted'))
+      .catch((error) => console.error('[FCM] Error deleting Firebase app:', error));
   }
 }
 
