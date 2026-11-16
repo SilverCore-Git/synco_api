@@ -58,6 +58,7 @@ import e2eeV4Router from './routes/e2eeV4.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
+import systemRouter from './routes/system.js';
 import webhookReceptionRouter from './routes/webhookReception.js';
 import { redactWebhookPath } from './middleware/webhookAuth.js';
 import { isWebhookReceptionPath } from './utils/webhookRouting.js';
@@ -367,6 +368,8 @@ app.use('/api/orgs', agendaRouter);
 app.use('/api/orgs', calendarAccessRouter);
 app.use('/api/orgs', externalCalendarConnectionsRouter);
 app.use('/api/support', supportRouter);
+// État des services pour la vue « Développeur » de synco_app (versions, latences).
+app.use('/api/system', systemRouter);
 
 // Routes Admin
 app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
