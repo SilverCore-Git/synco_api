@@ -57,4 +57,10 @@ COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 EXPOSE 9000 3467 9001
 ENTRYPOINT ["entrypoint.sh"]
+# Identité du build, lue par GET /api/system/info. Déclarés en dernier pour ne
+# pas invalider le cache des couches précédentes à chaque commit.
+ARG APP_VERSION=""
+ARG GIT_SHA=""
+ARG BUILD_DATE=""
+ENV APP_VERSION=$APP_VERSION GIT_SHA=$GIT_SHA BUILD_DATE=$BUILD_DATE
 CMD ["bun", "dist/index.js"]
