@@ -206,6 +206,13 @@ interface Attachment {
 
 Synco détecte automatiquement les payloads Discord et les convertit.
 
+> ⚠️ **Couleur des embeds :** Discord exprime `color` en entier (`3447003`),
+> mais la validation du payload passe **avant** la conversion Discord et
+> n'accepte qu'une chaîne `#RRGGBB`. Un entier est refusé en
+> `400 Validation error` (`embeds.0.color : expected string, received number`).
+> Envoyez donc la couleur en hexadécimal, même au format Discord :
+> `3447003` → `"#3498db"`.
+
 #### **Schema Discord**
 
 ```typescript
@@ -232,7 +239,7 @@ interface DiscordWebhookPayload {
     {
       "title": " Commit: abc1234",
       "description": "Fix login page bug",
-      "color": 3447003,
+      "color": "#3498db",
       "author": {
         "name": "John Doe",
         "icon_url": "https://avatars.githubusercontent.com/u/1234567"
