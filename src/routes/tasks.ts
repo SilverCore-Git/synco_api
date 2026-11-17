@@ -172,7 +172,11 @@ router.get('/:orgId/archived/me', checkTodoEnabled, async (req: Request | any, r
                 space: { select: { id: true, name: true } },
                 todoList: { select: { id: true, title: true } },
                 parentTask: { select: { id: true, title: true } },
-                tags: { select: tagSelect }
+                tags: { select: tagSelect },
+                // Même carte que le Kanban (TaskCard) : avancement des
+                // sous-tâches et nombre de pièces jointes.
+                subtasks: { select: { id: true, status: true } },
+                _count: { select: { attachments: true } }
             },
             orderBy: { archivedAt: 'desc' }
         });
@@ -204,7 +208,11 @@ router.get('/:orgId/spaces/:spaceId/archived', checkTodoEnabled, async (req: Req
                 creator: { select: { id: true, name: true, avatarUrl: true } },
                 todoList: { select: { id: true, title: true } },
                 parentTask: { select: { id: true, title: true } },
-                tags: { select: tagSelect }
+                tags: { select: tagSelect },
+                // Même carte que le Kanban (TaskCard) : avancement des
+                // sous-tâches et nombre de pièces jointes.
+                subtasks: { select: { id: true, status: true } },
+                _count: { select: { attachments: true } }
             },
             orderBy: { archivedAt: 'desc' }
         });
