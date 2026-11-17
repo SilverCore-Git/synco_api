@@ -53,6 +53,7 @@ import threadInvitesRouter from './routes/ThreadInvites.js';
 import messagesRouter from './routes/messages.js';
 import linkPreviewRouter from './routes/linkPreview.js';
 import linkPreviewImageRouter from './routes/linkPreviewImage.js';
+import pushActionsRouter from './routes/pushActions.js';
 import usersRouter from './routes/users.js';
 import e2eeV4Router from './routes/e2eeV4.js';
 import reactionsRouter from './routes/reactions.js';
@@ -306,6 +307,18 @@ app.use('/api/integrations', agendaFeedRouter);
 // par /api/link-preview (authentifié), lié à cette URL précise — voir
 // utils/imagePreviewTicket.ts.
 app.use('/api/link-preview-image', linkPreviewImageRouter);
+
+// Actions d'une notification push dessinée par l'app Android (avatar de l'expéditeur, « Marquer comme
+// lu ») : appelées hors WebView, sans JWT, donc publiques. Chaque URL porte un ticket HMAC lié à sa
+// cible exacte — voir utils/pushTicket.ts. Quota par IP : rien d'autre ne peut identifier l'appelant.
+const pushActionsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  keyGenerator: (req) => (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+app.use('/api/push', pushActionsLimiter, pushActionsRouter);
 
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.

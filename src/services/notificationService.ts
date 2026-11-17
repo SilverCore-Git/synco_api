@@ -4,6 +4,7 @@ import { sendEmail } from './emailService.js';
 import { appDomain } from './emailLayout.js';
 import { buildNotificationEmail, type NotificationEmailDetail, type NotificationEmailKind } from './emailTemplates.js';
 import { prisma } from '../lib/prisma.js';
+import { signPushTicket } from '../utils/pushTicket.js';
 import type { Notification } from '@prisma/client';
 
 /**
@@ -215,6 +216,49 @@ export async function sendEmailNotification(
   return await sendEmail({ to: user.email, subject, html, text });
 }
 
+/** Types rattachés à une conversation : leur notification Android porte « Marquer comme lu ». */
+const READABLE_PUSH_TYPES = new Set(['MESSAGE', 'MENTION']);
+
+/**
+ * Ce que l'app Android à jour utilise pour dessiner la notification elle-même (fcmService,
+ * NATIVE_PUSH_FORMAT) : nom de l'expéditeur, URL de son avatar, URL du bouton « Marquer comme lu »,
+ * clé de conversation (une notification système par conversation). Les URLs de l'API sont signées
+ * (utils/pushTicket.ts) : l'app les appelle hors WebView, sans session.
+ */
+function nativePushExtras(
+  userId: string,
+  notification: Notification,
+  metadata: Record<string, any>,
+  isTrustedAvatar: (url: string | undefined) => url is string,
+) {
+  const api = (process.env.API_PUBLIC_URL || '').replace(/\/+$/, '');
+  const data = (notification.data as Record<string, unknown> | null) ?? {};
+  const senderId = notification.senderId && notification.senderId !== userId ? notification.senderId : null;
+
+  // Avatars en data URL (ProfileUploader.vue) : trop lourds pour un push (4 Ko max), servis par
+  // /api/push/avatar. Une URL du CDN Synco part telle quelle. Rien d'autre : l'app dessine les initiales.
+  let avatarUrl: string | undefined;
+  if (isTrustedAvatar(metadata.senderAvatar)) avatarUrl = metadata.senderAvatar;
+  else if (api && senderId && typeof metadata.senderAvatar === 'string' && metadata.senderAvatar.startsWith('data:image/')) {
+    avatarUrl = `${api}/api/push/avatar/${encodeURIComponent(senderId)}?t=${signPushTicket('avatar', senderId)}`;
+  }
+
+  const readUrl = api && READABLE_PUSH_TYPES.has(notification.type)
+    ? `${api}/api/push/read/${encodeURIComponent(notification.id)}?u=${encodeURIComponent(userId)}&t=${signPushTicket('read', `${userId}:${notification.id}`)}`
+    : undefined;
+
+  const conversation = typeof data.threadId === 'string' ? `thread:${data.threadId}`
+    : typeof data.dmUserId === 'string' ? `dm:${data.dmUserId}`
+    : undefined;
+
+  return {
+    senderName: typeof metadata.senderName === 'string' ? metadata.senderName : undefined,
+    avatarUrl,
+    readUrl,
+    conversation,
+  };
+}
+
 /**
  * Envoyer une notification push (FCM + APNS) à un utilisateur
  */
@@ -295,6 +339,7 @@ export async function sendPushNotification(
   };
 
   const fcmResult = await sendFCMNotification(userId, {
+    native: nativePushExtras(userId, notification, metadata, isTrustedAvatar),
     title: pushTitle,
     body: pushBody,
     data: pushData,

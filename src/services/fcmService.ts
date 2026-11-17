@@ -24,11 +24,47 @@ function toFcmData(data: Record<string, unknown> | undefined): Record<string, st
 const ANDROID_CHANNEL_ID = 'synco';
 
 /**
+ * Format de push annoncé par l'app Android à l'enregistrement de son token (deviceInfo.pushFormat,
+ * nativePush.ts). À partir de 2, l'app dessine elle-même la notification (SyncoMessagingService) :
+ * avatar rond, boutons « Marquer comme lu » / « Ouvrir ». Les tokens plus anciens gardent le payload
+ * `notification` affiché par le SDK Firebase — sans quoi une app pas encore mise à jour n'afficherait
+ * plus rien en arrière-plan.
+ */
+export const NATIVE_PUSH_FORMAT = 2;
+
+export function tokenPushFormat(deviceInfo: unknown): number {
+  const format = (deviceInfo as { pushFormat?: unknown } | null)?.pushFormat;
+  return typeof format === 'number' ? format : 1;
+}
+
+/**
+ * Push « données seules » : FCM le remet toujours à SyncoMessagingService, même app fermée, au lieu de
+ * laisser le SDK Firebase l'afficher. Préfixe `n.` pour ne pas heurter les clés de `data` (route, type…).
+ */
+function nativeAndroidMessage(token: string, n: SendFCMNotification) {
+  const display: Record<string, string | undefined> = {
+    'n.title': n.title,
+    'n.body': n.body,
+    'n.sound': n.sound ? 'default' : 'none',
+    'n.sender': n.native?.senderName,
+    'n.avatar': n.native?.avatarUrl,
+    'n.read': n.native?.readUrl,
+    'n.conversation': n.native?.conversation,
+  };
+  return {
+    token,
+    data: toFcmData({ ...(n.data ?? {}), ...display }),
+    android: { priority: 'high' as const },
+  };
+}
+
+/**
  * Envoyer une notification FCM à un token spécifique
  */
 export async function sendFCMToToken(
   token: string,
-  notification: SendFCMNotification
+  notification: SendFCMNotification,
+  pushFormat = 1
 ): Promise<FCMResult> {
   const messaging = getFirebaseMessaging();
 
@@ -42,7 +78,7 @@ export async function sendFCMToToken(
   try {
     const validated = FCMNotificationSchema.parse({ ...notification, token });
 
-    const message = {
+    const message = pushFormat >= NATIVE_PUSH_FORMAT ? nativeAndroidMessage(validated.token, validated) : {
       token: validated.token,
       notification: {
         title: validated.title,
@@ -176,7 +212,7 @@ export async function sendFCMNotification(
       data: { lastUsedAt: new Date() }
     });
 
-    return await sendFCMToToken(token.token, validated);
+    return await sendFCMToToken(token.token, validated, tokenPushFormat(token.deviceInfo));
 
   } catch (error) {
     console.error('[FCM] Error sending notification to user:', userId, error);

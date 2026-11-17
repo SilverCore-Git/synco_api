@@ -11,7 +11,15 @@ export const FCMNotificationSchema = z.object({
   clickAction: z.string().max(100).optional(),
   icon: z.string().max(100).optional(),
   tag: z.string().max(50).optional(),
-  color: z.string().max(20).optional()
+  color: z.string().max(20).optional(),
+  // Rendu natif (app Android à jour, NATIVE_PUSH_FORMAT) : ce que l'app a besoin de plus pour dessiner
+  // la notification elle-même — voir fcmService.nativeAndroidMessage.
+  native: z.object({
+    senderName: z.string().max(200).optional(),
+    avatarUrl: z.string().url().max(2048).optional(),
+    readUrl: z.string().url().max(2048).optional(),
+    conversation: z.string().max(200).optional(),
+  }).optional()
 });
 
 export const SendFCMNotificationSchema = FCMNotificationSchema.omit({ token: true });
