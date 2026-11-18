@@ -47,6 +47,14 @@ Selon `docs/plan/07-modele-de-donnees.md` : `AiRuntime`, `AiRuntimeDelegation`,
 `AI_AWAITING_USER`, `AI_FAILED`).
 
 - `prisma db push` (pas de migration), à exécuter seulement sur une base désignée par l'utilisateur.
+- **Posé par le socle L02-03** (commit `befa6de`), fidèle à 07. Pour l'appliquer :
+  `export PATH=$HOME/.bun/bin:$PATH && bunx prisma db push` avec `DATABASE_URL` de la base désignée
+  (ajouts de tables, de colonnes à défaut ou nullables, d'index et de valeurs d'enum : aucune perte
+  de données attendue ; vérifier le résumé affiché avant de confirmer).
+- `AiChatInboxItem` a une clé composite (`@@id([sessionId, id])`) : `prisma-field-encryption` affiche
+  au démarrage « could not find a field to use to iterate over rows » ; seules ses migrations
+  automatiques de rotation de clé sont désactivées pour ce modèle, le chiffrement de `payload` à
+  l'écriture et le déchiffrement à la lecture fonctionnent.
 - **Aucun SQL brut** : « un seul actif » par colonne `@unique` nullable (`activeOrgId`, `activeKey`,
   `activeSessionId`) ; bail et écriture d'historique par `updateMany` conditionné (`docs/plan/07 §4`).
 - Politique de l'org : `activeModules.aiConfig.runtime` (`docs/plan/07 §6`), normalisée dans
@@ -107,6 +115,9 @@ verrou) **avant** toute lecture. Modèle à suivre : `src/cdn/internalAuth.ts`, 
 
 ## 5. Services et fichiers prévus (indicatifs)
 
+> **Remplacé pour les chemins** par la section « Répartition L02 / L03 » (§9), qui fait foi depuis le
+> socle L02-03 : le tableau ci-dessous reste une aide à la lecture des responsabilités.
+
 | Fichier | Contenu | Lot |
 |---|---|---|
 | `src/aiRuntime/runtimeConfig.ts` | clés et `kid` des tickets IA | L02 |
@@ -165,3 +176,84 @@ Repris de `docs/plan/00-vue-ensemble.md §4` pour la part de l'API :
   de l'historique couvrent le mode dégradé.
 - Questions nouvelles Q1–Q10 : `docs/plan/00-vue-ensemble.md §6` (notamment Q1 : clé par
   conversation au lieu de déléguer `AiSessionKey` ; Q2 : statut d'admin attesté par l'API seule).
+
+## 9. Répartition L02 / L03
+
+Socle commun posé par le lot « L02-03 socle » (branche `syncoai/L02-03-socle`) pour que L02 et L03
+travaillent **en parallèle sans jamais modifier les mêmes fichiers**. Règle : un fichier « gelé » ne
+bouge plus jusqu'à l'intégration de L02 et L03 ; s'il faut le changer, on s'arrête et on remonte à
+l'orchestrateur. Un fichier « L02 » ou « L03 » n'est modifié que par ce lot ; l'autre lot peut
+l'**importer** (signatures gelées quand c'est indiqué), jamais l'éditer.
+
+### 9.1 Tableau de propriété
+
+| Fichier | Propriétaire | Contenu / règle |
+|---|---|---|
+| `prisma/schema.prisma` | **gelé (socle)** | Modèles et extensions de `docs/plan/07` complets. Application : `prisma db push` sur une base désignée par l'utilisateur (non exécuté par le socle). |
+| `src/index.ts` | **gelé (socle)** | Appelle `mountAiRuntimeBeforeAuth(app)`, `mountAiRuntimeUserRoutes(app)`, `attachRuntimeStream(server)`, `startAiRuntimeMaintenance()` ; limiteur `/api` sans `/runtime/v1/`. |
+| `src/routes/aiRuntimeMounts.ts` | **gelé (socle)** | Préfixes et ordre de montage de toutes les routes de la refonte. |
+| `src/routes/aiRuntimeMounts.test.ts` | **gelé (socle)** | Reconstruit l'ordre réel de `index.ts` : aucune route existante masquée, chaque route prévue atteint son lot, canal fermé. |
+| `src/routes/runtimeInternal/index.ts` | **gelé (socle)** | Composition du canal : `runtimeChannelGuards` → routeurs des lots → `404 not_found`. |
+| `src/services/aiRuntime/runtimeAuthContract.ts` | **gelé (socle)** | En-têtes, constantes, codes d'erreur (04 §8), `RuntimeRequestContext`, `SessionAuthorizationContext`, `getRuntimeContext`, `getSessionAuthorization`, `sendRuntimeError`. |
+| `src/services/aiRuntime/runtimeStreamEvents.ts` | **gelé (socle)** | Types des trames du flux de notifications (04 §6). |
+| `src/services/aiRuntime/runtimePolicyContract.ts` | **gelé (socle)** | `OrgRuntimePolicy` normalisée (07 §6), défauts de 09. |
+| `src/services/aiRuntime/runtimeAuth.ts` | **L02** (signatures gelées) | Implémente `requireRuntimeSignature`, `requireSessionAuthorization` (second verrou 04 §3.2), `runtimeChannelGuards` (limiteurs, module IA, org bannie). Garde `export * from './runtimeAuthContract.js'`. |
+| `src/services/aiRuntime/runtimeAuth.test.ts` | **L02** | Le test « fermé par défaut » du socle est à **remplacer** par les tests réels (vecteurs `internal-requests.json`, rejeu, fenêtre, second verrou). |
+| `src/services/aiRuntime/runtimeStream.ts` | **L02** (signatures gelées) | `attachRuntimeStream(server)`, `notifyRuntime(runtimeId, event)`, `isRuntimeOnline(runtimeId)`. |
+| `src/services/aiRuntime/runtimePolicy.ts` | **L02** (signature gelée) | `readOrgRuntimePolicy(aiConfig)` : forme stockée, lecture tolérante, bornes D4. |
+| `src/services/ai/orgAiConfig.ts` (+ test) | **L02** | `normalizeAiConfig` doit conserver la sous-clé `runtime` (aujourd'hui elle serait perdue à l'enregistrement de la config). |
+| `src/routes/aiRuntimeAdmin.ts` | **L02** | `GET/POST/DELETE /api/orgs/:orgId/ai/runtime` (désappairage : transaction complète de 01 §9, délégations, autorisations et conversations comprises). |
+| `src/routes/aiRuntimeTickets.ts` | **L02** | `POST …/ai/gateway-ticket`, `POST …/ai/sessions/:sessionId/runtime-ticket`, `aiTicketKeysRouter` (`GET /api/ai/ticket-keys`, public). |
+| `src/routes/runtimeInternal/runtime.ts` | **L02** | `register`, `unpair`, `stream` (hors mise à niveau), `llm-policy`, `metrics`, `tickets/llm`. |
+| Nouveaux fichiers de L02 (`src/services/aiRuntime/runtimeConfig.ts`, `runtimeTickets.ts`, `runtimeRegistry.ts`, tests, vecteurs) | **L02** | Libres, sous `src/services/aiRuntime/`. |
+| `.env.example` | **L02** | Variables `AI_TICKET_*` (§2). |
+| `src/routes/aiRuntimeSessions.ts` | **L03** | `GET …/sessions/:sessionId/key`, `switch-to-runtime`, `switch-to-local`, `inbox`. |
+| `src/routes/aiRuntimeDelegations.ts` | **L03** | `/api/orgs/:orgId/ai/runtime/delegations/…` (déclarer `/current…` avant `/:delegationId…`). |
+| `src/routes/runtimeInternal/delegations.ts` | **L03** | `delegations…`, `users/:userId/sign-key`. |
+| `src/routes/runtimeInternal/conversations.ts` | **L03** | `conversations…` (bail, historique, statut, boîte, outils, push). |
+| `src/routes/runtimeInternal/e2ee.ts` | **L03** | `e2ee/…` (périmètre de la délégation). |
+| `src/services/aiRuntime/runtimeMaintenance.ts` | **L03** (signature gelée) | `startAiRuntimeMaintenance()` : expirations, délais d'attente, purge. |
+| `src/routes/aiSessions.ts`, `src/routes/aiSessionsE2ee.test.ts` | **L03** | Champs renvoyés, garde `encryptionScheme`, `409 runtime_owned`, suppression en régime runtime. |
+| `src/routes/aiChat.ts`, `src/services/aiChatSessionsService.ts` (+ test), `src/services/ai/types.ts`, `src/services/ai/aiTurnRunner.ts` | **L03** | Seul L03 y touche (exécution d'outils partagée avec le canal, régime). L02 réimplémente ses contrôles de config via `orgAiConfig.ts`. |
+| `src/services/membershipRevocation.ts` | **L03** | Départ d'un membre : délégations, autorisations, entrées. |
+| Nouveaux fichiers de L03 (`src/services/aiRuntime/delegations.ts`, `sessionAuthorization.ts` — création à la bascule —, `conversationLease.ts`, tests) | **L03** | Libres, sous `src/services/aiRuntime/`. |
+| `src/websocket/**`, `src/services/notificationService.ts`, `fcmService.ts`, `apnsService.ts`, `src/cdn/**` | **ni l'un ni l'autre** | Importés tels quels. Un besoin de modification remonte à l'orchestrateur. |
+
+### 9.2 Contrat d'authentification du canal (à consommer tel quel)
+
+Importer depuis `@/services/aiRuntime/runtimeAuth.js` :
+
+- `requireRuntimeSignature: RequestHandler` — monté pour tout `/api/runtime/v1` via
+  `runtimeChannelGuards: RequestHandler[]` (composition gelée) ; pose `req.runtime`.
+- `requireSessionAuthorization: RequestHandler` — à ajouter **au niveau de chaque route S+A**
+  (`router.post('/conversations/:sessionId/status', requireSessionAuthorization, handler)`) ; pose
+  `req.runtimeSession` ; contrôle `:sessionId` s'il est dans la route.
+- `getRuntimeContext(req): RuntimeRequestContext` → `{ runtimeId, orgId, bodyBytes, body }`.
+  **Le corps est `body: unknown`** (JSON analysé depuis les octets signés, à valider par la route) ;
+  `req.body` n'est pas rempli sur ce canal.
+- `getSessionAuthorization(req): SessionAuthorizationContext` →
+  `{ authId, userId, orgId, sessionId, runtimeId, delegationId, expiresAt }`, tout issu de la base.
+- `sendRuntimeError(res, code)` et `RUNTIME_CHANNEL_ERROR_STATUS` : réponses `{ "error": "<code>" }`.
+
+État socle : les deux middlewares répondent `503 { "error": "runtime_disabled" }`. Tant que L02 n'a pas
+intégré, L03 teste ses routes en montant son routeur derrière un garde de test qui pose
+`req.runtime` / `req.runtimeSession` (les tests du second verrou lui-même sont ceux de L02 ; les
+tests d'accès de bout en bout de L03 se rejouent à l'intégration).
+
+### 9.3 Règles de montage
+
+- Les nouveaux routeurs utilisateur sont montés **après** `aiSessionsRouter`, `aiSessionKeyRouter` et
+  `aiChatRouter` : ils ne peuvent pas masquer une route existante ; en contrepartie les gardes
+  `router.use()` existantes s'appliquent aussi à eux (appartenance à l'org pour tout `/ai`, plus
+  `features` contient `ai` pour `/ai/sessions/…`).
+- Entre nouveaux routeurs : préfixe le plus long d'abord (`/ai/sessions/:sessionId`,
+  `/ai/runtime/delegations`, `/ai/runtime`, `/ai`). **Aucun `router.use()` qui répond** dans un
+  routeur de L02/L03 : gardes au niveau des routes.
+- `aiLimiter` (30 / min par utilisateur) couvre toutes les routes utilisateur `/ai/…`, y compris
+  celles de la refonte : à revoir par L03 si la synchro P11 (`entries`) le dépasse — c'est un
+  changement de `index.ts`, donc à remonter.
+- Le canal `/api/runtime/v1` est monté avant `express.urlencoded`/`express.json` et avant
+  `authMiddleware` ; le limiteur global `/api` l'ignore : **L02 doit** mettre ses propres limiteurs
+  (échecs par IP avant signature, débit par `runtimeId`, 09 §4) dans `runtimeChannelGuards`.
+- Journaux : `morgan` journalise le chemin réel (identifiants compris) des requêtes du canal ; 04 §7
+  demande le gabarit. À traiter à l'intégration (modification de `index.ts`).
