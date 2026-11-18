@@ -747,3 +747,64 @@ fe0b8e4 docs(ai): spécification côté API de la refonte Synco AI (runtime auto
 ### **Prochaines Étapes**
 1. Porte A : décisions D1–D7, D10 et questions Q1–Q10 (`synco_ai_runtime/docs/plan/00-vue-ensemble.md`).
 2. L02 (registre, tickets, canal interne) et L03 (conversations v2, délégations, autorisations).
+
+---
+
+## 📅 **2026-11-18 - Refonte Synco AI : socle commun L02/L03**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Moyenne  
+**Statut** : ✅ **TERMINÉ** (socle ; aucune logique métier)
+
+### **Objectif**
+Permettre à L02 (registre, tickets, canal interne) et L03 (conversations v2, délégations,
+autorisations) de travailler en parallèle sans modifier les mêmes fichiers : schéma complet, contrat
+d'authentification fermé par défaut, routeurs vides montés, tableau de propriété
+(`vibe/features/SYNCOAI_REFONTE_FEATURE.md` §9).
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/services/aiRuntime/runtimeAuthContract.ts` | Gelé : en-têtes, constantes, codes 04 §8, contextes `req.runtime` / `req.runtimeSession`, accesseurs |
+| `src/services/aiRuntime/runtimeAuth.ts` (+ test) | L02 : `requireRuntimeSignature`, `requireSessionAuthorization`, `runtimeChannelGuards` — stub 503 `runtime_disabled` |
+| `src/services/aiRuntime/runtimeStreamEvents.ts`, `runtimeStream.ts` | Types gelés des trames 04 §6 ; stubs L02 `attachRuntimeStream`, `notifyRuntime`, `isRuntimeOnline` |
+| `src/services/aiRuntime/runtimePolicyContract.ts`, `runtimePolicy.ts` | Politique runtime normalisée (07 §6, 09) ; stub L02 `readOrgRuntimePolicy` (désactivé) |
+| `src/services/aiRuntime/runtimeMaintenance.ts` | Stub L03 `startAiRuntimeMaintenance` |
+| `src/routes/aiRuntimeMounts.ts` (+ test) | Gelé : montage et ordre ; test de non-masquage sur l'ordre réel de `index.ts` |
+| `src/routes/aiRuntimeAdmin.ts`, `aiRuntimeTickets.ts` | Routeurs vides L02 |
+| `src/routes/aiRuntimeSessions.ts`, `aiRuntimeDelegations.ts` | Routeurs vides L03 |
+| `src/routes/runtimeInternal/index.ts` | Gelé : composition du canal `/api/runtime/v1` |
+| `src/routes/runtimeInternal/runtime.ts` / `delegations.ts`, `conversations.ts`, `e2ee.ts` | Routeurs vides L02 / L03 |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `prisma/schema.prisma` | Modèles de 07 (AiRuntime, délégations, entrées, autorisations, CK, boîte, journal), extension d'AiChatSession, relations, `NotificationType` AI_* |
+| `src/index.ts` | Montages, limiteur `/api` sans `/runtime/v1/`, `attachRuntimeStream(server)`, `startAiRuntimeMaintenance()` |
+| `vibe/features/SYNCOAI_REFONTE_FEATURE.md` | §3 (db push, avertissement de chiffrement), §9 répartition L02/L03 |
+
+### **Fonctionnalités Implémentées**
+✅ **Schéma** : `prisma validate` et `prisma generate` passent ; `db push` non exécuté (documenté).  
+✅ **Canal interne fermé** : toute requête `/api/runtime/v1` → 503 `runtime_disabled`, hors Keycloak, avant les analyseurs de corps.  
+✅ **Non-masquage** : chaque route existante reste servie par son routeur, chaque route prévue (04 §4 sans `llm-credentials`, routes client) atteint son lot.  
+
+### **Commit**
+
+```bash
+befa6de feat(ai): schéma Prisma du Synco AI Runtime (socle L02/L03)
+752906e feat(ai): contrat d'authentification du canal interne runtime, fermé par défaut
+aafd860 feat(ai): contrats du flux de notifications runtime et de la politique runtime de l'org
+1e2710d feat(ai): routeurs vides du Synco AI Runtime montés dans index.ts
+9b68bf7 feat(ai): point d'appel de la maintenance du mode runtime au démarrage
+9825aed docs(ai): répartition des fichiers entre L02 et L03 et contrat du canal interne
+```
+
+**Date** : 2026-11-18  
+
+### **Prochaines Étapes**
+1. `prisma db push` sur la base désignée par l'utilisateur.
+2. L02 et L03 en parallèle selon `SYNCOAI_REFONTE_FEATURE.md` §9 ; L02 remplace le test « fermé par défaut ».
+3. Préexistant, hors socle : 3 erreurs `bun run type-check` (`orgBanMiddleware.ts`, `agendaFeed.ts`, `googleCalendarIntegration.ts`).
