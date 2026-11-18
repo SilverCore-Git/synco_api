@@ -705,3 +705,45 @@ Page Statistiques par space (tâches, fichiers, par membre, par tag). Spec : `sy
 ### **Prochaines Étapes**
 1. Déplacement de tâche entre spaces : reporter le nouveau `spaceId` sur ses `TaskEvent`.
 2. Export CSV, section « statistiques » dans les rapports d'activité, vue agrégée organisation.
+
+---
+
+## 📅 **2026-11-18 - Refonte Synco AI : spécification du runtime (lot L00)**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Élevée  
+**Statut** : ✅ **TERMINÉ** (spécification ; aucun code)
+
+### **Objectif**
+Figer les protocoles et formats du Synco AI Runtime (runtime auto-hébergé par le client, un worker
+isolé par conversation) avant les lots d'implémentation. Spécification de référence :
+`synco_ai_runtime/docs/plan/` ; part de l'API : `synco_api/vibe/features/SYNCOAI_REFONTE_FEATURE.md`.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `vibe/features/SYNCOAI_REFONTE_FEATURE.md` | Routes utilisateur et runtime, modèles Prisma, services prévus, gardes, tests, décisions ouvertes |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `vibe/session_log.md` | Cette entrée |
+
+### **Fonctionnalités Implémentées**
+✅ **Spécification** : registre des runtimes, tickets `srt1`/`sgt1` (domaines distincts de `sct1`), canal interne signé Ed25519 avec autorisation de session, délégations opaques pour l'API, bail par `updateMany` conditionné, nouveaux modèles et statuts.  
+✅ **Vérifié dans le code** : `cdnTickets.ts`, `internalAuth.ts`, `aiSessions.ts`, `aiChat.ts`, `aiSessionKey.ts`, `threads.ts`, `schema.prisma` (citations `fichier:ligne` dans la spec du runtime).
+
+### **Commit**
+
+```bash
+fe0b8e4 docs(ai): spécification côté API de la refonte Synco AI (runtime auto-hébergé)
+```
+
+**Date** : 2026-11-18  
+
+### **Prochaines Étapes**
+1. Porte A : décisions D1–D7, D10 et questions Q1–Q10 (`synco_ai_runtime/docs/plan/00-vue-ensemble.md`).
+2. L02 (registre, tickets, canal interne) et L03 (conversations v2, délégations, autorisations).
