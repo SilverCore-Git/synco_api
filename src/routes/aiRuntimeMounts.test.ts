@@ -291,6 +291,10 @@ describe('index.ts : ordre de montage', () => {
         expect(indexSource).toContain('attachRuntimeStream(server);');
     });
 
+    test('la maintenance du mode runtime est démarrée avec celle du CDN', () => {
+        expect(at('startAiRuntimeMaintenance();')).toBeGreaterThan(at('startCdnMaintenance();'));
+    });
+
     test('le limiteur global /api ignore le canal interne (et seulement lui)', () => {
         expect(indexSource).toContain("skip: (req) => req.path.startsWith('/cdn/') || isAiRuntimeChannelApiPath(req.path),");
         expect(isAiRuntimeChannelApiPath('/runtime/v1/register')).toBe(true);

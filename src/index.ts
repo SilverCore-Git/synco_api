@@ -84,6 +84,7 @@ import activityReportsRouter from './routes/activityReports.js';
 import supportRouter from './routes/support.js';
 import { isAiRuntimeChannelApiPath, mountAiRuntimeBeforeAuth, mountAiRuntimeUserRoutes } from './routes/aiRuntimeMounts.js';
 import { attachRuntimeStream } from './services/aiRuntime/runtimeStream.js';
+import { startAiRuntimeMaintenance } from './services/aiRuntime/runtimeMaintenance.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -416,6 +417,8 @@ server.listen(PORT, process.env.HOST, async () => {
       process.exit(1);
     });
     startCdnMaintenance();
+    // Synco AI Runtime : expirations de délégations, délais d'attente, purge de la boîte de réception.
+    startAiRuntimeMaintenance();
 
     // Migration automatique : créer les rôles système pour les orgs existantes
     const { migrateExistingOrgs } = await import('./services/roleService.js');
