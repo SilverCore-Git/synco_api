@@ -82,6 +82,8 @@ import agendaFeedRouter from './routes/agendaFeed.js';
 import mentionsRouter from './routes/mentions.js';
 import activityReportsRouter from './routes/activityReports.js';
 import supportRouter from './routes/support.js';
+import { isAiRuntimeChannelApiPath, mountAiRuntimeBeforeAuth, mountAiRuntimeUserRoutes } from './routes/aiRuntimeMounts.js';
+import { attachRuntimeStream } from './services/aiRuntime/runtimeStream.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -165,6 +167,9 @@ if (USE_HTTPS) {
   console.log('[API] Using HTTP server');
 }
 
+// Flux de notifications du Synco AI Runtime (WebSocket sortant du runtime, GET /api/runtime/v1/stream).
+attachRuntimeStream(server);
+
 // Middleware
 // Le format 'dev' loggue l'URL complète, query string incluse. On redéfinit
 // le token `:url` pour ne jamais logger la query string, quelle que soit la
@@ -217,8 +222,9 @@ app.use(cors({
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300, // Limite raisonnable pour une utilisation normale
-  // Le CDN a ses propres quotas (cf. middleware/cdnRateLimits.ts).
-  skip: (req) => req.path.startsWith('/cdn/'),
+  // Le CDN a ses propres quotas (cf. middleware/cdnRateLimits.ts) ; le canal interne du Synco AI
+  // Runtime aussi (par runtimeId, runtimeChannelGuards) : un runtime légitime dépasserait 300 / 15 min.
+  skip: (req) => req.path.startsWith('/cdn/') || isAiRuntimeChannelApiPath(req.path),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -280,6 +286,12 @@ const e2eeLimiter = rateLimit({
 app.use('/api', apiLimiter);
 app.use('/api/users/me/password', passwordLimiter);
 app.use('/api/cdn', cdnAuthFailureLimiter);
+
+// Synco AI Runtime : canal interne /api/runtime/v1 (signature Ed25519 du runtime, PAS de jeton
+// Keycloak, corps brut lu par la vérification de signature) et clés publiques des tickets IA
+// (publiques). Doit rester AVANT tout analyseur de corps et avant authMiddleware (cf.
+// routes/aiRuntimeMounts.ts et son test).
+mountAiRuntimeBeforeAuth(app);
 
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
@@ -349,6 +361,9 @@ app.use('/api', webhooksRouter);
 app.use('/api/orgs/:orgId/ai/sessions', aiSessionsRouter);
 app.use('/api/orgs/:orgId/ai/key', aiSessionKeyRouter);
 app.use('/api/orgs/:orgId/ai', aiChatRouter);
+// Synco AI Runtime, routes utilisateur : APRÈS les routeurs IA existants, qui ne peuvent donc pas
+// être masqués (cf. routes/aiRuntimeMounts.ts et son test).
+mountAiRuntimeUserRoutes(app);
 
 // Bannissement d'organisation : toute route dont l'URL porte directement
 // :orgId (ouvrir l'organisation, ses réglages, ses rôles, son agenda...) est
