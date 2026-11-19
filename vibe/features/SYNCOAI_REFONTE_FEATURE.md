@@ -275,7 +275,7 @@ format `kid=clé_b64u,…` ; procédure dans `.env.example`.
 
 | Export / route | Forme |
 |---|---|
-| `requireRuntimeSignature`, `requireSessionAuthorization`, `runtimeChannelGuards` (`runtimeAuth.ts`) | Signatures gelées inchangées. `runtimeChannelGuards` = limiteur d'échecs par IP (60 / min) → signature → débit par runtime (50 / s, rafale 200). `requireRuntimeSignature` vérifie aussi module IA + org bannie (`ai_disabled`). |
+| `requireRuntimeSignature`, `requireSessionAuthorization`, `runtimeChannelGuards` (`runtimeAuth.ts`) | Signatures gelées inchangées. `runtimeChannelGuards` = limiteur d'échecs par IP (60 / min) → `requireRuntimeSignature` : en-têtes, horloge, runtime actif (en cache 5 s) AVANT toute lecture du corps ; lectures de corps non authentifiées ≤ 8 simultanées par IP et ≤ 30 s ; signature ; débit par runtime (50 / s, rafale 200) AVANT l'anti-rejeu ; anti-rejeu par runtime sans éviction (plein → `429 rt_rate_limited`) ; module IA + org bannie (`ai_disabled`) ; si `x-synco-auth` est présent, second verrou sur toute route (étape 6). |
 | `checkSessionAuthorization(deps, runtime, authId, routeSessionId)` | Second verrou réutilisable hors Express. |
 | `createRuntimeChannelAuth(deps)` | Fabrique pour les tests (store en mémoire, horloge). |
 | `notifyRuntime`, `isRuntimeOnline` (`runtimeStream.ts`) | Gelées. En plus : `getRuntimePresence`, `disconnectUnpairedRuntime`, `createRuntimeStreamHub`. |
@@ -301,10 +301,29 @@ Routes et codes (réponses d'erreur `{ "error": "<code>" }`) :
   réponse HTTP écrite sur la socket d'une mise à niveau `node:http` n'est jamais acheminée.
   Fermetures en cours de connexion : `4409 replaced`, `4408 pong_timeout`, `4401 rt_revoked`,
   `1008 invalid_frame`.
-- **Réappairage** d'un runtime désappairé (mêmes `runtimeId`) : la ligne `AiRuntime` révoquée est
-  réutilisée (clé primaire = `runtimeId`) ; ses anciennes délégations et autorisations restent révoquées.
+- **Routes S+A (règle pour L03, relecture M2)** : l'identifiant de session se lit **uniquement** dans
+  `getSessionAuthorization(req).sessionId`, jamais dans le chemin ni le corps. Le paramètre de chemin,
+  s'il existe, s'appelle `:sessionId` ; `requireSessionAuthorization` refuse (`403 out_of_scope`) une
+  route dont le paramètre de conversation porte un autre nom (`id`, `conversationId`, `convId`…) ou un
+  chemin `/conversations/<x>` sans `:sessionId` (`routeSessionScope`).
+- **Réappairage** : seulement même org et mêmes trois clés (`409 runtime_id_conflict` sinon : nouveau
+  `runtimeId` obligatoire) ; le désappairage purge toutes les entrées (thread, space, conv) du runtime.
+- **Flux** : limiteur d'échecs par adresse client dérivée comme Express (`TRUST_PROXY_HOPS`), fermeture
+  `4403 ai_disabled` si le module IA est coupé ou l'org bannie (vérifié à chaque ping).
 - **`aiLimiter`** : compteur séparé de 120 / min / utilisateur pour les routes utilisateur du mode
   runtime (`runtimeHttpPolicy.ts`). Le limiteur global `/api` (300 / 15 min / IP) reste inchangé.
 - **Journaux** : morgan journalise le gabarit (`/api/runtime/v1/conversations/:id/…`).
 - **Vecteurs** : `tests/vectors/ai-runtime/` (générateur `generate.ts`, JSON commités, rejoués par
   `vectors.test.ts`) ; à copier dans `synco_ai_runtime` pour L04/L05.
+
+### 10.4 Risques connus (relecture M3, non corrigés en v1)
+
+- `409 runtime_already_paired` / `runtime_id_conflict` révèle à un admin d'une org quelconque qu'un
+  `runtimeId` est (ou a été) appairé ailleurs. Le `runtimeId` n'est pas secret (servi aux membres de
+  son org) ; l'information est jugée faible.
+- L'appairage ne prouve pas à l'API la possession de la clé `sig` : le défi de possession (01 §5) porte
+  sur `kex` et `csk` et c'est le client de l'admin qui le vérifie. Un certificat portant la clé `sig`
+  d'un autre runtime ne donne rien sans sa clé privée (aucune requête signée possible), mais il occupe
+  l'emplacement « runtime actif » de l'org jusqu'au désappairage par un admin.
+- Cache anti-rejeu, présence, métriques et cache de `findRuntime` (5 s) sont propres à l'instance :
+  un déploiement multi-instance devra les partager.
