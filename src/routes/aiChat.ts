@@ -5,6 +5,8 @@ import { toolRegistry, getToolSpec } from '@/services/ai/toolRegistry.js';
 import getPermission from '@/utils/getPermission.js';
 import { startTurn, resumeTurn, type TurnContext } from '@/services/ai/aiTurnRunner.js';
 import { loadOrCreateSession, getOwnedSession, makePersistence } from '@/services/aiChatSessionsService.js';
+import { serverRegimeRefusal } from '@/services/aiRuntime/conversationState.js';
+import { buildToolManifest } from '@/services/aiRuntime/conversationTools.js';
 import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
 import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js';
 import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
@@ -136,6 +138,13 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
         }
         const session = sessionResult.data;
 
+        // Refonte Synco AI : une conversation pilotée par le runtime (ou passée par lui,
+        // conv-gcm1-v1) n'est jamais reprise par le régime server (D7, docs/plan/03 §6.3).
+        if (serverRegimeRefusal(session)) {
+            res.status(409).json({ error: 'runtime_owned' });
+            return;
+        }
+
         // Une conversation chiffrée de bout en bout (passerelle) ne peut pas être poursuivie en
         // clair par un provider cloud : l'utilisateur doit en démarrer une nouvelle.
         if (session.encryptionScheme) {
@@ -189,6 +198,11 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
         }
         const session = sessionResult.data;
 
+        if (serverRegimeRefusal(session)) {
+            res.status(409).json({ error: 'runtime_owned' });
+            return;
+        }
+
         if (session.status === 'idle' || !session.pendingToolCall) {
             res.status(409).json({ error: "Cette session n'attend pas de résultat de tool." });
             return;
@@ -214,14 +228,8 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
 
 // GET /api/orgs/:orgId/ai/tools — manifeste des tools (source unique, utilisé aussi par les modes pilotés client)
 router.get('/tools', async (_req: Request, res: Response): Promise<void> => {
-    res.json(toolRegistry.map(({ name, description, category, mutating, interactive, parameters }) => ({
-        name,
-        description,
-        category,
-        mutating,
-        interactive: !!interactive,
-        parameters: z.toJSONSchema(parameters as any),
-    })));
+    // Même construction que le manifeste servi au runtime (GET /api/runtime/v1/conversations/:id/tools).
+    res.json(buildToolManifest(toolRegistry));
 });
 
 async function checkAiModuleEnabled(orgId: string): Promise<{ error: string; status: number } | null> {

@@ -120,6 +120,54 @@ describe('encryptionScheme downgrade guard', () => {
     });
 });
 
+// Refonte Synco AI (L03, docs/plan/03 §6, 07 §4) — exige DATABASE_URL (recette).
+describe('régime runtime et non-régression des anciennes conversations', () => {
+    test('GET list expose le régime et l’état ; une ancienne session reste lisible et modifiable', async () => {
+        const legacy = await prisma.aiChatSession.create({
+            data: { title: 'Ancienne', messages: JSON.stringify([{ id: 'm1', role: 'user', content: 'clair', createdAt: 'x' }]), userId: OWNER_ID, orgId: ORG_ID },
+        });
+        const list = await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions`));
+        const item = list.find((s: any) => s.id === legacy.id);
+        expect(item).toMatchObject({ regime: null, status: 'idle', runtimeId: null, rev: 0, lastErrorCode: null, awaitingKey: null });
+        const one = await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${legacy.id}`));
+        expect(one.messages[0].content).toBe('clair');
+        const patch = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${legacy.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ messages: [], status: 'awaiting_confirmation', pendingToolCall: { id: 'c' } }),
+        });
+        expect(patch.status).toBe(200);
+    });
+
+    test('régime runtime : PATCH de messages/status/pendingToolCall → 409 runtime_owned, titre accepté', async () => {
+        const s = await prisma.aiChatSession.create({
+            data: { title: 'gcm1:AAAA', messages: '[]', userId: OWNER_ID, orgId: ORG_ID, regime: 'runtime', encryptionScheme: 'conv-gcm1-v1' },
+        });
+        for (const body of [{ messages: [] }, { status: 'idle' }, { pendingToolCall: null }]) {
+            const r = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+            expect(r.status).toBe(409);
+            expect(await json(r)).toEqual({ error: 'runtime_owned' });
+        }
+        const title = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ title: 'gcm1:BBBB' }) });
+        expect(title.status).toBe(200);
+        const back = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ encryptionScheme: 'gateway-aes-gcm-v1' }) });
+        expect(back.status).toBe(400);
+    });
+
+    test('POST refuse un schéma inconnu et le régime runtime', async () => {
+        const bad = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions`, { method: 'POST', body: JSON.stringify({ encryptionScheme: 'rot13' }) });
+        expect(bad.status).toBe(400);
+        const rt = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions`, { method: 'POST', body: JSON.stringify({ regime: 'runtime' }) });
+        expect(rt.status).toBe(400);
+    });
+
+    test('le chiffrement de champ (prisma-field-encryption) couvre l’écriture conditionnée updateMany', async () => {
+        const s = await prisma.aiChatSession.create({ data: { title: 'x', messages: '[]', userId: OWNER_ID, orgId: ORG_ID } });
+        await prisma.aiChatSession.updateMany({ where: { id: s.id, OR: [{ regime: null }, { regime: { not: 'runtime' } }] }, data: { messages: '["secret"]' } });
+        const read = await prisma.aiChatSession.findUnique({ where: { id: s.id } });
+        expect(read?.messages).toBe('["secret"]');
+    });
+});
+
 describe('AiSessionKey permissions', () => {
     test('non-member of org is rejected', async () => {
         const res = await authedFetch(OUTSIDER_ID, `/api/orgs/${ORG_ID}/ai/key`);

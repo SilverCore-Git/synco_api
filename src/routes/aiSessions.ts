@@ -1,5 +1,9 @@
 import { prisma } from '@/lib/prisma.js';
 import { Router, Request, Response } from 'express';
+import { checkLegacyPatch, canChangeEncryptionScheme } from '@/services/aiRuntime/conversationState.js';
+import { exitRuntimeRegime } from '@/services/aiRuntime/conversationLifecycle.js';
+import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 
 const router = Router({ mergeParams: true });
 
@@ -66,6 +70,14 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
             id: s.id,
             title: s.title,
             encryptionScheme: s.encryptionScheme,
+            // Refonte Synco AI (docs/plan/07 §4, 08) : régime et état, sans contenu.
+            regime: s.regime,
+            status: s.status,
+            runtimeId: s.runtimeId,
+            rev: s.rev,
+            lastErrorCode: s.lastErrorCode,
+            awaitingKey: s.awaitingKey,
+            statusChangedAt: s.statusChangedAt,
             createdAt: s.createdAt,
             updatedAt: s.updatedAt
         })));
@@ -111,13 +123,24 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
     try {
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
-        const { title, messages, encryptionScheme } = req.body;
+        const { title, messages, encryptionScheme, regime } = req.body;
+
+        // null → * limité aux schémas connus ; le régime runtime ne s'obtient que par la bascule.
+        if (encryptionScheme != null && !canChangeEncryptionScheme(null, encryptionScheme, false)) {
+            res.status(400).json({ error: 'encryptionScheme inconnu' });
+            return;
+        }
+        if (regime !== undefined && regime !== null && regime !== 'client' && regime !== 'server') {
+            res.status(400).json({ error: 'regime invalide' });
+            return;
+        }
 
         const session = await prisma.aiChatSession.create({
             data: {
                 title: title || 'Nouvelle session',
                 messages: JSON.stringify(messages || []),
                 encryptionScheme: encryptionScheme ?? null,
+                regime: regime ?? null,
                 userId,
                 orgId
             }
@@ -152,8 +175,11 @@ router.patch('/:sessionId', async (req: Request, res: Response): Promise<void> =
 
         // Once a session is flagged E2EE (gateway provider), the scheme can never be cleared or
         // changed by a later PATCH — prevents an accidental/malicious downgrade back to plaintext.
-        if (existing.encryptionScheme && encryptionScheme !== undefined && encryptionScheme !== existing.encryptionScheme) {
-            res.status(400).json({ error: 'encryptionScheme ne peut pas être modifié une fois défini' });
+        // Refonte Synco AI : en régime runtime, seul le runtime écrit messages/status/pendingToolCall
+        // (409 runtime_owned, docs/plan/03 §6.2) ; null → * limité aux schémas connus.
+        const refusal = checkLegacyPatch(existing, { title, messages, status, pendingToolCall, encryptionScheme });
+        if (refusal) {
+            res.status(refusal.status).json({ error: refusal.error });
             return;
         }
 
@@ -191,6 +217,14 @@ router.delete('/:sessionId', async (req: Request, res: Response): Promise<void> 
             res.status(404).json({ error: 'Session introuvable' });
             return;
         }
+
+        // Régime runtime : l'autorisation est révoquée, le bail clos et le runtime notifié AVANT
+        // la suppression (sinon il apprendrait la disparition par un échec d'écriture).
+        if (existing.regime === 'runtime') {
+            await exitRuntimeRegime(await makeCtx(defaultConversationDeps), sessionId, 'session_deleted', 'user');
+        }
+        // L'entrée `conv` d'une délégation n'a pas de clé étrangère vers la conversation.
+        await prisma.aiRuntimeDelegationEntry.deleteMany({ where: { kind: 'conv', ref: sessionId } });
 
         await prisma.aiChatSession.delete({
             where: { id: sessionId }
