@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
+import { rt1EnvelopeBytes } from '@/services/aiRuntime/conversationE2ee.js';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
 import { call, makeTestDeps, startChannelApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
@@ -236,5 +238,118 @@ describe('POST /e2ee/cdn/uploads — envoi CDN pour l’utilisateur (outil creat
         await start({ uploadResult: { ok: false, status: 403 } });
         const epoch = await lease();
         expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'forbidden' });
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Q11 = B (L03c) : POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 posée après la création
+// ---------------------------------------------------------------------------
+
+describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon créé (03 §10, Q11 = B)', () => {
+    let csk: KeyObject;
+    let otherKey: KeyObject;
+
+    beforeEach(() => {
+        const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+        csk = pair.privateKey;
+        otherKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+        const jwk = pair.publicKey.export({ format: 'jwk' });
+        fake.rows('aiRuntime').find((r) => r.id === W.R1)!.cskPublicKey = `{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}`;
+    });
+
+    const commitmentOf = (n: number) => Buffer.alloc(32, n).toString('base64');
+    function envelope(threadId: string, leaseEpoch: number, opts: { n?: number; key?: KeyObject; delegationId?: string; ctx?: string; version?: number } = {}) {
+        const ctx = opts.ctx ?? `thread:${threadId}`;
+        const version = opts.version ?? 1;
+        const commitment = commitmentOf(opts.n ?? 1);
+        const bytes = rt1EnvelopeBytes(ctx, version, commitment, opts.delegationId ?? DA);
+        const signature = sign('sha256', Buffer.from(bytes), { key: opts.key ?? csk, dsaEncoding: 'ieee-p1363' }).toString('base64');
+        return { leaseEpoch, ctx, version, commitment, signature };
+    }
+    const post = (threadId: string, body: unknown, h = A) => call(url(`/e2ee/threads/${threadId}/key-envelope`), 'POST', h, body);
+    const keysOf = (threadId: string) => fake.rows('threadKey').filter((k) => k.threadId === threadId).map((k) => [k.userId, k.commitment, k.signature]);
+
+    async function createUnsigned(): Promise<{ threadId: string; epoch: number }> {
+        const epoch = await lease();
+        const r = await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { commitment: undefined, signature: undefined }));
+        expect(r.status).toBe(201);
+        return { threadId: (r.body as { id: string }).id, epoch };
+    }
+
+    test('posée une fois sur toutes les ThreadKey rt1:<délégation> ; même enveloppe → idempotent ; autre → envelope_exists', async () => {
+        const { threadId, epoch } = await createUnsigned();
+        expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
+        const first = envelope(threadId, epoch);
+        expect(await post(threadId, first)).toEqual({ status: 200, body: { threadId, updated: 2 } });
+        expect(keysOf(threadId)).toEqual([[W.A, first.commitment, first.signature], [W.B, first.commitment, first.signature]]);
+        expect(await post(threadId, first)).toEqual({ status: 200, body: { threadId, updated: 0 } });
+        expect(await post(threadId, envelope(threadId, epoch, { n: 2 }))).toEqual({ status: 409, body: { error: 'envelope_exists' } });
+        expect(keysOf(threadId)).toEqual([[W.A, first.commitment, first.signature], [W.B, first.commitment, first.signature]]);
+    });
+
+    test('deux poses concurrentes différentes : une seule gagne, l’autre envelope_exists', async () => {
+        const { threadId, epoch } = await createUnsigned();
+        const [a, b] = await Promise.all([post(threadId, envelope(threadId, epoch, { n: 3 })), post(threadId, envelope(threadId, epoch, { n: 4 }))]);
+        expect([a.status, b.status].sort()).toEqual([200, 409]);
+        const written = new Set(fake.rows('threadKey').filter((k) => k.threadId === threadId).map((k) => k.commitment));
+        expect(written.size).toBe(1);
+    });
+
+    test('enveloppe déjà posée à la création : jamais écrasée', async () => {
+        const epoch = await lease();
+        const r = await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch));
+        const threadId = (r.body as { id: string }).id;
+        expect(await post(threadId, envelope(threadId, epoch))).toEqual({ status: 409, body: { error: 'envelope_exists' } });
+        expect(keysOf(threadId)).toEqual([[W.A, COMMITMENT, SIGNATURE], [W.B, COMMITMENT, SIGNATURE]]);
+    });
+
+    test('réservée à la délégation qui a créé le salon : autre utilisateur, salon d’un membre → forbidden', async () => {
+        const { threadId, epoch } = await createUnsigned();
+        const b = await lease('conv-b', headers('auth-b'));
+        expect((await post(threadId, envelope(threadId, b, { delegationId: DB_ }), headers('auth-b'))).body).toEqual({ error: 'forbidden' });
+        // Salon créé par un membre (ThreadKey sans creatorId rt1) : rien à poser.
+        expect((await post(W.T1, envelope(W.T1, epoch))).body).toEqual({ error: 'forbidden' });
+        expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
+    });
+
+    test('ctx / version du salon, format 32 / 64 octets, signature par la clé csk du runtime → sinon invalid_body', async () => {
+        const { threadId, epoch } = await createUnsigned();
+        const good = envelope(threadId, epoch);
+        for (const body of [
+            envelope(threadId, epoch, { ctx: `thread:${W.T1}` }),
+            envelope(threadId, epoch, { ctx: `space:${W.S1}` }),
+            envelope(threadId, epoch, { version: 2 }),
+            envelope(threadId, epoch, { key: otherKey }),
+            envelope(threadId, epoch, { delegationId: DB_ }),
+            { ...good, commitment: Buffer.alloc(31, 1).toString('base64') },
+            { ...good, signature: Buffer.alloc(63, 1).toString('base64') },
+            { ...good, signature: undefined },
+            { ...good, creatorId: `rt1:${DB_}` },
+            { ...good, leaseEpoch: undefined },
+        ]) {
+            expect((await post(threadId, body)).body).toEqual({ error: 'invalid_body' });
+        }
+        expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
+    });
+
+    test('bail exigé, salon hors org, accès perdu, politique deny : refus sans écriture', async () => {
+        const { threadId, epoch } = await createUnsigned();
+        expect((await post(threadId, envelope(threadId, epoch + 1))).body).toEqual({ error: 'lease_conflict' });
+        expect((await post(W.T3, envelope(W.T3, epoch))).body).toEqual({ error: 'out_of_scope' });
+        expect((await post('unknown-thread', envelope('unknown-thread', epoch))).body).toEqual({ error: 'out_of_scope' });
+        fake.rows('thread').find((t) => t.id === threadId)!.isPrivate = true;
+        fake.rows('thread').find((t) => t.id === threadId)!.membersId = [W.B];
+        expect((await post(threadId, envelope(threadId, epoch))).body).toEqual({ error: 'forbidden' });
+        expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
+        await server.close();
+        await start({ policy: { toolPolicy: { create_thread: 'deny' } } });
+        expect((await post(threadId, envelope(threadId, epoch))).body).toEqual({ error: 'tool_denied_by_policy' });
+    });
+
+    test('délégation révoquée entre la création et la pose → refus du contrôle métier', async () => {
+        const { threadId, epoch } = await createUnsigned();
+        Object.assign(fake.rows('aiRuntimeDelegation').find((d) => d.id === DA)!, { status: 'revoked', activeKey: null });
+        expect((await post(threadId, envelope(threadId, epoch))).body).toEqual({ error: 'delegation_revoked' });
+        expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
     });
 });

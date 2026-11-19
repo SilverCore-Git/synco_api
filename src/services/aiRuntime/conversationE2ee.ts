@@ -1,3 +1,4 @@
+import { createPublicKey, verify as verifySignature } from 'crypto';
 import { z } from 'zod';
 import { createThreadSchema } from '@/validators/index.js';
 import type { Thread } from '@/types/types.js';
@@ -6,6 +7,7 @@ import { err, ok, type L03ErrorCode, type Result, type ServiceCtx } from './conv
 import type { AuthorizedConversation } from './conversationLease.js';
 import { checkToolGate } from './conversationTools.js';
 import { formatIntSchema, idSchema } from './conversationValidation.js';
+import { parseEcPublicJwk } from './runtimeFormats.js';
 
 /**
  * Données E2EE de l'org servies au runtime (04 §4.3), DANS LE PÉRIMÈTRE de la délégation :
@@ -249,4 +251,116 @@ export async function openRuntimeUpload(
     const opened = await ctx.deps.openUploadTransfer(userId, { ...content, orgId });
     if (!opened.ok) return err(channelCodeForStatus(opened.status));
     return ok(opened.ticket);
+}
+
+// ---------------------------------------------------------------------------
+// Enveloppe rt1 posée APRÈS la création d'un salon par le runtime (00 §6 Q11 = B, L03c)
+// ---------------------------------------------------------------------------
+
+/**
+ * L'id d'un salon est tiré par l'API pendant `POST /e2ee/threads` : le runtime ne peut signer
+ * `ctx = thread:<threadId>` qu'après. `POST /e2ee/threads/:threadId/key-envelope` pose alors, UNE
+ * fois, `commitment` et `signature` (03 §10) sur les ThreadKey que CETTE délégation a créées.
+ *
+ * Corps strict : `{ leaseEpoch, ctx, version, commitment, signature }`. `ctx` et `version` sont ceux
+ * que le runtime a signés : ils doivent désigner le salon du chemin (`thread:<threadId>`) et la seule
+ * version d'une clé de salon (1, ThreadKey n'a pas de version).
+ */
+export const THREAD_KEY_VERSION = 1;
+
+export const runtimeThreadEnvelopeSchema = z
+    .object({
+        leaseEpoch: formatIntSchema,
+        ctx: z.string().max(80),
+        version: z.number().int(),
+        commitment: commitmentSchema,
+        signature: rtSignatureSchema,
+    })
+    .strict();
+export type RuntimeThreadEnvelopeBody = z.infer<typeof runtimeThreadEnvelopeSchema>;
+
+/** Octets signés par la clé `csk` du runtime (03 §10). */
+export function rt1EnvelopeBytes(ctxValue: string, version: number, commitment: string, delegationId: string): string {
+    return `synco-key-envelope-rt-v1|${ctxValue}|${version}|${commitment}|${delegationId}`;
+}
+
+/**
+ * Vérifie la signature ECDSA P-256 SHA-256 (P1363, b64) avec la clé `csk` du certificat du runtime
+ * (JWK canonique stocké à l'appairage). L'API n'a pas la clé du salon : elle ne vérifie pas
+ * `commitment` (le client le fait), mais refuse une enveloppe que la clé du runtime n'a pas signée,
+ * puisqu'une enveloppe posée ne peut plus être remplacée.
+ */
+export function verifyRt1Envelope(cskJwk: unknown, bytes: string, signatureB64: string): boolean {
+    let jwk: unknown = cskJwk;
+    if (typeof cskJwk === 'string') {
+        try {
+            jwk = JSON.parse(cskJwk);
+        } catch {
+            return false;
+        }
+    }
+    const parsed = parseEcPublicJwk(jwk);
+    if (!parsed) return false;
+    const sig = Buffer.from(signatureB64, 'base64');
+    if (sig.length !== 64) return false;
+    try {
+        const key = createPublicKey({ key: { ...parsed }, format: 'jwk' });
+        return verifySignature('sha256', Buffer.from(bytes, 'utf8'), { key, dsaEncoding: 'ieee-p1363' }, sig);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Pose de l'enveloppe rt1 d'un salon créé par le runtime. Contrôles, dans l'ordre :
+ *   1. corps (`invalid_body`), `ctx = thread:<threadId>` et `version = 1` (`invalid_body`) ;
+ *   2. porte de l'outil `create_thread` : module IA, D5, bail courant (`ai_disabled`,
+ *      `tool_denied_by_policy`, `lease_conflict`) ;
+ *   3. salon de l'org de l'autorisation (`out_of_scope`), accessible MAINTENANT à l'utilisateur
+ *      (`forbidden`) ;
+ *   4. au moins une ThreadKey du salon de `creatorId = rt1:<delegationId de l'autorisation>`
+ *      (`forbidden` : salon créé par quelqu'un d'autre, ou par une délégation précédente) ;
+ *   5. signature vérifiée par la clé `csk` du runtime (`invalid_body`) ;
+ *   6. une seule fois : écriture conditionnée (`commitment` et `signature` encore nuls) ; une
+ *      enveloppe DIFFÉRENTE déjà posée → `envelope_exists` ; la même → succès idempotent.
+ * Succès : `{ threadId, updated }` (nombre de ThreadKey écrites par cet appel).
+ */
+export async function postRuntimeThreadEnvelope(
+    ctx: ServiceCtx,
+    conv: AuthorizedConversation,
+    runtimeId: string,
+    threadId: string,
+    body: RuntimeThreadEnvelopeBody,
+): Promise<Result<{ threadId: string; updated: number }>> {
+    if (body.ctx !== `thread:${threadId}` || body.version !== THREAD_KEY_VERSION) return err('invalid_body');
+    const { userId, orgId } = conv.session;
+    const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
+    if (!gate.ok) return gate;
+
+    if ((await threadOrg(ctx, threadId)) !== orgId) return err('out_of_scope');
+    const access = await ctx.deps.requireThreadAccess(userId, threadId);
+    if (!access.ok) return err('forbidden');
+
+    const creatorId = `rt1:${conv.delegationId}`;
+    const keys = await ctx.db.threadKey.findMany({ where: { threadId, creatorId }, select: { commitment: true, signature: true } });
+    if (!keys.length) return err('forbidden');
+    const sameEnvelope = (k: { commitment: string | null; signature: string | null }) =>
+        k.commitment === body.commitment && k.signature === body.signature;
+    const unset = (k: { commitment: string | null; signature: string | null }) => k.commitment === null && k.signature === null;
+    if (keys.some((k) => !unset(k) && !sameEnvelope(k))) return err('envelope_exists');
+
+    const runtime = await ctx.db.aiRuntime.findUnique({ where: { id: runtimeId }, select: { cskPublicKey: true } });
+    const bytes = rt1EnvelopeBytes(body.ctx, body.version, body.commitment, conv.delegationId);
+    if (!runtime || !verifyRt1Envelope(runtime.cskPublicKey, bytes, body.signature)) return err('invalid_body');
+
+    const { count } = await ctx.db.threadKey.updateMany({
+        where: { threadId, creatorId, commitment: null, signature: null },
+        data: { commitment: body.commitment, signature: body.signature },
+    });
+    // Course perdue contre une autre pose : relire, l'enveloppe gagnante peut être différente.
+    if (count < keys.length) {
+        const after = await ctx.db.threadKey.findMany({ where: { threadId, creatorId }, select: { commitment: true, signature: true } });
+        if (after.some((k) => !sameEnvelope(k))) return err('envelope_exists');
+    }
+    return ok({ threadId, updated: count });
 }

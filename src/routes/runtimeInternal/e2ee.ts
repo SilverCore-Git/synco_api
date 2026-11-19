@@ -9,9 +9,11 @@ import {
     createRuntimeThread,
     listMemberKeys,
     openRuntimeUpload,
+    postRuntimeThreadEnvelope,
     readThreadMessages,
     readWorkspaceSearchIndex,
     runtimeCreateThreadSchema,
+    runtimeThreadEnvelopeSchema,
     runtimeUploadSchema,
 } from '@/services/aiRuntime/conversationE2ee.js';
 import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
@@ -27,6 +29,7 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
  *   GET    /e2ee/search-index/workspace/:workspaceId        S+A  index chiffrés, sans threadKeys
  *   GET    /e2ee/members/keys                               S+A  clés publiques des membres de l'org
  *   POST   /e2ee/threads                                    S+A  créer un salon (outil create_thread, L03b)
+ *   POST   /e2ee/threads/:threadId/key-envelope             S+A  poser l'enveloppe rt1 du salon créé (Q11 = B, L03c)
  *   POST   /e2ee/cdn/uploads                                S+A  ouvrir un envoi CDN (outil create_file, L03b)
  *
  * Les deux routes d'écriture réutilisent EXACTEMENT les services des routes HTTP de l'utilisateur
@@ -108,6 +111,24 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
             res.status(201).json(r.value);
         } catch (error) {
             console.error('[runtime] POST /e2ee/threads:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    // Enveloppe rt1 (03 §10) posée une seule fois après la création du salon (00 §6 Q11 = B).
+    router.post('/e2ee/threads/:threadId/key-envelope', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const rt = getRuntimeContext(req);
+            const threadId = String(req.params.threadId);
+            const body = runtimeThreadEnvelopeSchema.safeParse(rt.body);
+            if (!ID_PATTERN.test(threadId) || !body.success) return sendRuntimeError(res, 'invalid_body');
+            const r = await postRuntimeThreadEnvelope(a.ctx, a.conv, rt.runtimeId, threadId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            console.error('[runtime] POST /e2ee/threads/:threadId/key-envelope:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });
