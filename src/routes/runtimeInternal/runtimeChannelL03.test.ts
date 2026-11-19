@@ -366,6 +366,47 @@ describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
         expect(fake.rows('aiChatSessionEvent').some((e) => e.type === 'status' && e.toState === 'running')).toBe(true);
     });
 
+    test('Q15 = A : events [{ type, code? }] écrits en AiChatSessionEvent, sans contenu, seulement si l’écriture réussit', async () => {
+        const epoch = await lease();
+        const workerEvents = () => fake.rows('aiChatSessionEvent')
+            .filter((e) => e.type === 'tool_unknown_outcome' || e.type === 'lease_lost')
+            .map((e) => [e.type, e.actor, e.code, e.fromState, e.toState]);
+        // Écriture refusée (révision périmée, bail périmé) : aucun évènement.
+        expect((await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
+            leaseEpoch: epoch, baseRev: 2, messages: [], status: 'running', pendingToolCall: null, consumedInbox: [],
+            events: [{ type: 'tool_unknown_outcome', code: 'create_task' }],
+        })).body).toEqual({ error: 'rev_conflict' });
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch + 1, status: 'running', events: [{ type: 'lease_lost' }] })).body)
+            .toEqual({ error: 'lease_conflict' });
+        expect(workerEvents()).toEqual([]);
+        // Écritures réussies.
+        expect((await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
+            leaseEpoch: epoch, baseRev: 3, messages: [encMessage('m1')], status: 'running', pendingToolCall: null, consumedInbox: [],
+            events: [{ type: 'tool_unknown_outcome', code: 'create_task' }],
+        })).body).toEqual({ rev: 4 });
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'running', events: [{ type: 'lease_lost', code: '7' }, { type: 'lease_lost' }] })).status).toBe(200);
+        expect(workerEvents()).toEqual([
+            ['tool_unknown_outcome', 'runtime', 'create_task', null, null],
+            ['lease_lost', 'runtime', '7', null, null],
+            ['lease_lost', 'runtime', null, null, null],
+        ]);
+        // Champ absent : rétrocompatible ; types limités, code machine borné, pas de contenu.
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'idle' })).status).toBe(200);
+        for (const events of [
+            [{ type: 'status' }],
+            [{ type: 'switch_to_local' }],
+            [{ type: 'lease_lost', code: 'Texte libre avec espaces' }],
+            [{ type: 'lease_lost', code: 'x'.repeat(65) }],
+            [{ type: 'lease_lost', detail: 'contenu' }],
+            [{ type: 'tool_unknown_outcome', code: gcm1('chiffré') }],
+            Array.from({ length: 21 }, () => ({ type: 'lease_lost' })),
+            { type: 'lease_lost' },
+        ]) {
+            expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'idle', events })).body).toEqual({ error: 'invalid_body' });
+        }
+        expect(workerEvents()).toHaveLength(3);
+    });
+
     test('du clair est refusé dans une conversation conv-gcm1-v1', async () => {
         const epoch = await lease();
         const r = await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
