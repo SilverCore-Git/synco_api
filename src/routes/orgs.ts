@@ -8,6 +8,7 @@ import { getAdminClient } from '@/lib/keycloak.js';
 import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
 import { applyAiConfigUpdate, AiConfigError } from '@/services/ai/orgAiConfig.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
+import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 
 
 const router = Router();
@@ -298,6 +299,9 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
       const parsed = parsePrismaOrg(org);
 
       if (activeModules) emitOrgModulesUpdated(orgId, parsed.features, parsed.activeModules);
+      // Mode runtime de Synco AI : délégations révoquées si le module IA, le mode runtime ou la liste
+      // des membres autorisés ne les permet plus (L03b, M2).
+      if (activeModules) await onOrgAiStateChanged(orgId);
 
       res.json(parsed);
 

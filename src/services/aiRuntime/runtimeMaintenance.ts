@@ -1,7 +1,7 @@
 import { errorTag } from './conversationResult.js';
 import { defaultConversationDeps, type ConversationDeps } from './conversationDeps.js';
 import { makeCtx, type ServiceCtx } from './conversationResult.js';
-import { revokeDelegations, sweepOrphanAuthorizations, sweepOrphanDelegations } from './delegationService.js';
+import { revokeDelegations, sweepOrphanAuthorizations, sweepOrphanDelegations, sweepPolicyViolations } from './delegationService.js';
 import { pushApiTransition, recordStatusChange } from './conversationLifecycle.js';
 
 /**
@@ -13,6 +13,9 @@ import { pushApiTransition, recordStatusChange } from './conversationLifecycle.j
  *      (`confirmation_timeout`) ; `awaiting_key` depuis 7 jours → `failed` (`key_timeout`), push ;
  *   1 bis. délégations d'un ex-membre, autorisations pointant vers une délégation inactive
  *      (révocation interrompue, course) → révoquées / conversations repassées en local ;
+ *   1 ter. délégations que l'état IA de l'org ne permet plus (org bannie, module IA ou mode runtime
+ *      coupé, membre retiré des membres autorisés : L03b, M2) → révoquées (filet de
+ *      `onOrgAiStateChanged`, appelé par les routes qui modifient cet état) ;
  *   3. éléments de boîte consommés depuis plus de 7 jours supprimés.
  *
  * SIGNATURE GELÉE : index.ts appelle `startAiRuntimeMaintenance()` une fois au démarrage.
@@ -66,6 +69,7 @@ export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultCo
     const ctx = await makeCtx(deps);
     await expireDelegations(ctx);
     await sweepOrphanDelegations(ctx);
+    await sweepPolicyViolations(ctx);
     await sweepOrphanAuthorizations(ctx);
     await failTimedOutWaits(ctx);
     await purgeConsumedInbox(ctx);

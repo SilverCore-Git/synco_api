@@ -337,11 +337,22 @@ export async function wakeAwaitingKey(
     }
 }
 
-export type RevokeReason = 'user_revoked' | 'admin_revoked' | 'member_left' | 'runtime_unpaired' | 'expired';
+/**
+ * Révocations décidées par l'org sans geste explicite sur la délégation (L03b, relecture M2) :
+ * `org_banned` (bannissement), `ai_disabled` (module IA coupé), `runtime_disabled` (mode runtime
+ * désactivé), `member_not_allowed` (membre retiré de la liste des membres autorisés).
+ */
+export type PolicyRevokeReason = 'org_banned' | 'ai_disabled' | 'runtime_disabled' | 'member_not_allowed';
+
+export type RevokeReason = 'user_revoked' | 'admin_revoked' | 'member_left' | 'runtime_unpaired' | 'expired' | PolicyRevokeReason;
 
 const EXIT_REASON: Record<RevokeReason, ExitReason> = {
     user_revoked: 'delegation_revoked',
     admin_revoked: 'delegation_revoked',
+    org_banned: 'delegation_revoked',
+    ai_disabled: 'delegation_revoked',
+    runtime_disabled: 'delegation_revoked',
+    member_not_allowed: 'delegation_revoked',
     member_left: 'member_left',
     runtime_unpaired: 'runtime_unpaired',
     expired: 'delegation_expired',
@@ -468,6 +479,54 @@ export async function sweepOrphanDelegations(ctx: ServiceCtx): Promise<number> {
         seen.add(key);
         const member = await ctx.db.orgMember.findFirst({ where: { organizationId: d.orgId, userId: d.userId }, select: { id: true } });
         if (!member) revoked += (await revokeDelegations(ctx, { orgId: d.orgId, userId: d.userId }, 'member_left')).length;
+    }
+    return revoked;
+}
+
+/**
+ * M2 (L03b) : fait respecter l'état IA de l'org par ses délégations actives. Appelée après tout
+ * changement de cet état (enregistrement des modules / de la config IA, bannissement, levée) et
+ * par la maintenance (filet : écriture hors de ces routes, autre instance). Idempotente.
+ *   - org bannie → toutes révoquées (`org_banned`) ;
+ *   - module IA coupé (`features` sans `ai` ou `activeModules.ai !== true`) → `ai_disabled` ;
+ *   - mode runtime désactivé (`aiConfig.runtime` absent ou `enabled: false`) → `runtime_disabled` ;
+ *   - sinon, délégation d'un membre absent de `allowedMembers` → `member_not_allowed`.
+ * Le second verrou refusait déjà ces requêtes du canal ; ici les délégations cessent aussi d'être
+ * listées (`GET /delegations`, `current`) et les conversations repassent en local (08 §3).
+ */
+export async function enforceOrgRuntimePolicy(ctx: ServiceCtx, orgId: string): Promise<{ reason: PolicyRevokeReason | null; revoked: string[] }> {
+    const active = await ctx.db.aiRuntimeDelegation.findMany({ where: { orgId, status: 'active' }, select: { userId: true } });
+    if (!active.length) return { reason: null, revoked: [] };
+    const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { features: true, activeModules: true, bannedAt: true } });
+    // Org supprimée : la cascade emporte les délégations, rien à faire ici.
+    if (!org) return { reason: null, revoked: [] };
+    const features = Array.isArray(org.features) ? (org.features as unknown[]) : [];
+    const modules = (org.activeModules ?? {}) as Record<string, unknown>;
+    let orgWide: PolicyRevokeReason | null = null;
+    if (org.bannedAt) orgWide = 'org_banned';
+    else if (!features.includes('ai') || modules.ai !== true) orgWide = 'ai_disabled';
+    const policy = orgWide ? null : await ctx.deps.readPolicy(modules.aiConfig);
+    if (policy && !policy.enabled) orgWide = 'runtime_disabled';
+    if (orgWide) return { reason: orgWide, revoked: await revokeDelegations(ctx, { orgId }, orgWide) };
+
+    const allowed = policy?.allowedMembers ?? 'all';
+    if (allowed === 'all') return { reason: null, revoked: [] };
+    const removed = [...new Set(active.map((d) => d.userId))].filter((userId) => !allowed.includes(userId));
+    const revoked: string[] = [];
+    for (const userId of removed) revoked.push(...(await revokeDelegations(ctx, { orgId, userId }, 'member_not_allowed')));
+    return { reason: revoked.length ? 'member_not_allowed' : null, revoked };
+}
+
+/** Maintenance (M2) : `enforceOrgRuntimePolicy` pour chaque org qui a des délégations actives. */
+export async function sweepPolicyViolations(ctx: ServiceCtx): Promise<number> {
+    const active = await ctx.db.aiRuntimeDelegation.findMany({ where: { status: 'active' }, select: { orgId: true } });
+    let revoked = 0;
+    for (const orgId of new Set(active.map((d) => d.orgId))) {
+        try {
+            revoked += (await enforceOrgRuntimePolicy(ctx, orgId)).revoked.length;
+        } catch (error) {
+            console.error('[aiRuntime] politique runtime non appliquée:', errorTag(error));
+        }
     }
     return revoked;
 }
