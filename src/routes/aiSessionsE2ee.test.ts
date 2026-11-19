@@ -2,6 +2,9 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import express, { Request, Response, NextFunction } from 'express';
 import type { Server } from 'http';
 import { prisma } from '@/lib/prisma.js';
+import { PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
+import pg from 'pg';
 import aiSessionsRouter from './aiSessions.js';
 import aiSessionKeyRouter from './aiSessionKey.js';
 
@@ -163,6 +166,20 @@ describe('régime runtime et non-régression des anciennes conversations', () =>
     test('le chiffrement de champ (prisma-field-encryption) couvre l’écriture conditionnée updateMany', async () => {
         const s = await prisma.aiChatSession.create({ data: { title: 'x', messages: '[]', userId: OWNER_ID, orgId: ORG_ID } });
         await prisma.aiChatSession.updateMany({ where: { id: s.id, OR: [{ regime: null }, { regime: { not: 'runtime' } }] }, data: { messages: '["secret"]' } });
+        // Client Prisma NON étendu : voit la valeur stockée telle quelle, qui doit être chiffrée.
+        const connectionString = process.env.DATABASE_URL!;
+        const schema = new URL(connectionString).searchParams.get('schema') || undefined;
+        const pool = new pg.Pool({ connectionString });
+        const raw = new PrismaClient({ adapter: new PrismaPg(pool, schema ? { schema } : undefined) });
+        try {
+            const stored = await raw.aiChatSession.findUnique({ where: { id: s.id }, select: { messages: true } });
+            expect(stored?.messages).toBeDefined();
+            expect(stored?.messages).not.toContain('secret');
+            expect(stored?.messages.startsWith('v1.aesgcm256.')).toBe(true);
+        } finally {
+            await raw.$disconnect();
+            await pool.end();
+        }
         const read = await prisma.aiChatSession.findUnique({ where: { id: s.id } });
         expect(read?.messages).toBe('["secret"]');
     });
