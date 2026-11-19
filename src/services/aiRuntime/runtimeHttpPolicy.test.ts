@@ -14,6 +14,9 @@ describe('journaux du canal (04 §7)', () => {
     test('détection du préfixe', () => {
         expect(isRuntimeChannelPath('/api/runtime/v1/register')).toBe(true);
         expect(isRuntimeChannelPath('/api/runtime/v10/x')).toBe(false);
+        // Casse quelconque, comme le routage Express (relecture M5).
+        expect(isRuntimeChannelPath('/API/Runtime/V1/conversations/s1/push')).toBe(true);
+        expect(runtimeChannelLogPath('/API/Runtime/V1/Conversations/sess-42/Push')).toBe('/api/runtime/v1/conversations/:id/push');
         expect(isRuntimeChannelPath('/api/orgs/o/ai/runtime')).toBe(false);
     });
 });

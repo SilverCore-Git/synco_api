@@ -18,14 +18,17 @@ const CHANNEL_STATIC_SEGMENTS = new Set([
     'threads', 'messages', 'search-index', 'workspace', 'members', 'keys', 'cdn', 'uploads',
 ]);
 
-export const isRuntimeChannelPath = (path: string): boolean =>
-    path === RUNTIME_CHANNEL_PREFIX || path.startsWith(`${RUNTIME_CHANNEL_PREFIX}/`);
+/** Insensible à la casse, comme le routage Express (`/API/Runtime/V1/…` atteint le canal). */
+export const isRuntimeChannelPath = (path: string): boolean => {
+    const lower = path.toLowerCase();
+    return lower === RUNTIME_CHANNEL_PREFIX || lower.startsWith(`${RUNTIME_CHANNEL_PREFIX}/`);
+};
 
 /** Gabarit journalisable d'un chemin du canal (sans requête ni identifiant). */
 export function runtimeChannelLogPath(originalUrl: string): string {
     const path = originalUrl.split('?')[0] ?? '';
     const rest = path.slice(RUNTIME_CHANNEL_PREFIX.length);
-    const segments = rest.split('/').map((s, i) => (i === 0 || s === '' || CHANNEL_STATIC_SEGMENTS.has(s) ? s : ':id'));
+    const segments = rest.split('/').map((s, i) => (i === 0 || s === '' || CHANNEL_STATIC_SEGMENTS.has(s.toLowerCase()) ? s.toLowerCase() : ':id'));
     return `${RUNTIME_CHANNEL_PREFIX}${segments.join('/')}`;
 }
 
