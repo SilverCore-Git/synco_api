@@ -1,0 +1,467 @@
+import { Prisma } from '@prisma/client';
+import {
+    CONV_SCHEME,
+    MAX_TRANSCRIPT_BYTES,
+    MAX_UNCONSUMED_INBOX,
+    entryCiphertextSchema,
+    encryptedMessagesSchema,
+    gcm1Schema,
+    idSchema,
+    inboxItemId,
+    inboxPayload,
+    serializedSize,
+    type InboxFrame,
+} from './conversationValidation.js';
+import { checkSwitchToRuntime, inboxTransition, pushForStatus, wakeReason } from './conversationState.js';
+import { AbortTx, err, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
+import { z } from 'zod';
+
+/**
+ * Cycle de vie d'une conversation côté API : bascule local ↔ runtime (03 §6.4, 04 §5, 08 §3),
+ * sortie du régime runtime (révocations), boîte de réception (05 §6.2) et transitions écrites
+ * par l'API (08 §2). Bail et historique : conversationLease.ts.
+ */
+
+export type ExitReason =
+    | 'switched_to_local'
+    | 'delegation_revoked'
+    | 'delegation_expired'
+    | 'runtime_unpaired'
+    | 'member_left'
+    | 'session_deleted';
+
+interface StatusChange {
+    sessionId: string;
+    userId: string;
+    orgId: string;
+    from: string | null;
+    to: string;
+    actor: 'user' | 'runtime' | 'api';
+    code: string | null;
+    regime: string | null;
+}
+
+/** Journal + évènement socket d'une transition (08 §2, règles communes). Sans contenu. */
+export async function recordStatusChange(ctx: ServiceCtx, change: StatusChange): Promise<void> {
+    await ctx.db.aiChatSessionEvent.create({
+        data: {
+            sessionId: change.sessionId,
+            type: 'status',
+            actor: change.actor,
+            fromState: change.from,
+            toState: change.to,
+            code: change.code,
+        },
+    });
+    await ctx.deps.emitSessionStatus(change.userId, {
+        orgId: change.orgId,
+        sessionId: change.sessionId,
+        status: change.to,
+        lastErrorCode: change.code,
+        regime: change.regime,
+    });
+}
+
+/** Autorisation active d'une conversation (une seule, `activeSessionId` unique). */
+export async function findActiveAuthorization(ctx: ServiceCtx, sessionId: string) {
+    return ctx.db.aiSessionAuthorization.findFirst({
+        where: { activeSessionId: sessionId, revokedAt: null },
+        select: { id: true, runtimeId: true, delegationId: true, userId: true, expiresAt: true },
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Sortie du régime runtime (08 §3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Repasse la conversation en régime `client` / `idle`, clôt le bail (leaseEpoch + 1 : un worker
+ * encore vivant ne peut plus rien écrire, 07 §4.3), révoque l'autorisation, supprime l'entrée
+ * `conv` des délégations et notifie le runtime. `false` si elle n'était plus en régime runtime.
+ */
+export async function exitRuntimeRegime(
+    ctx: ServiceCtx,
+    sessionId: string,
+    reason: ExitReason,
+    actor: 'user' | 'runtime' | 'api',
+): Promise<boolean> {
+    const session = await ctx.db.aiChatSession.findUnique({
+        where: { id: sessionId },
+        select: { id: true, userId: true, orgId: true, regime: true, runtimeId: true, status: true },
+    });
+    if (!session || session.regime !== 'runtime') return false;
+    const lastErrorCode = reason === 'switched_to_local' || reason === 'session_deleted' ? null : 'revoked';
+
+    const removed = await ctx.db.$transaction(async (tx) => {
+        const moved = await tx.aiChatSession.updateMany({
+            where: { id: sessionId, regime: 'runtime' },
+            data: {
+                regime: 'client',
+                status: 'idle',
+                runtimeId: null,
+                leaseHolder: null,
+                leaseExpiresAt: null,
+                leaseEpoch: { increment: 1 },
+                awaitingKey: null,
+                pendingToolCall: Prisma.DbNull,
+                lastErrorCode,
+                statusChangedAt: ctx.now,
+            },
+        });
+        if (moved.count !== 1) throw new AbortTx('not_runtime');
+        await tx.aiSessionAuthorization.updateMany({
+            where: { sessionId, activeSessionId: sessionId },
+            data: { activeSessionId: null, revokedAt: ctx.now, revokedReason: reason },
+        });
+        const convEntries = await tx.aiRuntimeDelegationEntry.findMany({
+            where: { kind: 'conv', ref: sessionId },
+            select: { delegationId: true, version: true },
+        });
+        await tx.aiRuntimeDelegationEntry.deleteMany({ where: { kind: 'conv', ref: sessionId } });
+        await tx.aiChatSessionEvent.create({
+            data: { sessionId, type: 'switch_to_local', actor, fromState: session.status, toState: 'idle', code: reason },
+        });
+        return convEntries;
+    }).catch((e: unknown) => {
+        if (e instanceof AbortTx) return null;
+        throw e;
+    });
+    if (removed === null) return false;
+
+    if (session.runtimeId) {
+        await ctx.deps.notifyRuntime(session.runtimeId, { type: 'conversation.revoked', sessionId, reason });
+        for (const e of removed) {
+            await ctx.deps.notifyRuntime(session.runtimeId, {
+                type: 'delegation.entries_removed',
+                delegationId: e.delegationId,
+                entries: [{ kind: 'conv', ref: sessionId, version: e.version }],
+            });
+        }
+    }
+    await ctx.deps.emitSessionStatus(session.userId, {
+        orgId: session.orgId,
+        sessionId,
+        status: 'idle',
+        lastErrorCode,
+        regime: 'client',
+    });
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Bascule local → runtime (03 §6.4, 04 §5)
+// ---------------------------------------------------------------------------
+
+export const switchToRuntimeSchema = z
+    .object({
+        runtimeId: idSchema,
+        delegationId: idSchema,
+        baseRev: z.number().int().min(0),
+        messages: encryptedMessagesSchema,
+        title: gcm1Schema.refine((v) => v.length <= 1024),
+        convKey: z
+            .object({
+                encryptedKey: z.string().min(1).max(4096),
+                commitment: z.string().min(1).max(512).optional(),
+                signature: z.string().min(1).max(512).optional(),
+            })
+            .strict()
+            .optional(),
+        convEntry: z
+            .object({ kind: z.literal('conv'), ref: idSchema, version: z.literal(1), ciphertext: entryCiphertextSchema })
+            .strict(),
+    })
+    .strict();
+export type SwitchToRuntimeBody = z.infer<typeof switchToRuntimeSchema>;
+
+export interface SwitchToRuntimeResult {
+    sessionId: string;
+    regime: 'runtime';
+    status: 'idle';
+    rev: number;
+    runtimeId: string;
+    authId: string;
+    encryptionScheme: typeof CONV_SCHEME;
+    expiresAt: string;
+}
+
+/** Module IA, runtime actif, politique : préconditions communes à la délégation et à la bascule. */
+export async function checkRuntimeEligibility(
+    ctx: ServiceCtx,
+    userId: string,
+    orgId: string,
+): Promise<Result<{ runtimeId: string; maxDelegationDays: number }>> {
+    const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { features: true, activeModules: true } });
+    if (!org) return err('not_found');
+    const features = Array.isArray(org.features) ? (org.features as unknown[]) : [];
+    const modules = (org.activeModules ?? {}) as Record<string, unknown>;
+    if (!features.includes('ai') || modules.ai !== true) return err('ai_disabled');
+    const perm = await ctx.deps.getPermission(userId, { orgId });
+    if (!perm) return err('forbidden');
+    const policy = await ctx.deps.readPolicy(modules.aiConfig);
+    const allowed = policy.allowedMembers === 'all' || policy.allowedMembers.includes(userId);
+    if (!policy.enabled || !allowed) return err('delegation_not_allowed');
+    const runtime = await ctx.db.aiRuntime.findFirst({
+        where: { orgId, activeOrgId: orgId, status: 'active' },
+        select: { id: true },
+    });
+    if (!runtime) return err('runtime_unavailable');
+    return ok({ runtimeId: runtime.id, maxDelegationDays: policy.maxDelegationDays });
+}
+
+export async function switchToRuntime(
+    ctx: ServiceCtx,
+    userId: string,
+    orgId: string,
+    sessionId: string,
+    body: SwitchToRuntimeBody,
+): Promise<Result<SwitchToRuntimeResult>> {
+    if (body.convEntry.ref !== sessionId) return err('invalid_body');
+    if (serializedSize(body.messages) > MAX_TRANSCRIPT_BYTES) return err('invalid_body');
+
+    const session = await ctx.db.aiChatSession.findFirst({
+        where: { id: sessionId, userId, orgId },
+        select: { id: true, regime: true, status: true, encryptionScheme: true, rev: true },
+    });
+    if (!session) return err('not_found');
+    const refusal = checkSwitchToRuntime(session);
+    if (refusal) return err(refusal);
+    if (session.rev !== body.baseRev) return err('rev_conflict');
+
+    const eligible = await checkRuntimeEligibility(ctx, userId, orgId);
+    if (!eligible.ok) return eligible;
+    if (eligible.value.runtimeId !== body.runtimeId) return err('runtime_unavailable');
+
+    const delegation = await ctx.db.aiRuntimeDelegation.findFirst({
+        where: { id: body.delegationId, userId, orgId, runtimeId: body.runtimeId },
+        select: { id: true, status: true, expiresAt: true },
+    });
+    if (!delegation) return err('not_found');
+    if (delegation.status !== 'active') return err(delegation.status === 'expired' ? 'delegation_expired' : 'delegation_revoked');
+    if (delegation.expiresAt.getTime() <= ctx.now.getTime()) return err('delegation_expired');
+
+    const existingKey = await ctx.db.aiConversationKey.findFirst({
+        where: { sessionId, userId },
+        select: { id: true },
+    });
+    // CK conservée au retour d'un passage en local (03 §6.4, dernière ligne) ; sinon obligatoire.
+    if (!existingKey && !body.convKey) return err('invalid_body');
+
+    try {
+        const result = await ctx.db.$transaction(async (tx) => {
+            const moved = await tx.aiChatSession.updateMany({
+                where: {
+                    id: sessionId,
+                    userId,
+                    orgId,
+                    rev: body.baseRev,
+                    encryptionScheme: session.encryptionScheme,
+                    OR: [{ regime: null }, { regime: { not: 'runtime' } }],
+                },
+                data: {
+                    messages: JSON.stringify(body.messages),
+                    title: body.title,
+                    encryptionScheme: CONV_SCHEME,
+                    regime: 'runtime',
+                    runtimeId: body.runtimeId,
+                    status: 'idle',
+                    pendingToolCall: Prisma.DbNull,
+                    rev: { increment: 1 },
+                    leaseHolder: null,
+                    leaseExpiresAt: null,
+                    leaseEpoch: { increment: 1 },
+                    lastErrorCode: null,
+                    awaitingKey: null,
+                    statusChangedAt: ctx.now,
+                },
+            });
+            if (moved.count !== 1) throw new AbortTx('rev_conflict');
+
+            if (!existingKey && body.convKey) {
+                await tx.aiConversationKey.create({
+                    data: {
+                        sessionId,
+                        userId,
+                        version: 1,
+                        encryptedKey: body.convKey.encryptedKey,
+                        // creatorId posé par l'API (jamais lu du corps), comme les autres enveloppes FC4.
+                        creatorId: userId,
+                        commitment: body.convKey.commitment ?? null,
+                        signature: body.convKey.signature ?? null,
+                    },
+                });
+            }
+
+            await tx.aiRuntimeDelegationEntry.deleteMany({
+                where: { delegationId: delegation.id, kind: 'conv', ref: sessionId },
+            });
+            await tx.aiRuntimeDelegationEntry.create({
+                data: {
+                    delegationId: delegation.id,
+                    kind: 'conv',
+                    ref: sessionId,
+                    version: 1,
+                    ciphertext: body.convEntry.ciphertext,
+                    writtenBy: 'client',
+                },
+            });
+
+            // Une autorisation restée active (ne devrait pas exister hors régime runtime) est close.
+            await tx.aiSessionAuthorization.updateMany({
+                where: { sessionId, activeSessionId: sessionId },
+                data: { activeSessionId: null, revokedAt: ctx.now, revokedReason: 'switched_to_local' },
+            });
+            const auth = await tx.aiSessionAuthorization.create({
+                data: {
+                    sessionId,
+                    activeSessionId: sessionId,
+                    userId,
+                    orgId,
+                    runtimeId: body.runtimeId,
+                    delegationId: delegation.id,
+                    expiresAt: delegation.expiresAt,
+                },
+                select: { id: true },
+            });
+            await tx.aiChatSessionEvent.create({
+                data: { sessionId, type: 'switch_to_runtime', actor: 'user', fromState: session.status, toState: 'idle', code: null },
+            });
+            const after = await tx.aiChatSession.findUniqueOrThrow({ where: { id: sessionId }, select: { rev: true } });
+            return { authId: auth.id, rev: after.rev };
+        });
+
+        await ctx.deps.notifyRuntime(body.runtimeId, {
+            type: 'conversation.authorized',
+            sessionId,
+            userId,
+            authId: result.authId,
+        });
+        await ctx.deps.emitSessionStatus(userId, { orgId, sessionId, status: 'idle', lastErrorCode: null, regime: 'runtime' });
+        return ok({
+            sessionId,
+            regime: 'runtime',
+            status: 'idle',
+            rev: result.rev,
+            runtimeId: body.runtimeId,
+            authId: result.authId,
+            encryptionScheme: CONV_SCHEME,
+            expiresAt: delegation.expiresAt.toISOString(),
+        });
+    } catch (e) {
+        if (e instanceof AbortTx) return err(e.code);
+        if (isUniqueViolation(e)) return err('rev_conflict');
+        throw e;
+    }
+}
+
+export async function switchToLocal(
+    ctx: ServiceCtx,
+    userId: string,
+    orgId: string,
+    sessionId: string,
+): Promise<Result<{ sessionId: string; regime: 'client'; status: 'idle' }>> {
+    const session = await ctx.db.aiChatSession.findFirst({
+        where: { id: sessionId, userId, orgId },
+        select: { id: true, regime: true },
+    });
+    if (!session) return err('not_found');
+    if (session.regime !== 'runtime') return err('not_runtime');
+    const exited = await exitRuntimeRegime(ctx, sessionId, 'switched_to_local', 'user');
+    if (!exited) return err('not_runtime');
+    return ok({ sessionId, regime: 'client', status: 'idle' });
+}
+
+// ---------------------------------------------------------------------------
+// Boîte de réception (05 §6.2, 08 §2)
+// ---------------------------------------------------------------------------
+
+export interface InboxDepositResult {
+    id: string;
+    status: string;
+    duplicate: boolean;
+}
+
+/**
+ * Dépose un élément (idempotent par `id`), puis applique la transition « API, au dépôt » de 08 §2
+ * par `updateMany` conditionné au statut lu (aucun écrasement d'une écriture concurrente du
+ * worker). Un dépôt par l'API (`source = 'api'`) réveille le runtime.
+ */
+export async function depositInboxItem(
+    ctx: ServiceCtx,
+    session: { id: string; userId: string; orgId: string },
+    frame: InboxFrame,
+    source: 'api' | 'ws',
+): Promise<Result<InboxDepositResult>> {
+    const id = inboxItemId(frame);
+    const existing = await ctx.db.aiChatInboxItem.findFirst({ where: { sessionId: session.id, id }, select: { id: true } });
+    if (!existing) {
+        const pending = await ctx.db.aiChatInboxItem.count({ where: { sessionId: session.id, consumedAt: null } });
+        if (pending >= MAX_UNCONSUMED_INBOX) return err('inbox_full');
+        await ctx.db.aiChatInboxItem.createMany({
+            data: [{ id, sessionId: session.id, kind: frame.t, payload: JSON.stringify(inboxPayload(frame)), source }],
+            skipDuplicates: true,
+        });
+    }
+
+    let status = '';
+    let runtimeId: string | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const current = await ctx.db.aiChatSession.findUnique({
+            where: { id: session.id },
+            select: { status: true, regime: true, runtimeId: true },
+        });
+        if (!current || current.regime !== 'runtime') return err('not_runtime');
+        status = current.status;
+        runtimeId = current.runtimeId;
+        if (existing) break;
+        const target = inboxTransition(current.status, frame.t);
+        if (!target) break;
+        const moved = await ctx.db.aiChatSession.updateMany({
+            where: { id: session.id, regime: 'runtime', status: current.status },
+            data: { status: target, statusChangedAt: ctx.now, lastErrorCode: null, awaitingKey: null },
+        });
+        if (moved.count === 1) {
+            await recordStatusChange(ctx, {
+                sessionId: session.id,
+                userId: session.userId,
+                orgId: session.orgId,
+                from: current.status,
+                to: target,
+                actor: 'user',
+                code: null,
+                regime: 'runtime',
+            });
+            status = target;
+            break;
+        }
+    }
+
+    if (source === 'api' && !existing && runtimeId && status !== 'cancelled') {
+        const auth = await findActiveAuthorization(ctx, session.id);
+        if (auth) {
+            await ctx.deps.notifyRuntime(runtimeId, {
+                type: 'conversation.wake',
+                sessionId: session.id,
+                authId: auth.id,
+                reason: wakeReason(frame.t),
+            });
+        }
+    }
+    return ok({ id, status, duplicate: !!existing });
+}
+
+/** Push d'une transition écrite par l'API elle-même (délais dépassés, 08 §2). */
+export async function pushApiTransition(
+    ctx: ServiceCtx,
+    session: { id: string; userId: string; orgId: string },
+    status: string,
+    code: string | null,
+): Promise<void> {
+    const type = pushForStatus(status, code);
+    if (!type) return;
+    try {
+        await ctx.deps.sendPush(session.userId, type, { orgId: session.orgId, sessionId: session.id });
+    } catch (error) {
+        console.error('[aiRuntime] push non envoyé:', (error as Error)?.message);
+    }
+}
