@@ -22,6 +22,7 @@ import { delegationDepositLimiter, entriesAddLimiter } from '@/services/aiRuntim
  * un `router.use()` qui répond ; `/current…` déclaré AVANT `/:delegationId…`.
  *
  *   POST   /                            [membre autorisé par la politique] dépôt (03 §7.1)        → 201 DelegationView
+ *   DELETE /                            [propriétaire de l'org ou ORG_AI] révocation de toutes les délégations de l'org → 200 { revoked: string[] }
  *   GET    /current                     [membre] état de sa délégation                            → 200 { delegation: DelegationView | null }
  *   GET    /current/missing             [membre] clés manquantes (P11, 03 §7.2)                   → 200 [{ kind, ref, version }] | 404 not_found
  *   DELETE /current                     [membre] révocation par l'utilisateur (03 §7.3)           → 200 { revoked: string[] }
@@ -67,6 +68,19 @@ export function createAiRuntimeDelegationsRouter(deps: ConversationDeps = defaul
             res.status(201).json(r.value);
         } catch (error) {
             fail(res, 'POST /', error);
+        }
+    });
+
+    // R2 : révocation par un admin de TOUTES les délégations actives de l'org (03 §8).
+    router.delete('/', async (req: Request, res: Response) => {
+        try {
+            const m = await member(req, res);
+            if (!m) return;
+            if (!m.perm.isOwner && !m.perm.permissions['ORG_AI']) return sendL03Error(res, 'forbidden');
+            const revoked = await revokeDelegations(m.ctx, { orgId: orgOf(req) }, 'admin_revoked');
+            res.json({ revoked });
+        } catch (error) {
+            fail(res, 'DELETE /', error);
         }
     });
 

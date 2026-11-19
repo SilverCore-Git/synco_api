@@ -287,6 +287,7 @@ tests d'accès de bout en bout de L03 se rejouent à l'intégration).
 | `GET …/delegations/current/missing` | 200 `[{ kind, ref, version }]` | `not_found` 404 (pas de délégation active → en créer une) |
 | `DELETE …/delegations/current` | 200 `{ revoked: string[] }` | |
 | `POST …/delegations/:id/entries` `{ entries }` (≤ 500) | 201 `{ added }` (doublons ignorés) | idem dépôt, `not_found`, `delegation_expired`/`revoked`, `rate_limited` (3 / 15 s) |
+| `DELETE …/delegations` (propriétaire ou `ORG_AI`) | 200 `{ revoked: string[] }` (toutes les délégations actives de l'org) | `forbidden` |
 | `DELETE …/delegations/:id` (propriétaire ou `ORG_AI`) | 200 `{ revoked: boolean }` | `forbidden`, `not_found` |
 | `GET …/delegations/:id/mandate` | 200 `{ delegationId, userId, orgId, runtimeId, scope, iat, exp, wrapHash, signature, certificate }` | `not_found` |
 | `GET …/ai/sessions/:id/key` | 200 `{ encryptedKey, version, creatorId, commitment, signature }` | `not_found` |

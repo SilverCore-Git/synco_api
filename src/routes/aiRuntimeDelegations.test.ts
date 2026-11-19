@@ -232,6 +232,21 @@ describe('révocations et mandat (03 §7.3, §8, §10)', () => {
         expect(fake.rows('aiRuntimeDelegation')[0].revokedReason).toBe('admin_revoked');
     });
 
+    test('R2 : révocation admin de toutes les délégations de l’org, jamais celles d’une autre org', async () => {
+        await start();
+        await withRuntimeConversation();
+        const D_O2 = 'c1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+        fake.seed('aiRuntimeDelegation', {
+            id: D_O2, userId: W.A, orgId: W.O2, runtimeId: W.R2, scope: 'org', issuedAt: fake.now(),
+            expiresAt: new Date(fake.now().getTime() + 86_400_000), wrap: 'srd1.a.b', mandateSignature: 's', wrapHash: 'h',
+            status: 'active', activeKey: `${W.A}:${W.R2}`,
+        });
+        expect((await call(server.url + base(), 'DELETE', as(W.B))).body).toEqual({ error: 'forbidden' });
+        expect((await call(server.url + base(), 'DELETE', as(W.A))).body).toEqual({ revoked: [D1] });
+        expect(fake.rows('aiRuntimeDelegation').find((d) => d.id === D_O2)?.status).toBe('active');
+        expect(fake.rows('aiChatSession').find((x) => x.id === 'conv-a')?.regime).toBe('client');
+    });
+
     test("mandat public : membre de l'org oui, autre org non, jamais l'enveloppe", async () => {
         await start();
         await withRuntimeConversation();
