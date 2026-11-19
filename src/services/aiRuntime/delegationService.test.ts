@@ -54,7 +54,7 @@ describe('révocations liées aux appartenances', () => {
 
 describe('Q13 = A : user.revoked à chaque révocation de toutes les délégations d’un utilisateur (L03c)', () => {
     const userRevoked = () => recorded.notifications.filter((n) => n.event.type === 'user.revoked');
-    const expected = () => [{ runtimeId: W.R1, event: { type: 'user.revoked', userId: W.A, until: userRevokedUntil(fake.now()) } }];
+    const expected = () => [{ runtimeId: W.R1, event: { type: 'user.revoked' as const, userId: W.A, until: userRevokedUntil(fake.now()) } }];
 
     test('until = borne haute de la seconde courante (un ticket émis dans la même seconde est refusé)', () => {
         expect(userRevokedUntil(new Date(1_795_000_000_000))).toBe(1_795_000_000);
