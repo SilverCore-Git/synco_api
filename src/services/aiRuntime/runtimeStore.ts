@@ -87,7 +87,7 @@ export interface PairingInput {
 
 export type PairingResult =
     | { ok: true; recertified: boolean }
-    | { ok: false; code: 'runtime_exists' | 'runtime_already_paired' };
+    | { ok: false; code: 'runtime_exists' | 'runtime_already_paired' | 'runtime_id_conflict' };
 
 export interface UnpairResult {
     runtimeId: string;
@@ -277,10 +277,20 @@ async function pairRuntimeUncached(input: PairingInput): Promise<PairingResult> 
 
         if (existing) {
             if (existing.status === 'active') return { ok: false, code: 'runtime_already_paired' };
+        // Un runtime désappairé ne revient qu'avec la MÊME org et les MÊMES clés (01 §9 : il garde ses
+        // clés). Autre org ou autres clés → nouveau runtimeId obligatoire (reset-keys) : on ne
+        // rattache jamais l'historique d'une ligne à une autre org ni à une autre identité.
+        if (existing.orgId !== input.orgId || existing.sigPublicKey !== input.sigPublicKey
+            || existing.kexPublicKey !== input.kexPublicKey || existing.cskPublicKey !== input.cskPublicKey) {
+            return { ok: false, code: 'runtime_id_conflict' };
+        }
             // Runtime désappairé qui revient (mêmes runtimeId, 01 §9) : on réutilise la ligne. Ses
             // anciennes délégations et autorisations restent révoquées.
             const w = await prisma.aiRuntime.updateMany({
-                where: { id: input.runtimeId, status: 'revoked' },
+                where: {
+                id: input.runtimeId, status: 'revoked', orgId: input.orgId, sigPublicKey: input.sigPublicKey,
+                kexPublicKey: input.kexPublicKey, cskPublicKey: input.cskPublicKey,
+            },
                 data: {
                     ...data, status: 'active', pairedById: input.pairedById, pairedAt: new Date(),
                     registeredAt: null, lastSeenAt: null, softwareVersion: null, revokedAt: null, revokedById: null,
@@ -320,8 +330,9 @@ async function unpairRuntimeUncached(runtimeId: string, revokedById: string | nu
             where: { runtimeId, revokedAt: null },
             data: { revokedAt: now, revokedReason: 'runtime_unpaired', activeSessionId: null },
         });
-        // Entrées `conv` retirées (08 §3, étape 2) ; les autres disparaissent avec la délégation révoquée.
-        await tx.aiRuntimeDelegationEntry.deleteMany({ where: { kind: 'conv', delegation: { runtimeId } } });
+        // TOUTES les entrées (thread, space, conv) des délégations du runtime sont purgées : rien de
+        // chiffré pour ce runtime ne survit au désappairage (08 §3 étape 2, relecture I3).
+        await tx.aiRuntimeDelegationEntry.deleteMany({ where: { delegation: { runtimeId } } });
 
         // Conversations en régime runtime → régime local, statut idle, bail clos (08 §3).
         const sessions = await tx.aiChatSession.findMany({

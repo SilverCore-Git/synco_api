@@ -37,6 +37,7 @@ export class MemoryRuntimeStore implements RuntimeStore {
     /** `${userId}:${orgId}` → permission. */
     permissions = new Map<string, PermissionResult>();
     events: Array<{ sessionId: string; type: string; code: string }> = [];
+    entries: Array<{ delegationId: string; kind: string; ref: string }> = [];
 
     addRuntime(r: Partial<RuntimeRecord> & Pick<RuntimeRecord, 'id' | 'orgId' | 'sigPublicKey'>): RuntimeRecord {
         const row: RuntimeRecord = {
@@ -98,6 +99,10 @@ export class MemoryRuntimeStore implements RuntimeStore {
         }
         const existing = this.runtimes.get(input.runtimeId);
         if (existing?.status === 'active') return { ok: false, code: 'runtime_already_paired' };
+        if (existing && (existing.orgId !== input.orgId || existing.sigPublicKey !== input.sigPublicKey
+            || existing.kexPublicKey !== input.kexPublicKey || existing.cskPublicKey !== input.cskPublicKey)) {
+            return { ok: false, code: 'runtime_id_conflict' };
+        }
         this.addRuntime({
             id: input.runtimeId, orgId: input.orgId, url: input.url, sigPublicKey: input.sigPublicKey, kexPublicKey: input.kexPublicKey,
             cskPublicKey: input.cskPublicKey, fingerprint: input.fingerprint, certificate: input.certificate, certSerial: input.certSerial,
@@ -117,6 +122,8 @@ export class MemoryRuntimeStore implements RuntimeStore {
         for (const a of this.authorizations.values()) {
             if (a.runtimeId === runtimeId && !a.revokedAt) Object.assign(a, { revokedAt: now, revokedReason: 'runtime_unpaired' });
         }
+        const runtimeDelegations = new Set([...this.delegations.values()].filter(d => d.runtimeId === runtimeId).map(d => d.id));
+        this.entries = this.entries.filter(e => !runtimeDelegations.has(e.delegationId));
         const sessions: UnpairResult['sessions'] = [];
         for (const s of this.sessions.values()) {
             if (s.runtimeId === runtimeId && s.regime === 'runtime') {

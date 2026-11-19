@@ -24,6 +24,7 @@ import type { RuntimeRecord } from '@/services/aiRuntime/runtimeStore.js';
  *   GET    /   [membre]                  { runtime: RuntimeView | null, policy, allowedForMe }
  *   POST   /   [propriétaire ou ORG_AI]  corps { certificate } (01 §6.2, signé CÔTÉ CLIENT) → 201 (200 si recertification)
  *              400 cert_invalid · 403 forbidden · 403 ai_disabled · 409 runtime_exists · 409 runtime_already_paired
+ *              409 runtime_id_conflict (runtimeId désappairé revenu avec une autre org ou d'autres clés)
  *   DELETE /   [propriétaire ou ORG_AI]  désappairage, transaction de 01 §9 → { ok, sessions } · 404 runtime_not_found
  *   Toutes : 503 runtime_disabled si AI_TICKET_* absent.
  *

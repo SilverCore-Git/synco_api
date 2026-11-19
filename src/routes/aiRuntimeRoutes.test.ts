@@ -76,7 +76,7 @@ function seed(): void {
 
 /** Runtime appairé + délégation, autorisation et conversation actives du membre. */
 function seedPairedWithSession(): void {
-    store.addRuntime({ id: RT, orgId: ORG, sigPublicKey: SIG, certificate: CERT, fingerprint: FPR, pairedById: ADMIN });
+    store.addRuntime({ id: RT, orgId: ORG, sigPublicKey: SIG, kexPublicKey: JSON.stringify(KEX), cskPublicKey: JSON.stringify(CSK), certificate: CERT, fingerprint: FPR, pairedById: ADMIN });
     store.delegations.set('d1', { id: 'd1', runtimeId: RT, orgId: ORG, userId: MEMBER, status: 'active', expiresAt: new Date((NOW + 86400) * 1000) });
     store.authorizations.set('a1', { id: 'a1', userId: MEMBER, orgId: ORG, sessionId: 's1', runtimeId: RT, delegationId: 'd1', expiresAt: new Date((NOW + 86400) * 1000), revokedAt: null });
     store.sessions.set('s1', { id: 's1', userId: MEMBER, orgId: ORG, regime: 'runtime', runtimeId: RT, status: 'running' });
@@ -240,6 +240,25 @@ describe('désappairage (01 §9)', () => {
         expect(runtimeChanges).toEqual([{ orgId: ORG, runtimeId: RT, change: 'unpaired', online: false }]);
         expect(sessionStatuses).toEqual([{ userId: MEMBER, payload: { orgId: ORG, sessionId: 's1', status: 'idle', lastErrorCode: null } }]);
         expect(await call('DELETE', runtimePath, ADMIN)).toEqual({ status: 404, body: { error: 'runtime_not_found' } });
+    });
+
+    test('désappairage : TOUTES les entrées de délégation du runtime sont purgées (relecture I3)', async () => {
+        seedPairedWithSession();
+        store.entries.push({ delegationId: 'd1', kind: 'thread', ref: 't1' }, { delegationId: 'd1', kind: 'space', ref: 'sp1' }, { delegationId: 'd1', kind: 'conv', ref: 's1' },
+            { delegationId: 'autre-runtime', kind: 'thread', ref: 't9' });
+        expect((await call('DELETE', runtimePath, ADMIN)).status).toBe(200);
+        expect(store.entries).toEqual([{ delegationId: 'autre-runtime', kind: 'thread', ref: 't9' }]);
+    });
+
+    test('un runtimeId désappairé ne revient ni dans une autre org ni avec d\'autres clés (relecture I3)', async () => {
+        expect((await call('POST', runtimePath, ADMIN, { certificate: CERT })).status).toBe(201);
+        await call('DELETE', runtimePath, ADMIN);
+        const otherKex = { crv: 'P-256', kty: 'EC', x: 'C7vF6LyEvTPR084D_6yadH9MGZP92y7JOkEWqG8CKnc', y: 'w8FxkVWaTCoapX55uNGXfaLJWRcvR440HicCjWn_-3s' };
+        expect(await call('POST', `/api/orgs/${OTHER_ORG}/ai/runtime`, OUTSIDER, { certificate: { ...CERT, orgId: OTHER_ORG, adminId: OUTSIDER } }))
+            .toEqual({ status: 409, body: { error: 'runtime_id_conflict' } });
+        expect(await call('POST', runtimePath, ADMIN, { certificate: { ...CERT, keys: { ...CERT.keys, kex: otherKex } } }))
+            .toEqual({ status: 409, body: { error: 'runtime_id_conflict' } });
+        expect(store.runtimes.get(RT)).toMatchObject({ status: 'revoked', orgId: ORG });
     });
 
     test('après désappairage, le même runtime peut être réappairé', async () => {
