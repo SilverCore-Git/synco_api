@@ -161,6 +161,16 @@ describe('flux de notifications (04 §6)', () => {
         store.runtimes.get(RT)!.status = 'active';
     });
 
+    test('module IA coupé ou org bannie pendant la connexion → fermeture 4403 (relecture M4)', async () => {
+        for (const state of [{ aiEnabled: false, banned: false, aiConfig: {} }, { aiEnabled: true, banned: true, aiConfig: {} }]) {
+            const c = await open(signedHeaders());
+            c.ws.addEventListener('message', (e) => { if (JSON.parse(String(e.data)).type === 'ping') c.ws.send('{"v":1,"type":"pong"}'); });
+            store.orgs.set(ORG, state);
+            expect(await c.closed).toEqual({ code: 4403, reason: 'ai_disabled' });
+            store.orgs.set(ORG, { aiEnabled: true, banned: false, aiConfig: {} });
+        }
+    });
+
     test('autre chemin de mise à niveau → fermé sans mise à niveau', async () => {
         const raw = await rawUpgrade(signedHeaders('/api/autre'), '/api/autre');
         expect(raw.includes('101 Switching')).toBe(false); // fermé sans mise à niveau

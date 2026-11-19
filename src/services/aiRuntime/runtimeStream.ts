@@ -25,7 +25,8 @@ import { RUNTIME_STREAM_PROTOCOL_VERSION, type RuntimeStreamEvent } from './runt
  *   4503 `runtime_disabled`) — même convention que le WebSocket client (05 §7).
  * - Une connexion par runtime : une nouvelle ferme la précédente (4409 `replaced`).
  * - API → runtime : `hello` à l'ouverture, `ping` toutes les 25 s ; sans `pong` en 60 s → fermeture
- *   (4408 `pong_timeout`). Le statut du runtime est relu à chaque ping (désappairé → 4401 `rt_revoked`).
+ *   (4408 `pong_timeout`). Statut du runtime, module IA et bannissement relus à chaque ping (désappairé →
+ *   4401 `rt_revoked` ; module IA coupé ou org bannie → 4403 `ai_disabled`).
  * - Runtime → API : uniquement `pong` et `presence` (≤ 1 / 30 s, sinon ignorée) ; toute autre trame,
  *   binaire ou illisible ferme la connexion (1008 `invalid_frame`). Trames ≤ 4 Kio.
  * - Présence : « en ligne » tant que la connexion est ouverte ; `lastSeenAt` à l'ouverture, au plus
@@ -42,7 +43,7 @@ export const RUNTIME_STREAM_PATH = '/api/runtime/v1/stream';
 export interface RuntimeStreamDeps {
     auth: Pick<RuntimeChannelAuth, 'authenticate'>;
     isEnabled: () => boolean;
-    store: Pick<RuntimeStore, 'findRuntime' | 'touchLastSeen'>;
+    store: Pick<RuntimeStore, 'findRuntime' | 'findOrgAiState' | 'touchLastSeen'>;
     events: Pick<RuntimeEventEmitter, 'runtimeChanged'>;
     pingIntervalMs: number;
     pongTimeoutMs: number;
@@ -156,8 +157,10 @@ export function createRuntimeStreamHub(overrides: Partial<RuntimeStreamDeps> = {
                     ws.close(4408, 'pong_timeout');
                     return;
                 }
-                deps.store.findRuntime(runtimeId).then((r) => {
+                // Statut du runtime, module IA et bannissement de l'org revérifiés à chaque ping (04 §1).
+                Promise.all([deps.store.findRuntime(runtimeId), deps.store.findOrgAiState(orgId)]).then(([r, org]) => {
                     if (!r || r.status !== 'active' || r.orgId !== orgId) ws.close(4401, 'rt_revoked');
+                    else if (!org || !org.aiEnabled || org.banned) ws.close(4403, 'ai_disabled');
                     else send(ws, { type: 'ping' });
                 }).catch(() => undefined);
             }, deps.pingIntervalMs),
