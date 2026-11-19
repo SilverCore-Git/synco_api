@@ -1,3 +1,5 @@
+import { normalizeStoredRuntimePolicy, type StoredOrgRuntimePolicy } from '../aiRuntime/runtimePolicy.js';
+
 export const AI_PROVIDER_IDS = ['local', 'custom', 'gateway', 'openai', 'gemini', 'mistral'] as const;
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number];
 export type ReasoningEffort = 'low' | 'medium' | 'high';
@@ -19,6 +21,8 @@ export interface NormalizedAiConfig {
     defaultProvider: AiProviderId;
     reasoningEffort: ReasoningEffort;
     providers: Partial<Record<AiProviderId, AiProviderEntry>>;
+    /** Politique du mode runtime (synco_ai_runtime/docs/plan/07 §6), forme de runtimePolicy.ts ; absente = désactivé. */
+    runtime?: StoredOrgRuntimePolicy;
 }
 
 export type ProviderKeys = Partial<Record<AiProviderId, string>>;
@@ -80,21 +84,25 @@ export const isLegacyAiConfig = (raw: any): boolean =>
  */
 export function normalizeAiConfig(raw: any): NormalizedAiConfig {
     const reasoningEffort: ReasoningEffort = isReasoningEffort(raw?.reasoningEffort) ? raw.reasoningEffort : 'medium';
+    // La sous-clé `runtime` (L02) est conservée quel que soit le format, sinon elle serait perdue
+    // au premier enregistrement de la config.
+    const runtime = normalizeStoredRuntimePolicy(raw?.runtime);
+    const withRuntime = (cfg: NormalizedAiConfig): NormalizedAiConfig => (runtime ? { ...cfg, runtime } : cfg);
 
     if (isLegacyAiConfig(raw)) {
         const provider: AiProviderId = isProviderId(raw?.provider) ? raw.provider : 'local';
-        return {
+        return withRuntime({
             defaultProvider: provider,
             reasoningEffort,
             providers: { [provider]: { ...cleanEntry({ ...raw, enabled: true }), enabled: true } },
-        };
+        });
     }
 
     const providers: NormalizedAiConfig['providers'] = {};
     for (const id of AI_PROVIDER_IDS) {
         if (raw.providers[id] && typeof raw.providers[id] === 'object') providers[id] = cleanEntry(raw.providers[id]);
     }
-    return { defaultProvider: pickDefault(providers, raw.defaultProvider), reasoningEffort, providers };
+    return withRuntime({ defaultProvider: pickDefault(providers, raw.defaultProvider), reasoningEffort, providers });
 }
 
 /** Clés API présentes dans un payload entrant (v2 ou historique). null = suppression explicite. */
@@ -165,6 +173,7 @@ const toStored = (cfg: NormalizedAiConfig, keys: ProviderKeys): Record<string, u
         ...(def?.endpointUrl && { endpointUrl: def.endpointUrl }),
         ...(def?.gatewayUrl && { gatewayUrl: def.gatewayUrl }),
         hasApiKey: !!keys[cfg.defaultProvider],
+        ...(cfg.runtime && { runtime: cfg.runtime }),
     };
 };
 
@@ -177,8 +186,15 @@ export function applyAiConfigUpdate(
         const g = str(entry?.gatewayUrl);
         if (g && !canonicalGatewayUrl(g)) throw new AiConfigError("URL de passerelle IA refusée (HTTPS requis, origine autorisée, sans identifiants ni paramètres).");
     }
-    const cfg = normalizeAiConfig(incoming);
+    let cfg = normalizeAiConfig(incoming);
     const keys = parseProviderKeys(current.aiProviderKeys);
+
+    // Un client qui ne connaît pas encore le mode runtime renvoie aiConfig sans `runtime` : on garde
+    // la politique stockée. Seul `runtime: null` explicite la supprime (mode runtime désactivé).
+    if (incoming?.runtime === undefined && !cfg.runtime) {
+        const storedRuntime = normalizeStoredRuntimePolicy(current.activeModulesAiConfig?.runtime);
+        if (storedRuntime) cfg = { ...cfg, runtime: storedRuntime };
+    }
 
     if (isLegacyAiConfig(current.activeModulesAiConfig) && current.aiApiKey) {
         const legacy = normalizeAiConfig(current.activeModulesAiConfig).defaultProvider;

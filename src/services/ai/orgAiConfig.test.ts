@@ -159,3 +159,27 @@ describe('gatewayUrl (FC5)', () => {
         } finally { delete process.env.AI_GATEWAY_ALLOWED_ORIGINS; }
     });
 });
+
+describe('sous-clé runtime (refonte Synco AI, 07 §6)', () => {
+    const runtime = { enabled: true, members: 'list', memberIds: ['u1'], maxDelegationDays: 3, toolPolicy: { create_task: 'ask' }, limits: { maxStepsPerTurn: 10 } };
+
+    test('normalizeAiConfig conserve runtime (v2 et format historique)', () => {
+        expect(normalizeAiConfig({ providers: { openai: { enabled: true } }, runtime }).runtime?.memberIds).toEqual(['u1']);
+        expect(normalizeAiConfig({ provider: 'openai', runtime }).runtime?.maxDelegationDays).toBe(3);
+        expect(normalizeAiConfig({ providers: {} }).runtime).toBeUndefined();
+    });
+
+    test('applyAiConfigUpdate écrit la forme normalisée', () => {
+        const { storedConfig } = applyAiConfigUpdate({ providers: { openai: { enabled: true } }, runtime: { ...runtime, extra: 'x' } }, { activeModulesAiConfig: undefined });
+        expect(storedConfig.runtime).toEqual({
+            enabled: true, members: 'list', memberIds: ['u1'], maxDelegationDays: 3, toolPolicy: { create_task: 'ask' },
+            limits: { maxStepsPerTurn: 10, maxTokensPerConversation: 2_000_000, maxTokensPerTurn: 300_000, maxTurnDurationSecs: 1_800, maxOutputTokensPerCall: 4_096 },
+        });
+    });
+
+    test('un client qui ignore runtime ne l\'efface pas ; runtime: null le supprime', () => {
+        const current = { activeModulesAiConfig: { providers: {}, runtime } };
+        expect((applyAiConfigUpdate({ providers: { openai: { enabled: true } } }, current).storedConfig.runtime as { enabled: boolean }).enabled).toBe(true);
+        expect(applyAiConfigUpdate({ providers: { openai: { enabled: true } }, runtime: null }, current).storedConfig.runtime).toBeUndefined();
+    });
+});
