@@ -282,6 +282,13 @@ describe('autorisation expirée ou révoquée : tout est bloqué côté logique 
         fake.rows('aiChatSession')[0].regime = 'client';
         await expectAll('out_of_scope');
     });
+
+    test('utilisateur banni de la plateforme, délégation encore active (Q17 = C, L03c)', async () => {
+        fake.rows('user').find((u) => u.id === W.A)!.bannedAt = fake.now();
+        await expectAll('auth_invalid');
+        // B, non banni, est servi normalement.
+        expect((await call(url('/conversations/conv-b'), 'GET', { ...R1A, 'x-synco-auth': 'auth-b' })).status).toBe(200);
+    });
 });
 
 describe('bail et jeton de clôture (07 §4) : jamais deux baux actifs', () => {

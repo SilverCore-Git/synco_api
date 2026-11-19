@@ -1,7 +1,7 @@
 import { invalidateOrgAiState } from './runtimeStore.js';
 import { defaultConversationDeps, type ConversationDeps } from './conversationDeps.js';
 import { errorTag, makeCtx } from './conversationResult.js';
-import { enforceOrgRuntimePolicy } from './delegationService.js';
+import { enforceOrgRuntimePolicy, revokeBannedUserDelegations } from './delegationService.js';
 
 /**
  * Point d'appel unique après un changement de l'état IA d'une org (L03b, relecture M2 de L03) :
@@ -22,5 +22,20 @@ export async function onOrgAiStateChanged(orgId: string, deps: ConversationDeps 
         await enforceOrgRuntimePolicy(await makeCtx(deps), orgId);
     } catch (error) {
         console.error('[aiRuntime] politique runtime non appliquée après changement de l’org:', errorTag(error));
+    }
+}
+
+/**
+ * Après le bannissement d'un UTILISATEUR de la plateforme (`POST /api/admin/users/:id/ban`,
+ * 00 §6 Q17 = C, L03c) : révoque toutes ses délégations (`user_banned`). Le refus immédiat est
+ * assuré par le second verrou (`isUserBanned`, cache de banService invalidé par la route) et par
+ * `loadAuthorizedConversation` (lecture en base). Ne lève jamais : le bannissement est déjà
+ * enregistré, et la maintenance rejoue la révocation (`sweepBannedUserDelegations`).
+ */
+export async function onUserBanned(userId: string, deps: ConversationDeps = defaultConversationDeps): Promise<void> {
+    try {
+        await revokeBannedUserDelegations(await makeCtx(deps), userId);
+    } catch (error) {
+        console.error('[aiRuntime] délégations non révoquées après bannissement:', errorTag(error));
     }
 }

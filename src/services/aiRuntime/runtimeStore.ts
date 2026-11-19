@@ -105,6 +105,8 @@ export interface RuntimeStore {
     findDelegation(delegationId: string): Promise<DelegationRow | null>;
     findSession(sessionId: string): Promise<SessionRow | null>;
     getPermission(userId: string, orgId: string): Promise<PermissionResult | null>;
+    /** Compte banni de la plateforme (`User.bannedAt`, 00 §6 Q17). Un compte absent n'est membre de rien (getPermission). */
+    isUserBanned(userId: string): Promise<boolean>;
     pairRuntime(input: PairingInput): Promise<PairingResult>;
     /** Transaction complète de 01 §9. null si aucun runtime actif ne correspond. */
     unpairRuntime(runtimeId: string, revokedById: string | null, expectedOrgId?: string): Promise<UnpairResult | null>;
@@ -217,6 +219,13 @@ export const prismaRuntimeStore: RuntimeStore = {
     async getPermission(userId, orgId) {
         const { default: getPermission } = await import('@/utils/getPermission.js');
         return getPermission(userId, { orgId });
+    },
+
+    async isUserBanned(userId) {
+        // Même source que banMiddleware (cache de 15 s, invalidé par le bannissement dans admin.ts).
+        // Chargé paresseusement : banService importe Prisma dès son import.
+        const { getBanState } = await import('@/services/banService.js');
+        return (await getBanState(userId)).banned;
     },
 
     async pairRuntime(input) {

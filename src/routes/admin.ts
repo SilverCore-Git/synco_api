@@ -11,7 +11,7 @@ import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 import { deleteSupportNotificationsForCreator, isSupportStaff } from '@/services/supportService.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
-import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
+import { onOrgAiStateChanged, onUserBanned } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { z } from 'zod';
 
 const router = Router();
@@ -480,6 +480,10 @@ router.post('/users/:id/ban', async (req: Request, res: Response): Promise<void>
         // Tickets du CDN déjà émis (envois, téléchargements) : refusés dès
         // maintenant plutôt qu'à leur expiration.
         void revokeUserTickets(userId);
+        // Synco AI Runtime (00 §6 Q17 = C) : ses délégations sont révoquées (`user_banned`), le
+        // runtime efface ses clés et ses conversations repassent en local. Le second verrou du canal
+        // le refusait déjà (cache de bannissement invalidé ci-dessus). Ne lève jamais.
+        await onUserBanned(userId);
         await disconnectBannedUser(userId, bannedAt, user.bannedReason).catch(err =>
             console.error('[ADMIN] Déconnexion temps réel du compte banni impossible:', err)
         );

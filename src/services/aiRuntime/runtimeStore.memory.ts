@@ -88,6 +88,13 @@ export class MemoryRuntimeStore implements RuntimeStore {
         return this.permissions.get(`${userId}:${orgId}`) ?? null;
     }
 
+    /** Comptes bannis de la plateforme (`User.bannedAt`). */
+    bannedUsers = new Set<string>();
+
+    async isUserBanned(userId: string) {
+        return this.bannedUsers.has(userId);
+    }
+
     async pairRuntime(input: PairingInput): Promise<PairingResult> {
         const active = await this.findActiveRuntimeForOrg(input.orgId);
         if (active) {

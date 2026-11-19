@@ -84,6 +84,11 @@ export async function loadAuthorizedConversation(
 
     const perm = await ctx.deps.getPermission(record.userId, { orgId: record.orgId });
     if (!perm) return err('auth_invalid');
+    // Utilisateur banni de la plateforme (Q17 = C, L03c) : relu en base, sans cache. Le runtime
+    // n'agit plus pour lui, même si sa délégation n'a pas encore été révoquée (course, échec de
+    // la révocation au bannissement : la maintenance termine). Compte absent : refusé aussi.
+    const user = await ctx.db.user.findUnique({ where: { id: record.userId }, select: { bannedAt: true } });
+    if (!user || user.bannedAt) return err('auth_invalid');
 
     const session = await ctx.db.aiChatSession.findFirst({
         where: {

@@ -8,7 +8,7 @@ import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversat
 import { checkSessionAuthorization, createRuntimeChannelAuth } from '@/services/aiRuntime/runtimeAuth.js';
 import { RuntimeNonceCache } from '@/services/aiRuntime/runtimeRequestSigning.js';
 import { readOrgRuntimePolicy } from '@/services/aiRuntime/runtimePolicy.js';
-import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
+import { onOrgAiStateChanged, onUserBanned } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import {
     fakeDbRuntimeStore,
     runtimeKey,
@@ -251,6 +251,22 @@ describe('autorisation ou délégation expirée/révoquée : bloquée par le sec
         expect((await send({ ...R1, authId: 'auth-b' }, 'GET', '/conversations/conv-b')).status).toBe(200);
     });
 
+    test('utilisateur banni de la plateforme : refusé tout de suite, puis toutes ses délégations révoquées (Q17 = C)', async () => {
+        fake.rows('user').find((u) => u.id === W.A)!.bannedAt = fake.now();
+        await expectAll('auth_invalid');
+        await onUserBanned(W.A, deps);
+        // Ses délégations dans TOUTES ses orgs ; B intact.
+        expect([DA, DA2, DB_].map((id) => {
+            const d = fake.rows('aiRuntimeDelegation').find((x) => x.id === id)!;
+            return [id, d.status, d.revokedReason ?? null];
+        })).toEqual([[DA, 'revoked', 'user_banned'], [DA2, 'revoked', 'user_banned'], [DB_, 'active', null]]);
+        expect(fake.rows('aiChatSession').find((x) => x.id === 'conv-a')).toMatchObject({ regime: 'client' });
+        expect(recorded.notifications).toContainEqual({ runtimeId: W.R1, event: { type: 'delegation.revoked', userId: W.A, delegationId: DA, reason: 'user_banned' } });
+        const list = (await send(R1, 'GET', '/delegations')).body as Array<{ delegationId: string }>;
+        expect(list.map((d) => d.delegationId)).toEqual([DB_]);
+        expect((await send({ ...R1, authId: 'auth-b' }, 'GET', '/conversations/conv-b')).status).toBe(200);
+    });
+
     test('org bannie ou module IA coupé → ai_disabled, même sur une route S', async () => {
         fake.rows('organization').find((o) => o.id === W.O1)!.bannedAt = fake.now();
         expect((await send(R1A, 'GET', '/conversations/conv-a')).body).toEqual({ error: 'ai_disabled' });
@@ -272,6 +288,11 @@ describe('second verrou seul, sur la même base (défaut d’intégration corrig
 
     test('valide → contexte issu de la base', async () => {
         expect(await check()).toMatchObject({ ok: true, context: { userId: W.A, sessionId: 'conv-a', delegationId: DA } });
+    });
+
+    test('utilisateur banni, délégation encore active → auth_invalid (Q17 = C)', async () => {
+        fake.rows('user').find((u) => u.id === W.A)!.bannedAt = fake.now();
+        expect(await check()).toEqual({ ok: false, code: 'auth_invalid' });
     });
 
     test('autorisation ou délégation expirée depuis moins d’une seconde → refusée', async () => {
