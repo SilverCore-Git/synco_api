@@ -3,7 +3,6 @@ import { LRUCache } from 'lru-cache';
 import {
     RUNTIME_MAX_CLOCK_DRIFT_SECS,
     RUNTIME_NO_AUTH_PLACEHOLDER,
-    RUNTIME_NONCE_CACHE_MAX,
     RUNTIME_NONCE_TTL_SECS,
     RUNTIME_REQUEST_SIGNATURE_DOMAIN,
 } from './runtimeAuthContract.js';
@@ -110,23 +109,55 @@ export function verifyRuntimeRequestSignature(f: RuntimeRequestFields, signature
     }
 }
 
+/** Nonces gardés au plus par runtime : 50 req/s × 120 s + rafale de 200, arrondi (09 §4). */
+export const RUNTIME_NONCES_PER_RUNTIME = 8000;
+
+export type NonceCheck = 'fresh' | 'replay' | 'full';
+
 /**
- * Étape 5 : cache anti-rejeu `(runtimeId, nonce)`, durée de vie 120 s (≥ 2 × fenêtre), LRU borné à
- * 100 000 entrées. Limite connue (04 §2.3) : propre à l'instance ; un déploiement multi-instance
- * devra partager ce cache.
+ * Étape 5 : anti-rejeu `(runtimeId, nonce)`, durée de vie 120 s (≥ 2 × fenêtre).
+ *
+ * Un ensemble PAR RUNTIME, borné, qui n'évince JAMAIS un nonce encore dans sa durée de vie : quand
+ * l'ensemble d'un runtime est plein, la requête est refusée (`full` → `rt_rate_limited`). Ainsi un
+ * runtime (même malveillant, appairé par un admin quelconque) ne peut ni évincer les nonces d'un
+ * autre runtime, ni les siens, pour faire réaccepter une requête capturée dans sa fenêtre.
+ * Les insertions se font à durée de vie constante : l'ordre d'insertion est l'ordre d'expiration,
+ * la purge se fait par le début.
+ * Limite connue (04 §2.3) : propre à l'instance ; un déploiement multi-instance devra le partager.
  */
 export class RuntimeNonceCache {
-    private readonly cache: LRUCache<string, true>;
+    private readonly byRuntime = new Map<string, Map<string, number>>();
 
-    constructor(max: number = RUNTIME_NONCE_CACHE_MAX, ttlSecs: number = RUNTIME_NONCE_TTL_SECS) {
-        this.cache = new LRUCache<string, true>({ max, ttl: ttlSecs * 1000, ttlAutopurge: false });
+    constructor(
+        private readonly capacityPerRuntime: number = RUNTIME_NONCES_PER_RUNTIME,
+        private readonly ttlSecs: number = RUNTIME_NONCE_TTL_SECS,
+    ) {}
+
+    private purge(runtimeId: string, set: Map<string, number>, nowSecs: number): void {
+        for (const [nonce, expiresAt] of set) {
+            if (expiresAt > nowSecs) break;
+            set.delete(nonce);
+        }
+        if (set.size === 0) this.byRuntime.delete(runtimeId);
     }
 
-    /** true si le nonce est neuf (et l'enregistre), false s'il a déjà été vu (rejeu). */
-    checkAndInsert(runtimeId: string, nonce: string): boolean {
-        const key = `${runtimeId}\n${nonce}`;
-        if (this.cache.has(key)) return false;
-        this.cache.set(key, true);
-        return true;
+    /** `fresh` : nonce neuf, enregistré ; `replay` : déjà vu ; `full` : ensemble plein, rien n'est évincé. */
+    checkAndInsert(runtimeId: string, nonce: string, nowSecs: number): NonceCheck {
+        let set = this.byRuntime.get(runtimeId);
+        if (set) this.purge(runtimeId, set, nowSecs);
+        set = this.byRuntime.get(runtimeId);
+        const seen = set?.get(nonce);
+        if (seen !== undefined && seen > nowSecs) return 'replay';
+        if (set && set.size >= this.capacityPerRuntime) return 'full';
+        if (!set) {
+            set = new Map();
+            this.byRuntime.set(runtimeId, set);
+        }
+        set.set(nonce, nowSecs + this.ttlSecs);
+        return 'fresh';
+    }
+
+    size(runtimeId: string): number {
+        return this.byRuntime.get(runtimeId)?.size ?? 0;
     }
 }

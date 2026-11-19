@@ -139,12 +139,28 @@ export function invalidateOrgAiState(orgId: string): void {
     orgAiStateCache.delete(orgId);
 }
 
+/**
+ * `findRuntime` est lu à CHAQUE requête signée, avant tout plafond : cache court (5 s, absence
+ * comprise) pour qu'une requête ne coûte pas une lecture en base. Invalidé ici à l'appairage, à la
+ * recertification et au désappairage ; ailleurs (autre instance) le TTL borne le retard.
+ */
+const NO_RUNTIME = Symbol('no-runtime');
+const runtimeCache = new LRUCache<string, RuntimeRecord | typeof NO_RUNTIME>({ max: 10_000, ttl: 5000 });
+
+export function invalidateRuntimeCache(runtimeId: string): void {
+    runtimeCache.delete(runtimeId);
+}
+
 /** Erreur Prisma d'unicité (P2002) : course perdue sur `activeOrgId` ou sur l'id. */
 const isUniqueViolation = (e: unknown): boolean => isRecord(e) && e.code === 'P2002';
 
 export const prismaRuntimeStore: RuntimeStore = {
     async findRuntime(runtimeId) {
-        return (await db()).aiRuntime.findUnique({ where: { id: runtimeId }, select: runtimeSelect });
+        const hit = runtimeCache.get(runtimeId);
+        if (hit !== undefined) return hit === NO_RUNTIME ? null : hit;
+        const row = await (await db()).aiRuntime.findUnique({ where: { id: runtimeId }, select: runtimeSelect });
+        runtimeCache.set(runtimeId, row ?? NO_RUNTIME);
+        return row;
     },
 
     async findActiveRuntimeForOrg(orgId) {
@@ -204,94 +220,20 @@ export const prismaRuntimeStore: RuntimeStore = {
     },
 
     async pairRuntime(input) {
-        const prisma = await db();
-        const data = {
-            orgId: input.orgId, activeOrgId: input.orgId, url: input.url, sigPublicKey: input.sigPublicKey,
-            kexPublicKey: input.kexPublicKey, cskPublicKey: input.cskPublicKey, fingerprint: input.fingerprint,
-            certificate: input.certificate as object, certSerial: input.certSerial,
-        };
+        invalidateRuntimeCache(input.runtimeId);
         try {
-            const existing = await prisma.aiRuntime.findUnique({ where: { id: input.runtimeId }, select: runtimeSelect });
-            const active = await prisma.aiRuntime.findUnique({ where: { activeOrgId: input.orgId }, select: runtimeSelect });
-
-            if (active) {
-                // Recertification (01 §6.2) : même runtime, mêmes clés, serial plus grand (ex. nouvelle URL).
-                const sameKeys = active.id === input.runtimeId && active.sigPublicKey === input.sigPublicKey
-                    && active.kexPublicKey === input.kexPublicKey && active.cskPublicKey === input.cskPublicKey;
-                if (!sameKeys || input.certSerial <= active.certSerial) return { ok: false, code: 'runtime_exists' };
-                const w = await prisma.aiRuntime.updateMany({
-                    where: { id: active.id, status: 'active', activeOrgId: input.orgId, certSerial: active.certSerial },
-                    data: { url: input.url, certificate: input.certificate as object, certSerial: input.certSerial },
-                });
-                return w.count === 1 ? { ok: true, recertified: true } : { ok: false, code: 'runtime_exists' };
-            }
-
-            if (existing) {
-                if (existing.status === 'active') return { ok: false, code: 'runtime_already_paired' };
-                // Runtime désappairé qui revient (mêmes runtimeId, 01 §9) : on réutilise la ligne. Ses
-                // anciennes délégations et autorisations restent révoquées.
-                const w = await prisma.aiRuntime.updateMany({
-                    where: { id: input.runtimeId, status: 'revoked' },
-                    data: {
-                        ...data, status: 'active', pairedById: input.pairedById, pairedAt: new Date(),
-                        registeredAt: null, lastSeenAt: null, softwareVersion: null, revokedAt: null, revokedById: null,
-                    },
-                });
-                return w.count === 1 ? { ok: true, recertified: false } : { ok: false, code: 'runtime_already_paired' };
-            }
-
-            await prisma.aiRuntime.create({ data: { id: input.runtimeId, ...data, pairedById: input.pairedById } });
-            return { ok: true, recertified: false };
-        } catch (e) {
-            if (isUniqueViolation(e)) return { ok: false, code: 'runtime_exists' };
-            throw e;
+            return await pairRuntimeUncached(input);
+        } finally {
+            invalidateRuntimeCache(input.runtimeId);
         }
     },
 
     async unpairRuntime(runtimeId, revokedById, expectedOrgId) {
-        const prisma = await db();
-        const now = new Date();
-        return prisma.$transaction(async (tx) => {
-            const runtime = await tx.aiRuntime.findUnique({ where: { id: runtimeId }, select: { id: true, orgId: true, status: true } });
-            if (!runtime || runtime.status !== 'active' || (expectedOrgId !== undefined && runtime.orgId !== expectedOrgId)) return null;
-
-            // 1. Runtime révoqué ; activeOrgId libéré (un nouvel appairage devient possible).
-            const w = await tx.aiRuntime.updateMany({
-                where: { id: runtimeId, status: 'active' },
-                data: { status: 'revoked', revokedAt: now, revokedById, activeOrgId: null },
-            });
-            if (w.count !== 1) return null;
-
-            // 2. Délégations et autorisations révoquées.
-            await tx.aiRuntimeDelegation.updateMany({
-                where: { runtimeId, status: 'active' },
-                data: { status: 'revoked', revokedReason: 'runtime_unpaired', revokedAt: now, activeKey: null },
-            });
-            await tx.aiSessionAuthorization.updateMany({
-                where: { runtimeId, revokedAt: null },
-                data: { revokedAt: now, revokedReason: 'runtime_unpaired', activeSessionId: null },
-            });
-            // Entrées `conv` retirées (08 §3, étape 2) ; les autres disparaissent avec la délégation révoquée.
-            await tx.aiRuntimeDelegationEntry.deleteMany({ where: { kind: 'conv', delegation: { runtimeId } } });
-
-            // Conversations en régime runtime → régime local, statut idle, bail clos (08 §3).
-            const sessions = await tx.aiChatSession.findMany({
-                where: { runtimeId, regime: 'runtime' },
-                select: { id: true, userId: true, status: true },
-            });
-            if (sessions.length) {
-                await tx.aiChatSession.updateMany({
-                    where: { id: { in: sessions.map(s => s.id) } },
-                    data: { regime: 'client', status: 'idle', runtimeId: null, leaseHolder: null, leaseExpiresAt: null, statusChangedAt: now },
-                });
-                await tx.aiChatSessionEvent.createMany({
-                    data: sessions.map(s => ({
-                        sessionId: s.id, type: 'switch_to_local', actor: 'api', fromState: s.status, toState: 'idle', code: 'runtime_unpaired',
-                    })),
-                });
-            }
-            return { runtimeId, orgId: runtime.orgId, sessions: sessions.map(s => ({ sessionId: s.id, userId: s.userId })) };
-        });
+        try {
+            return await unpairRuntimeUncached(runtimeId, revokedById, expectedOrgId);
+        } finally {
+            invalidateRuntimeCache(runtimeId);
+        }
     },
 
     async markRegistered(runtimeId, softwareVersion) {
@@ -302,9 +244,101 @@ export const prismaRuntimeStore: RuntimeStore = {
             where: { id: runtimeId, status: 'active' },
             data: { lastSeenAt: now, ...(softwareVersion !== null && { softwareVersion }) },
         });
+        invalidateRuntimeCache(runtimeId);
     },
 
     async touchLastSeen(runtimeId) {
         await (await db()).aiRuntime.updateMany({ where: { id: runtimeId, status: 'active' }, data: { lastSeenAt: new Date() } });
     },
 };
+
+async function pairRuntimeUncached(input: PairingInput): Promise<PairingResult> {
+    const prisma = await db();
+    const data = {
+        orgId: input.orgId, activeOrgId: input.orgId, url: input.url, sigPublicKey: input.sigPublicKey,
+        kexPublicKey: input.kexPublicKey, cskPublicKey: input.cskPublicKey, fingerprint: input.fingerprint,
+        certificate: input.certificate as object, certSerial: input.certSerial,
+    };
+    try {
+        const existing = await prisma.aiRuntime.findUnique({ where: { id: input.runtimeId }, select: runtimeSelect });
+        const active = await prisma.aiRuntime.findUnique({ where: { activeOrgId: input.orgId }, select: runtimeSelect });
+
+        if (active) {
+            // Recertification (01 §6.2) : même runtime, mêmes clés, serial plus grand (ex. nouvelle URL).
+            const sameKeys = active.id === input.runtimeId && active.sigPublicKey === input.sigPublicKey
+                && active.kexPublicKey === input.kexPublicKey && active.cskPublicKey === input.cskPublicKey;
+            if (!sameKeys || input.certSerial <= active.certSerial) return { ok: false, code: 'runtime_exists' };
+            const w = await prisma.aiRuntime.updateMany({
+                where: { id: active.id, status: 'active', activeOrgId: input.orgId, certSerial: active.certSerial },
+                data: { url: input.url, certificate: input.certificate as object, certSerial: input.certSerial },
+            });
+            return w.count === 1 ? { ok: true, recertified: true } : { ok: false, code: 'runtime_exists' };
+        }
+
+        if (existing) {
+            if (existing.status === 'active') return { ok: false, code: 'runtime_already_paired' };
+            // Runtime désappairé qui revient (mêmes runtimeId, 01 §9) : on réutilise la ligne. Ses
+            // anciennes délégations et autorisations restent révoquées.
+            const w = await prisma.aiRuntime.updateMany({
+                where: { id: input.runtimeId, status: 'revoked' },
+                data: {
+                    ...data, status: 'active', pairedById: input.pairedById, pairedAt: new Date(),
+                    registeredAt: null, lastSeenAt: null, softwareVersion: null, revokedAt: null, revokedById: null,
+                },
+            });
+            return w.count === 1 ? { ok: true, recertified: false } : { ok: false, code: 'runtime_already_paired' };
+        }
+
+        await prisma.aiRuntime.create({ data: { id: input.runtimeId, ...data, pairedById: input.pairedById } });
+        return { ok: true, recertified: false };
+    } catch (e) {
+        if (isUniqueViolation(e)) return { ok: false, code: 'runtime_exists' };
+        throw e;
+    }
+}
+
+async function unpairRuntimeUncached(runtimeId: string, revokedById: string | null, expectedOrgId?: string): Promise<UnpairResult | null> {
+    const prisma = await db();
+    const now = new Date();
+    return prisma.$transaction(async (tx) => {
+        const runtime = await tx.aiRuntime.findUnique({ where: { id: runtimeId }, select: { id: true, orgId: true, status: true } });
+        if (!runtime || runtime.status !== 'active' || (expectedOrgId !== undefined && runtime.orgId !== expectedOrgId)) return null;
+
+        // 1. Runtime révoqué ; activeOrgId libéré (un nouvel appairage devient possible).
+        const w = await tx.aiRuntime.updateMany({
+            where: { id: runtimeId, status: 'active' },
+            data: { status: 'revoked', revokedAt: now, revokedById, activeOrgId: null },
+        });
+        if (w.count !== 1) return null;
+
+        // 2. Délégations et autorisations révoquées.
+        await tx.aiRuntimeDelegation.updateMany({
+            where: { runtimeId, status: 'active' },
+            data: { status: 'revoked', revokedReason: 'runtime_unpaired', revokedAt: now, activeKey: null },
+        });
+        await tx.aiSessionAuthorization.updateMany({
+            where: { runtimeId, revokedAt: null },
+            data: { revokedAt: now, revokedReason: 'runtime_unpaired', activeSessionId: null },
+        });
+        // Entrées `conv` retirées (08 §3, étape 2) ; les autres disparaissent avec la délégation révoquée.
+        await tx.aiRuntimeDelegationEntry.deleteMany({ where: { kind: 'conv', delegation: { runtimeId } } });
+
+        // Conversations en régime runtime → régime local, statut idle, bail clos (08 §3).
+        const sessions = await tx.aiChatSession.findMany({
+            where: { runtimeId, regime: 'runtime' },
+            select: { id: true, userId: true, status: true },
+        });
+        if (sessions.length) {
+            await tx.aiChatSession.updateMany({
+                where: { id: { in: sessions.map(s => s.id) } },
+                data: { regime: 'client', status: 'idle', runtimeId: null, leaseHolder: null, leaseExpiresAt: null, statusChangedAt: now },
+            });
+            await tx.aiChatSessionEvent.createMany({
+                data: sessions.map(s => ({
+                    sessionId: s.id, type: 'switch_to_local', actor: 'api', fromState: s.status, toState: 'idle', code: 'runtime_unpaired',
+                })),
+            });
+        }
+        return { runtimeId, orgId: runtime.orgId, sessions: sessions.map(s => ({ sessionId: s.id, userId: s.userId })) };
+    });
+}

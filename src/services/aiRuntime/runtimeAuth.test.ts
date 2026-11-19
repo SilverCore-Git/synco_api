@@ -285,6 +285,54 @@ describe('second verrou (04 §3.2)', () => {
     });
 });
 
+describe('anti-rejeu non évinçable (relecture I1)', () => {
+    const headersFor = (runtimeId: string, key: KeyObject, path: string, nonce = randomBytes(16).toString('base64url')) => {
+        const f = { method: 'GET', path, timestamp: String(clock), nonce, runtimeId, authId: undefined, body: Buffer.alloc(0) };
+        return { method: 'GET', path, body: Buffer.alloc(0), headers: {
+            'x-synco-runtime': runtimeId, 'x-synco-timestamp': f.timestamp, 'x-synco-nonce': nonce, 'x-synco-signature': signRuntimeRequest(f, key),
+        } };
+    };
+
+    test('un runtime qui sature l\'ensemble anti-rejeu ne fait réaccepter aucune requête capturée', async () => {
+        const a = createRuntimeChannelAuth({ store, isEnabled: () => true, now: () => clock, nonceCache: new RuntimeNonceCache(5), runtimeRatePerSec: 1e6, runtimeBurst: 1e6 });
+        const captured = headersFor(RT2, KEY2, '/api/runtime/v1/llm-policy');
+        expect(await a.authenticate(captured)).toMatchObject({ ok: true });
+        const attackerFirst = headersFor(RT, KEY, '/api/runtime/v1/llm-policy');
+        const outcomes: string[] = [];
+        for (const req of [attackerFirst, ...Array.from({ length: 9 }, () => headersFor(RT, KEY, '/api/runtime/v1/llm-policy'))]) {
+            const o = await a.authenticate(req);
+            outcomes.push(o.ok ? 'ok' : o.code);
+        }
+        // Ensemble du runtime plein : refus, jamais d'éviction.
+        expect(outcomes).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'rt_rate_limited', 'rt_rate_limited', 'rt_rate_limited', 'rt_rate_limited', 'rt_rate_limited']);
+        // La requête capturée de l'autre runtime, et la première du runtime saturant, restent refusées.
+        expect(await a.authenticate(captured)).toEqual({ ok: false, code: 'rt_replay' });
+        expect(await a.authenticate(attackerFirst)).toEqual({ ok: false, code: 'rt_replay' });
+        // Hors durée de vie (120 s), l'ensemble se vide : la fenêtre d'horloge (60 s) refuse déjà l'ancienne requête.
+        clock += 121;
+        expect(await a.authenticate(attackerFirst)).toEqual({ ok: false, code: 'rt_clock_skew' });
+        expect(await a.authenticate(headersFor(RT, KEY, '/api/runtime/v1/llm-policy'))).toMatchObject({ ok: true });
+    });
+
+    test('une requête refusée pour débit ne consomme pas de place anti-rejeu', async () => {
+        const a = createRuntimeChannelAuth({ store, isEnabled: () => true, now: () => clock, nonceCache: new RuntimeNonceCache(100), runtimeRatePerSec: 0.001, runtimeBurst: 1 });
+        expect(await a.authenticate(headersFor(RT, KEY, '/api/runtime/v1/llm-policy'))).toMatchObject({ ok: true });
+        const limited = headersFor(RT, KEY, '/api/runtime/v1/llm-policy');
+        expect(await a.authenticate(limited)).toEqual({ ok: false, code: 'rt_rate_limited' });
+    });
+
+    test('RuntimeNonceCache : ensembles séparés par runtime, purge à expiration', () => {
+        const c = new RuntimeNonceCache(2, 120);
+        expect(c.checkAndInsert('a', 'n1', 0)).toBe('fresh');
+        expect(c.checkAndInsert('a', 'n2', 1)).toBe('fresh');
+        expect(c.checkAndInsert('a', 'n3', 2)).toBe('full');
+        expect(c.checkAndInsert('b', 'n1', 2)).toBe('fresh');
+        expect(c.checkAndInsert('a', 'n1', 3)).toBe('replay');
+        expect(c.checkAndInsert('a', 'n3', 120)).toBe('fresh'); // n1 expiré et purgé
+        expect(c.size('a')).toBe(2);
+    });
+});
+
 describe('limiteurs du canal (09 §4)', () => {
     test('échecs d\'authentification par IP → 429 rt_rate_limited, sans toucher la base', async () => {
         const limited = createRuntimeChannelAuth({ store, isEnabled: () => true, now: () => clock, ipFailuresPerMinute: 3 });

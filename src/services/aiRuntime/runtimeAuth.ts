@@ -68,7 +68,6 @@ export interface RuntimeChannelAuth {
     requireRuntimeSignature: RequestHandler;
     requireSessionAuthorization: RequestHandler;
     ipFailureLimiter: RequestHandler;
-    runtimeRateLimiter: RequestHandler;
     guards: RequestHandler[];
 }
 
@@ -130,6 +129,20 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
         ...overrides,
     };
 
+    // Débit par runtime authentifié (09 §4) : seau à jetons, consulté APRÈS la signature et AVANT
+    // l'insertion du nonce (une requête refusée pour débit n'occupe pas l'ensemble anti-rejeu).
+    const buckets = new LRUCache<string, { tokens: number; at: number }>({ max: 10_000, ttl: 10 * 60_000 });
+    const takeToken = (runtimeId: string): boolean => {
+        const t = Date.now();
+        const b = buckets.get(runtimeId) ?? { tokens: deps.runtimeBurst, at: t };
+        b.tokens = Math.min(deps.runtimeBurst, b.tokens + ((t - b.at) / 1000) * deps.runtimeRatePerSec);
+        b.at = t;
+        const ok = b.tokens >= 1;
+        if (ok) b.tokens -= 1;
+        buckets.set(runtimeId, b);
+        return ok;
+    };
+
     async function authenticate(input: RuntimeRequestInput): Promise<RuntimeAuthOutcome> {
         // 1. En-têtes présents et bien formés.
         const h = parseSignatureHeaders(input.headers);
@@ -143,8 +156,13 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
         // 4. Signature Ed25519 avec la clé enregistrée à l'appairage.
         const fields = { method: input.method, path: input.path, timestamp: h.timestamp, nonce: h.nonce, runtimeId: h.runtimeId, authId: h.authId, body: input.body };
         if (!verifyRuntimeRequestSignature(fields, h.signature, runtime.sigPublicKey)) return { ok: false, code: 'rt_sig_invalid' };
-        // 5. Anti-rejeu : APRÈS la signature (un tiers ne peut pas « brûler » un nonce légitime).
-        if (!deps.nonceCache.checkAndInsert(runtime.id, h.nonce)) return { ok: false, code: 'rt_replay' };
+        // Débit du runtime (09 §4), avant de consommer une place dans l'ensemble anti-rejeu.
+        if (!takeToken(runtime.id)) return { ok: false, code: 'rt_rate_limited' };
+        // 5. Anti-rejeu : APRÈS la signature (un tiers ne peut pas « brûler » un nonce légitime),
+        // ensemble propre au runtime, jamais d'éviction d'un nonce valide : plein → refus.
+        const nonce = deps.nonceCache.checkAndInsert(runtime.id, h.nonce, deps.now());
+        if (nonce === 'replay') return { ok: false, code: 'rt_replay' };
+        if (nonce === 'full') return { ok: false, code: 'rt_rate_limited' };
         // 04 §1 : module IA actif, org non bannie.
         const org = await deps.store.findOrgAiState(runtime.orgId);
         if (!org || !org.aiEnabled || org.banned) return { ok: false, code: 'ai_disabled' };
@@ -241,36 +259,12 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
         next();
     };
 
-    // Débit par runtime authentifié (09 §4) : seau à jetons.
-    const buckets = new LRUCache<string, { tokens: number; at: number }>({ max: 10_000, ttl: 10 * 60_000 });
-    const runtimeRateLimiter: RequestHandler = (req, res, next) => {
-        const runtimeId = req.runtime?.runtimeId;
-        if (!runtimeId) {
-            next();
-            return;
-        }
-        const t = Date.now();
-        const b = buckets.get(runtimeId) ?? { tokens: deps.runtimeBurst, at: t };
-        b.tokens = Math.min(deps.runtimeBurst, b.tokens + ((t - b.at) / 1000) * deps.runtimeRatePerSec);
-        b.at = t;
-        if (b.tokens < 1) {
-            buckets.set(runtimeId, b);
-            res.setHeader('Retry-After', '1');
-            sendRuntimeError(res, 'rt_rate_limited');
-            return;
-        }
-        b.tokens -= 1;
-        buckets.set(runtimeId, b);
-        next();
-    };
-
     return {
         authenticate,
         requireRuntimeSignature,
         requireSessionAuthorization,
         ipFailureLimiter,
-        runtimeRateLimiter,
-        guards: [ipFailureLimiter, requireRuntimeSignature, runtimeRateLimiter],
+        guards: [ipFailureLimiter, requireRuntimeSignature],
     };
 }
 
@@ -353,7 +347,7 @@ export const requireSessionAuthorization: RequestHandler = defaultAuth.requireSe
 
 /**
  * Chaîne montée devant TOUTES les routes de `/api/runtime/v1` (routes/runtimeInternal/index.ts) :
- * limiteur d'échecs par IP (avant signature), `requireRuntimeSignature` (signature, rejeu, module IA,
- * org bannie), limiteur par runtimeId (50 / s, rafale 200, 09 §4).
+ * limiteur d'échecs par IP (avant signature), puis `requireRuntimeSignature` (signature, débit par
+ * runtimeId 50 / s rafale 200 (09 §4), anti-rejeu par runtime, module IA, org bannie).
  */
 export const runtimeChannelGuards: RequestHandler[] = defaultAuth.guards;
