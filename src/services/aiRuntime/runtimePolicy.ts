@@ -30,7 +30,8 @@ import { isIdentifier } from './runtimeFormats.js';
  * LECTURE TOLÉRANTE (formats rétrocompatibles) : `runtime` absent ou non objet = mode runtime désactivé ;
  * champ absent = défaut de 09 ; valeur invalide = défaut, SAUF `members` : une valeur inconnue est lue
  * comme une liste (vide si `memberIds` est invalide) — on ne réélargit jamais l'accès sur une donnée
- * corrompue. `members` absent avec `memberIds` non vide → liste (lecture de la forme courte).
+ * corrompue. `members` absent : « tous » seulement si `memberIds` est absent ou `[]` ; sinon liste (les
+ * identifiants invalides sont retirés, la liste peut être vide).
  */
 
 export * from './runtimePolicyContract.js';
@@ -98,7 +99,9 @@ export function normalizeStoredRuntimePolicy(raw: unknown): StoredOrgRuntimePoli
     let members: 'all' | 'list';
     if (raw.members === 'all') members = 'all';
     else if (raw.members === 'list') members = 'list';
-    else if (raw.members === undefined) members = memberIds.length ? 'list' : 'all';
+    // `members` absent : « tous » seulement si `memberIds` est lui aussi absent ou une liste vide ; un
+    // `memberIds` présent mais corrompu donne une liste (éventuellement vide), jamais « tous ».
+    else if (raw.members === undefined) members = raw.memberIds === undefined || (Array.isArray(raw.memberIds) && raw.memberIds.length === 0) ? 'all' : 'list';
     else members = 'list';
     return {
         enabled: raw.enabled === true,

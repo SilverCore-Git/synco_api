@@ -53,6 +53,12 @@ describe('politique runtime de l\'org (07 §6, 09)', () => {
     test('valeur de members inconnue → liste (jamais réélargie à tous)', () => {
         expect(readOrgRuntimePolicy({ runtime: { enabled: true, members: 'everyone' } }).allowedMembers).toEqual([]);
         expect(readOrgRuntimePolicy({ runtime: { enabled: true, memberIds: ['u1'] } }).allowedMembers).toEqual(['u1']);
+        // Relecture M8 : members absent, memberIds corrompu → liste vide, jamais « tous ».
+        for (const memberIds of [['a|b'], 'u1', { u1: true }, [42], null]) {
+            expect({ memberIds, allowed: readOrgRuntimePolicy({ runtime: { enabled: true, memberIds } }).allowedMembers }).toEqual({ memberIds, allowed: [] });
+        }
+        expect(readOrgRuntimePolicy({ runtime: { enabled: true, memberIds: [] } }).allowedMembers).toBe('all');
+        expect(readOrgRuntimePolicy({ runtime: { enabled: true } }).allowedMembers).toBe('all');
     });
 
     test('toolPolicy filtré', () => {
