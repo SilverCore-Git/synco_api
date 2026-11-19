@@ -177,7 +177,24 @@ describe('périmètre (03 §4 sécurité) : rien hors de l’org de la délégat
         fake.rows('threadKey').find((k) => k.threadId === W.T2 && k.userId === W.A)!.creatorId = `rt1:${DA}`;
         expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('thread', W.T2))).status).toBe(201);
         expect((await call(url(`/delegations/${DB_}/entries`), 'POST', R1A, body('thread', W.T2))).body).toEqual({ error: 'out_of_scope' });
-        expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('conv', 'conv-b'))).body).toEqual({ error: 'forbidden' });
+        expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('conv', 'conv-b'))).body).toEqual({ error: 'out_of_scope' });
+    });
+
+    test('M5 : entrées du runtime — conv seulement celle de l’autorisation, thread de l’org et accessible', async () => {
+        const body = (kind: string, ref: string) => ({ entries: [{ kind, ref, version: 1, ciphertext: sre1(ref) }] });
+        // autre conversation du MÊME utilisateur, avec sa CK : refusée
+        fake.seed('aiChatSession', { id: 'conv-a-bis', userId: W.A, orgId: W.O1, regime: 'runtime', runtimeId: W.R1 });
+        fake.seed('aiConversationKey', { sessionId: 'conv-a-bis', userId: W.A, encryptedKey: 'x' });
+        expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('conv', 'conv-a-bis'))).body).toEqual({ error: 'out_of_scope' });
+        fake.seed('aiConversationKey', { sessionId: 'conv-a', userId: W.A, encryptedKey: 'x' });
+        expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('conv', 'conv-a'))).status).toBe(201);
+        // clé rt1 d'un salon d'une autre org : refusée
+        fake.rows('threadKey').find((k) => k.threadId === W.T3 && k.userId === W.A)!.creatorId = `rt1:${DA}`;
+        expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('thread', W.T3))).body).toEqual({ error: 'out_of_scope' });
+        // clé rt1 d'un salon de l'org devenu inaccessible : refusée
+        fake.rows('threadKey').find((k) => k.threadId === W.T2 && k.userId === W.A)!.creatorId = `rt1:${DA}`;
+        fake.rows('workSpace')[0].membersId = [];
+        expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('thread', W.T2))).body).toEqual({ error: 'forbidden' });
     });
 });
 

@@ -5,6 +5,7 @@ import { getRuntimeContext, getSessionAuthorization, sendRuntimeError } from '@/
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, sendL03Error, type ServiceCtx } from '@/services/aiRuntime/conversationResult.js';
 import { loadAuthorizedConversation } from '@/services/aiRuntime/conversationLease.js';
+import { threadOrg } from '@/services/aiRuntime/conversationE2ee.js';
 import { addEntries } from '@/services/aiRuntime/delegationService.js';
 import { ID_PATTERN, checkEntryKind, entriesAddSchema, type DelegationEntryInput } from '@/services/aiRuntime/conversationValidation.js';
 
@@ -139,17 +140,23 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
                 const e = checkEntryKind(raw);
                 if (!e) return sendRuntimeError(res, 'forbidden');
                 if (e.kind === 'thread') {
-                    // 03 §10 : seulement une clé créée par le runtime pour CETTE délégation.
+                    // 03 §10 : seulement une clé créée par le runtime pour CETTE délégation, d'un salon
+                    // de l'org de l'autorisation auquel l'utilisateur a accès MAINTENANT (M5).
+                    if ((await threadOrg(ctx, e.ref)) !== orgId) return sendRuntimeError(res, 'out_of_scope');
+                    const access = await ctx.deps.requireThreadAccess(userId, e.ref);
+                    if (!access.ok) return sendRuntimeError(res, 'forbidden');
                     const key = await ctx.db.threadKey.findFirst({
                         where: { threadId: e.ref, userId, creatorId: `rt1:${delegationId}` },
                         select: { id: true },
                     });
                     if (!key) return sendRuntimeError(res, 'forbidden');
                 } else if (e.kind === 'conv') {
-                    const session = await ctx.db.aiChatSession.findFirst({ where: { id: e.ref, userId, orgId }, select: { id: true } });
-                    const ck = session
-                        ? await ctx.db.aiConversationKey.findFirst({ where: { sessionId: e.ref, userId, version: e.version }, select: { id: true } })
-                        : null;
+                    // M5 : uniquement la CK de LA conversation de l'autorisation.
+                    if (e.ref !== conv.value.session.id) return sendRuntimeError(res, 'out_of_scope');
+                    const ck = await ctx.db.aiConversationKey.findFirst({
+                        where: { sessionId: e.ref, userId, version: e.version },
+                        select: { id: true },
+                    });
                     if (!ck) return sendRuntimeError(res, 'forbidden');
                 } else {
                     return sendRuntimeError(res, 'forbidden');

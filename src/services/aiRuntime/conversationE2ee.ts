@@ -18,7 +18,7 @@ async function hasEntry(ctx: ServiceCtx, delegationId: string, kind: 'thread' | 
 }
 
 /** Org d'un salon (salon de l'org ou d'un espace de l'org), ou null. */
-async function threadOrg(ctx: ServiceCtx, threadId: string): Promise<string | null> {
+export async function threadOrg(ctx: ServiceCtx, threadId: string): Promise<string | null> {
     const t = await ctx.db.thread.findUnique({ where: { id: threadId }, select: { organizationId: true, workspaceId: true } });
     if (!t) return null;
     if (t.organizationId) return t.organizationId;
