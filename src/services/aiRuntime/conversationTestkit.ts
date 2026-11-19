@@ -61,13 +61,26 @@ const MODELS: Record<string, ModelDef> = {
     organization: { defaults: () => ({ features: [], activeModules: {} }), uniques: [['id']] },
     orgMember: { defaults: () => ({}), uniques: [['id'], ['organizationId', 'userId']] },
     workSpace: { defaults: () => ({ membersId: [] }), uniques: [['id']] },
-    thread: { defaults: () => ({ organizationId: null, workspaceId: null, membersId: [], isPrivate: false }), uniques: [['id']] },
+    thread: {
+        defaults: () => ({
+            organizationId: null, workspaceId: null, membersId: [], isPrivate: false, isReadOnly: false, writersId: [],
+            index: 0, type: 'text', name: 'salon', ownerId: null, categoryId: null,
+        }),
+        uniques: [['id']],
+        id: nextCuid,
+    },
+    category: { defaults: () => ({ organizationId: null, workspaceId: null, index: 0 }), uniques: [['id']], id: nextCuid },
     threadKey: { defaults: () => ({ creatorId: null, commitment: null, signature: null }), uniques: [['id'], ['threadId', 'userId']] },
     workspaceKey: { defaults: () => ({ version: 1, creatorId: null }), uniques: [['id'], ['workspaceId', 'userId', 'version']] },
     user: { defaults: () => ({ publicKey: null, publicSignKey: null }), uniques: [['id']] },
     identityTransition: { defaults: () => ({}), uniques: [['id'], ['userId', 'seq']], id: nextCuid },
     message: { defaults: () => ({ senderId: null }), uniques: [['id']], id: nextCuid },
     encryptedSearchIndex: { defaults: () => ({ threadId: null, userId: null }), uniques: [['id']] },
+};
+
+/** Créations imbriquées prises en charge (`data: { e2eeKeys: { create: [...] } }`). */
+const RELATIONS: Record<string, Record<string, { model: string; fk: string }>> = {
+    thread: { e2eeKeys: { model: 'threadKey', fk: 'threadId' } },
 };
 
 const OPERATORS = new Set(['equals', 'not', 'in', 'notIn', 'lt', 'lte', 'gt', 'gte', 'has', 'hasSome', 'startsWith']);
@@ -251,10 +264,32 @@ class FakeDelegate {
     }
 
     async create(args: { data: Record<string, unknown>; select?: Record<string, unknown> }): Promise<Row> {
-        const row = this.build(args.data);
+        const data = { ...args.data };
+        const nested: Array<{ model: string; fk: string; items: Record<string, unknown>[] }> = [];
+        for (const [field, rel] of Object.entries(RELATIONS[this.model] ?? {})) {
+            const v = data[field];
+            delete data[field];
+            if (!isPlainObject(v) || v.create === undefined) continue;
+            nested.push({ ...rel, items: (Array.isArray(v.create) ? v.create : [v.create]) as Record<string, unknown>[] });
+        }
+        const row = this.build(data);
         this.checkUnique(row);
+        // Tout ou rien, comme la création imbriquée de Prisma.
+        const children = nested.flatMap((n) => n.items.map((item) => [n.model, { ...item, [n.fk]: row.id }] as const));
+        const built = children.map(([model, item]) => [model, this.db.delegate(model).buildRow(item)] as const);
+        for (const [model, child] of built) this.db.delegate(model).assertUnique(child);
         this.rows.push(row);
+        for (const [model, child] of built) this.db.table(model).push(child);
         return pick(row, args.select);
+    }
+
+    /** Ligne prête à insérer (valeurs par défaut, id), sans l'insérer. */
+    buildRow(data: Record<string, unknown>): Row {
+        return this.build(data);
+    }
+
+    assertUnique(row: Row): void {
+        this.checkUnique(row);
     }
 
     async createMany(args: { data: Record<string, unknown>[]; skipDuplicates?: boolean }): Promise<{ count: number }> {
