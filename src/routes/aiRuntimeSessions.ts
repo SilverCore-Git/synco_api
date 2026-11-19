@@ -1,26 +1,108 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
+import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.js';
+import { depositInboxItem, switchToLocal, switchToRuntime, switchToRuntimeSchema } from '@/services/aiRuntime/conversationLifecycle.js';
+import { ID_PATTERN, inboxFrameSchema } from '@/services/aiRuntime/conversationValidation.js';
+import { inboxDepositLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 
 /**
- * Conversation en mode runtime, côté utilisateur (docs/plan/03 §6, 04 §5, 05 §6.2).
+ * Conversation en mode runtime, côté utilisateur (synco_ai_runtime/docs/plan/03 §6, 04 §5, 05 §6.2, 08).
  *
- * Monté sur `/api/orgs/:orgId/ai/sessions/:sessionId` par aiRuntimeMounts.ts (après aiChatRouter), sous authMiddleware,
- * orgBanMiddleware et aiLimiter. Les gardes des routeurs IA existants montés avant (appartenance à
- * l'org) s'appliquent déjà.
+ * Monté sur `/api/orgs/:orgId/ai/sessions/:sessionId` par aiRuntimeMounts.ts (après aiSessionsRouter,
+ * dont la garde `checkOrgMember` — membre + `features` contient `ai` — s'applique déjà). Gardes au
+ * niveau des routes ; PROPRIÉTAIRE seulement : une conversation d'un autre membre répond 404.
  *
- * PROPRIÉTÉ : L03. Socle : routeur vide.
+ *   GET    /key                 → { encryptedKey, version, creatorId, commitment, signature } (CK scellée, 03 §6.2)
+ *   POST   /switch-to-runtime   → 200 { sessionId, regime, status, rev, runtimeId, authId, encryptionScheme, expiresAt }
+ *   POST   /switch-to-local     → 200 { sessionId, regime: 'client', status: 'idle' }
+ *   POST   /inbox               → 201 (nouveau) | 200 (doublon) { id, status } — trame de 05 §6.2 ({ t, … })
  *
- * Routes à implémenter (vibe/features/SYNCOAI_REFONTE_FEATURE.md §4.1) :
- *
- *   GET    /key                         [propriétaire] clé de conversation CK scellée (03 §6.2)
- *   POST   /switch-to-runtime           [propriétaire] bascule vers le runtime, crée l'autorisation (04 §5)
- *   POST   /switch-to-local             [propriétaire] retour en local (04 §5, 08 §3)
- *   POST   /inbox                       [propriétaire] dépôt d'un message / d'une décision (05 §6.2)
- *
- * Règles de montage (socle) :
- *   - gardes au niveau de chaque route, JAMAIS un `router.use()` qui répond : ce routeur partage
- *     ses préfixes avec d'autres routeurs IA (cf. aiRuntimeMounts.test.ts) ;
- *   - Les routes existantes GET/PATCH/DELETE `/:sessionId` restent dans aiSessions.ts (monté avant) ; leurs extensions (régime, garde encryptionScheme, 409 runtime_owned) sont des modifications de aiSessions.ts attribuées à L03.
+ * Erreurs `{ error: <code> }` : not_found 404, invalid_body 400, already_runtime 409,
+ * not_runtime 409, session_busy 409, encryption_scheme_conflict 409, rev_conflict 409,
+ * runtime_unavailable 409, delegation_not_allowed 403, delegation_expired/revoked 403,
+ * ai_disabled 403, inbox_full 429, rate_limited 429.
  */
-const router = Router({ mergeParams: true });
+export function createAiRuntimeSessionsRouter(deps: ConversationDeps = defaultConversationDeps): Router {
+    const router = Router({ mergeParams: true });
 
-export default router;
+    const ids = (req: Request) => ({
+        userId: req.user!.sub,
+        orgId: String(req.params.orgId),
+        sessionId: String(req.params.sessionId),
+    });
+
+    const fail = (res: Response, route: string, error: unknown) => {
+        console.error(`[aiRuntimeSessions] ${route}:`, (error as Error)?.message);
+        if (!res.headersSent) res.status(500).json({ error: 'internal' });
+    };
+
+    router.get('/key', async (req: Request, res: Response) => {
+        try {
+            const { userId, orgId, sessionId } = ids(req);
+            const ctx = await makeCtx(deps);
+            const session = await ctx.db.aiChatSession.findFirst({ where: { id: sessionId, userId, orgId }, select: { id: true } });
+            if (!session) return sendL03Error(res, 'not_found');
+            const key = await ctx.db.aiConversationKey.findFirst({
+                where: { sessionId, userId },
+                orderBy: { version: 'desc' },
+                select: { encryptedKey: true, version: true, creatorId: true, commitment: true, signature: true },
+            });
+            if (!key) return sendL03Error(res, 'not_found');
+            res.json(key);
+        } catch (error) {
+            fail(res, 'GET /key', error);
+        }
+    });
+
+    router.post('/switch-to-runtime', async (req: Request, res: Response) => {
+        try {
+            const { userId, orgId, sessionId } = ids(req);
+            if (!ID_PATTERN.test(sessionId)) return sendL03Error(res, 'invalid_body');
+            const body = switchToRuntimeSchema.safeParse(req.body);
+            if (!body.success) return sendL03Error(res, 'invalid_body');
+            const ctx = await makeCtx(deps);
+            const r = await switchToRuntime(ctx, userId, orgId, sessionId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            fail(res, 'POST /switch-to-runtime', error);
+        }
+    });
+
+    router.post('/switch-to-local', async (req: Request, res: Response) => {
+        try {
+            const { userId, orgId, sessionId } = ids(req);
+            const ctx = await makeCtx(deps);
+            const r = await switchToLocal(ctx, userId, orgId, sessionId);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            fail(res, 'POST /switch-to-local', error);
+        }
+    });
+
+    router.post('/inbox', async (req: Request, res: Response) => {
+        try {
+            const { userId, orgId, sessionId } = ids(req);
+            const frame = inboxFrameSchema.safeParse(req.body);
+            if (!frame.success) return sendL03Error(res, 'invalid_body');
+            const ctx = await makeCtx(deps);
+            const session = await ctx.db.aiChatSession.findFirst({
+                where: { id: sessionId, userId, orgId },
+                select: { id: true, userId: true, orgId: true, regime: true },
+            });
+            if (!session) return sendL03Error(res, 'not_found');
+            if (session.regime !== 'runtime') return sendL03Error(res, 'not_runtime');
+            if (!inboxDepositLimiter.take(`api:${sessionId}`, ctx.now.getTime())) return sendL03Error(res, 'rate_limited');
+            const r = await depositInboxItem(ctx, session, frame.data, 'api');
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.status(r.value.duplicate ? 200 : 201).json({ id: r.value.id, status: r.value.status });
+        } catch (error) {
+            fail(res, 'POST /inbox', error);
+        }
+    });
+
+    return router;
+}
+
+export default createAiRuntimeSessionsRouter();
