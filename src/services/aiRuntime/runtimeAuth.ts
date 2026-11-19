@@ -137,6 +137,24 @@ export function readRawBody(req: IncomingMessage, limit: number, timeoutMs = 30_
     });
 }
 
+/** Noms de paramètre qui désigneraient une conversation sans s'appeler `sessionId` : erreur de montage. */
+const SESSION_PARAM_ALIASES = ['id', 'session', 'conversation', 'conversationId', 'convId', 'conv', 'sid'];
+const CONVERSATION_PATH = /\/api\/runtime\/v1\/conversations\/[^/?]+/i;
+
+/**
+ * Conversation désignée par la route (relecture M2). RÈGLE pour les routes S+A : l'identifiant de
+ * session ne se lit QUE dans `getSessionAuthorization(req).sessionId` ; le paramètre de chemin, s'il
+ * existe, s'appelle `:sessionId` et doit être celui de l'autorisation. Renvoie l'identifiant du
+ * chemin, undefined si la route n'en porte pas (tickets/llm, e2ee/…), ou 'invalid' si la route a un
+ * paramètre de session sous un autre nom, ou un chemin /conversations/<x> sans `:sessionId`.
+ */
+export function routeSessionScope(params: Record<string, string | string[] | undefined>, originalUrl: string): string | undefined | 'invalid' {
+    if (SESSION_PARAM_ALIASES.some(name => name in params)) return 'invalid';
+    const sessionId = params.sessionId;
+    if (sessionId !== undefined) return typeof sessionId === 'string' ? sessionId : 'invalid';
+    return CONVERSATION_PATH.test(originalUrl) ? 'invalid' : undefined;
+}
+
 const clientIpKey = (req: Request): string => (req.ip ? ipKeyGenerator(req.ip) : 'unknown');
 
 export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDeps> = {}): RuntimeChannelAuth {
@@ -282,17 +300,18 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
                 sendRuntimeError(res, deps.isEnabled() ? 'auth_invalid' : 'runtime_disabled');
                 return;
             }
-            const authId = req.headers['x-synco-auth'];
-            if (typeof authId !== 'string') {
+            // Le second verrou a été appliqué par requireRuntimeSignature (étape 6) si x-synco-auth était
+            // présent ; sans lui, une route S+A est refusée.
+            const session = req.runtimeSession;
+            if (!session) {
                 sendRuntimeError(res, 'auth_invalid');
                 return;
             }
-            const outcome = await checkSessionAuthorization(deps, runtime, authId, typeof req.params.sessionId === 'string' ? req.params.sessionId : undefined);
-            if (!outcome.ok) {
-                sendRuntimeError(res, outcome.code);
+            const scope = routeSessionScope(req.params, req.originalUrl);
+            if (scope === 'invalid' || (scope !== undefined && scope !== session.sessionId)) {
+                sendRuntimeError(res, 'out_of_scope');
                 return;
             }
-            req.runtimeSession = outcome.context;
             next();
         } catch (e) {
             next(e);

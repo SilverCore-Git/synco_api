@@ -10,6 +10,7 @@ import {
     getRuntimeContext,
     getSessionAuthorization,
     requireRuntimeSignature,
+    routeSessionScope,
     runtimeBodyLimit,
     runtimeChannelGuards,
     type RuntimeChannelAuth,
@@ -81,6 +82,10 @@ beforeAll(async () => {
     r.post('/conversations/:sessionId/status', auth.requireSessionAuthorization, ok);
     r.put('/conversations/:sessionId/transcript', auth.requireSessionAuthorization, ok);
     r.post('/tickets/llm', auth.requireSessionAuthorization, ok);
+    // Montages fautifs volontaires (relecture M2) : refusés plutôt que contrôle sauté.
+    r.post('/conversations/:id/badname', auth.requireSessionAuthorization, ok);
+    r.post('/conversations/:sessionId/inbox', auth.requireSessionAuthorization, ok);
+    r.post('/conversations-like/:sessionId', auth.requireSessionAuthorization, ok);
     app.use('/api/runtime/v1', ...auth.guards, r);
     await new Promise<void>((resolve) => { server = app.listen(0, () => resolve()); });
     const a = server.address();
@@ -280,6 +285,15 @@ describe('second verrou (04 §3.2)', () => {
         seed();
         store.sessions.get(SESSION)!.runtimeId = RT2;
         expect((await sa()).body).toEqual({ error: 'out_of_scope' });
+    });
+
+    test('paramètre de session sous un autre nom ou absent sur /conversations/<x> → out_of_scope (relecture M2)', async () => {
+        expect(await send({ method: 'POST', path: `/api/runtime/v1/conversations/${SESSION}/badname`, body: '{}', authId: AUTH })).toEqual({ status: 403, body: { error: 'out_of_scope' } });
+        expect((await send({ method: 'POST', path: `/api/runtime/v1/conversations/${SESSION}/inbox`, body: '{}', authId: AUTH })).status).toBe(200);
+        expect(routeSessionScope({}, '/api/runtime/v1/conversations/s1/push')).toBe('invalid');
+        expect(routeSessionScope({}, '/api/runtime/v1/tickets/llm')).toBeUndefined();
+        expect(routeSessionScope({ convId: 's1' }, '/api/runtime/v1/e2ee/x')).toBe('invalid');
+        expect(routeSessionScope({ sessionId: 's1' }, '/api/runtime/v1/conversations/s1/push')).toBe('s1');
     });
 
     test('route S+A sans :sessionId (tickets/llm) : contrôles 1 à 5 quand même', async () => {
