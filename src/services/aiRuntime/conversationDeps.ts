@@ -1,0 +1,128 @@
+import type { RequestHandler } from 'express';
+import type { PermissionResult } from '@/utils/getPermission.js';
+import type { AccessResult } from '@/utils/access.js';
+import type { RuntimeStreamEvent } from './runtimeStreamEvents.js';
+import type { OrgRuntimePolicy } from './runtimePolicyContract.js';
+import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+
+/**
+ * Dépendances des services et routes de L03 (conversations v2, délégations, canal interne).
+ *
+ * Tout ce qui touche la base, les sockets, le push ou le code de L02 est chargé PARESSEUSEMENT
+ * (import dynamique) : les modules de L03 restent importables sans `DATABASE_URL` ni clé de
+ * chiffrement de champ, ce qui permet de les tester avec une base en mémoire
+ * (`conversationTestkit.ts`) et de garder ces tests valides une fois l'implémentation de L02
+ * (qui importera Prisma) intégrée.
+ */
+
+/** Client Prisma étendu (`prisma-field-encryption`) : type seulement, aucun chargement. */
+export type Db = typeof import('@/lib/prisma.js')['prisma'];
+
+export type PushType =
+    | 'AI_TURN_DONE'
+    | 'AI_AWAITING_CONFIRMATION'
+    | 'AI_AWAITING_KEY'
+    | 'AI_AWAITING_USER'
+    | 'AI_FAILED';
+
+export interface SessionStatusSocketPayload {
+    orgId: string;
+    sessionId: string;
+    status: string;
+    lastErrorCode: string | null;
+    regime: string | null;
+}
+
+export interface ConversationDeps {
+    db(): Promise<Db>;
+    now(): Date;
+    getPermission(userId: string, target: { orgId?: string; spaceId?: string; threadId?: string }): Promise<PermissionResult | null>;
+    requireThreadAccess(userId: string, threadId: string): Promise<AccessResult>;
+    requireSpaceAccess(userId: string, spaceId: string): Promise<AccessResult>;
+    readPolicy(aiConfig: unknown): Promise<OrgRuntimePolicy>;
+    /** Réveil du runtime (L02, `notifyRuntime`) ; jamais bloquant. */
+    notifyRuntime(runtimeId: string, event: RuntimeStreamEvent): Promise<void>;
+    /** `ai:session-status` sur la room de l'utilisateur. */
+    emitSessionStatus(userId: string, payload: SessionStatusSocketPayload): Promise<void>;
+    /** Notification push sans contenu (07 §7). */
+    sendPush(userId: string, type: PushType, data: { orgId: string; sessionId: string }): Promise<void>;
+    getToolSpec(name: string): Promise<ToolSpec | undefined>;
+    listTools(): Promise<ToolSpec[]>;
+    /** Second verrou de L02 (04 §3.2) pour les routes S+A. */
+    sessionAuthorization: RequestHandler;
+}
+
+const PUSH_TEXT: Record<PushType, { title: string; body: string }> = {
+    AI_TURN_DONE: { title: 'Synco AI', body: 'Synco AI a terminé.' },
+    AI_AWAITING_CONFIRMATION: { title: 'Synco AI', body: 'Synco AI attend votre confirmation.' },
+    AI_AWAITING_KEY: { title: 'Synco AI', body: 'Ouvrez Synco pour donner accès à de nouveaux salons à Synco AI.' },
+    AI_AWAITING_USER: { title: 'Synco AI', body: 'Synco AI attend votre réponse.' },
+    AI_FAILED: { title: 'Synco AI', body: "Synco AI n'a pas pu terminer." },
+};
+
+export function pushText(type: PushType): { title: string; body: string } {
+    return PUSH_TEXT[type];
+}
+
+/**
+ * Charge `requireSessionAuthorization` (runtimeAuth.ts, L02) au premier appel : le contrat gelé
+ * est importé statiquement depuis `runtimeAuthContract.ts`, l'implémentation seulement ici.
+ */
+const lazySessionAuthorization: RequestHandler = (req, res, next) => {
+    import('./runtimeAuth.js')
+        .then((m) => m.requireSessionAuthorization(req, res, next))
+        .catch(next);
+};
+
+export const defaultConversationDeps: ConversationDeps = {
+    async db() {
+        return (await import('@/lib/prisma.js')).prisma;
+    },
+    now: () => new Date(),
+    async getPermission(userId, target) {
+        return (await import('@/utils/getPermission.js')).default(userId, target);
+    },
+    async requireThreadAccess(userId, threadId) {
+        return (await import('@/utils/access.js')).requireThreadAccess(userId, threadId);
+    },
+    async requireSpaceAccess(userId, spaceId) {
+        return (await import('@/utils/access.js')).requireSpaceAccess(userId, spaceId);
+    },
+    async readPolicy(aiConfig) {
+        return (await import('./runtimePolicy.js')).readOrgRuntimePolicy(aiConfig);
+    },
+    async notifyRuntime(runtimeId, event) {
+        try {
+            (await import('./runtimeStream.js')).notifyRuntime(runtimeId, event);
+        } catch (error) {
+            console.error('[aiRuntime] notifyRuntime a échoué:', (error as Error)?.message);
+        }
+    },
+    async emitSessionStatus(userId, payload) {
+        try {
+            const { io } = await import('@/websocket/ws.js');
+            io.to(`user:${userId}`).emit('ai:session-status', payload);
+        } catch (error) {
+            console.error('[aiRuntime] ai:session-status non émis:', (error as Error)?.message);
+        }
+    },
+    async sendPush(userId, type, data) {
+        const { createAndSendNotification } = await import('@/services/notificationService.js');
+        const text = PUSH_TEXT[type];
+        await createAndSendNotification({
+            userId,
+            senderId: userId,
+            type,
+            title: text.title,
+            body: text.body,
+            data: { ...data, route: `/${data.orgId}/ai?session=${data.sessionId}` },
+        });
+    },
+    async getToolSpec(name) {
+        return (await import('@/services/ai/toolRegistry.js')).getToolSpec(name);
+    },
+    async listTools() {
+        return (await import('@/services/ai/toolRegistry.js')).toolRegistry;
+    },
+    sessionAuthorization: lazySessionAuthorization,
+};
