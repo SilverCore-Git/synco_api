@@ -50,7 +50,9 @@ export function canonicalGatewayUrl(raw: string): string | null {
     if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null;
     const allowed = (process.env.AI_GATEWAY_ALLOWED_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean);
     if (allowed.length && !allowed.includes(u.origin)) return null;
-    return u.origin + u.pathname.replace(/\/$/, '');
+    const canonical = u.origin + u.pathname.replace(/\/$/, '');
+    // Revendication `gw` des tickets sgt1 : ≤ 255 caractères (02 §4) ; refusée dès la configuration.
+    return canonical.length <= 255 ? canonical : null;
 }
 
 const str = (v: unknown, max = MAX_FIELD): string | undefined =>

@@ -183,3 +183,12 @@ describe('sous-clé runtime (refonte Synco AI, 07 §6)', () => {
         expect(applyAiConfigUpdate({ providers: { openai: { enabled: true } }, runtime: null }, current).storedConfig.runtime).toBeUndefined();
     });
 });
+
+describe('URL de passerelle canonique ≤ 255 caractères (relecture M7)', () => {
+    test('refusée en configuration au-delà', () => {
+        const long = `https://gateway.example.com/${'a'.repeat(240)}`;
+        expect(() => applyAiConfigUpdate({ providers: { gateway: { enabled: true, gatewayUrl: long } } }, { activeModulesAiConfig: undefined })).toThrow();
+        const ok = `https://gateway.example.com/${'a'.repeat(200)}`;
+        expect((applyAiConfigUpdate({ providers: { gateway: { enabled: true, gatewayUrl: ok } } }, { activeModulesAiConfig: undefined }).storedConfig.providers as Record<string, { gatewayUrl?: string }>).gateway?.gatewayUrl).toBe(ok);
+    });
+});
