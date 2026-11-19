@@ -808,3 +808,71 @@ aafd860 feat(ai): contrats du flux de notifications runtime et de la politique r
 1. `prisma db push` sur la base désignée par l'utilisateur.
 2. L02 et L03 en parallèle selon `SYNCOAI_REFONTE_FEATURE.md` §9 ; L02 remplace le test « fermé par défaut ».
 3. Préexistant, hors socle : 3 erreurs `bun run type-check` (`orgBanMiddleware.ts`, `agendaFeed.ts`, `googleCalendarIntegration.ts`).
+
+## 📅 **2026-11-19 - Refonte Synco AI, lot L02 : registre des runtimes, appairage, tickets, canal interne**
+
+**Durée** : Session complète (reprise après interruption)  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Élevée  
+**Statut** : ✅ **TERMINÉ** (recette avec base à faire)
+
+### **Objectif**
+Lot L02 de la refonte Synco AI (`vibe/features/SYNCOAI_REFONTE_FEATURE.md` §9-§10, spec
+`synco_ai_runtime/docs/plan/01, 02, 04, 07, 09`) : authentification du canal interne, second verrou,
+flux de notifications, politique runtime, appairage / désappairage, tickets srt1 / sgt1, vecteurs.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/services/aiRuntime/runtimeConfig.ts` | Clé `AI_TICKET_*`, kid, rotation (clés publiées avant/après) |
+| `src/services/aiRuntime/runtimeFormats.ts` | Identifiants, b64u/b64 stricts, URL canonique, JWK-EC, empreinte |
+| `src/services/aiRuntime/runtimeTickets.ts` (+ test) | Émission srt1/sgt1, vérificateur de référence 02 §5 |
+| `src/services/aiRuntime/runtimeRequestSigning.ts` | Octets signés 04 §2.2, en-têtes, vérification Ed25519, cache anti-rejeu |
+| `src/services/aiRuntime/runtimeStore.ts`, `runtimeStore.memory.ts` | Accès données (Prisma paresseux) et store en mémoire des tests ; transaction de désappairage |
+| `src/services/aiRuntime/runtimeRegistry.ts` | Validation du certificat 01 §6.2, désappairage + notifications |
+| `src/services/aiRuntime/runtimeRouteDeps.ts` | Dépendances injectables des routes, métriques en mémoire |
+| `src/services/aiRuntime/runtimeEvents.ts` | `ai:runtime-changed`, `ai:session-status` |
+| `src/services/aiRuntime/runtimeHttpPolicy.ts` (+ test) | Gabarit de route des journaux, chemins du compteur runtime d'aiLimiter |
+| `src/services/aiRuntime/runtimePolicy.test.ts`, `runtimeStream.test.ts` | Tests |
+| `src/routes/aiRuntimeRoutes.test.ts` | Tests des routes (registre, tickets, canal) |
+| `tests/vectors/ai-runtime/*` | Générateur, 3 fichiers JSON, rejeu |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/services/aiRuntime/runtimeAuth.ts` (+ test) | Implémentation des middlewares et limiteurs (remplace le stub fermé) |
+| `src/services/aiRuntime/runtimeStream.ts`, `runtimePolicy.ts` | Implémentation |
+| `src/services/ai/orgAiConfig.ts` (+ test) | Conservation de `aiConfig.runtime` |
+| `src/routes/aiRuntimeAdmin.ts`, `aiRuntimeTickets.ts`, `runtimeInternal/runtime.ts` | Routes |
+| `src/index.ts` | morgan (gabarit du canal), aiLimiter (compteur runtime séparé) — exceptions accordées |
+| `package.json`, `bun.lock` | `ws` 8.21.3 et `@types/ws` 8.18.1 déclarés (déjà résolus) |
+| `.env.example`, `vibe/features/SYNCOAI_REFONTE_FEATURE.md` (§10) | Documentation |
+
+### **Fonctionnalités Implémentées**
+✅ **Canal signé** : en-têtes, ±60 s, runtime actif, Ed25519, anti-rejeu, module IA, corps borné, limiteurs.  
+✅ **Second verrou** : autorisation, délégation, appartenance, politique, conversation, `:sessionId`.  
+✅ **Flux WebSocket** : authentifié, une connexion par runtime, ping/pong, présence, `notifyRuntime`.  
+✅ **Registre** : appairage (certificat signé côté client), recertification, désappairage transactionnel.  
+✅ **Tickets** : srt1/sgt1, clé propre, rotation, `GET /api/ai/ticket-keys` ; exemples de la spec reproduits à l'octet.  
+✅ **Vecteurs** : 96 cas générés par le code réel, rejoués ; sabotages de la signature, de l'horloge, de l'anti-rejeu et des domaines constatés en échec.  
+
+### **Commit**
+
+```bash
+d135631 feat(ai): tickets srt1/sgt1 signés Ed25519 avec une clé propre à l'IA
+1cc87c3 feat(ai): politique runtime de l'org stockée et conservée par normalizeAiConfig
+4cbd702 feat(ai): canal interne runtime authentifié par requêtes signées Ed25519
+f2042a2 test(ai): vecteurs partagés tickets srt1/sgt1 et requêtes internes signées
+6632c6b feat(ai): flux WebSocket sortant du runtime, présence et notifyRuntime
+b063e6e feat(ai): appairage, certificat, désappairage et émission des tickets IA
+(suivants : index.ts, .env.example, journal)
+```
+
+**Date** : 2026-11-19  
+
+### **Prochaines Étapes**
+1. Intégration : adapter le test gelé `aiRuntimeMounts.test.ts` « les routes utilisateur prévues ne répondent pas encore » (devenu faux avec L02/L03).
+2. `prisma db push` sur la base désignée, puis recette avec base (transaction de désappairage, unicité `activeOrgId`).
+3. Copier `tests/vectors/ai-runtime/*.json` dans `synco_ai_runtime` (L04/L05).
