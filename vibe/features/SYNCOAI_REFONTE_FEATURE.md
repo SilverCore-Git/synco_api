@@ -257,3 +257,73 @@ tests d'accès de bout en bout de L03 se rejouent à l'intégration).
   (échecs par IP avant signature, débit par `runtimeId`, 09 §4) dans `runtimeChannelGuards`.
 - Journaux : `morgan` journalise le chemin réel (identifiants compris) des requêtes du canal ; 04 §7
   demande le gabarit. À traiter à l'intégration (modification de `index.ts`).
+
+## 10. L02 — implémenté (registre, appairage, tickets, canal interne)
+
+Section propre au lot L02 (branche `syncoai/L02-registre-tickets`). Ce qui suit complète §2, §4.1,
+§4.2 et §9.2 sans les modifier.
+
+### 10.1 Configuration (complète §2)
+
+`AI_TICKET_PRIVATE_KEY(_FILE)` + `AI_TICKET_KID` : les deux ou aucune. Aucune → module désactivé
+(`503 runtime_disabled` sur le canal, les routes utilisateur de L02 et `GET /api/ai/ticket-keys`) ;
+partielle ou invalide → démarrage refusé (validée par `attachRuntimeStream`). Rotation :
+`AI_TICKET_NEXT_PUBLIC_KEYS` (clé publiée d'avance) et `AI_TICKET_PREVIOUS_PUBLIC_KEYS` (ancienne clé),
+format `kid=clé_b64u,…` ; procédure dans `.env.example`.
+
+### 10.2 Ce que consomment L03, L10, L11
+
+| Export / route | Forme |
+|---|---|
+| `requireRuntimeSignature`, `requireSessionAuthorization`, `runtimeChannelGuards` (`runtimeAuth.ts`) | Signatures gelées inchangées. `runtimeChannelGuards` = limiteur d'échecs par IP (60 / min) → `requireRuntimeSignature` : en-têtes, horloge, runtime actif (en cache 5 s) AVANT toute lecture du corps ; lectures de corps non authentifiées ≤ 8 simultanées par IP et ≤ 30 s ; signature ; débit par runtime (50 / s, rafale 200) AVANT l'anti-rejeu ; anti-rejeu par runtime sans éviction (plein → `429 rt_rate_limited`) ; module IA + org bannie (`ai_disabled`) ; si `x-synco-auth` est présent, second verrou sur toute route (étape 6). |
+| `checkSessionAuthorization(deps, runtime, authId, routeSessionId)` | Second verrou réutilisable hors Express. |
+| `createRuntimeChannelAuth(deps)` | Fabrique pour les tests (store en mémoire, horloge). |
+| `notifyRuntime`, `isRuntimeOnline` (`runtimeStream.ts`) | Gelées. En plus : `getRuntimePresence`, `disconnectUnpairedRuntime`, `createRuntimeStreamHub`. |
+| `readOrgRuntimePolicy(aiConfig)` (`runtimePolicy.ts`) | Gelée. En plus : `isRuntimeAllowedForUser(policy, userId)`, `normalizeStoredRuntimePolicy`, forme stockée documentée en tête du fichier (`members: "all" \| "list"` + `memberIds`). |
+| `RuntimeStore` / `prismaRuntimeStore` / `MemoryRuntimeStore` (`runtimeStore*.ts`) | Accès aux données de L02 ; Prisma chargé paresseusement. `unpairRuntime` = transaction de 01 §9. |
+| `issueRuntimeTicket`, `issueGatewayTicket`, `verifyAiTicket` (`runtimeTickets.ts`) | Émission ; vérificateur de référence de 02 §5. |
+| `socketRuntimeEvents` (`runtimeEvents.ts`) | `ai:runtime-changed` `{ orgId, runtimeId, change, online }`, `ai:session-status` `{ orgId, sessionId, status, lastErrorCode }`. |
+
+Routes et codes (réponses d'erreur `{ "error": "<code>" }`) :
+
+- `GET /api/orgs/:orgId/ai/runtime` (membre) → `{ runtime: null | { runtimeId, url, fingerprint, certificate, certSerial, online, lastSeenAt, registeredAt, pairedAt, pairedById, softwareVersion, signer: { adminId, isAdmin }, workers, metrics }, policy, allowedForMe }` ; `403 forbidden`.
+- `POST /api/orgs/:orgId/ai/runtime` (propriétaire ou `ORG_AI`) corps `{ certificate }` (01 §6.2) → `201` (`200` + `recertified: true` si mêmes clés et `serial` plus grand) ; `400 cert_invalid`, `403 forbidden`, `403 ai_disabled`, `409 runtime_exists`, `409 runtime_already_paired`.
+- `DELETE /api/orgs/:orgId/ai/runtime` (propriétaire ou `ORG_AI`) → `{ ok, runtimeId, sessions }` ; `404 runtime_not_found`.
+- `POST /api/orgs/:orgId/ai/gateway-ticket` → `{ ticket, expiresAt, url }` ; `409 gateway_not_configured`.
+- `POST /api/orgs/:orgId/ai/sessions/:sessionId/runtime-ticket` → `{ ticket, expiresAt, url }` ; `403 runtime_not_allowed`, `404 session_not_found`, `409 not_runtime`, `409 runtime_unavailable`, `409 authorization_inactive`.
+- `GET /api/ai/ticket-keys` → `{ v: 1, keys }`.
+- Canal : `POST /register`, `POST /unpair`, `GET /stream` (426 sans Upgrade), `GET /llm-policy`, `POST /metrics` (`{ workers, queued, version? }`, ≤ 1 / min), `POST /tickets/llm` (S+A, `409 gateway_not_configured`).
+
+### 10.3 Précisions de comportement
+
+- **Refus du flux WebSocket** : poignée de main puis fermeture `4000 + statut HTTP`, raison = code
+  (`4401 rt_sig_invalid`, `4404 rt_unknown`…), comme le WebSocket client (05 §7) : sous Bun, une
+  réponse HTTP écrite sur la socket d'une mise à niveau `node:http` n'est jamais acheminée.
+  Fermetures en cours de connexion : `4409 replaced`, `4408 pong_timeout`, `4401 rt_revoked`,
+  `1008 invalid_frame`.
+- **Routes S+A (règle pour L03, relecture M2)** : l'identifiant de session se lit **uniquement** dans
+  `getSessionAuthorization(req).sessionId`, jamais dans le chemin ni le corps. Le paramètre de chemin,
+  s'il existe, s'appelle `:sessionId` ; `requireSessionAuthorization` refuse (`403 out_of_scope`) une
+  route dont le paramètre de conversation porte un autre nom (`id`, `conversationId`, `convId`…) ou un
+  chemin `/conversations/<x>` sans `:sessionId` (`routeSessionScope`).
+- **Réappairage** : seulement même org et mêmes trois clés (`409 runtime_id_conflict` sinon : nouveau
+  `runtimeId` obligatoire) ; le désappairage purge toutes les entrées (thread, space, conv) du runtime.
+- **Flux** : limiteur d'échecs par adresse client dérivée comme Express (`TRUST_PROXY_HOPS`), fermeture
+  `4403 ai_disabled` si le module IA est coupé ou l'org bannie (vérifié à chaque ping).
+- **`aiLimiter`** : compteur séparé de 120 / min / utilisateur pour les routes utilisateur du mode
+  runtime (`runtimeHttpPolicy.ts`). Le limiteur global `/api` (300 / 15 min / IP) reste inchangé.
+- **Journaux** : morgan journalise le gabarit (`/api/runtime/v1/conversations/:id/…`).
+- **Vecteurs** : `tests/vectors/ai-runtime/` (générateur `generate.ts`, JSON commités, rejoués par
+  `vectors.test.ts`) ; à copier dans `synco_ai_runtime` pour L04/L05.
+
+### 10.4 Risques connus (relecture M3, non corrigés en v1)
+
+- `409 runtime_already_paired` / `runtime_id_conflict` révèle à un admin d'une org quelconque qu'un
+  `runtimeId` est (ou a été) appairé ailleurs. Le `runtimeId` n'est pas secret (servi aux membres de
+  son org) ; l'information est jugée faible.
+- L'appairage ne prouve pas à l'API la possession de la clé `sig` : le défi de possession (01 §5) porte
+  sur `kex` et `csk` et c'est le client de l'admin qui le vérifie. Un certificat portant la clé `sig`
+  d'un autre runtime ne donne rien sans sa clé privée (aucune requête signée possible), mais il occupe
+  l'emplacement « runtime actif » de l'org jusqu'au désappairage par un admin.
+- Cache anti-rejeu, présence, métriques et cache de `findRuntime` (5 s) sont propres à l'instance :
+  un déploiement multi-instance devra les partager.
