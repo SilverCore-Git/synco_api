@@ -410,7 +410,7 @@ org et runtime, régime runtime, `:sessionId` = celle de l'autorisation) avant t
   chemin s'appelle partout exactement `sessionId` (`/conversations/:sessionId/…`) et sert seulement à
   REFUSER (`out_of_scope`) s'il diffère ; les routes `e2ee/*` et `delegations/:delegationId/entries` n'en
   ont pas. Toutes les routes servant des données par runtime filtrent aussi par `orgId` du runtime.
-- **M2 — ce qui reste à faire, et par qui** :
+- **M2 — FAIT par L03b (§12.3)** — texte d'origine conservé ci-dessous pour mémoire :
   - `enabled`, `allowedMembers`, org bannie, module IA : vérifiés au dépôt et à la bascule (L03) puis à
     chaque requête du canal par le second verrou et les gardes de L02 (`runtimeChannelGuards`). Mais
     **aucune révocation** n'est déclenchée quand un admin retire un membre de `allowedMembers`, désactive
@@ -423,5 +423,120 @@ org et runtime, régime runtime, `:sessionId` = celle de l'autorisation) avant t
     appel. Proposition : l'orchestrateur l'attribue au lot d'intégration (fichier `orgs.ts` partagé), la
     fonction de L03 est prête. En attendant, une passe de maintenance pourrait comparer la politique et
     révoquer (non faite : la lecture de la politique est un stub de L02 tant qu'il n'est pas intégré).
-- **Non implémentées** : `POST /e2ee/threads`, `POST /e2ee/cdn/uploads` (la logique vit dans
-  `threads.ts` / `cdnTransferRoutes.ts`, hors périmètre ; à extraire en service d'abord).
+- ~~**Non implémentées** : `POST /e2ee/threads`, `POST /e2ee/cdn/uploads` (la logique vit dans
+  `threads.ts` / `cdnTransferRoutes.ts`, hors périmètre ; à extraire en service d'abord).~~ **FAIT par
+  L03b (§12.2).**
+
+## 12. L03b — Services partagés du runtime, révocations M2, canal de bout en bout (réalisé)
+
+> Lot complémentaire (branche `syncoai/L03b-services-runtime`), créé après l'intégration de L02 et L03.
+> `docs/plan/` fait foi ; ici, ce que l'API fait réellement et ce qu'il faut y reporter (§12.5).
+
+### 12.1 Fichiers
+
+| Fichier | Contenu |
+|---|---|
+| `src/services/threadCreationService.ts` (+ test) | `createThread(creator, target, body, deps?)` : logique de `POST /api/threads/org/:orgId` et `/space/:spaceId`, messages et statuts inchangés ; `creator.keyCreatorId` = `creatorId` des ThreadKey (l'appelant pour HTTP, `rt1:<delegationId>` pour le runtime). Base, permissions, socket injectables et paresseux. |
+| `src/routes/threads.ts` | Les deux routes de création délèguent au service (rien d'autre ne change). |
+| `src/services/aiRuntime/conversationE2ee.ts` | `createRuntimeThread`, `openRuntimeUpload`, schémas `runtimeCreateThreadSchema` / `runtimeUploadSchema`, `channelCodeForStatus`. |
+| `src/services/aiRuntime/conversationTools.ts` | `checkToolGate(ctx, orgId, name, lease?)` : module IA, D5 `deny`, bail courant — partagé par `tools/:name/execute` et les deux routes d'écriture. |
+| `src/services/aiRuntime/conversationDeps.ts` | Dépendances `createThread` (service ci-dessus) et `openUploadTransfer` (`openCreateTransfer` de `cdnTransfers.ts`, `TransferError` → statut). |
+| `src/routes/runtimeInternal/e2ee.ts` | `POST /e2ee/threads`, `POST /e2ee/cdn/uploads`. |
+| `src/services/aiRuntime/delegationService.ts` | `enforceOrgRuntimePolicy`, `sweepPolicyViolations`, raisons `PolicyRevokeReason`. |
+| `src/services/aiRuntime/runtimePolicyEnforcement.ts` | `onOrgAiStateChanged(orgId)` : invalide le cache d'état IA du second verrou puis applique la politique. |
+| `src/routes/orgs.ts`, `src/routes/admin.ts` | Appels à `onOrgAiStateChanged` (voir §12.3). |
+| `src/services/aiRuntime/runtimeMaintenance.ts` | Passe `sweepPolicyViolations` (filet). |
+| `src/services/aiRuntime/runtimeAuth.ts` | Correctif du second verrou (§12.4). |
+| `src/services/aiRuntime/runtimeChannelE2eKit.ts` | `fakeDbRuntimeStore` (la base en mémoire de L03 vue comme `RuntimeStore` de L02), `runtimeKey`, `signedRequest`, `startProductionLikeChannel`. Pas un fichier de test. |
+| `src/services/aiRuntime/conversationTestkit.ts`, `conversationTestApp.ts` | Modèle `category`, création imbriquée `e2eeKeys` ; `makeTestDeps` branche le VRAI service de création de salon et enregistre les envois CDN. |
+| Tests | `threadCreationService.test.ts` (non-régression de l'extraction), `runtimeInternal/runtimeE2eeWrites.test.ts`, `runtimeInternal/runtimeChannelE2e.test.ts`, `aiRuntime/runtimePolicyEnforcement.test.ts`. |
+
+### 12.2 Écritures E2EE du canal (04 §4.3)
+
+Toutes **S+A** : second verrou de L02, puis `loadAuthorizedConversation` (L03), puis :
+
+| Route | Corps (strict, tout champ inconnu → `400 invalid_body`) | Contrôles, dans l'ordre | Succès |
+|---|---|---|---|
+| `POST /e2ee/threads` | champs de `createThreadSchema` + `spaceId?` + **`leaseEpoch`** ; `commitment` (b64 de 32 octets) et `signature` (b64 de 64 octets, ECDSA P1363) ensemble ou absents | `checkToolGate('create_thread')` → `ai_disabled` / `tool_denied_by_policy` / `lease_conflict` ; `spaceId` d'une autre org ou inconnu → `out_of_scope` ; `createThread` (MÊME service que HTTP) avec `userId` de l'autorisation et `keyCreatorId = rt1:<delegationId de l'autorisation>` ; refus du service : 403 → `forbidden`, 404 → `not_found`, 400 → `invalid_body` | `201` + `Thread` (forme de `POST /api/threads/…`), `thread:created` émis comme pour HTTP |
+| `POST /e2ee/cdn/uploads` | `leaseEpoch`, `orgId?`, `workspaceId`, `folderId?`, `fileName`, `size`, `partSize`, `mimeType?`, `encryptedFileKey`, `keyVersion`, `iv` | `orgId` ≠ org de l'autorisation → `out_of_scope` ; `checkToolGate('create_file')` ; espace d'une autre org/inconnu → `out_of_scope` ; `requireSpaceAccess` → `forbidden` ; entrée `space:<workspaceId>` version `keyVersion` absente de la délégation → `key_not_delegated` ; `openCreateTransfer(userId, { …, orgId })` (MÊME service que HTTP : UPLOAD, membre de l'espace, dossier de l'espace, module Fichiers, quota) ; `TransferError` 403 → `forbidden`, 404 → `not_found`, 429 → `rate_limited`, autre → `invalid_body` | `201` + `{ tid, fileId, cdnUrl, ticket, expiresAt, size, partSize, partCount }` |
+
+- **Pourquoi bail et D5** : ces deux routes sont l'exécution des outils `create_thread` et `create_file`
+  (catégorie `client` du registre : la cryptographie est faite par le worker, 03 §10 et 04 §4.3). Comme
+  `tools/:name/execute`, seul le worker qui détient le bail courant fait agir l'utilisateur, et un outil
+  `deny` n'agit jamais (`ask` reste du ressort du worker).
+- **Entrée de délégation** : l'API ne peut pas l'écrire (il faut `DK`). Le runtime crée le salon, reçoit son
+  id, puis appelle `POST /delegations/:delegationId/entries` (règle de L03 inchangée : seulement une
+  ThreadKey de l'utilisateur dont `creatorId = rt1:<cette délégation>`). Testé de bout en bout.
+- **Envoi CDN** : la logique était DÉJÀ un service (`openCreateTransfer`, `cdnTransfers.ts`) ; la route HTTP
+  `cdnTransferRoutes.ts` n'a pas été modifiée. Le service exige base et CDN : les tests sans base le
+  remplacent par un enregistreur (contrôles du canal testés), le service lui-même reste couvert par
+  `src/cdn/cdnTransfers.test.ts` (base requise, recette).
+- **Destinations du canal** : un espace (et un dossier facultatif) seulement, la destination de
+  `create_file` ; jamais DM, support, message ni tâche (`invalid_body`).
+
+### 12.3 M2 — révocations quand l'état IA de l'org ne permet plus une délégation
+
+`enforceOrgRuntimePolicy(ctx, orgId)` (idempotente), appelée par `onOrgAiStateChanged(orgId)` qui invalide
+d'abord le cache de 5 s de l'état IA lu par le second verrou (`invalidateOrgAiState`, jusqu'ici jamais
+appelé) :
+
+| État | Révocation (`revokedReason`, `delegation.revoked.reason`) |
+|---|---|
+| org bannie (`bannedAt`) | toutes les délégations actives de l'org : `org_banned` |
+| module IA coupé (`features` sans `ai` ou `activeModules.ai !== true`) | toutes : `ai_disabled` |
+| mode runtime désactivé (`aiConfig.runtime` absent ou `enabled: false`) | toutes : `runtime_disabled` |
+| membre absent de `allowedMembers` (`members: "list"`) | les siennes : `member_not_allowed` |
+
+Effets (ceux de `revokeDelegations`) : entrées effacées, autorisations closes (`delegation_revoked`),
+conversations repassées en local avec bail clos, runtime notifié. Points d'appel : `PATCH /api/orgs/:orgId`
+quand `activeModules` est envoyé (config IA comprise) ; `PATCH /api/admin/organizations/:id` quand
+`features` change ; `POST` et `DELETE /api/admin/organizations/:id/ban` (la levée n'est qu'une
+invalidation de cache : rien n'est restauré). Filet : `sweepPolicyViolations` à chaque passe de
+maintenance (écriture hors routes, autre instance, échec de la passe immédiate). Le second verrou refusait
+déjà ces requêtes ; désormais les délégations ne sont plus listées (`GET /delegations`, `current`).
+Non traité : baisse de `maxDelegationDays` sous la durée d'une délégation existante (elle court jusqu'à
+son `exp`), bannissement d'un UTILISATEUR (hors périmètre M2).
+
+### 12.4 Canal de bout en bout et défaut d'intégration corrigé
+
+`runtimeChannelE2e.test.ts` : requêtes signées Ed25519, `createRuntimeChannelAuth` (L02) sur
+`fakeDbRuntimeStore` (même base que les routes), routes composées par `createRuntimeInternalRouter`
+(`runtimeInternal/index.ts`) et montées sur `/api/runtime/v1` sans analyseur de corps, comme `index.ts`.
+Scénarios : signature absente / autre clé / autorisation substituée / rejeu ; S+A sans `x-synco-auth` ;
+lecture hors org ; autorisation d'un autre runtime ; `sessionId` d'URL différent ; autorisation et
+délégation révoquées ou expirées ; départ de l'org ; membre retiré (refus immédiat puis révocation M2) ;
+org bannie / module coupé ; bail concurrent ; outil `deny` et bail périmé ; historique et boîte ; écritures
+E2EE. Vérifié par mutation : en neutralisant le contrôle métier de L03, le second verrou seul bloque tous
+les scénarios.
+
+**Défaut trouvé et corrigé** (`checkSessionAuthorization`, `runtimeAuth.ts`) : le second verrou comparait
+`expiresAt` à `deps.now()` en secondes TRONQUÉES, alors que L03 compare à la milliseconde ; une autorisation
+ou une délégation expirée depuis moins d'une seconde passait le second verrou (seul L03 la bloquait).
+Comparaison à la borne haute de la seconde courante : on expire au plus 1 s trop tôt, jamais trop tard.
+
+**Observé, non corrigé** : `runtimeAuth.test.ts` (L02) échoue environ 1 fois sur 40 exécutions, déjà à
+la base de ce lot (code reçu `rt_sig_missing` ou autre au lieu de `rt_replay` / `auth_revoked`). Hypothèse :
+réutilisation par `fetch` (Bun) d'une connexion que le serveur ferme après un refus `Connection: close`
+sans lire le corps. Propre au harnais de test ; à confirmer côté runtime réel (reqwest).
+Plafond de corps du canal : 256 Kio pour `POST /e2ee/threads` (≈ 300 destinataires de clé RSA-4096) ;
+`createThreadSchema` en admet 500 de 8 Kio — à relever dans `runtimeBodyLimit` si une org en a besoin.
+
+### 12.5 À reporter dans `docs/plan/` (formes de requête et écarts)
+
+- **04 §4.2 / §5** : `POST /conversations/:sessionId/tools/:name/execute` prend `{ leaseEpoch, args? }`
+  (L03) ; `409 lease_conflict` sans bail courant ; `403 tool_denied_by_policy` pour un outil `deny`.
+- **04 §4.3** : `POST /e2ee/threads` prend en plus **`leaseEpoch`** ; corps strict ; `commitment` /
+  `signature` ensemble ou absents, au format de 03 §10. `POST /e2ee/cdn/uploads` prend **`leaseEpoch`**,
+  `workspaceId` obligatoire, `folderId?` ; aucune autre destination ; `key_not_delegated` si la clé
+  d'espace de version `keyVersion` n'est pas déléguée. Réponses : celles des routes HTTP équivalentes.
+- **04 §8** : codes `tool_denied_by_policy` (403) et `rate_limited` (429, refus de débit d'un service HTTP
+  partagé) à ajouter.
+- **07 §3** : `AiRuntimeDelegation.revokedReason` prend aussi `org_banned`, `ai_disabled`,
+  `runtime_disabled`, `member_not_allowed` (et `delegation.revoked.reason` de 04 §6 les mêmes valeurs).
+- **03 §8** : causes de révocation complétées par l'état IA de l'org (§12.3).
+- **03 §10 — question ouverte** : l'enveloppe rt1 signe `ctx = thread:<threadId>`, or l'id du salon est
+  tiré par l'API à la création : le runtime ne peut pas le connaître avant `POST /e2ee/threads`. Comme
+  l'app aujourd'hui (`CreateNewThread.vue`, `OrgAI.vue` n'envoient pas de `commitment`), le salon créé par
+  le runtime est accepté en TOFU par les clients. À trancher : id proposé par le runtime (cuid validé par
+  l'API) ou route de pose a posteriori de `commitment`/`signature` sur les ThreadKey `rt1:<délégation>`.
+

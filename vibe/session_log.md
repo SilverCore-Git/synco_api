@@ -934,3 +934,63 @@ bf89a2b feat(ai): conversations v2 dans les routes historiques
 1. Intégration L02 : rejouer `runtimeChannelL03.test.ts` derrière le vrai `requireSessionAuthorization` ; remplacer le test gelé « routeurs vides » d'`aiRuntimeMounts.test.ts`.
 2. `prisma db push` puis `aiSessionsE2ee.test.ts` sur base.
 3. Extraire la création de salon et l'envoi CDN en services pour `POST /e2ee/threads` et `/e2ee/cdn/uploads`.
+
+## 📅 **2026-11-19 - L03b : services partagés du runtime, révocations M2, canal de bout en bout**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Élevée  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Lot complémentaire de la refonte Synco AI (après intégration de L02 et L03) : routes du canal
+`POST /api/runtime/v1/e2ee/threads` et `/e2ee/cdn/uploads` sur les MÊMES services que les routes HTTP,
+révocations M2 (§11.4), test de bout en bout du canal derrière le vrai second verrou.
+Spec : `vibe/features/SYNCOAI_REFONTE_FEATURE.md` §12.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/services/threadCreationService.ts` (+ test) | Création de salon partagée (HTTP et runtime), `keyCreatorId` |
+| `src/services/aiRuntime/runtimePolicyEnforcement.ts` (+ test) | `onOrgAiStateChanged` : cache d'état IA invalidé + révocations M2 |
+| `src/services/aiRuntime/runtimeChannelE2eKit.ts` | `fakeDbRuntimeStore`, requêtes signées, montage comme `index.ts` |
+| `src/routes/runtimeInternal/runtimeE2eeWrites.test.ts` | Écritures E2EE du canal |
+| `src/routes/runtimeInternal/runtimeChannelE2e.test.ts` | Canal de bout en bout derrière le vrai second verrou |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/routes/threads.ts` | Création déléguée à `createThread` (comportement inchangé) |
+| `src/routes/runtimeInternal/e2ee.ts`, `src/services/aiRuntime/conversationE2ee.ts` | `POST /e2ee/threads`, `POST /e2ee/cdn/uploads` |
+| `src/services/aiRuntime/conversationTools.ts` | `checkToolGate` (module IA, D5, bail) partagé |
+| `src/services/aiRuntime/conversationDeps.ts`, `conversationTestApp.ts`, `conversationTestkit.ts` | Dépendances `createThread` / `openUploadTransfer` ; base de test : `category`, création imbriquée |
+| `src/services/aiRuntime/delegationService.ts`, `runtimeMaintenance.ts` | `enforceOrgRuntimePolicy`, `sweepPolicyViolations` |
+| `src/routes/orgs.ts`, `src/routes/admin.ts` | Appels à `onOrgAiStateChanged` (config IA, abonnement, bannissement, levée) |
+| `src/services/aiRuntime/runtimeAuth.ts` | Second verrou : expirations comparées à la borne haute de la seconde |
+| `vibe/features/SYNCOAI_REFONTE_FEATURE.md` | §11.4 (M2 et routes marquées faites), §12 |
+
+### **Fonctionnalités Implémentées**
+✅ **Salon créé par le runtime** : même service que HTTP, `creatorId = rt1:<delegationId>` de l'autorisation, corps strict, enveloppe rt1, bail et D5.  
+✅ **Envoi CDN pour l'utilisateur** : `openCreateTransfer` réutilisé, espace de l'org accessible, clé d'espace déléguée, bail et D5.  
+✅ **M2** : délégations révoquées à la désactivation du module IA / du mode runtime, au retrait d'un membre autorisé, au bannissement ; filet de maintenance.  
+✅ **Canal de bout en bout** : requêtes signées, vrais middlewares de L02, composition de production ; défaut d'expiration à la seconde tronquée corrigé.  
+✅ `bun test` : 601 pass / 19 fail (base : 547 / 19, les 19 exigent `DATABASE_URL`) ; type-check : 3 erreurs préexistantes.  
+
+### **Commit**
+
+```bash
+28249c8 refactor(threads): création de salon extraite en service partagé (threadCreationService)
+03b6b70 feat(ai): routes du canal POST /e2ee/threads et /e2ee/cdn/uploads (04 §4.3)
+51a3b52 feat(ai): délégations révoquées quand l'état IA de l'org ne les permet plus (M2)
+518e897 test(ai): canal interne de bout en bout derrière le vrai second verrou
+```
+
+**Date** : 2026-11-19  
+
+### **Prochaines Étapes**
+1. Reporter §12.5 dans `synco_ai_runtime/docs/plan/` (04 §4.2-§4.3, §8 ; 07 §3 ; 03 §8, §10).
+2. Trancher la question de l'enveloppe rt1 d'un salon dont l'id n'est pas encore connu (§12.5).
+3. Recette sur base : `src/security/fc4-key-signing.db.test.ts`, `pentest-2026-10-01.db.test.ts` (routes de salon), `src/cdn/cdnTransfers.test.ts`.
+
