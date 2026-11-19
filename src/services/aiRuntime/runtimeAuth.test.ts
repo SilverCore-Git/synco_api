@@ -211,6 +211,14 @@ describe('second verrou (04 §3.2)', () => {
         expect(r.body.session).toMatchObject({ authId: AUTH, userId: USER, orgId: ORG, sessionId: SESSION, runtimeId: RT, delegationId: DELEG });
     });
 
+    test('x-synco-auth sur une route « S » : second verrou appliqué, jamais ignoré (relecture M1)', async () => {
+        const ok = await send({ path: '/api/runtime/v1/llm-policy', authId: AUTH });
+        expect(ok.status).toBe(200);
+        expect(await send({ path: '/api/runtime/v1/llm-policy', authId: 'inconnue' })).toEqual({ status: 403, body: { error: 'auth_invalid' } });
+        store.authorizations.get(AUTH)!.revokedAt = new Date();
+        expect(await send({ path: '/api/runtime/v1/llm-policy', authId: AUTH })).toEqual({ status: 403, body: { error: 'auth_revoked' } });
+    });
+
     test('x-synco-auth absent sur une route S+A → 403 auth_invalid', async () => {
         expect(await sa({ authId: null })).toEqual({ status: 403, body: { error: 'auth_invalid' } });
     });

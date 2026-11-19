@@ -78,7 +78,18 @@ describe('internal-requests.json rejoué par le vrai middleware', () => {
         test(c.name, async () => {
             const store = new MemoryRuntimeStore();
             for (const r of v.runtimes) store.addRuntime({ id: r.runtimeId, orgId: 'cm3orgexample0000000000001', sigPublicKey: r.sigPublicKey, status: r.status });
-            store.orgs.set('cm3orgexample0000000000001', { aiEnabled: true, banned: false, aiConfig: {} });
+            const ORG = 'cm3orgexample0000000000001';
+            const USER = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+            const RT = '7d3f2c1e-8a4b-4c6d-9e0f-1a2b3c4d5e6f';
+            const CONV = '0f0e0d0c-0b0a-4908-8706-050403020100';
+            const AUTH = '9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a';
+            const far = new Date(4_000_000_000_000);
+            store.orgs.set(ORG, { aiEnabled: true, banned: false, aiConfig: { runtime: { enabled: true } } });
+            // Autorisation de session référencée par les vecteurs (étape 6 de 04 §2.3 : second verrou).
+            store.setMember(USER, ORG);
+            store.delegations.set('d1', { id: 'd1', runtimeId: RT, orgId: ORG, userId: USER, status: 'active', expiresAt: far });
+            store.authorizations.set(AUTH, { id: AUTH, userId: USER, orgId: ORG, sessionId: CONV, runtimeId: RT, delegationId: 'd1', expiresAt: far, revokedAt: null });
+            store.sessions.set(CONV, { id: CONV, userId: USER, orgId: ORG, regime: 'runtime', runtimeId: RT, status: 'running' });
             const requests: RequestVector[] = 'requests' in c ? c.requests : [c.request];
             let now = 0;
             const auth = createRuntimeChannelAuth({ store, isEnabled: () => true, now: () => now, nonceCache: new RuntimeNonceCache() });

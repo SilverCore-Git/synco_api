@@ -61,7 +61,8 @@ export type RuntimePreAuthOutcome =
     | { ok: false; code: RuntimeChannelErrorCode };
 
 export type RuntimeAuthOutcome =
-    | { ok: true; context: RuntimeRequestContext }
+    /** `session` : présent si la requête portait `x-synco-auth` (étape 6, second verrou déjà appliqué). */
+    | { ok: true; context: RuntimeRequestContext; session?: SessionAuthorizationContext }
     | { ok: false; code: RuntimeChannelErrorCode };
 
 export interface RuntimeRequestInput {
@@ -210,7 +211,15 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
                 return { ok: false, code: 'invalid_body' };
             }
         }
-        return { ok: true, context: { runtimeId: runtime.id, orgId: runtime.orgId, bodyBytes: input.body, body } };
+        const context: RuntimeRequestContext = { runtimeId: runtime.id, orgId: runtime.orgId, bodyBytes: input.body, body };
+        // 6. `x-synco-auth` présent (sur N'IMPORTE quelle route, « S » comprise) : second verrou de 04 §3.2,
+        // jamais ignoré. Le contrôle du `:sessionId` de la route est fait par requireSessionAuthorization.
+        if (h.authId !== undefined) {
+            const session = await checkSessionAuthorization(deps, context, h.authId, undefined);
+            if (!session.ok) return session;
+            return { ok: true, context, session: session.context };
+        }
+        return { ok: true, context };
     }
 
     const bodyReads = new Map<string, number>();
@@ -258,6 +267,7 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
                 return;
             }
             req.runtime = outcome.context;
+            if (outcome.session) req.runtimeSession = outcome.session;
             next();
         } catch (e) {
             next(e);
