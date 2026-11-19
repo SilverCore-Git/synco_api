@@ -55,6 +55,17 @@
       "expect": "ok"
     },
     {
+      "name": "à la limite de la tolérance (exp + 30)",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAsImV4cCI6MTc5NTAwMDU5MH0.HnTANfiWsdDl-iAXSz4uVxdFDREnUTiLkczXNzafcJ7DrfszSeq6b9GzYVBG_VsclwJlOT3Ozp9Q9yiZxmn1AA",
+      "now": 1795000620,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_expired"
+    },
+    {
       "name": "pas encore valide (iat − 31)",
       "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAsImV4cCI6MTc5NTAwMDU5MH0.HnTANfiWsdDl-iAXSz4uVxdFDREnUTiLkczXNzafcJ7DrfszSeq6b9GzYVBG_VsclwJlOT3Ozp9Q9yiZxmn1AA",
       "now": 1795000259,
@@ -64,6 +75,17 @@
         "cm3orgpartenaire0000000003"
       ],
       "expect": "ticket_invalid"
+    },
+    {
+      "name": "dans la tolérance avant émission (iat − 30)",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAsImV4cCI6MTc5NTAwMDU5MH0.HnTANfiWsdDl-iAXSz4uVxdFDREnUTiLkczXNzafcJ7DrfszSeq6b9GzYVBG_VsclwJlOT3Ozp9Q9yiZxmn1AA",
+      "now": 1795000260,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ok"
     },
     {
       "name": "signature altérée (1 bit)",
@@ -154,6 +176,28 @@
       "expect": "ticket_invalid"
     },
     {
+      "name": "préfixe sgt1 signé sans domaine",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAsImV4cCI6MTc5NTAwMDU5MH0.G2WWKP3HuoJB4WDt2cMJ0HzJ3Top9WtQsf_2n7M7qpUpBLDUsp6Sibf5MyaWB44MTgFmiU0Uoj0CzgEXrw3fBg",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
+      "name": "ticket sct1 du CDN réétiqueté sgt1",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAsImV4cCI6MTc5NTAwMDU5MH0.JaeqEOWagGnzrpuCDcddTRdOUj0LoUR1s9o-SOii_Pzcyo1lJGLCRO48bwTh0nAejBQByBnkpxdDG6HnMT6dAQ",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
       "name": "gw = autre URL",
       "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2F1dHJlLmV4YW1wbGUuY29tIiwiaWF0IjoxNzk1MDAwMjkwLCJleHAiOjE3OTUwMDA1OTB9.q7SJP0Z6_ST48-OXxqD8_szkB6I4I1bEs3dAiWZ-Ha04sVQl9RmUsnQn4AiXOm5D3yR-aMxXwDVM__CHw_EXAg",
       "now": 1795000300,
@@ -220,8 +264,74 @@
       "expect": "ticket_invalid"
     },
     {
+      "name": "op inconnue signée",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImFkbWluIiwic3ViIjoiNjY2NjY2NjYtNzc3Ny00ODg4LTk5OTktYWFhYWFhYWFhYWFhIiwib3JnIjoiY20zb3JnZXhhbXBsZTAwMDAwMDAwMDAwMDEiLCJndyI6Imh0dHBzOi8vZ2F0ZXdheS5leGFtcGxlLmNvbSIsImlhdCI6MTc5NTAwMDI5MCwiZXhwIjoxNzk1MDAwNTkwfQ.SSPGWCFGKHj0hd2S6IpT4SBcxn_aBV0-rpVfmE6QkY43sT0LYuPr_xSfCTDQdrOS3UyMFBV97L8_vJ0IkqUeAg",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
+      "name": "champ obligatoire absent (gw)",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiaWF0IjoxNzk1MDAwMjkwLCJleHAiOjE3OTUwMDA1OTB9.GP0zEB6DvJwchH-ek0GsOoBpIKq0vRda4xaK5SS8PPrI0K7v2CC2fvCVd0x0TS5zp-wDnNbw0AYLQaGTEQsWAw",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
+      "name": "sub non conforme (../x)",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6Ii4uL3giLCJvcmciOiJjbTNvcmdleGFtcGxlMDAwMDAwMDAwMDAwMSIsImd3IjoiaHR0cHM6Ly9nYXRld2F5LmV4YW1wbGUuY29tIiwiaWF0IjoxNzk1MDAwMjkwLCJleHAiOjE3OTUwMDA1OTB9.52azEwUL-jTX20S4dFhLP4bV6GUjqCm_DlyfPQhMEZz-yuC_yjnIC8NhS7byP6O-f5qYihJUny4pPW91EsZ3BA",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
       "name": "sub non conforme (a|b)",
       "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6ImF8YiIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAsImV4cCI6MTc5NTAwMDU5MH0.KTi0kU7mzwYgft1nx0Jy8lg3iVAya9WQnzx_clcJ4QWf_gxVNnhrARdogXSnlAU7goLxCDWR3c9lY9_p3G7cDg",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
+      "name": "sub non conforme (65 caractères)",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwib3JnIjoiY20zb3JnZXhhbXBsZTAwMDAwMDAwMDAwMDEiLCJndyI6Imh0dHBzOi8vZ2F0ZXdheS5leGFtcGxlLmNvbSIsImlhdCI6MTc5NTAwMDI5MCwiZXhwIjoxNzk1MDAwNTkwfQ.gKpZN9mlcQ1fiWo4hZy4zOlv5lbsLMFnemrlC5ze3egPZAE66a5-KPz9FNcqnXQdcS7e5OKkb_l46sxAKkw2Cw",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
+      "name": "iat non entier",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAuNSwiZXhwIjoxNzk1MDAwNTkwfQ.Bv2nETk6fRv_neW10vhAl5_O8I6kOXyWZ_47IVF29eFqarcYsxxe9NM2eeQiZhuBb1AnfRgX2g_tYD7pSdnMCA",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
+      "name": "exp en chaîne",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAsImV4cCI6IjE3OTUwMDA1OTAifQ.rrXeUC_ZzdqrjfYrlCWnzJuXI1BjB2g06uQIpe_AnJzRZQf99YSkm-rcp5uFG3KQ0TWmwFxDupPywO1BH4y_BQ",
       "now": 1795000300,
       "gatewayUrl": "https://gateway.example.com",
       "allowedOrgs": [
@@ -275,8 +385,30 @@
       "expect": "ticket_invalid"
     },
     {
+      "name": "contenu signé tableau JSON",
+      "ticket": "sgt1.vec-1.WzEsMl0.xmJwIXYGBszowfan9X5djAhAKgOdDb0aDnv8y0-A8Id6TpmA6-t0eI_q-HuuQezCinBpzH5-wPhMTxTtJcckDQ",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
       "name": "segment supplémentaire",
       "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAsImV4cCI6MTc5NTAwMDU5MH0.HnTANfiWsdDl-iAXSz4uVxdFDREnUTiLkczXNzafcJ7DrfszSeq6b9GzYVBG_VsclwJlOT3Ozp9Q9yiZxmn1AA.AAAA",
+      "now": 1795000300,
+      "gatewayUrl": "https://gateway.example.com",
+      "allowedOrgs": [
+        "cm3orgexample0000000000001",
+        "cm3orgpartenaire0000000003"
+      ],
+      "expect": "ticket_invalid"
+    },
+    {
+      "name": "trois segments",
+      "ticket": "sgt1.vec-1.eyJvcCI6ImxsbSIsInN1YiI6IjY2NjY2NjY2LTc3NzctNDg4OC05OTk5LWFhYWFhYWFhYWFhYSIsIm9yZyI6ImNtM29yZ2V4YW1wbGUwMDAwMDAwMDAwMDAxIiwiZ3ciOiJodHRwczovL2dhdGV3YXkuZXhhbXBsZS5jb20iLCJpYXQiOjE3OTUwMDAyOTAsImV4cCI6MTc5NTAwMDU5MH0",
       "now": 1795000300,
       "gatewayUrl": "https://gateway.example.com",
       "allowedOrgs": [
