@@ -17,9 +17,10 @@ import {
     parseSignatureHeaders,
     RuntimeNonceCache,
     verifyRuntimeRequestSignature,
+    type ParsedSignatureHeaders,
     type RawHeaders,
 } from './runtimeRequestSigning.js';
-import { prismaRuntimeStore, type RuntimeStore } from './runtimeStore.js';
+import { prismaRuntimeStore, type RuntimeAuthRow, type RuntimeStore } from './runtimeStore.js';
 
 /**
  * Middlewares d'authentification du canal interne runtime → API
@@ -48,7 +49,16 @@ export interface RuntimeChannelAuthDeps {
     /** Débit par runtime (09 §4) : 50 / s, rafale 200. */
     runtimeRatePerSec: number;
     runtimeBurst: number;
+    /** Lectures de corps simultanées par IP AVANT vérification de la signature (au-delà : 429). */
+    maxConcurrentBodyReadsPerIp: number;
+    /** Durée maximale de lecture d'un corps (au-delà : 400 invalid_body, connexion fermée). */
+    bodyReadTimeoutMs: number;
 }
+
+/** Résultat des étapes 1 à 3 (sans le corps). */
+export type RuntimePreAuthOutcome =
+    | { ok: true; headers: ParsedSignatureHeaders; runtime: RuntimeAuthRow }
+    | { ok: false; code: RuntimeChannelErrorCode };
 
 export type RuntimeAuthOutcome =
     | { ok: true; context: RuntimeRequestContext }
@@ -72,7 +82,7 @@ export interface RuntimeChannelAuth {
 }
 
 /** Statuts qui comptent comme un échec d'authentification (limiteur par IP, avant signature). */
-const AUTH_FAILURE_CODES: ReadonlySet<RuntimeChannelErrorCode> = new Set(['rt_sig_missing', 'rt_clock_skew', 'rt_unknown', 'rt_revoked', 'rt_sig_invalid', 'rt_replay']);
+const AUTH_FAILURE_CODES: ReadonlySet<RuntimeChannelErrorCode> = new Set(['rt_sig_missing', 'rt_clock_skew', 'rt_unknown', 'rt_revoked', 'rt_sig_invalid', 'rt_replay', 'invalid_body']);
 
 const TRANSCRIPT_PATH = /^\/api\/runtime\/v1\/conversations\/[^/?]+\/transcript(?:\?|$)/;
 
@@ -81,14 +91,24 @@ export function runtimeBodyLimit(method: string, path: string): number {
     return method.toUpperCase() === 'PUT' && TRANSCRIPT_PATH.test(path) ? RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES : RUNTIME_BODY_LIMIT_BYTES;
 }
 
-/** Lit le corps brut, borné. null si trop gros (la lecture est abandonnée). */
-export function readRawBody(req: IncomingMessage, limit: number): Promise<Buffer | null> {
+/** Lit le corps brut, borné en taille et en durée. null si trop gros ou trop lent (lecture abandonnée). */
+export function readRawBody(req: IncomingMessage, limit: number, timeoutMs = 30_000): Promise<Buffer | null> {
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > limit) return Promise.resolve(null);
     return new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
         let size = 0;
         let done = false;
+        const timer = setTimeout(() => {
+            if (!done) {
+                done = true;
+                req.pause();
+                resolve(null);
+            }
+        }, timeoutMs);
+        timer.unref?.();
+        const finish = () => clearTimeout(timer);
+        req.on('close', finish);
         req.on('data', (chunk: Buffer) => {
             if (done) return;
             size += chunk.length;
@@ -101,6 +121,7 @@ export function readRawBody(req: IncomingMessage, limit: number): Promise<Buffer
             chunks.push(chunk);
         });
         req.on('end', () => {
+            finish();
             if (!done) {
                 done = true;
                 resolve(Buffer.concat(chunks));
@@ -126,6 +147,8 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
         ipFailuresPerMinute: 60,
         runtimeRatePerSec: 50,
         runtimeBurst: 200,
+        maxConcurrentBodyReadsPerIp: 8,
+        bodyReadTimeoutMs: 30_000,
         ...overrides,
     };
 
@@ -143,9 +166,10 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
         return ok;
     };
 
-    async function authenticate(input: RuntimeRequestInput): Promise<RuntimeAuthOutcome> {
+    /** Étapes 1 à 3, SANS lire le corps : en-têtes, horloge, runtime actif (lecture en cache). */
+    async function preAuthenticate(headers: RawHeaders): Promise<RuntimePreAuthOutcome> {
         // 1. En-têtes présents et bien formés.
-        const h = parseSignatureHeaders(input.headers);
+        const h = parseSignatureHeaders(headers);
         if (!h) return { ok: false, code: 'rt_sig_missing' };
         // 2. Fenêtre d'horloge ±60 s.
         if (!isWithinClockWindow(h.timestamp, deps.now())) return { ok: false, code: 'rt_clock_skew' };
@@ -153,6 +177,17 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
         const runtime = await deps.store.findRuntime(h.runtimeId);
         if (!runtime) return { ok: false, code: 'rt_unknown' };
         if (runtime.status !== 'active') return { ok: false, code: 'rt_revoked' };
+        return { ok: true, headers: h, runtime };
+    }
+
+    async function authenticate(input: RuntimeRequestInput): Promise<RuntimeAuthOutcome> {
+        const pre = await preAuthenticate(input.headers);
+        return pre.ok ? completeAuthentication(pre, input) : pre;
+    }
+
+    /** Étapes 4 à 5 puis module IA, une fois le corps lu. */
+    async function completeAuthentication(pre: Extract<RuntimePreAuthOutcome, { ok: true }>, input: RuntimeRequestInput): Promise<RuntimeAuthOutcome> {
+        const { headers: h, runtime } = pre;
         // 4. Signature Ed25519 avec la clé enregistrée à l'appairage.
         const fields = { method: input.method, path: input.path, timestamp: h.timestamp, nonce: h.nonce, runtimeId: h.runtimeId, authId: h.authId, body: input.body };
         if (!verifyRuntimeRequestSignature(fields, h.signature, runtime.sigPublicKey)) return { ok: false, code: 'rt_sig_invalid' };
@@ -178,20 +213,46 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
         return { ok: true, context: { runtimeId: runtime.id, orgId: runtime.orgId, bodyBytes: input.body, body } };
     }
 
+    const bodyReads = new Map<string, number>();
+
     const requireRuntimeSignature: RequestHandler = async (req, res, next) => {
         try {
             if (!deps.isEnabled()) {
                 sendRuntimeError(res, 'runtime_disabled');
                 return;
             }
+            // Étapes 1 à 3 AVANT de lire le moindre octet du corps (jusqu'à 8 Mio).
+            const pre = await preAuthenticate(req.headers);
+            if (!pre.ok) {
+                res.setHeader('Connection', 'close');
+                sendRuntimeError(res, pre.code);
+                return;
+            }
+            // Lectures de corps encore non authentifiées : plafond de lectures simultanées par IP (des
+            // requêtes lentes en parallèle ne sont comptées comme échecs qu'à leur fin) et durée bornée.
+            const ipKey = clientIpKey(req);
+            const inflight = bodyReads.get(ipKey) ?? 0;
+            if (inflight >= deps.maxConcurrentBodyReadsPerIp) {
+                res.setHeader('Connection', 'close');
+                sendRuntimeError(res, 'rt_rate_limited');
+                return;
+            }
+            bodyReads.set(ipKey, inflight + 1);
             const path = req.originalUrl;
-            const raw = await readRawBody(req, runtimeBodyLimit(req.method, path));
+            let raw: Buffer | null;
+            try {
+                raw = await readRawBody(req, runtimeBodyLimit(req.method, path), deps.bodyReadTimeoutMs);
+            } finally {
+                const n = (bodyReads.get(ipKey) ?? 1) - 1;
+                if (n <= 0) bodyReads.delete(ipKey);
+                else bodyReads.set(ipKey, n);
+            }
             if (!raw) {
                 res.setHeader('Connection', 'close');
                 sendRuntimeError(res, 'invalid_body');
                 return;
             }
-            const outcome = await authenticate({ method: req.method, path, headers: req.headers, body: raw });
+            const outcome = await completeAuthentication(pre, { method: req.method, path, headers: req.headers, body: raw });
             if (!outcome.ok) {
                 sendRuntimeError(res, outcome.code);
                 return;

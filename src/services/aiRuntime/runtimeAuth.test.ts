@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { createPrivateKey, createPublicKey, randomBytes, type KeyObject } from 'crypto';
 import express, { type Request, type Response } from 'express';
+import { connect, type Socket } from 'net';
 import type { Server } from 'http';
 import {
     RUNTIME_CHANNEL_ERROR_STATUS,
@@ -282,6 +283,57 @@ describe('second verrou (04 §3.2)', () => {
     test('checkSessionAuthorization : le runtime d\'une autre org n\'utilise pas l\'autorisation', async () => {
         const r = await checkSessionAuthorization({ store, now: () => clock }, { runtimeId: RT, orgId: ORG2 }, AUTH, undefined);
         expect(r).toEqual({ ok: false, code: 'auth_invalid' });
+    });
+});
+
+describe('corps lu seulement après en-têtes, horloge et runtime (relecture I4)', () => {
+    async function serve(overrides: Parameters<typeof createRuntimeChannelAuth>[0]) {
+        const a = createRuntimeChannelAuth({ store, isEnabled: () => true, now: () => clock, ...overrides });
+        const app = express();
+        app.post('/api/runtime/v1/metrics', ...a.guards, (_q, r) => { r.json({ ok: true }); });
+        const srv: Server = await new Promise((resolve) => { const x = app.listen(0, () => resolve(x)); });
+        const addr = srv.address();
+        return { srv, port: typeof addr === 'object' && addr ? addr.port : 0 };
+    }
+    /** Requête brute : en-têtes complets, corps annoncé mais envoyé partiellement (ou pas). */
+    function slowRequest(port: number, headers: Record<string, string>, declared: number, sent: string): { socket: Socket; response: Promise<string> } {
+        const socket = connect(port, '127.0.0.1');
+        const lines = ['POST /api/runtime/v1/metrics HTTP/1.1', `Host: 127.0.0.1:${port}`, `Content-Length: ${declared}`, ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`)];
+        socket.write(`${lines.join('\r\n')}\r\n\r\n${sent}`);
+        let out = '';
+        const response = new Promise<string>((resolve) => {
+            socket.on('data', (d) => { out += d.toString(); if (out.includes('\r\n\r\n') && out.includes('}')) resolve(out); });
+            socket.on('close', () => resolve(out));
+            socket.on('error', () => resolve(out));
+        });
+        return { socket, response };
+    }
+    const sigHeaders = (ts = clock, runtimeId = RT) => {
+        const f = { method: 'POST', path: '/api/runtime/v1/metrics', timestamp: String(ts), nonce: randomBytes(16).toString('base64url'), runtimeId, authId: undefined, body: Buffer.from('{}') };
+        return { 'x-synco-runtime': runtimeId, 'x-synco-timestamp': f.timestamp, 'x-synco-nonce': f.nonce, 'x-synco-signature': signRuntimeRequest(f, KEY) };
+    };
+
+    test('en-têtes invalides, horloge ou runtime inconnu : refus sans attendre le corps', async () => {
+        const { srv, port } = await serve({});
+        for (const [headers, code] of [[{}, 'rt_sig_missing'], [sigHeaders(clock + 3600), 'rt_clock_skew'], [sigHeaders(clock, '00000000-0000-4000-8000-000000000000'), 'rt_unknown']] as const) {
+            // Corps annoncé, rien envoyé : la réponse arrive quand même, sans lecture du corps.
+            const { socket, response } = slowRequest(port, headers, 100, "");
+            expect(await response).toContain(`"error":"${code}"`);
+            socket.destroy();
+        }
+        srv.closeAllConnections(); srv.close();
+    });
+
+    test('lectures de corps simultanées non authentifiées plafonnées par IP ; lecture lente coupée', async () => {
+        const { srv, port } = await serve({ maxConcurrentBodyReadsPerIp: 2, bodyReadTimeoutMs: 300 });
+        const slow = [slowRequest(port, sigHeaders(), 100, '{'), slowRequest(port, sigHeaders(), 100, '{')];
+        await new Promise((r) => setTimeout(r, 50));
+        const third = slowRequest(port, sigHeaders(), 100, '{');
+        expect(await third.response).toContain('"error":"rt_rate_limited"');
+        // Les lectures lentes sont abandonnées à l'échéance.
+        for (const r of slow) expect(await r.response).toContain('"error":"invalid_body"');
+        for (const r of [...slow, third]) r.socket.destroy();
+        srv.closeAllConnections(); srv.close();
     });
 });
 
