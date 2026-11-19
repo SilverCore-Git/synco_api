@@ -1,0 +1,110 @@
+import type { Response } from 'express';
+import type { ConversationDeps, Db } from './conversationDeps.js';
+
+/**
+ * Résultat d'un service de L03 : un code machine stable (00 §3.4), jamais de détail interne.
+ * Les codes du canal interne sont ceux de 04 §8 ; ceux des routes utilisateur, ceux de 03 §14 et
+ * de vibe/features/SYNCOAI_REFONTE_FEATURE.md §10 (L03).
+ */
+export type L03ErrorCode =
+    // 03 §14
+    | 'delegation_invalid'
+    | 'delegation_entry_forbidden'
+    | 'delegation_not_allowed'
+    | 'runtime_unavailable'
+    | 'delegation_expired'
+    | 'delegation_revoked'
+    // 04 §8
+    | 'auth_invalid'
+    | 'auth_revoked'
+    | 'auth_expired'
+    | 'out_of_scope'
+    | 'key_not_delegated'
+    | 'forbidden'
+    | 'lease_conflict'
+    | 'rev_conflict'
+    | 'invalid_body'
+    | 'ai_disabled'
+    | 'not_found'
+    | 'rt_rate_limited'
+    // conversations (L03)
+    | 'runtime_owned'
+    | 'not_runtime'
+    | 'already_runtime'
+    | 'session_busy'
+    | 'encryption_scheme_conflict'
+    | 'inbox_full'
+    | 'rate_limited'
+    | 'tool_denied_by_policy';
+
+export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
+    delegation_invalid: 400,
+    delegation_entry_forbidden: 403,
+    delegation_not_allowed: 403,
+    runtime_unavailable: 409,
+    delegation_expired: 403,
+    delegation_revoked: 403,
+    auth_invalid: 403,
+    auth_revoked: 403,
+    auth_expired: 403,
+    out_of_scope: 403,
+    key_not_delegated: 403,
+    forbidden: 403,
+    lease_conflict: 409,
+    rev_conflict: 409,
+    invalid_body: 400,
+    ai_disabled: 403,
+    not_found: 404,
+    rt_rate_limited: 429,
+    runtime_owned: 409,
+    not_runtime: 409,
+    already_runtime: 409,
+    session_busy: 409,
+    encryption_scheme_conflict: 409,
+    inbox_full: 429,
+    rate_limited: 429,
+    tool_denied_by_policy: 403,
+};
+
+export type Result<T> = { ok: true; value: T } | { ok: false; code: L03ErrorCode };
+
+export const ok = <T>(value: T): Result<T> => ({ ok: true, value });
+export const err = <T = never>(code: L03ErrorCode): Result<T> => ({ ok: false, code });
+
+export function sendL03Error(res: Response, code: L03ErrorCode): void {
+    res.status(L03_ERROR_STATUS[code]).json({ error: code });
+}
+
+/** Contexte d'exécution d'un service : base (ou transaction) + dépendances + horloge. */
+export interface ServiceCtx {
+    db: Db;
+    deps: ConversationDeps;
+    now: Date;
+}
+
+export async function makeCtx(deps: ConversationDeps): Promise<ServiceCtx> {
+    return { db: await deps.db(), deps, now: deps.now() };
+}
+
+/** Erreur d'unicité Prisma (P2002), aussi levée par la base en mémoire des tests. */
+export function isUniqueViolation(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
+}
+
+/** Lève pour annuler une transaction interactive, rattrapée par l'appelant. */
+export class AbortTx extends Error {
+    constructor(readonly code: L03ErrorCode) {
+        super(code);
+    }
+}
+
+/**
+ * Étiquette d'erreur journalisable (04 §7) : nom et code seulement, JAMAIS `message` — Prisma y
+ * recopie l'invocation (valeurs comprises) et un outil peut y recopier ses arguments.
+ */
+export function errorTag(error: unknown): string {
+    if (typeof error !== 'object' || error === null) return typeof error;
+    const name = (error as { name?: unknown }).name;
+    const code = (error as { code?: unknown }).code;
+    return [typeof name === 'string' ? name : 'Error', typeof code === 'string' ? code : ''].filter(Boolean).join(':');
+}

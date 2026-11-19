@@ -10,6 +10,8 @@ interface LoadedSession {
     status: SessionStatus;
     pendingToolCall: PendingToolCall | null;
     encryptionScheme: string | null;
+    /** Refonte Synco AI : 'client' | 'server' | 'runtime', null pour une conversation antérieure. */
+    regime: string | null;
 }
 
 function parseMessages(raw: string): StoredMessage[] {
@@ -29,6 +31,7 @@ function toLoaded(session: any): LoadedSession {
         status: (session.status as SessionStatus) || 'idle',
         pendingToolCall: session.pendingToolCall || null,
         encryptionScheme: session.encryptionScheme ?? null,
+        regime: session.regime ?? null,
     };
 }
 
@@ -41,7 +44,7 @@ export async function getOwnedSession(userId: string, orgId: string, sessionId: 
 export async function loadOrCreateSession(userId: string, orgId: string, sessionId?: string): Promise<ServiceResult<LoadedSession>> {
     if (!sessionId) {
         const created = await prisma.aiChatSession.create({
-            data: { title: 'Nouvelle session', messages: '[]', userId, orgId },
+            data: { title: 'Nouvelle session', messages: '[]', userId, orgId, regime: 'server' },
         });
         return ok(toLoaded(created));
     }
@@ -59,6 +62,8 @@ export function makePersistence(sessionId: string): TurnPersistence {
         async persist(update) {
             const existing = await prisma.aiChatSession.findUnique({ where: { id: sessionId } });
             if (!existing) return;
+            // Basculée vers le runtime pendant le tour : seul le runtime écrit désormais l'historique.
+            if (existing.regime === 'runtime') return;
 
             const current = parseMessages(existing.messages);
             const merged = [...current, ...update.appendMessages];
@@ -77,7 +82,11 @@ export function makePersistence(sessionId: string): TurnPersistence {
                 if (derived) data.title = derived;
             }
 
-            await prisma.aiChatSession.update({ where: { id: sessionId }, data });
+            // Écriture conditionnée (07 §4) : une bascule concurrente vers le runtime gagne toujours.
+            await prisma.aiChatSession.updateMany({
+                where: { id: sessionId, OR: [{ regime: null }, { regime: { not: 'runtime' } }] },
+                data,
+            });
         },
     };
 }

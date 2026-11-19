@@ -1,0 +1,203 @@
+import express, { type NextFunction, type Request, type RequestHandler, type Response, type Router } from 'express';
+import type { Server } from 'http';
+import type { PermissionResult } from '@/utils/getPermission.js';
+import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import type { ConversationDeps, PushType, SessionStatusSocketPayload } from './conversationDeps.js';
+import type { RuntimeStreamEvent } from './runtimeStreamEvents.js';
+import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimePolicy } from './runtimePolicyContract.js';
+import type { FakeDb } from './conversationTestkit.js';
+
+/**
+ * Applications Express de test pour L03 (sans base, sans L02). Pas un fichier de test.
+ *
+ * - Utilisateur : `x-test-user` pose `req.user.sub` (comme les tests existants d'aiSessions).
+ * - Canal interne : `x-test-runtime` / `x-test-org` posent `req.runtime` (signature supposée
+ *   vérifiée par L02) ; le corps JSON est mis dans `req.runtime.body` comme le fera L02.
+ * - Second verrou : `permissiveSessionAuthorization` pose `req.runtimeSession` à partir de
+ *   l'autorisation `x-synco-auth` lue en base, SANS vérifier ni révocation, ni expiration, ni
+ *   délégation, ni `:sessionId` : il simule un second verrou défaillant, pour prouver que la
+ *   logique métier de L03 bloque à elle seule (« bloque tout côté logique métier aussi »).
+ */
+
+export interface Recorded {
+    notifications: Array<{ runtimeId: string; event: RuntimeStreamEvent }>;
+    statuses: Array<{ userId: string; payload: SessionStatusSocketPayload }>;
+    pushes: Array<{ userId: string; type: PushType; data: { orgId: string; sessionId: string } }>;
+}
+
+export interface TestDepsOptions {
+    policy?: Partial<OrgRuntimePolicy>;
+    tools?: ToolSpec[];
+    sessionAuthorization?: RequestHandler;
+}
+
+function permission(role: string, isOwner: boolean): PermissionResult {
+    const permissions = { READ: true, ORG_AI: role === 'ADMIN' || isOwner } as unknown as PermissionResult['permissions'];
+    return { role, isOwner, canWrite: true, isTargetOwner: false, permissions };
+}
+
+export function permissiveSessionAuthorization(fake: FakeDb): RequestHandler {
+    return (req, res, next) => {
+        const authId = req.header('x-synco-auth');
+        const row = fake.rows('aiSessionAuthorization').find((a) => a.id === authId);
+        if (!row) {
+            res.status(403).json({ error: 'auth_invalid' });
+            return;
+        }
+        req.runtimeSession = {
+            authId: String(row.id),
+            userId: String(row.userId),
+            orgId: String(row.orgId),
+            sessionId: String(row.sessionId),
+            runtimeId: String(row.runtimeId),
+            delegationId: String(row.delegationId),
+            expiresAt: row.expiresAt as Date,
+        };
+        next();
+    };
+}
+
+export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { deps: ConversationDeps; recorded: Recorded } {
+    const recorded: Recorded = { notifications: [], statuses: [], pushes: [] };
+    const memberOf = (userId: string, orgId: string) =>
+        fake.rows('orgMember').find((m) => m.userId === userId && m.organizationId === orgId);
+    const orgOwner = (orgId: string) => fake.rows('organization').find((o) => o.id === orgId)?.ownerId;
+    const perm = (userId: string, orgId: string): PermissionResult | null => {
+        const m = memberOf(userId, orgId);
+        return m ? permission(String(m.role), orgOwner(orgId) === userId) : null;
+    };
+    const policy: OrgRuntimePolicy = {
+        enabled: true,
+        allowedMembers: 'all',
+        maxDelegationDays: 7,
+        toolPolicy: {},
+        limits: DEFAULT_ORG_RUNTIME_LIMITS,
+        ...options.policy,
+    };
+    const tools = options.tools ?? [];
+    const deps: ConversationDeps = {
+        db: async () => fake.asDb(),
+        now: () => fake.now(),
+        async getPermission(userId, target) {
+            let orgId = target.orgId;
+            if (!orgId && target.spaceId) orgId = String(fake.rows('workSpace').find((s) => s.id === target.spaceId)?.orgId ?? '');
+            return orgId ? perm(userId, orgId) : null;
+        },
+        async requireThreadAccess(userId, threadId) {
+            const t = fake.rows('thread').find((r) => r.id === threadId);
+            if (!t) return { ok: false, status: 403, error: 'Unauthorized' };
+            const space = t.workspaceId ? fake.rows('workSpace').find((s) => s.id === t.workspaceId) : undefined;
+            const orgId = String(t.organizationId ?? space?.orgId ?? '');
+            const p = perm(userId, orgId);
+            if (!p) return { ok: false, status: 403, error: 'Unauthorized' };
+            const members = (t.membersId as string[]) ?? [];
+            if (t.isPrivate && !members.includes(userId)) return { ok: false, status: 403, error: 'privé' };
+            if (space && !members.includes(userId) && !((space.membersId as string[]) ?? []).includes(userId)) {
+                return { ok: false, status: 403, error: 'espace' };
+            }
+            return { ok: true, perm: p };
+        },
+        async requireSpaceAccess(userId, spaceId) {
+            const s = fake.rows('workSpace').find((r) => r.id === spaceId);
+            const p = s ? perm(userId, String(s.orgId)) : null;
+            if (!s || !p) return { ok: false, status: 403, error: 'Unauthorized' };
+            if (!((s.membersId as string[]) ?? []).includes(userId)) return { ok: false, status: 403, error: 'espace' };
+            return { ok: true, perm: p };
+        },
+        readPolicy: async () => policy,
+        async notifyRuntime(runtimeId, event) {
+            recorded.notifications.push({ runtimeId, event });
+        },
+        async emitSessionStatus(userId, payload) {
+            recorded.statuses.push({ userId, payload });
+        },
+        async sendPush(userId, type, data) {
+            recorded.pushes.push({ userId, type, data });
+        },
+        getToolSpec: async (name) => tools.find((t) => t.name === name),
+        listTools: async () => tools,
+        sessionAuthorization: options.sessionAuthorization ?? permissiveSessionAuthorization(fake),
+    };
+    return { deps, recorded };
+}
+
+export interface TestServer {
+    url: string;
+    close(): Promise<void>;
+}
+
+async function listen(app: express.Express): Promise<TestServer> {
+    const server: Server = await new Promise((resolve) => {
+        const s = app.listen(0, () => resolve(s));
+    });
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    return {
+        url: `http://127.0.0.1:${port}`,
+        close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    };
+}
+
+/** Routeurs utilisateur montés sur leurs préfixes réels (aiRuntimeMounts.ts). */
+export async function startUserApp(mounts: Array<[string, Router]>): Promise<TestServer> {
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+        const sub = req.header('x-test-user');
+        if (sub) req.user = { sub } as Request['user'];
+        next();
+    });
+    for (const [prefix, router] of mounts) app.use(prefix, router);
+    return listen(app);
+}
+
+/** Routeurs du canal montés derrière un garde de test qui pose `req.runtime`. */
+export async function startChannelApp(routers: Router[]): Promise<TestServer> {
+    const app = express();
+    app.use(express.raw({ type: () => true, limit: '10mb' }));
+    app.use((req: Request, res: Response, next: NextFunction) => {
+        const runtimeId = req.header('x-test-runtime');
+        const orgId = req.header('x-test-org');
+        if (!runtimeId || !orgId) {
+            res.status(401).json({ error: 'rt_sig_missing' });
+            return;
+        }
+        const bodyBytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        let body: unknown;
+        try {
+            body = bodyBytes.length ? JSON.parse(bodyBytes.toString('utf8')) : undefined;
+        } catch {
+            res.status(400).json({ error: 'invalid_body' });
+            return;
+        }
+        req.runtime = { runtimeId, orgId, bodyBytes, body };
+        next();
+    });
+    for (const r of routers) app.use('/api/runtime/v1', r);
+    app.use((_req: Request, res: Response) => {
+        res.status(404).json({ error: 'not_found' });
+    });
+    return listen(app);
+}
+
+/** Requête JSON ; renvoie statut et corps analysé. */
+export async function call(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body?: unknown,
+): Promise<{ status: number; body: unknown }> {
+    const res = await fetch(url, {
+        method,
+        headers: { 'content-type': 'application/json', ...headers },
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    try {
+        parsed = text ? JSON.parse(text) : null;
+    } catch {
+        parsed = text;
+    }
+    return { status: res.status, body: parsed };
+}

@@ -876,3 +876,61 @@ b063e6e feat(ai): appairage, certificat, désappairage et émission des tickets 
 1. Intégration : adapter le test gelé `aiRuntimeMounts.test.ts` « les routes utilisateur prévues ne répondent pas encore » (devenu faux avec L02/L03).
 2. `prisma db push` sur la base désignée, puis recette avec base (transaction de désappairage, unicité `activeOrgId`).
 3. Copier `tests/vectors/ai-runtime/*.json` dans `synco_ai_runtime` (L04/L05).
+
+
+## 📅 **2026-11-19 - Refonte Synco AI, lot L03 : conversations v2, délégations, autorisations, journal chiffré**
+
+**Durée** : Session complète (reprise après interruption)  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Élevée  
+**Statut** : ✅ **TERMINÉ** (canal à rejouer avec le vrai second verrou à l'intégration de L02)
+
+### **Objectif**
+Régime et statuts étendus des conversations, bascule local ↔ runtime, délégations (dépôt, entrées, clés manquantes P11, révocations), routes du canal interne de L03 (bail, historique chiffré, boîte, outils, push, données E2EE dans le périmètre), maintenance. Spec : `vibe/features/SYNCOAI_REFONTE_FEATURE.md` §11 et `synco_ai_runtime/docs/plan/03, 04, 05 §6, 07, 08, 09`.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/services/aiRuntime/conversation{Deps,Result,Validation,State,RateLimit,Lifecycle,Lease,E2ee,Tools}.ts` | Services de L03 (dépendances paresseuses, formats, machine à états, bascule, bail, périmètre, outils) |
+| `src/services/aiRuntime/delegationService.ts` | Délégations, entrées, révocations, mandat |
+| `src/services/aiRuntime/conversation{Testkit,TestApp,Fixtures}.ts` | Base Prisma en mémoire et applications de test |
+| `src/routes/aiRuntimeDelegations.test.ts`, `aiRuntimeSessions.test.ts`, `runtimeInternal/runtimeChannelL03.test.ts`, `services/aiRuntime/{conversationState,delegationService,runtimeMaintenance}.test.ts` | 79 tests sans base |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/routes/aiRuntimeDelegations.ts`, `aiRuntimeSessions.ts`, `runtimeInternal/{delegations,conversations,e2ee}.ts` | Routes de L03 |
+| `src/services/aiRuntime/runtimeMaintenance.ts` | Tâche de 60 s (signature gelée conservée) |
+| `src/routes/aiSessions.ts` (+ `aiSessionsE2ee.test.ts`) | Régime exposé, 409 `runtime_owned`, schémas connus, suppression en régime runtime |
+| `src/routes/aiChat.ts`, `src/services/aiChatSessionsService.ts` | Le régime server ne reprend jamais une conversation runtime/`conv-gcm1-v1` ; persistance conditionnée ; manifeste partagé |
+| `src/services/membershipRevocation.ts` | Départ de l'org / perte d'un espace → délégations et entrées |
+| `vibe/features/SYNCOAI_REFONTE_FEATURE.md` | §11 (L03) |
+
+### **Fonctionnalités Implémentées**
+✅ **Délégations** : liste blanche thread/space/conv, clés détenues dans l'org, durée bornée, remplacement atomique, P11, révocations utilisateur/admin/départ/expiration.  
+✅ **Bascule** : réécriture d'historique + CK + entrée + autorisation en une transaction ; `encryptionScheme` sans régression.  
+✅ **Canal** : contrôle métier après le second verrou, bail `updateMany` + `leaseEpoch`, historique conditionné à `rev`, boîte idempotente, outils, push, messages/index/clés publiques dans le périmètre.  
+✅ **Sans SQL brut** ; tests de mutation : bail, jeton de clôture, périmètre d'org, autorisation révoquée, bascule d'autrui.  
+
+### **Commit**
+
+```bash
+f1c15c2 feat(ai): fondations de L03
+d1a8349 feat(ai): délégations vers le runtime
+84f432f feat(runtime): routes du canal interne de L03
+1a6a9e0 feat(ai): bascule local ↔ runtime, clé de conversation et boîte
+862de70 feat(ai): maintenance du mode runtime
+bd52d46 test(ai): règles pures de L03
+bf89a2b feat(ai): conversations v2 dans les routes historiques
+6b7938d feat(ai): départ d'un membre et perte d'accès à un espace
+6317c42 docs(ai): section L03 de la spec API
+```
+
+**Date** : 2026-11-19  
+
+### **Prochaines Étapes**
+1. Intégration L02 : rejouer `runtimeChannelL03.test.ts` derrière le vrai `requireSessionAuthorization` ; remplacer le test gelé « routeurs vides » d'`aiRuntimeMounts.test.ts`.
+2. `prisma db push` puis `aiSessionsE2ee.test.ts` sur base.
+3. Extraire la création de salon et l'envoi CDN en services pour `POST /e2ee/threads` et `/e2ee/cdn/uploads`.

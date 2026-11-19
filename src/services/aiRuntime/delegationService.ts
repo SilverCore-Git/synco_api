@@ -1,0 +1,538 @@
+import { createHash } from 'crypto';
+import {
+    DELEGATION_CLOCK_SKEW_SECS,
+    DELEGATION_MIN_SECS,
+    MAX_ENTRIES_PER_DELEGATION,
+    checkEntryKind,
+    type DelegableKind,
+    type DelegationEntryInput,
+    type RawEntry,
+} from './conversationValidation.js';
+import { AbortTx, err, errorTag, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
+import { checkRuntimeEligibility, exitRuntimeRegime, recordStatusChange, type ExitReason } from './conversationLifecycle.js';
+import { z } from 'zod';
+import type { delegationDepositSchema } from './conversationValidation.js';
+
+/**
+ * Délégations (synco_ai_runtime/docs/plan/03) : dépôt, ajout d'entrées, clés manquantes (P11),
+ * révocations, mandat public. L'API stocke wrap, mandat et entrées comme valeurs OPAQUES : elle
+ * ne contrôle que la forme, le contexte (org, runtime, utilisateur, durée) et la détention des
+ * clés (03 §2, §12).
+ */
+
+export type DelegationDeposit = z.infer<typeof delegationDepositSchema>;
+
+export interface KeyRef {
+    kind: DelegableKind;
+    ref: string;
+    version: number;
+}
+
+const keyOf = (k: KeyRef): string => `${k.kind}|${k.ref}|${k.version}`;
+
+/** b64u(SHA-256(utf8(wrap))) (03 §4, §10). */
+export function wrapHashOf(wrap: string): string {
+    return createHash('sha256').update(wrap, 'utf8').digest('base64url');
+}
+
+async function orgSpaceIds(ctx: ServiceCtx, orgId: string): Promise<string[]> {
+    const spaces = await ctx.db.workSpace.findMany({ where: { orgId }, select: { id: true } });
+    return spaces.map((s) => s.id);
+}
+
+/**
+ * Clés du §2 que l'utilisateur DÉTIENT dans l'org : ThreadKey des salons de l'org, toutes les
+ * versions de WorkspaceKey des espaces de l'org, CK de ses conversations en régime runtime.
+ */
+export async function listHeldKeys(ctx: ServiceCtx, userId: string, orgId: string): Promise<KeyRef[]> {
+    const spaceIds = await orgSpaceIds(ctx, orgId);
+    const threads = await ctx.db.thread.findMany({
+        where: { OR: [{ organizationId: orgId }, { workspaceId: { in: spaceIds } }] },
+        select: { id: true },
+    });
+    const threadIds = threads.map((t) => t.id);
+    const [threadKeys, spaceKeys, sessions] = await Promise.all([
+        threadIds.length
+            ? ctx.db.threadKey.findMany({ where: { userId, threadId: { in: threadIds } }, select: { threadId: true } })
+            : Promise.resolve([]),
+        spaceIds.length
+            ? ctx.db.workspaceKey.findMany({
+                  where: { userId, workspaceId: { in: spaceIds } },
+                  select: { workspaceId: true, version: true },
+              })
+            : Promise.resolve([]),
+        ctx.db.aiChatSession.findMany({ where: { userId, orgId, regime: 'runtime' }, select: { id: true } }),
+    ]);
+    const convKeys = sessions.length
+        ? await ctx.db.aiConversationKey.findMany({
+              where: { userId, sessionId: { in: sessions.map((s) => s.id) } },
+              select: { sessionId: true, version: true },
+          })
+        : [];
+    return [
+        ...threadKeys.map((k) => ({ kind: 'thread' as const, ref: k.threadId, version: 1 })),
+        ...spaceKeys.map((k) => ({ kind: 'space' as const, ref: k.workspaceId, version: k.version })),
+        ...convKeys.map((k) => ({ kind: 'conv' as const, ref: k.sessionId, version: k.version })),
+    ];
+}
+
+/**
+ * Contrôle de 03 §2 : `kind` en liste blanche, et clé détenue par l'utilisateur dans CETTE org.
+ * Toute entrée refusée fait échouer la requête entière (`delegation_entry_forbidden`).
+ */
+export async function checkEntries(
+    ctx: ServiceCtx,
+    userId: string,
+    orgId: string,
+    raw: RawEntry[],
+): Promise<Result<DelegationEntryInput[]>> {
+    const entries: DelegationEntryInput[] = [];
+    const seen = new Set<string>();
+    for (const r of raw) {
+        const e = checkEntryKind(r);
+        if (!e) return err('delegation_entry_forbidden');
+        const k = keyOf(e);
+        if (seen.has(k)) return err('delegation_invalid');
+        seen.add(k);
+        entries.push(e);
+    }
+    if (entries.length === 0) return ok(entries);
+    const held = new Set((await listHeldKeys(ctx, userId, orgId)).map(keyOf));
+    if (entries.some((e) => !held.has(keyOf(e)))) return err('delegation_entry_forbidden');
+    return ok(entries);
+}
+
+/** État public d'une délégation renvoyé au client. */
+export interface DelegationView {
+    delegationId: string;
+    runtimeId: string;
+    scope: string;
+    iat: number;
+    exp: number;
+    status: string;
+    runtimeStatus: string | null;
+    entryCount: number;
+}
+
+const toSecs = (d: Date): number => Math.floor(d.getTime() / 1000);
+
+/** Dépôt (03 §7.1) : remplace atomiquement la délégation active de (utilisateur, runtime). */
+export async function depositDelegation(
+    ctx: ServiceCtx,
+    userId: string,
+    orgId: string,
+    body: DelegationDeposit,
+): Promise<Result<DelegationView>> {
+    const eligible = await checkRuntimeEligibility(ctx, userId, orgId);
+    if (!eligible.ok) return eligible;
+    if (eligible.value.runtimeId !== body.runtimeId) return err('runtime_unavailable');
+
+    const nowSecs = toSecs(ctx.now);
+    const maxSecs = Math.floor(eligible.value.maxDelegationDays * 86_400);
+    if (Math.abs(body.iat - nowSecs) > DELEGATION_CLOCK_SKEW_SECS) return err('delegation_invalid');
+    const duration = body.exp - body.iat;
+    if (duration < DELEGATION_MIN_SECS || duration > maxSecs) return err('delegation_invalid');
+
+    const checked = await checkEntries(ctx, userId, orgId, body.entries);
+    if (!checked.ok) return checked;
+
+    const activeKey = `${userId}:${body.runtimeId}`;
+    const expiresAt = new Date(body.exp * 1000);
+    try {
+        await ctx.db.$transaction(async (tx) => {
+            // Revalidation de l'appartenance dans la transaction (M1, face à revokeOrgMembership) ;
+            // le reliquat de course est rattrapé par la maintenance (sweepOrphanDelegations).
+            const stillMember = await tx.orgMember.findFirst({ where: { organizationId: orgId, userId }, select: { id: true } });
+            if (!stillMember) throw new AbortTx('forbidden');
+            const previous = await tx.aiRuntimeDelegation.findMany({
+                where: { activeKey },
+                select: { id: true },
+            });
+            await tx.aiRuntimeDelegation.updateMany({
+                where: { activeKey },
+                data: { status: 'superseded', activeKey: null, revokedAt: ctx.now, revokedReason: 'superseded' },
+            });
+            await tx.aiRuntimeDelegation.create({
+                data: {
+                    id: body.delegationId,
+                    runtimeId: body.runtimeId,
+                    orgId,
+                    userId,
+                    scope: body.scope,
+                    issuedAt: new Date(body.iat * 1000),
+                    expiresAt,
+                    wrap: body.wrap,
+                    mandateSignature: body.mandateSignature,
+                    wrapHash: wrapHashOf(body.wrap),
+                    status: 'active',
+                    activeKey,
+                },
+            });
+            if (checked.value.length) {
+                await tx.aiRuntimeDelegationEntry.createMany({
+                    data: checked.value.map((e) => ({ delegationId: body.delegationId, ...e, writtenBy: 'client' })),
+                });
+            }
+            // Les autorisations actives suivent la nouvelle délégation (04 §3.1).
+            await tx.aiSessionAuthorization.updateMany({
+                where: { userId, runtimeId: body.runtimeId, revokedAt: null, activeSessionId: { not: null } },
+                data: { delegationId: body.delegationId, expiresAt },
+            });
+            // Les entrées des délégations remplacées ne servent plus : effacées (03 §9).
+            const previousIds = previous.map((p) => p.id);
+            if (previousIds.length) {
+                await tx.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: { in: previousIds } } });
+            }
+        });
+    } catch (e) {
+        if (e instanceof AbortTx) return err(e.code);
+        if (isUniqueViolation(e)) return err('delegation_invalid');
+        throw e;
+    }
+
+    await ctx.deps.notifyRuntime(body.runtimeId, { type: 'delegation.updated', userId, delegationId: body.delegationId });
+    await wakeAwaitingKey(ctx, userId, body.runtimeId, body.delegationId, checked.value);
+    return ok({
+        delegationId: body.delegationId,
+        runtimeId: body.runtimeId,
+        scope: body.scope,
+        iat: body.iat,
+        exp: body.exp,
+        status: 'active',
+        runtimeStatus: null,
+        entryCount: checked.value.length,
+    });
+}
+
+/** Délégation active et non expirée de l'utilisateur dans l'org (au plus une : un runtime actif par org). */
+export async function findActiveDelegation(ctx: ServiceCtx, userId: string, orgId: string) {
+    return ctx.db.aiRuntimeDelegation.findFirst({
+        where: { userId, orgId, status: 'active', expiresAt: { gt: ctx.now } },
+        orderBy: { createdAt: 'desc' },
+        select: {
+            id: true, runtimeId: true, scope: true, issuedAt: true, expiresAt: true,
+            status: true, runtimeStatus: true,
+        },
+    });
+}
+
+export async function getCurrentDelegation(ctx: ServiceCtx, userId: string, orgId: string): Promise<DelegationView | null> {
+    const d = await findActiveDelegation(ctx, userId, orgId);
+    if (!d) return null;
+    const entryCount = await ctx.db.aiRuntimeDelegationEntry.count({ where: { delegationId: d.id } });
+    return {
+        delegationId: d.id,
+        runtimeId: d.runtimeId,
+        scope: d.scope,
+        iat: toSecs(d.issuedAt),
+        exp: toSecs(d.expiresAt),
+        status: d.status,
+        runtimeStatus: d.runtimeStatus,
+        entryCount,
+    };
+}
+
+/** P11 (03 §7.2) : clés détenues sans entrée dans la délégation active. */
+export async function listMissingKeys(ctx: ServiceCtx, userId: string, orgId: string): Promise<Result<KeyRef[]>> {
+    const d = await findActiveDelegation(ctx, userId, orgId);
+    if (!d) return err('not_found');
+    const [held, entries] = await Promise.all([
+        listHeldKeys(ctx, userId, orgId),
+        ctx.db.aiRuntimeDelegationEntry.findMany({
+            where: { delegationId: d.id },
+            select: { kind: true, ref: true, version: true },
+        }),
+    ]);
+    const present = new Set(entries.map((e) => `${e.kind}|${e.ref}|${e.version}`));
+    return ok(held.filter((k) => !present.has(keyOf(k))).slice(0, MAX_ENTRIES_PER_DELEGATION));
+}
+
+/** Dernier curseur d'entrée (ordre createdAt, id) : `after` de `delegation.entries_added`. */
+async function lastEntryCursor(ctx: ServiceCtx, delegationId: string): Promise<string> {
+    const last = await ctx.db.aiRuntimeDelegationEntry.findFirst({
+        where: { delegationId },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true },
+    });
+    return last?.id ?? '';
+}
+
+/**
+ * Ajout d'entrées à une délégation active, par le client (03 §7.2) ou par le runtime (03 §10).
+ * Les doublons exacts (kind, ref, version) sont ignorés.
+ */
+export async function addEntries(
+    ctx: ServiceCtx,
+    delegation: { id: string; userId: string; runtimeId: string },
+    entries: DelegationEntryInput[],
+    writtenBy: 'client' | 'runtime',
+): Promise<Result<{ added: number }>> {
+    const count = await ctx.db.aiRuntimeDelegationEntry.count({ where: { delegationId: delegation.id } });
+    if (count + entries.length > MAX_ENTRIES_PER_DELEGATION) return err('delegation_invalid');
+    const after = await lastEntryCursor(ctx, delegation.id);
+    const { count: added } = await ctx.db.aiRuntimeDelegationEntry.createMany({
+        data: entries.map((e) => ({ delegationId: delegation.id, ...e, writtenBy })),
+        skipDuplicates: true,
+    });
+    if (added > 0 && writtenBy === 'client') {
+        await ctx.deps.notifyRuntime(delegation.runtimeId, { type: 'delegation.entries_added', delegationId: delegation.id, after });
+    }
+    if (added > 0) await wakeAwaitingKey(ctx, delegation.userId, delegation.runtimeId, delegation.id, entries);
+    return ok({ added });
+}
+
+export async function addClientEntries(
+    ctx: ServiceCtx,
+    userId: string,
+    orgId: string,
+    delegationId: string,
+    raw: RawEntry[],
+): Promise<Result<{ added: number }>> {
+    const d = await ctx.db.aiRuntimeDelegation.findFirst({
+        where: { id: delegationId, userId, orgId },
+        select: { id: true, userId: true, runtimeId: true, status: true, expiresAt: true },
+    });
+    if (!d) return err('not_found');
+    if (d.status !== 'active') return err(d.status === 'expired' ? 'delegation_expired' : 'delegation_revoked');
+    if (d.expiresAt.getTime() <= ctx.now.getTime()) return err('delegation_expired');
+    const checked = await checkEntries(ctx, userId, orgId, raw);
+    if (!checked.ok) return checked;
+    return addEntries(ctx, d, checked.value, 'client');
+}
+
+/**
+ * `awaiting_key` → `queued` quand l'entrée attendue (`awaitingKey = "<kind>:<ref>"`) arrive
+ * (08 §2, 03 §11), puis réveil du runtime (`reason: keys`).
+ */
+export async function wakeAwaitingKey(
+    ctx: ServiceCtx,
+    userId: string,
+    runtimeId: string,
+    delegationId: string,
+    entries: DelegationEntryInput[],
+): Promise<void> {
+    if (!entries.length) return;
+    const keys = new Set(entries.map((e) => `${e.kind}:${e.ref}`));
+    const waiting = await ctx.db.aiChatSession.findMany({
+        where: { userId, runtimeId, regime: 'runtime', status: 'awaiting_key' },
+        select: { id: true, orgId: true, awaitingKey: true },
+    });
+    for (const s of waiting) {
+        if (!s.awaitingKey || !keys.has(s.awaitingKey)) continue;
+        const moved = await ctx.db.aiChatSession.updateMany({
+            where: { id: s.id, status: 'awaiting_key', awaitingKey: s.awaitingKey },
+            data: { status: 'queued', awaitingKey: null, statusChangedAt: ctx.now },
+        });
+        if (moved.count !== 1) continue;
+        await recordStatusChange(ctx, {
+            sessionId: s.id, userId, orgId: s.orgId, from: 'awaiting_key', to: 'queued', actor: 'api', code: null, regime: 'runtime',
+        });
+        const auth = await ctx.db.aiSessionAuthorization.findFirst({
+            where: { activeSessionId: s.id, revokedAt: null, delegationId },
+            select: { id: true },
+        });
+        if (auth) {
+            await ctx.deps.notifyRuntime(runtimeId, { type: 'conversation.wake', sessionId: s.id, authId: auth.id, reason: 'keys' });
+        }
+    }
+}
+
+export type RevokeReason = 'user_revoked' | 'admin_revoked' | 'member_left' | 'runtime_unpaired' | 'expired';
+
+const EXIT_REASON: Record<RevokeReason, ExitReason> = {
+    user_revoked: 'delegation_revoked',
+    admin_revoked: 'delegation_revoked',
+    member_left: 'member_left',
+    runtime_unpaired: 'runtime_unpaired',
+    expired: 'delegation_expired',
+};
+
+/**
+ * Révoque (ou fait expirer) les délégations actives qui correspondent au filtre : statut
+ * `revoked`/`expired`, entrées effacées, autorisations révoquées, conversations runtime de
+ * l'utilisateur sur ce runtime repassées en local (08 §3), runtime notifié. Renvoie les ids.
+ */
+export async function revokeDelegations(
+    ctx: ServiceCtx,
+    filter: { orgId?: string; userId?: string; delegationId?: string; runtimeId?: string; expiredOnly?: boolean },
+    reason: RevokeReason,
+): Promise<string[]> {
+    const where = {
+        status: 'active',
+        ...(filter.orgId ? { orgId: filter.orgId } : {}),
+        ...(filter.userId ? { userId: filter.userId } : {}),
+        ...(filter.delegationId ? { id: filter.delegationId } : {}),
+        ...(filter.runtimeId ? { runtimeId: filter.runtimeId } : {}),
+        ...(filter.expiredOnly ? { expiresAt: { lte: ctx.now } } : {}),
+    };
+    const targets = await ctx.db.aiRuntimeDelegation.findMany({ where, select: { id: true, userId: true, runtimeId: true } });
+    const done: string[] = [];
+    for (const d of targets) {
+        // Une erreur sur une délégation n'interrompt pas les suivantes (M1) ; la maintenance
+        // (sweepOrphanAuthorizations) termine ce qui serait resté à mi-chemin.
+        try {
+            if (await revokeOne(ctx, d, reason)) done.push(d.id);
+        } catch (error) {
+            console.error('[aiRuntime] révocation de délégation interrompue:', errorTag(error));
+        }
+    }
+    return done;
+}
+
+async function revokeOne(
+    ctx: ServiceCtx,
+    d: { id: string; userId: string; runtimeId: string },
+    reason: RevokeReason,
+): Promise<boolean> {
+    const moved = await ctx.db.aiRuntimeDelegation.updateMany({
+        where: { id: d.id, status: 'active' },
+        data: {
+            status: reason === 'expired' ? 'expired' : 'revoked',
+            activeKey: null,
+            revokedAt: ctx.now,
+            revokedReason: reason === 'expired' ? null : reason,
+        },
+    });
+    if (moved.count !== 1) return false;
+    await closeAuthorizationsOf(ctx, d.id, EXIT_REASON[reason], reason === 'user_revoked' ? 'user' : 'api');
+    await ctx.db.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: d.id } });
+    await ctx.deps.notifyRuntime(d.runtimeId, { type: 'delegation.revoked', userId: d.userId, delegationId: d.id, reason });
+    return true;
+}
+
+/** Sort du régime runtime chaque conversation autorisée par cette délégation, puis clôt les autorisations. */
+async function closeAuthorizationsOf(
+    ctx: ServiceCtx,
+    delegationId: string,
+    reason: ExitReason,
+    actor: 'user' | 'api',
+): Promise<void> {
+    const auths = await ctx.db.aiSessionAuthorization.findMany({
+        where: { delegationId, revokedAt: null, activeSessionId: { not: null } },
+        select: { sessionId: true },
+    });
+    for (const a of auths) {
+        try {
+            await exitRuntimeRegime(ctx, a.sessionId, reason, actor);
+        } catch (error) {
+            console.error('[aiRuntime] sortie du régime runtime interrompue:', errorTag(error));
+        }
+    }
+    // Filet : toute autorisation encore rattachée à cette délégation est close.
+    await ctx.db.aiSessionAuthorization.updateMany({
+        where: { delegationId, revokedAt: null },
+        data: { activeSessionId: null, revokedAt: ctx.now, revokedReason: reason },
+    });
+}
+
+/**
+ * Maintenance (M1) : autorisations actives dont la délégation n'est plus active ou a expiré
+ * (révocation interrompue, course bascule/révocation) → conversations repassées en local.
+ */
+export async function sweepOrphanAuthorizations(ctx: ServiceCtx): Promise<number> {
+    const auths = await ctx.db.aiSessionAuthorization.findMany({
+        where: { revokedAt: null, activeSessionId: { not: null } },
+        select: { delegationId: true },
+    });
+    const ids = [...new Set(auths.map((a) => a.delegationId))];
+    if (!ids.length) return 0;
+    const live = await ctx.db.aiRuntimeDelegation.findMany({
+        where: { id: { in: ids }, status: 'active', expiresAt: { gt: ctx.now } },
+        select: { id: true },
+    });
+    const liveIds = new Set(live.map((d) => d.id));
+    let closed = 0;
+    for (const id of ids) {
+        if (liveIds.has(id)) continue;
+        try {
+            await closeAuthorizationsOf(ctx, id, 'delegation_revoked', 'api');
+            closed++;
+        } catch (error) {
+            console.error('[aiRuntime] autorisations orphelines non closes:', errorTag(error));
+        }
+    }
+    return closed;
+}
+
+/**
+ * Maintenance (M1) : délégation active d'un utilisateur qui n'est plus membre de l'org (dépôt
+ * concurrent d'un départ) → révoquée (`member_left`).
+ */
+export async function sweepOrphanDelegations(ctx: ServiceCtx): Promise<number> {
+    const active = await ctx.db.aiRuntimeDelegation.findMany({ where: { status: 'active' }, select: { userId: true, orgId: true } });
+    let revoked = 0;
+    const seen = new Set<string>();
+    for (const d of active) {
+        const key = `${d.userId}|${d.orgId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const member = await ctx.db.orgMember.findFirst({ where: { organizationId: d.orgId, userId: d.userId }, select: { id: true } });
+        if (!member) revoked += (await revokeDelegations(ctx, { orgId: d.orgId, userId: d.userId }, 'member_left')).length;
+    }
+    return revoked;
+}
+
+/** Révocation par un admin : délégation de cette org (03 §8). */
+export async function adminRevokeDelegation(ctx: ServiceCtx, orgId: string, delegationId: string): Promise<Result<{ revoked: boolean }>> {
+    const d = await ctx.db.aiRuntimeDelegation.findFirst({ where: { id: delegationId, orgId }, select: { id: true } });
+    if (!d) return err('not_found');
+    const done = await revokeDelegations(ctx, { orgId, delegationId }, 'admin_revoked');
+    return ok({ revoked: done.length > 0 });
+}
+
+/** Mandat public (03 §10) : tout membre de l'org ; l'enveloppe elle-même n'est jamais servie. */
+export async function getMandate(ctx: ServiceCtx, orgId: string, delegationId: string) {
+    const d = await ctx.db.aiRuntimeDelegation.findFirst({
+        where: { id: delegationId, orgId },
+        select: {
+            id: true, userId: true, orgId: true, runtimeId: true, scope: true, issuedAt: true, expiresAt: true,
+            wrapHash: true, mandateSignature: true,
+        },
+    });
+    if (!d) return null;
+    const runtime = await ctx.db.aiRuntime.findUnique({ where: { id: d.runtimeId }, select: { certificate: true } });
+    return {
+        delegationId: d.id,
+        userId: d.userId,
+        orgId: d.orgId,
+        runtimeId: d.runtimeId,
+        scope: d.scope,
+        iat: toSecs(d.issuedAt),
+        exp: toSecs(d.expiresAt),
+        wrapHash: d.wrapHash,
+        signature: d.mandateSignature,
+        certificate: runtime?.certificate ?? null,
+    };
+}
+
+/**
+ * Perte d'accès à un espace (revokeSpaceMembership) : retire des délégations actives de ces
+ * utilisateurs les entrées de l'espace et de ses salons, puis notifie le runtime (03 §8).
+ */
+export async function removeEntriesForSpace(
+    ctx: ServiceCtx,
+    userIds: string[],
+    spaceId: string,
+    threadIds: string[],
+): Promise<void> {
+    if (!userIds.length) return;
+    const delegations = await ctx.db.aiRuntimeDelegation.findMany({
+        where: { userId: { in: userIds }, status: 'active' },
+        select: { id: true, runtimeId: true },
+    });
+    for (const d of delegations) {
+        const where = {
+            delegationId: d.id,
+            OR: [{ kind: 'space', ref: spaceId }, ...(threadIds.length ? [{ kind: 'thread', ref: { in: threadIds } }] : [])],
+        };
+        const gone = await ctx.db.aiRuntimeDelegationEntry.findMany({ where, select: { kind: true, ref: true, version: true } });
+        if (!gone.length) continue;
+        await ctx.db.aiRuntimeDelegationEntry.deleteMany({ where });
+        await ctx.deps.notifyRuntime(d.runtimeId, {
+            type: 'delegation.entries_removed',
+            delegationId: d.id,
+            entries: gone.map((g) => ({ kind: g.kind as 'thread' | 'space' | 'conv', ref: g.ref, version: g.version })),
+        });
+    }
+}
+

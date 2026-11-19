@@ -1,0 +1,92 @@
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { FakeDb } from './conversationTestkit.js';
+import { makeTestDeps, type Recorded } from './conversationTestApp.js';
+import { W, seedWorld } from './conversationFixtures.js';
+import { WAIT_TIMEOUT_MS, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
+import type { ConversationDeps } from './conversationDeps.js';
+
+// Tâche périodique (07 §9, 08 §2, 09 §3) — sans base.
+
+let fake: FakeDb;
+let deps: ConversationDeps;
+let recorded: Recorded;
+
+beforeEach(() => {
+    fake = new FakeDb();
+    seedWorld(fake);
+    ({ deps, recorded } = makeTestDeps(fake));
+});
+
+describe('maintenance du mode runtime', () => {
+    test('délégation expirée : expired, autorisation révoquée, conversation en local, runtime notifié', async () => {
+        fake.seed('aiRuntimeDelegation', {
+            id: 'd-exp', userId: W.A, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(),
+            expiresAt: new Date(fake.now().getTime() + 1000), wrap: 'srd1.a.b', mandateSignature: 's', wrapHash: 'h',
+            status: 'active', activeKey: `${W.A}:${W.R1}`,
+        });
+        fake.seed('aiChatSession', { id: 's1', userId: W.A, orgId: W.O1, regime: 'runtime', runtimeId: W.R1, status: 'running', leaseEpoch: 2 });
+        fake.seed('aiSessionAuthorization', {
+            id: 'auth-1', sessionId: 's1', activeSessionId: 's1', userId: W.A, orgId: W.O1, runtimeId: W.R1, delegationId: 'd-exp',
+            expiresAt: new Date(fake.now().getTime() + 1000),
+        });
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiRuntimeDelegation')[0].status).toBe('active');
+        fake.advance(2000);
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiRuntimeDelegation')[0]).toMatchObject({ status: 'expired', activeKey: null });
+        expect(fake.rows('aiSessionAuthorization')[0]).toMatchObject({ activeSessionId: null, revokedReason: 'delegation_expired' });
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ regime: 'client', status: 'idle', lastErrorCode: 'revoked', leaseEpoch: 3 });
+        expect(recorded.notifications.map((n) => n.event.type)).toEqual(['conversation.revoked', 'delegation.revoked']);
+    });
+
+    test('attentes trop longues → failed avec le bon code, push AI_FAILED', async () => {
+        const old = new Date(fake.now().getTime() - WAIT_TIMEOUT_MS - 1);
+        fake.seed('aiChatSession', { id: 'c', userId: W.A, orgId: W.O1, regime: 'runtime', status: 'awaiting_confirmation', statusChangedAt: old });
+        fake.seed('aiChatSession', { id: 'k', userId: W.A, orgId: W.O1, regime: 'runtime', status: 'awaiting_key', awaitingKey: 'thread:t', statusChangedAt: old });
+        fake.seed('aiChatSession', { id: 'fresh', userId: W.A, orgId: W.O1, regime: 'runtime', status: 'awaiting_user', statusChangedAt: fake.now() });
+        fake.seed('aiChatSession', { id: 'server', userId: W.A, orgId: W.O1, status: 'awaiting_confirmation', statusChangedAt: old });
+        await runAiRuntimeMaintenance(deps);
+        const s = (id: string) => fake.rows('aiChatSession').find((r) => r.id === id)!;
+        expect(s('c')).toMatchObject({ status: 'failed', lastErrorCode: 'confirmation_timeout' });
+        expect(s('k')).toMatchObject({ status: 'failed', lastErrorCode: 'key_timeout', awaitingKey: null });
+        expect(s('fresh').status).toBe('awaiting_user');
+        // régime server (D7) : jamais touché
+        expect(s('server').status).toBe('awaiting_confirmation');
+        expect(recorded.pushes.map((p) => p.type)).toEqual(['AI_FAILED', 'AI_FAILED']);
+    });
+
+    test('éléments de boîte consommés depuis plus de 7 jours purgés', async () => {
+        fake.seed('aiChatInboxItem', { id: 'old', sessionId: 's', kind: 'message', payload: '{}', source: 'api', consumedAt: new Date(fake.now().getTime() - 8 * 86_400_000) });
+        fake.seed('aiChatInboxItem', { id: 'recent', sessionId: 's', kind: 'message', payload: '{}', source: 'api', consumedAt: fake.now() });
+        fake.seed('aiChatInboxItem', { id: 'pending', sessionId: 's', kind: 'message', payload: '{}', source: 'api' });
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiChatInboxItem').map((i) => i.id)).toEqual(['recent', 'pending']);
+    });
+
+    test('M1 : autorisation active vers une délégation révoquée → conversation repassée en local', async () => {
+        fake.seed('aiRuntimeDelegation', {
+            id: 'd-rev', userId: W.A, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(),
+            expiresAt: new Date(fake.now().getTime() + 86_400_000), wrap: 'srd1.a.b', mandateSignature: 's', wrapHash: 'h',
+            status: 'revoked', activeKey: null,
+        });
+        fake.seed('aiChatSession', { id: 's2', userId: W.A, orgId: W.O1, regime: 'runtime', runtimeId: W.R1, status: 'queued' });
+        fake.seed('aiSessionAuthorization', {
+            id: 'auth-2', sessionId: 's2', activeSessionId: 's2', userId: W.A, orgId: W.O1, runtimeId: W.R1, delegationId: 'd-rev',
+            expiresAt: new Date(fake.now().getTime() + 86_400_000),
+        });
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ regime: 'client', status: 'idle' });
+        expect(fake.rows('aiSessionAuthorization')[0]).toMatchObject({ activeSessionId: null });
+    });
+
+    test("M1 : délégation active d'un ex-membre → révoquée (member_left)", async () => {
+        fake.seed('aiRuntimeDelegation', {
+            id: 'd-b', userId: W.B, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(),
+            expiresAt: new Date(fake.now().getTime() + 86_400_000), wrap: 'srd1.a.b', mandateSignature: 's', wrapHash: 'h',
+            status: 'active', activeKey: `${W.B}:${W.R1}`,
+        });
+        fake.setTable('orgMember', fake.rows('orgMember').filter((m) => m.userId !== W.B));
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiRuntimeDelegation')[0]).toMatchObject({ status: 'revoked', revokedReason: 'member_left' });
+    });
+});
