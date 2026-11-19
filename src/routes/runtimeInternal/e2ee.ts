@@ -1,29 +1,91 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
+import { getRuntimeContext, getSessionAuthorization, sendRuntimeError } from '@/services/aiRuntime/runtimeAuthContract.js';
+import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.js';
+import { loadAuthorizedConversation } from '@/services/aiRuntime/conversationLease.js';
+import { listMemberKeys, readThreadMessages, readWorkspaceSearchIndex } from '@/services/aiRuntime/conversationE2ee.js';
+import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
 
 /**
- * Canal interne `/api/runtime/v1` — Données E2EE de l'org dans le périmètre de la délégation (04 §4.3). Jamais de DM, de support ni d'autre org.
- * Spécification : synco_ai_runtime/docs/plan/04-canal-interne.md §4 (liste FERMÉE : toute route absente
- * de 04 §4 n'existe pas ; en ajouter une = modifier d'abord la spec).
+ * Canal interne `/api/runtime/v1` — Données E2EE de l'org dans le périmètre de la délégation (04 §4.3).
+ * Jamais de DM, de support ni d'autre org : ces routes n'existent pas.
  *
- * Monté par routes/runtimeInternal/index.ts DERRIÈRE `runtimeChannelGuards` (signature Ed25519 du
- * runtime, jamais Keycloak) : `getRuntimeContext(req)` est toujours disponible. Les routes S+A ajoutent
- * `requireSessionAuthorization` AU NIVEAU DE LA ROUTE, puis lisent `getSessionAuthorization(req)`
- * (import depuis '@/services/aiRuntime/runtimeAuth.js'). Le corps est `getRuntimeContext(req).body`
- * (unknown, à valider) : `req.body` n'est pas rempli sur ce canal.
+ * Toutes S+A : second verrou de L02, puis contrôle métier de l'autorisation, puis contrôles de
+ * périmètre (conversationE2ee.ts).
  *
- * PROPRIÉTÉ : L03. Socle : routeur vide.
- *
- * Routes à implémenter (Auth : S = signature seule, S+A = signature + autorisation de session) :
- *
- *   GET    /e2ee/threads/:threadId/messages                 S+A  messages chiffrés d'un salon (?before=&limit=)
+ *   GET    /e2ee/threads/:threadId/messages                 S+A  messages chiffrés d'un salon (?before=<messageId>&limit=≤100)
  *   GET    /e2ee/search-index/workspace/:workspaceId        S+A  index chiffrés, sans threadKeys
  *   GET    /e2ee/members/keys                               S+A  clés publiques des membres de l'org
- *   POST   /e2ee/threads                                    S+A  créer un salon, creatorId = rt1:<delegationId> posé par l'API
- *   POST   /e2ee/cdn/uploads                                S+A  ouvrir un envoi CDN pour l'utilisateur
  *
- * Règle de montage (socle) : jamais de `router.use()` qui répond — les quatre routeurs du canal sont
- * montés sur le même préfixe (cf. aiRuntimeMounts.test.ts).
+ * NON IMPLÉMENTÉES par L03 (remontées à l'orchestrateur) : `POST /e2ee/threads` et
+ * `POST /e2ee/cdn/uploads`. La logique métier de création de salon (threads.ts) et d'ouverture
+ * d'envoi CDN (cdnTransferRoutes.ts) vit dans des routes hors du périmètre de L03 : la réutiliser
+ * exige d'abord de l'extraire en service (« mêmes services que la route HTTP », 04 §4.3). Tant que
+ * ce n'est pas fait, ces chemins répondent 404 `not_found` (fin de chaîne du canal).
  */
-const router = Router({ mergeParams: true });
 
-export default router;
+const messagesQuerySchema = z.object({
+    before: z.string().regex(ID_PATTERN).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+
+export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversationDeps): Router {
+    const router = Router({ mergeParams: true });
+
+    const authorize = async (req: Request, res: Response) => {
+        const ctx = await makeCtx(deps);
+        const conv = await loadAuthorizedConversation(ctx, getRuntimeContext(req), getSessionAuthorization(req));
+        if (!conv.ok) {
+            sendL03Error(res, conv.code);
+            return null;
+        }
+        return { ctx, conv: conv.value };
+    };
+
+    router.get('/e2ee/threads/:threadId/messages', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const threadId = String(req.params.threadId);
+            const query = messagesQuerySchema.safeParse(req.query);
+            if (!ID_PATTERN.test(threadId) || !query.success) return sendRuntimeError(res, 'invalid_body');
+            const r = await readThreadMessages(a.ctx, a.conv, threadId, query.data.before, query.data.limit ?? 50);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            console.error('[runtime] GET /e2ee/threads/:threadId/messages:', (error as Error)?.message);
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    router.get('/e2ee/search-index/workspace/:workspaceId', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const workspaceId = String(req.params.workspaceId);
+            if (!ID_PATTERN.test(workspaceId)) return sendRuntimeError(res, 'invalid_body');
+            const r = await readWorkspaceSearchIndex(a.ctx, a.conv, workspaceId);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            console.error('[runtime] GET /e2ee/search-index/workspace/:workspaceId:', (error as Error)?.message);
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    router.get('/e2ee/members/keys', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            res.json({ members: await listMemberKeys(a.ctx, a.conv.session.orgId) });
+        } catch (error) {
+            console.error('[runtime] GET /e2ee/members/keys:', (error as Error)?.message);
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    return router;
+}
+
+export default createRuntimeE2eeRouter();

@@ -1,0 +1,386 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { z } from 'zod';
+import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
+import { call, makeTestDeps, startChannelApp, type Recorded, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
+import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
+import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import { createRuntimeConversationsRouter } from './conversations.js';
+import { createRuntimeDelegationsRouter } from './delegations.js';
+import { createRuntimeE2eeRouter } from './e2ee.js';
+
+// Canal interne, routes de L03 (synco_ai_runtime/docs/plan/04 §3.2, §4, 07 §4, 08) — sans base.
+// Le second verrou de L02 est remplacé par un garde PERMISSIF (conversationTestApp.ts) : chaque
+// refus ci-dessous est donc produit par la logique métier de L03 seule.
+
+let fake: FakeDb;
+let server: TestServer;
+let recorded: Recorded;
+const executed: Array<{ orgId: string; userId: string; args: unknown }> = [];
+
+const DA = 'deleg-a';
+const DB_ = 'deleg-b';
+const DA2 = 'deleg-a-o2';
+const DAY = 86_400_000;
+
+const tools: ToolSpec[] = [
+    {
+        name: 'list_things', description: 'test', parameters: z.object({ q: z.string().optional() }), category: 'server', mutating: false,
+        execute: async (ctx) => {
+            executed.push(ctx);
+            return { ok: true, data: { items: [] } };
+        },
+    },
+    { name: 'search_messages', description: 'client', parameters: z.object({}), category: 'client', mutating: false },
+];
+
+function seedRuntimeConversation(id: string, userId: string, orgId: string, runtimeId: string, delegationId: string, authId: string) {
+    fake.seed('aiChatSession', {
+        id, userId, orgId, regime: 'runtime', runtimeId, status: 'idle', encryptionScheme: 'conv-gcm1-v1',
+        messages: JSON.stringify([encMessage('m1')]), title: gcm1('titre'), rev: 3,
+    });
+    fake.seed('aiSessionAuthorization', {
+        id: authId, sessionId: id, activeSessionId: id, userId, orgId, runtimeId, delegationId,
+        expiresAt: new Date(fake.now().getTime() + DAY),
+    });
+}
+
+beforeEach(async () => {
+    fake = new FakeDb();
+    seedWorld(fake);
+    inboxDepositLimiter.reset();
+    pushLimiter.reset();
+    executed.length = 0;
+    const exp = new Date(fake.now().getTime() + DAY);
+    const deleg = (id: string, userId: string, orgId: string, runtimeId: string) =>
+        fake.seed('aiRuntimeDelegation', {
+            id, userId, orgId, runtimeId, scope: 'org', issuedAt: fake.now(), expiresAt: exp, wrap: `srd1.${id}.x`,
+            mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${userId}:${runtimeId}`,
+        });
+    deleg(DA, W.A, W.O1, W.R1);
+    deleg(DB_, W.B, W.O1, W.R1);
+    deleg(DA2, W.A, W.O2, W.R2);
+    for (const [kind, ref] of [['thread', W.T1], ['space', W.S1], ['conv', 'conv-a'], ['thread', W.TP], ['thread', W.T3]] as const) {
+        fake.seed('aiRuntimeDelegationEntry', { delegationId: DA, kind, ref, version: 1, ciphertext: sre1(ref), writtenBy: 'client' });
+    }
+    fake.seed('aiRuntimeDelegationEntry', { delegationId: DB_, kind: 'thread', ref: W.TP, version: 1, ciphertext: sre1(), writtenBy: 'client' });
+    fake.seed('aiRuntimeDelegationEntry', { delegationId: DA2, kind: 'thread', ref: W.T3, version: 1, ciphertext: sre1(), writtenBy: 'client' });
+    seedRuntimeConversation('conv-a', W.A, W.O1, W.R1, DA, 'auth-a');
+    seedRuntimeConversation('conv-b', W.B, W.O1, W.R1, DB_, 'auth-b');
+    seedRuntimeConversation('conv-a2', W.A, W.O2, W.R2, DA2, 'auth-a2');
+    fake.seed('encryptedSearchIndex', { workspaceId: W.S1, type: 't', resourceId: 'r', encryptedBlob: 'blob', iv: 'iv' });
+
+    const t = makeTestDeps(fake, { tools });
+    recorded = t.recorded;
+    server = await startChannelApp([
+        createRuntimeDelegationsRouter(t.deps),
+        createRuntimeConversationsRouter(t.deps),
+        createRuntimeE2eeRouter(t.deps),
+    ]);
+});
+
+afterEach(async () => {
+    await server.close();
+});
+
+const R1A = { 'x-test-runtime': W.R1, 'x-test-org': W.O1, 'x-synco-auth': 'auth-a' };
+const R1 = { 'x-test-runtime': W.R1, 'x-test-org': W.O1 };
+const url = (p: string) => `${server.url}/api/runtime/v1${p}`;
+
+describe('périmètre (03 §4 sécurité) : rien hors de l’org de la délégation, ni autre utilisateur', () => {
+    test("salon d'une autre org (clé pourtant déléguée) → out_of_scope", async () => {
+        const r = await call(url(`/e2ee/threads/${W.T3}/messages`), 'GET', R1A);
+        expect(r).toEqual({ status: 403, body: { error: 'out_of_scope' } });
+    });
+
+    test("runtime de l'autre org avec son autorisation : salon de O1 → out_of_scope", async () => {
+        const r = await call(url(`/e2ee/threads/${W.T1}/messages`), 'GET', { 'x-test-runtime': W.R2, 'x-test-org': W.O2, 'x-synco-auth': 'auth-a2' });
+        expect(r.body).toEqual({ error: 'out_of_scope' });
+    });
+
+    test("autorisation d'un autre runtime présentée → auth_invalid", async () => {
+        const r = await call(url('/conversations/conv-a'), 'GET', { 'x-test-runtime': W.R2, 'x-test-org': W.O2, 'x-synco-auth': 'auth-a' });
+        expect(r.body).toEqual({ error: 'auth_invalid' });
+    });
+
+    test("conversation d'un autre utilisateur via sa propre autorisation → out_of_scope", async () => {
+        for (const p of ['/conversations/conv-b', '/conversations/conv-b/inbox', '/conversations/conv-b/lease']) {
+            const r = await call(url(p), p.endsWith('lease') ? 'POST' : 'GET', R1A);
+            expect(r.body).toEqual({ error: 'out_of_scope' });
+        }
+    });
+
+    test('salon privé auquel l’utilisateur n’a pas accès (entrée présente) → forbidden', async () => {
+        expect((await call(url(`/e2ee/threads/${W.TP}/messages`), 'GET', R1A)).body).toEqual({ error: 'forbidden' });
+    });
+
+    test('salon accessible mais clé non déléguée → key_not_delegated', async () => {
+        expect((await call(url(`/e2ee/threads/${W.T2}/messages`), 'GET', R1A)).body).toEqual({ error: 'key_not_delegated' });
+    });
+
+    test('salon dans le périmètre → messages chiffrés de CE salon seulement, paginés', async () => {
+        const r = await call(url(`/e2ee/threads/${W.T1}/messages?limit=2`), 'GET', R1A);
+        expect(r.status).toBe(200);
+        const msgs = (r.body as { messages: Array<{ threadId: string; content: string; id: string }> }).messages;
+        expect(msgs).toHaveLength(2);
+        expect(msgs.every((m) => m.threadId === W.T1)).toBe(true);
+        const older = await call(url(`/e2ee/threads/${W.T1}/messages?before=${msgs[0].id}`), 'GET', R1A);
+        expect((older.body as { messages: unknown[] }).messages).toHaveLength(1);
+    });
+
+    test('index de recherche : espace de l’org, accessible, délégué ; sans threadKeys', async () => {
+        const r = await call(url(`/e2ee/search-index/workspace/${W.S1}`), 'GET', R1A);
+        expect(r.status).toBe(200);
+        expect(Object.keys(r.body as object)).toEqual(['indexes']);
+        fake.rows('workSpace')[0].membersId = [];
+        expect((await call(url(`/e2ee/search-index/workspace/${W.S1}`), 'GET', R1A)).body).toEqual({ error: 'forbidden' });
+    });
+
+    test("clés publiques : seulement les membres de l'org de l'autorisation", async () => {
+        const r = await call(url('/e2ee/members/keys'), 'GET', R1A);
+        const ids = (r.body as { members: Array<{ userId: string }> }).members.map((m) => m.userId).sort();
+        expect(ids).toEqual([W.A, W.B]);
+    });
+
+    test('aucune route DM, support ni création hors liste', async () => {
+        for (const p of ['/e2ee/dm/x/messages', '/e2ee/support/x', '/dm', '/e2ee/threads']) {
+            expect((await call(url(p), 'GET', R1A)).status).toBe(404);
+        }
+    });
+
+    test('entrées de délégation : seulement celles des délégations actives de CE runtime', async () => {
+        expect((await call(url(`/delegations/${DA2}/entries`), 'GET', R1)).status).toBe(404);
+        const list = await call(url('/delegations'), 'GET', R1);
+        expect((list.body as Array<{ delegationId: string }>).map((d) => d.delegationId).sort()).toEqual([DA, DB_]);
+        const page = await call(url(`/delegations/${DA}/entries?limit=2`), 'GET', R1);
+        const body = page.body as { entries: Array<{ id: string }>; next: string };
+        expect(body.entries).toHaveLength(2);
+        const rest = await call(url(`/delegations/${DA}/entries?after=${body.next}`), 'GET', R1);
+        expect((rest.body as { entries: unknown[] }).entries).toHaveLength(3);
+    });
+
+    test("clé de signature : seulement d'un utilisateur ayant délégué à ce runtime", async () => {
+        expect((await call(url(`/users/${W.A}/sign-key`), 'GET', R1)).body).toEqual({ publicSignKey: `spk-${W.A}`, transitions: [] });
+        expect((await call(url(`/users/${W.C}/sign-key`), 'GET', R1)).status).toBe(404);
+    });
+
+    test('entrée ajoutée par le runtime : seulement une clé rt1 de cette délégation ou une CK de l’utilisateur', async () => {
+        const body = (kind: string, ref: string) => ({ entries: [{ kind, ref, version: 1, ciphertext: sre1(ref) }] });
+        expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('thread', W.T2))).body).toEqual({ error: 'forbidden' });
+        fake.rows('threadKey').find((k) => k.threadId === W.T2 && k.userId === W.A)!.creatorId = `rt1:${DA}`;
+        expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('thread', W.T2))).status).toBe(201);
+        expect((await call(url(`/delegations/${DB_}/entries`), 'POST', R1A, body('thread', W.T2))).body).toEqual({ error: 'out_of_scope' });
+        expect((await call(url(`/delegations/${DA}/entries`), 'POST', R1A, body('conv', 'conv-b'))).body).toEqual({ error: 'forbidden' });
+    });
+});
+
+describe('autorisation expirée ou révoquée : tout est bloqué côté logique métier (mesure 6)', () => {
+    const routes: Array<[string, string, unknown?]> = [
+        ['GET', '/conversations/conv-a'],
+        ['POST', '/conversations/conv-a/lease', {}],
+        ['GET', '/conversations/conv-a/inbox'],
+        ['GET', '/conversations/conv-a/tools'],
+        ['POST', '/conversations/conv-a/tools/list_things/execute', { args: {} }],
+        ['POST', '/conversations/conv-a/push', { type: 'AI_TURN_DONE' }],
+        ['GET', `/e2ee/threads/${W.T1}/messages`],
+        ['GET', '/e2ee/members/keys'],
+    ];
+    const expectAll = async (code: string) => {
+        for (const [m, p, b] of routes) {
+            const r = await call(url(p), m, R1A, b);
+            expect([p, r.status, r.body]).toEqual([p, 403, { error: code }]);
+        }
+        expect(executed).toHaveLength(0);
+        expect(recorded.pushes).toHaveLength(0);
+    };
+
+    test('autorisation révoquée', async () => {
+        Object.assign(fake.rows('aiSessionAuthorization')[0], { revokedAt: fake.now(), activeSessionId: null });
+        await expectAll('auth_revoked');
+    });
+
+    test('autorisation expirée', async () => {
+        fake.rows('aiSessionAuthorization')[0].expiresAt = new Date(fake.now().getTime() - 1);
+        await expectAll('auth_expired');
+    });
+
+    test('délégation révoquée (autorisation encore active)', async () => {
+        Object.assign(fake.rows('aiRuntimeDelegation')[0], { status: 'revoked', activeKey: null });
+        await expectAll('delegation_revoked');
+    });
+
+    test('délégation expirée en base sans balayage', async () => {
+        fake.rows('aiRuntimeDelegation')[0].expiresAt = new Date(fake.now().getTime() - 1);
+        await expectAll('delegation_expired');
+    });
+
+    test("utilisateur parti de l'org", async () => {
+        fake.setTable('orgMember', fake.rows('orgMember').filter((m) => !(m.userId === W.A && m.organizationId === W.O1)));
+        await expectAll('auth_invalid');
+    });
+
+    test('conversation repassée en local', async () => {
+        fake.rows('aiChatSession')[0].regime = 'client';
+        await expectAll('out_of_scope');
+    });
+});
+
+describe('bail et jeton de clôture (07 §4) : jamais deux baux actifs', () => {
+    test('deux prises concurrentes : une seule réussit', async () => {
+        const [a, b] = await Promise.all([
+            call(url('/conversations/conv-a/lease'), 'POST', R1A, {}),
+            call(url('/conversations/conv-a/lease'), 'POST', R1A, {}),
+        ]);
+        expect([a.status, b.status].sort()).toEqual([200, 409]);
+        expect([a.body, b.body]).toContainEqual({ error: 'lease_conflict' });
+    });
+
+    test('bail tenu : nouvelle prise refusée ; renouvellement avec le bon epoch seulement', async () => {
+        const first = await call(url('/conversations/conv-a/lease'), 'POST', R1A, {});
+        const epoch = (first.body as { leaseEpoch: number }).leaseEpoch;
+        expect(epoch).toBe(1);
+        expect((await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).body).toEqual({ error: 'lease_conflict' });
+        expect((await call(url('/conversations/conv-a/lease'), 'POST', R1A, { leaseEpoch: epoch + 1 })).body).toEqual({ error: 'lease_conflict' });
+        expect((await call(url('/conversations/conv-a/lease'), 'POST', R1A, { leaseEpoch: epoch })).status).toBe(200);
+    });
+
+    test('un worker dont le bail a expiré et a été repris ne peut plus écrire (lease_conflict)', async () => {
+        const old = (await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).body as { leaseEpoch: number };
+        fake.advance(61_000);
+        const fresh = (await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).body as { leaseEpoch: number };
+        expect(fresh.leaseEpoch).toBe(old.leaseEpoch + 1);
+        const stale = await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
+            leaseEpoch: old.leaseEpoch, baseRev: 3, messages: [encMessage('m1')], status: 'idle', pendingToolCall: null, consumedInbox: [],
+        });
+        expect(stale.body).toEqual({ error: 'lease_conflict' });
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: old.leaseEpoch, status: 'failed', error: 'internal' })).body)
+            .toEqual({ error: 'lease_conflict' });
+        expect(fake.rows('aiChatSession')[0].rev).toBe(3);
+    });
+
+    test('bail expiré sans reprise : écriture refusée', async () => {
+        const l = (await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).body as { leaseEpoch: number };
+        fake.advance(61_000);
+        const r = await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
+            leaseEpoch: l.leaseEpoch, baseRev: 3, messages: [], status: 'idle', pendingToolCall: null, consumedInbox: [],
+        });
+        expect(r.body).toEqual({ error: 'lease_conflict' });
+    });
+
+    test('rendre le bail le libère pour une nouvelle prise', async () => {
+        const l = (await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).body as { leaseEpoch: number };
+        expect((await call(url('/conversations/conv-a/lease'), 'DELETE', R1A, { leaseEpoch: l.leaseEpoch + 7 })).status).toBe(409);
+        expect((await call(url('/conversations/conv-a/lease'), 'DELETE', R1A, { leaseEpoch: l.leaseEpoch })).status).toBe(204);
+        expect((await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).status).toBe(200);
+    });
+});
+
+describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
+    async function lease(): Promise<number> {
+        return ((await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).body as { leaseEpoch: number }).leaseEpoch;
+    }
+
+    test('lecture de la conversation chiffrée', async () => {
+        const r = await call(url('/conversations/conv-a'), 'GET', R1A);
+        expect(r.body).toMatchObject({ id: 'conv-a', rev: 3, status: 'idle', encryptionScheme: 'conv-gcm1-v1', leaseEpoch: 0 });
+        expect((r.body as { messages: unknown[] }).messages).toHaveLength(1);
+    });
+
+    test('écriture : rev contrôlée, éléments consommés, journal', async () => {
+        const epoch = await lease();
+        await call(url('/conversations/conv-a/inbox'), 'POST', R1A, { t: 'message', id: 'msg-1', content: gcm1('u'), createdAt: '2026-11-18T10:00:00Z' });
+        expect((await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
+            leaseEpoch: epoch, baseRev: 2, messages: [], status: 'running', pendingToolCall: null, consumedInbox: [],
+        })).body).toEqual({ error: 'rev_conflict' });
+        const ok = await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
+            leaseEpoch: epoch, baseRev: 3, messages: [encMessage('m1'), encMessage('msg-1')], status: 'running', pendingToolCall: null, consumedInbox: ['msg-1'],
+        });
+        expect(ok.body).toEqual({ rev: 4 });
+        expect(fake.rows('aiChatInboxItem')[0].consumedAt).not.toBeNull();
+        expect(fake.rows('aiChatSessionEvent').some((e) => e.type === 'status' && e.toState === 'running')).toBe(true);
+    });
+
+    test('du clair est refusé dans une conversation conv-gcm1-v1', async () => {
+        const epoch = await lease();
+        const r = await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
+            leaseEpoch: epoch, baseRev: 3, messages: [{ id: 'm2', role: 'assistant', content: 'Bonjour en clair', createdAt: 'x' }],
+            status: 'idle', pendingToolCall: null, consumedInbox: [],
+        });
+        expect(r.body).toEqual({ error: 'invalid_body' });
+    });
+
+    test('awaiting_key exige awaitingKey ; failed porte un code de 08 §6', async () => {
+        const epoch = await lease();
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'awaiting_key' })).body).toEqual({ error: 'invalid_body' });
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'failed', error: 'oops' })).body).toEqual({ error: 'invalid_body' });
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'queued' })).body).toEqual({ error: 'invalid_body' });
+        const r = await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'awaiting_key', awaitingKey: `thread:${W.T2}` });
+        expect(r.status).toBe(200);
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ status: 'awaiting_key', awaitingKey: `thread:${W.T2}` });
+    });
+
+    test('fin de tour avec un message resté dans la boîte : remise en file et réveil', async () => {
+        const epoch = await lease();
+        fake.seed('aiChatInboxItem', { id: 'late', sessionId: 'conv-a', kind: 'message', payload: '{}', source: 'api' });
+        await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'idle' });
+        expect(fake.rows('aiChatSession')[0].status).toBe('queued');
+        expect(recorded.notifications).toContainEqual({ runtimeId: W.R1, event: { type: 'conversation.wake', sessionId: 'conv-a', authId: 'auth-a', reason: 'inbox' } });
+    });
+
+    test('dépôt par le runtime : idempotent, passe en file, listé jusqu’à consommation', async () => {
+        const frame = { t: 'message', id: 'msg-9', content: gcm1('u'), createdAt: '2026-11-18T10:00:00Z' };
+        expect((await call(url('/conversations/conv-a/inbox'), 'POST', R1A, frame))).toEqual({ status: 201, body: { id: 'msg-9', status: 'queued' } });
+        expect((await call(url('/conversations/conv-a/inbox'), 'POST', R1A, frame)).status).toBe(200);
+        expect(fake.rows('aiChatInboxItem')).toHaveLength(1);
+        const list = await call(url('/conversations/conv-a/inbox'), 'GET', R1A);
+        expect((list.body as { items: Array<{ id: string; kind: string; source: string; payload: unknown }> }).items)
+            .toEqual([expect.objectContaining({ id: 'msg-9', kind: 'message', source: 'ws', payload: { id: 'msg-9', content: gcm1('u'), createdAt: '2026-11-18T10:00:00Z' } })]);
+        expect((await call(url('/conversations/conv-a/inbox'), 'POST', R1A, { t: 'message', id: 'x', content: 'clair', createdAt: 'x' })).body)
+            .toEqual({ error: 'invalid_body' });
+    });
+
+    test('conversations en attente : queued, running à bail expiré, awaiting_key résolu, idle avec message', async () => {
+        const s = (id: string) => fake.rows('aiChatSession').find((r) => r.id === id)!;
+        s('conv-a').status = 'queued';
+        s('conv-b').status = 'awaiting_key';
+        s('conv-b').awaitingKey = `thread:${W.TP}`;
+        let r = await call(url('/conversations?state=pending'), 'GET', R1);
+        expect(r.body).toEqual([
+            { sessionId: 'conv-a', userId: W.A, authId: 'auth-a', status: 'queued' },
+            { sessionId: 'conv-b', userId: W.B, authId: 'auth-b', status: 'awaiting_key' },
+        ]);
+        s('conv-a').status = 'running';
+        s('conv-a').leaseExpiresAt = new Date(fake.now().getTime() + 30_000);
+        s('conv-b').awaitingKey = `thread:${W.T2}`;
+        r = await call(url('/conversations?state=pending'), 'GET', R1);
+        expect(r.body).toEqual([]);
+        fake.advance(31_000);
+        r = await call(url('/conversations?state=pending'), 'GET', R1);
+        expect((r.body as Array<{ sessionId: string }>).map((x) => x.sessionId)).toEqual(['conv-a']);
+        expect((await call(url('/conversations?state=all'), 'GET', R1)).status).toBe(400);
+    });
+});
+
+describe('outils et push (04 §5, 07 §7)', () => {
+    test('manifeste et exécution avec l’utilisateur et l’org DE L’AUTORISATION', async () => {
+        const m = await call(url('/conversations/conv-a/tools'), 'GET', R1A);
+        expect((m.body as Array<{ name: string }>).map((t) => t.name)).toEqual(['list_things', 'search_messages']);
+        const r = await call(url('/conversations/conv-a/tools/list_things/execute'), 'POST', R1A, { args: { q: 'x' }, });
+        expect(r.body).toEqual({ ok: true, data: { items: [] } });
+        expect(executed).toEqual([{ orgId: W.O1, userId: W.A, args: { q: 'x' } }]);
+        expect((await call(url('/conversations/conv-a/tools/search_messages/execute'), 'POST', R1A, {})).status).toBe(404);
+        expect((await call(url('/conversations/conv-a/tools/list_things/execute'), 'POST', R1A, { args: {}, userId: W.B })).body).toEqual({ error: 'invalid_body' });
+    });
+
+    test('module IA désactivé → ai_disabled', async () => {
+        (fake.rows('organization')[0].activeModules as Record<string, unknown>).ai = false;
+        expect((await call(url('/conversations/conv-a/tools/list_things/execute'), 'POST', R1A, {})).body).toEqual({ error: 'ai_disabled' });
+    });
+
+    test('push sans contenu, au plus 1 / 30 s par conversation', async () => {
+        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'AI_TURN_DONE' })).status).toBe(202);
+        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'AI_FAILED' })).body).toEqual({ error: 'rt_rate_limited' });
+        expect(recorded.pushes).toEqual([{ userId: W.A, type: 'AI_TURN_DONE', data: { orgId: W.O1, sessionId: 'conv-a' } }]);
+        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'MESSAGE' })).body).toEqual({ error: 'invalid_body' });
+    });
+});

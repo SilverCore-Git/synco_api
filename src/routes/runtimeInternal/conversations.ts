@@ -1,25 +1,43 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
+import { getRuntimeContext, getSessionAuthorization, sendRuntimeError } from '@/services/aiRuntime/runtimeAuthContract.js';
+import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { makeCtx, sendL03Error, type ServiceCtx } from '@/services/aiRuntime/conversationResult.js';
+import {
+    cursorSchema,
+    leaseBodySchema,
+    listInbox,
+    listPendingConversations,
+    loadAuthorizedConversation,
+    pushBodySchema,
+    readConversation,
+    releaseLease,
+    statusSchema,
+    takeOrRenewLease,
+    transcriptSchema,
+    writeStatus,
+    writeTranscript,
+    releaseBodySchema,
+    type AuthorizedConversation,
+} from '@/services/aiRuntime/conversationLease.js';
+import { depositInboxItem } from '@/services/aiRuntime/conversationLifecycle.js';
+import { inboxFrameSchema } from '@/services/aiRuntime/conversationValidation.js';
+import { buildToolManifest, executeServerTool } from '@/services/aiRuntime/conversationTools.js';
+import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 
 /**
- * Canal interne `/api/runtime/v1` — Conversations en régime runtime : liste, bail, historique, statut, boîte, outils, push.
- * Spécification : synco_ai_runtime/docs/plan/04-canal-interne.md §4 (liste FERMÉE : toute route absente
- * de 04 §4 n'existe pas ; en ajouter une = modifier d'abord la spec).
+ * Canal interne `/api/runtime/v1` — Conversations en régime runtime (04 §4.1, §4.2, 07 §4, 08).
  *
- * Monté par routes/runtimeInternal/index.ts DERRIÈRE `runtimeChannelGuards` (signature Ed25519 du
- * runtime, jamais Keycloak) : `getRuntimeContext(req)` est toujours disponible. Les routes S+A ajoutent
- * `requireSessionAuthorization` AU NIVEAU DE LA ROUTE, puis lisent `getSessionAuthorization(req)`
- * (import depuis '@/services/aiRuntime/runtimeAuth.js'). Le corps est `getRuntimeContext(req).body`
- * (unknown, à valider) : `req.body` n'est pas rempli sur ce canal.
+ * Monté DERRIÈRE `runtimeChannelGuards` (signature du runtime). Chaque route S+A passe par le
+ * second verrou de L02 (`deps.sessionAuthorization`, monté au niveau de la route) PUIS par le
+ * contrôle métier `loadAuthorizedConversation` (autorisation, délégation, conversation relues en
+ * base) avant toute lecture de contenu.
  *
- * PROPRIÉTÉ : L03. Socle : routeur vide.
- *
- * Routes à implémenter (Auth : S = signature seule, S+A = signature + autorisation de session) :
- *
- *   GET    /conversations                                   S    ?state=pending : conversations qui demandent un worker
+ *   GET    /conversations?state=pending                     S    conversations qui demandent un worker
  *   GET    /conversations/:sessionId                        S+A  conversation chiffrée
- *   POST   /conversations/:sessionId/lease                  S+A  prendre ou renouveler le bail (07 §4) ; 409 lease_conflict
- *   DELETE /conversations/:sessionId/lease                  S+A  rendre le bail
- *   PUT    /conversations/:sessionId/transcript             S+A  écriture conditionnée (07 §4.3), corps ≤ 8 Mio
+ *   POST   /conversations/:sessionId/lease                  S+A  prendre (corps vide) ou renouveler ({ leaseEpoch }) le bail
+ *   DELETE /conversations/:sessionId/lease                  S+A  rendre le bail ({ leaseEpoch })
+ *   PUT    /conversations/:sessionId/transcript             S+A  écriture conditionnée (07 §4.3)
  *   POST   /conversations/:sessionId/status                 S+A  changement d'état sans réécrire l'historique
  *   GET    /conversations/:sessionId/inbox                  S+A  éléments non consommés (?after=)
  *   POST   /conversations/:sessionId/inbox                  S+A  dépôt durable idempotent (05 §6)
@@ -27,9 +45,134 @@ import { Router } from 'express';
  *   POST   /conversations/:sessionId/tools/:name/execute    S+A  outil server (04 §5)
  *   POST   /conversations/:sessionId/push                   S+A  notification push sans contenu, ≤ 1/30 s
  *
- * Règle de montage (socle) : jamais de `router.use()` qui répond — les quatre routeurs du canal sont
- * montés sur le même préfixe (cf. aiRuntimeMounts.test.ts).
+ * Journaux : jamais de corps, de valeur gcm1:, d'argument ni de résultat d'outil (04 §7).
  */
-const router = Router({ mergeParams: true });
 
-export default router;
+type Handler = (req: Request, res: Response, ctx: ServiceCtx, conv: AuthorizedConversation) => Promise<void>;
+
+function internalError(res: Response, route: string, error: unknown): void {
+    console.error(`[runtime] ${route}:`, (error as Error)?.message);
+    if (!res.headersSent) res.status(500).json({ error: 'internal' });
+}
+
+export function createRuntimeConversationsRouter(deps: ConversationDeps = defaultConversationDeps): Router {
+    const router = Router({ mergeParams: true });
+
+    /** Route S+A : second verrou (L02) puis contrôle métier (L03), puis le handler. */
+    const sa = (path: string, method: 'get' | 'post' | 'put' | 'delete', handler: Handler) => {
+        router[method](path, deps.sessionAuthorization, async (req: Request, res: Response) => {
+            try {
+                const ctx = await makeCtx(deps);
+                const conv = await loadAuthorizedConversation(
+                    ctx,
+                    getRuntimeContext(req),
+                    getSessionAuthorization(req),
+                    String(req.params.sessionId),
+                );
+                if (!conv.ok) return sendL03Error(res, conv.code);
+                await handler(req, res, ctx, conv.value);
+            } catch (error) {
+                internalError(res, `${method.toUpperCase()} ${path}`, error);
+            }
+        });
+    };
+
+    router.get('/conversations', async (req: Request, res: Response) => {
+        try {
+            if (req.query.state !== 'pending') return sendRuntimeError(res, 'invalid_body');
+            const ctx = await makeCtx(deps);
+            const rt = getRuntimeContext(req);
+            res.json(await listPendingConversations(ctx, rt.runtimeId, rt.orgId));
+        } catch (error) {
+            internalError(res, 'GET /conversations', error);
+        }
+    });
+
+    sa('/conversations/:sessionId', 'get', async (_req, res, ctx, conv) => {
+        const s = await readConversation(ctx, conv.session.id);
+        res.json({
+            id: s.id,
+            title: s.title,
+            messages: s.messages,
+            rev: s.rev,
+            status: s.status,
+            pendingToolCall: s.pendingToolCall,
+            encryptionScheme: s.encryptionScheme,
+            leaseEpoch: s.leaseEpoch,
+            lastErrorCode: s.lastErrorCode,
+            awaitingKey: s.awaitingKey,
+        });
+    });
+
+    sa('/conversations/:sessionId/lease', 'post', async (req, res, ctx, conv) => {
+        const body = leaseBodySchema.safeParse(getRuntimeContext(req).body ?? {});
+        if (!body.success) return sendRuntimeError(res, 'invalid_body');
+        const r = await takeOrRenewLease(ctx, getRuntimeContext(req).runtimeId, conv.session.id, body.data.leaseEpoch);
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.json(r.value);
+    });
+
+    sa('/conversations/:sessionId/lease', 'delete', async (req, res, ctx, conv) => {
+        const body = releaseBodySchema.safeParse(getRuntimeContext(req).body);
+        if (!body.success) return sendRuntimeError(res, 'invalid_body');
+        const r = await releaseLease(ctx, getRuntimeContext(req).runtimeId, conv.session.id, body.data.leaseEpoch);
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.status(204).end();
+    });
+
+    sa('/conversations/:sessionId/transcript', 'put', async (req, res, ctx, conv) => {
+        const body = transcriptSchema.safeParse(getRuntimeContext(req).body);
+        if (!body.success) return sendRuntimeError(res, 'invalid_body');
+        const r = await writeTranscript(ctx, getRuntimeContext(req).runtimeId, conv, body.data);
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.json(r.value);
+    });
+
+    sa('/conversations/:sessionId/status', 'post', async (req, res, ctx, conv) => {
+        const body = statusSchema.safeParse(getRuntimeContext(req).body);
+        if (!body.success) return sendRuntimeError(res, 'invalid_body');
+        const r = await writeStatus(ctx, getRuntimeContext(req).runtimeId, conv, body.data);
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.json(r.value);
+    });
+
+    sa('/conversations/:sessionId/inbox', 'get', async (req, res, ctx, conv) => {
+        const after = cursorSchema.safeParse(typeof req.query.after === 'string' ? req.query.after : undefined);
+        if (!after.success) return sendRuntimeError(res, 'invalid_body');
+        res.json({ items: await listInbox(ctx, conv.session.id, after.data) });
+    });
+
+    sa('/conversations/:sessionId/inbox', 'post', async (req, res, ctx, conv) => {
+        const frame = inboxFrameSchema.safeParse(getRuntimeContext(req).body);
+        if (!frame.success) return sendRuntimeError(res, 'invalid_body');
+        if (!inboxDepositLimiter.take(`ws:${conv.session.id}`, ctx.now.getTime())) return sendRuntimeError(res, 'rt_rate_limited');
+        const r = await depositInboxItem(ctx, conv.session, frame.data, 'ws');
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.status(r.value.duplicate ? 200 : 201).json({ id: r.value.id, status: r.value.status });
+    });
+
+    sa('/conversations/:sessionId/tools', 'get', async (_req, res, ctx) => {
+        res.json(buildToolManifest(await ctx.deps.listTools()));
+    });
+
+    sa('/conversations/:sessionId/tools/:name/execute', 'post', async (req, res, ctx, conv) => {
+        const body = z.object({ args: z.unknown().optional() }).strict().safeParse(getRuntimeContext(req).body ?? {});
+        if (!body.success) return sendRuntimeError(res, 'invalid_body');
+        const name = String(req.params.name);
+        const r = await executeServerTool(ctx, conv.session.orgId, conv.session.userId, name, body.data.args);
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.json(r.value);
+    });
+
+    sa('/conversations/:sessionId/push', 'post', async (req, res, ctx, conv) => {
+        const body = pushBodySchema.safeParse(getRuntimeContext(req).body);
+        if (!body.success) return sendRuntimeError(res, 'invalid_body');
+        if (!pushLimiter.take(conv.session.id, ctx.now.getTime())) return sendRuntimeError(res, 'rt_rate_limited');
+        await ctx.deps.sendPush(conv.session.userId, body.data.type, { orgId: conv.session.orgId, sessionId: conv.session.id });
+        res.status(202).json({ sent: true });
+    });
+
+    return router;
+}
+
+export default createRuntimeConversationsRouter();
