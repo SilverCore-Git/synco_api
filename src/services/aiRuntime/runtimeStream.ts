@@ -8,6 +8,8 @@ import { defaultRuntimeChannelAuth, type RuntimeChannelAuth } from './runtimeAut
 import { aiRuntimeConfig, isAiRuntimeEnabled } from './runtimeConfig.js';
 import { socketRuntimeEvents, type RuntimeEventEmitter } from './runtimeEvents.js';
 import { prismaRuntimeStore, type RuntimeStore } from './runtimeStore.js';
+import { clientAddressBehindProxies, trustProxyHopsFromEnv } from './runtimeHttpPolicy.js';
+import { ipKeyGenerator } from 'express-rate-limit';
 import { RUNTIME_STREAM_PROTOCOL_VERSION, type RuntimeStreamEvent } from './runtimeStreamEvents.js';
 
 /**
@@ -45,8 +47,10 @@ export interface RuntimeStreamDeps {
     pingIntervalMs: number;
     pongTimeoutMs: number;
     presenceMinIntervalMs: number;
-    /** Échecs de mise à niveau tolérés par adresse et par minute. */
+    /** Échecs de mise à niveau tolérés par adresse client et par minute. */
     upgradeFailuresPerMinute: number;
+    /** Sauts de proxy de confiance (TRUST_PROXY_HOPS), comme Express : l'adresse du client, pas celle du proxy. */
+    trustProxyHops: number;
 }
 
 export interface RuntimePresence {
@@ -93,6 +97,7 @@ export function createRuntimeStreamHub(overrides: Partial<RuntimeStreamDeps> = {
         pongTimeoutMs: 60_000,
         presenceMinIntervalMs: 30_000,
         upgradeFailuresPerMinute: 30,
+        trustProxyHops: trustProxyHopsFromEnv(),
         ...overrides,
     };
     const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
@@ -199,7 +204,10 @@ export function createRuntimeStreamHub(overrides: Partial<RuntimeStreamDeps> = {
             refuse('runtime_disabled');
             return;
         }
-        const addr = req.socket.remoteAddress ?? 'unknown';
+        // Derrière le proxy obligatoire, l'adresse de la socket est celle du proxy : la compter ferait
+        // couper le flux de TOUS les runtimes par 30 mises à niveau mal signées.
+        const client = clientAddressBehindProxies(req.socket.remoteAddress, req.headers['x-forwarded-for'], deps.trustProxyHops);
+        const addr = client === 'unknown' ? client : ipKeyGenerator(client);
         const now = Date.now();
         const f = failures.get(addr);
         if (f && f.resetAt > now && f.count >= deps.upgradeFailuresPerMinute) {

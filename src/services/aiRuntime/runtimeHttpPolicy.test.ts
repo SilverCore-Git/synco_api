@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { isAiRuntimeUserApiPath, isRuntimeChannelPath, runtimeChannelLogPath } from './runtimeHttpPolicy.js';
+import { clientAddressBehindProxies, isAiRuntimeUserApiPath, isRuntimeChannelPath, runtimeChannelLogPath, trustProxyHopsFromEnv } from './runtimeHttpPolicy.js';
 
 describe('journaux du canal (04 §7)', () => {
     test('gabarit sans identifiant ni requête', () => {
@@ -30,5 +30,23 @@ describe('aiLimiter : routes utilisateur du mode runtime', () => {
         for (const p of ['/chat', '/chat/s1/tool-result', '/proxy', '/tools/list_members/execute', '/sessions', '/sessions/s1', '/runtimeX', '/sessions/s1/key/x']) {
             expect({ p, ok: isAiRuntimeUserApiPath(p) }).toEqual({ p, ok: false });
         }
+    });
+});
+
+describe('adresse du client hors Express (trust proxy N, relecture I2)', () => {
+    test('même règle que proxy-addr avec une confiance numérique', () => {
+        expect(clientAddressBehindProxies('10.0.0.2', undefined, 1)).toBe('10.0.0.2');
+        expect(clientAddressBehindProxies('10.0.0.2', '203.0.113.9', 1)).toBe('203.0.113.9');
+        // Un client qui falsifie X-Forwarded-For : le proxy ajoute la vraie adresse à droite.
+        expect(clientAddressBehindProxies('10.0.0.2', '1.2.3.4, 203.0.113.9', 1)).toBe('203.0.113.9');
+        expect(clientAddressBehindProxies('10.0.0.2', '1.2.3.4, 203.0.113.9, 10.0.0.1', 2)).toBe('203.0.113.9');
+        expect(clientAddressBehindProxies('10.0.0.2', '203.0.113.9', 0)).toBe('10.0.0.2');
+        expect(clientAddressBehindProxies('10.0.0.2', ['1.2.3.4', '203.0.113.9'], 5)).toBe('1.2.3.4');
+    });
+
+    test('TRUST_PROXY_HOPS', () => {
+        expect(trustProxyHopsFromEnv({ TRUST_PROXY_HOPS: '1' })).toBe(1);
+        expect(trustProxyHopsFromEnv({})).toBe(0);
+        expect(trustProxyHopsFromEnv({ TRUST_PROXY_HOPS: 'x' })).toBe(0);
     });
 });

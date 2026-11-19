@@ -36,3 +36,30 @@ const RUNTIME_USER_PATH = /^\/(?:runtime(?:\/.*)?|gateway-ticket|sessions\/[^/]+
 
 /** `path` relatif à `/api/orgs/:orgId/ai` (req.path dans aiLimiter). */
 export const isAiRuntimeUserApiPath = (path: string): boolean => RUNTIME_USER_PATH.test(path);
+
+/**
+ * Adresse du client d'une requête hors Express (mise à niveau WebSocket), avec la même règle que
+ * `app.set('trust proxy', N)` (proxy-addr, confiance numérique `(adresse, i) => i < N`) : chaîne
+ * [adresse de la socket, X-Forwarded-For lu de droite à gauche], on retient l'élément d'indice
+ * min(N, longueur − 1). N = 0 → adresse de la socket (X-Forwarded-For ignoré, non falsifiable).
+ */
+export function clientAddressBehindProxies(
+    remoteAddress: string | undefined,
+    forwardedFor: string | string[] | undefined,
+    hops: number,
+): string {
+    const chain = [remoteAddress ?? 'unknown'];
+    const header = Array.isArray(forwardedFor) ? forwardedFor.join(',') : forwardedFor;
+    if (header && hops > 0) {
+        const forwarded = header.split(',').map(s => s.trim()).filter(Boolean).reverse();
+        chain.push(...forwarded);
+    }
+    const n = Number.isSafeInteger(hops) && hops > 0 ? hops : 0;
+    return chain[Math.min(n, chain.length - 1)] ?? 'unknown';
+}
+
+/** TRUST_PROXY_HOPS, lu comme index.ts (`app.set('trust proxy', Number(…))`). */
+export const trustProxyHopsFromEnv = (env: NodeJS.ProcessEnv = process.env): number => {
+    const n = Number(env.TRUST_PROXY_HOPS);
+    return Number.isSafeInteger(n) && n > 0 ? n : 0;
+};

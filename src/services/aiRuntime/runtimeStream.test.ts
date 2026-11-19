@@ -167,3 +167,38 @@ describe('flux de notifications (04 §6)', () => {
         expect(hub.isOnline(RT)).toBe(false);
     });
 });
+
+describe('limiteur d\'échecs derrière le proxy (relecture I2)', () => {
+    test('des mises à niveau mal signées d\'un client ne bloquent pas un autre runtime derrière le même proxy', async () => {
+        const auth = createRuntimeChannelAuth({ store, isEnabled: () => true });
+        const proxied = createRuntimeStreamHub({
+            auth, store, isEnabled: () => true, events: { runtimeChanged: () => undefined },
+            pingIntervalMs: 10_000, pongTimeoutMs: 60_000, presenceMinIntervalMs: 30_000, upgradeFailuresPerMinute: 2, trustProxyHops: 1,
+        });
+        const srv = createServer();
+        proxied.attach(srv);
+        await new Promise<void>((resolve) => srv.listen(0, () => resolve()));
+        const a = srv.address();
+        const url = `ws://127.0.0.1:${typeof a === 'object' && a ? a.port : 0}${RUNTIME_STREAM_PATH}`;
+        const connect = (headers: Record<string, string>) => new Promise<{ code: number; reason: string; opened: boolean }>((resolve) => {
+            const ws = new WebSocket(url, { headers } as unknown as string[]);
+            let opened = false;
+            const frames: string[] = [];
+            ws.addEventListener('message', (e) => {
+                frames.push(String(e.data));
+                if (frames.length === 1) ws.close(1000, 'fin');
+            });
+            ws.addEventListener('open', () => { opened = true; });
+            ws.addEventListener('close', (e) => resolve({ code: e.code, reason: e.reason, opened: opened && frames.length > 0 }));
+        });
+        const attacker = { 'x-forwarded-for': '203.0.113.9' };
+        const codes: string[] = [];
+        for (let i = 0; i < 3; i++) codes.push((await connect(attacker)).reason);
+        expect(codes).toEqual(['rt_sig_missing', 'rt_sig_missing', 'rt_rate_limited']);
+        const legit = await connect({ ...signedHeaders(), 'x-forwarded-for': '198.51.100.7' });
+        expect(legit.opened).toBe(true);
+        proxied.close();
+        srv.closeAllConnections();
+        srv.close();
+    });
+});
