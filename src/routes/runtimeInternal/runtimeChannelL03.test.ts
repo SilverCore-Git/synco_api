@@ -334,6 +334,23 @@ describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
         expect(recorded.notifications).toContainEqual({ runtimeId: W.R1, event: { type: 'conversation.wake', sessionId: 'conv-a', authId: 'auth-a', reason: 'inbox' } });
     });
 
+    test('M4 : confirm déposé pendant running, puis le worker écrit awaiting_confirmation → queued et réveil (decision)', async () => {
+        const epoch = await lease();
+        fake.rows('aiChatSession')[0].status = 'running';
+        await call(url('/conversations/conv-a/inbox'), 'POST', R1A, { t: 'confirm', toolCallId: 'call_1', decision: 'accept' });
+        expect(fake.rows('aiChatSession')[0].status).toBe('running');
+        await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'awaiting_confirmation' });
+        expect(fake.rows('aiChatSession')[0].status).toBe('queued');
+        expect(recorded.notifications).toContainEqual({ runtimeId: W.R1, event: { type: 'conversation.wake', sessionId: 'conv-a', authId: 'auth-a', reason: 'decision' } });
+    });
+
+    test('M4 : un confirm en attente ne relance pas un tour terminé (idle)', async () => {
+        const epoch = await lease();
+        fake.seed('aiChatInboxItem', { id: 'confirm:x', sessionId: 'conv-a', kind: 'confirm', payload: '{}', source: 'ws' });
+        await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'idle' });
+        expect(fake.rows('aiChatSession')[0].status).toBe('idle');
+    });
+
     test('dépôt par le runtime : idempotent, passe en file, listé jusqu’à consommation', async () => {
         const frame = { t: 'message', id: 'msg-9', content: gcm1('u'), createdAt: '2026-11-18T10:00:00Z' };
         expect((await call(url('/conversations/conv-a/inbox'), 'POST', R1A, frame))).toEqual({ status: 201, body: { id: 'msg-9', status: 'queued' } });

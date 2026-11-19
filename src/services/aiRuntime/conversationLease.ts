@@ -14,6 +14,10 @@ import {
 } from './conversationValidation.js';
 import { AbortTx, err, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { findActiveAuthorization, recordStatusChange } from './conversationLifecycle.js';
+import { inboxTransition, wakeReason } from './conversationState.js';
+import type { InboxKind } from './conversationValidation.js';
+
+const INBOX_KINDS = ['message', 'confirm', 'answer', 'upload', 'cancel'] as const;
 
 /**
  * Conversation vue du runtime (04 §4.2) : contrôle métier de l'autorisation, bail exclusif par
@@ -222,9 +226,12 @@ interface StatusEffect {
 }
 
 /**
- * Effets d'un changement de statut écrit par le worker : journal + socket ; si le tour se termine
- * (`idle`) alors que des messages restent dans la boîte (déposés pendant l'écriture), l'API
- * remet la conversation en file et réveille le runtime (08 §2 « message déposé → queued »).
+ * Effets d'un changement de statut écrit par le worker : journal + socket ; puis, pour les
+ * éléments restés non consommés dans la boîte (déposés pendant `running`, quand l'API n'a pas
+ * pu faire de transition), l'API applique la transition « au dépôt » de 08 §2 à partir du
+ * NOUVEL état (`inboxTransition`) : message après `idle`, `confirm` après
+ * `awaiting_confirmation`, `answer`/`upload` après `awaiting_user`, `cancel` après une attente.
+ * Le premier élément (ordre de dépôt) qui produit une transition l'emporte ; réveil si `queued`.
  */
 async function afterWorkerWrite(ctx: ServiceCtx, runtimeId: string, effect: StatusEffect): Promise<void> {
     if (effect.from !== effect.to) {
@@ -233,23 +240,35 @@ async function afterWorkerWrite(ctx: ServiceCtx, runtimeId: string, effect: Stat
             from: effect.from, to: effect.to, actor: 'runtime', code: effect.code, regime: 'runtime',
         });
     }
-    if (effect.to !== 'idle') return;
-    const pending = await ctx.db.aiChatInboxItem.count({
-        where: { sessionId: effect.session.id, consumedAt: null, kind: 'message' },
+    const pending = await ctx.db.aiChatInboxItem.findMany({
+        where: { sessionId: effect.session.id, consumedAt: null },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { kind: true },
     });
-    if (!pending) return;
+    let target: string | null = null;
+    let kind: InboxKind | null = null;
+    for (const item of pending) {
+        if (!(INBOX_KINDS as readonly string[]).includes(item.kind)) continue;
+        target = inboxTransition(effect.to, item.kind as InboxKind);
+        if (target) {
+            kind = item.kind as InboxKind;
+            break;
+        }
+    }
+    if (!target || !kind) return;
     const moved = await ctx.db.aiChatSession.updateMany({
-        where: { id: effect.session.id, regime: 'runtime', status: 'idle' },
-        data: { status: 'queued', statusChangedAt: ctx.now },
+        where: { id: effect.session.id, regime: 'runtime', status: effect.to },
+        data: { status: target, statusChangedAt: ctx.now, awaitingKey: null, ...(target === 'queued' ? { lastErrorCode: null } : {}) },
     });
     if (moved.count !== 1) return;
     await recordStatusChange(ctx, {
         sessionId: effect.session.id, userId: effect.session.userId, orgId: effect.session.orgId,
-        from: 'idle', to: 'queued', actor: 'api', code: null, regime: 'runtime',
+        from: effect.to, to: target, actor: 'api', code: null, regime: 'runtime',
     });
+    if (target !== 'queued') return;
     const auth = await findActiveAuthorization(ctx, effect.session.id);
     if (auth) {
-        await ctx.deps.notifyRuntime(runtimeId, { type: 'conversation.wake', sessionId: effect.session.id, authId: auth.id, reason: 'inbox' });
+        await ctx.deps.notifyRuntime(runtimeId, { type: 'conversation.wake', sessionId: effect.session.id, authId: auth.id, reason: wakeReason(kind) });
     }
 }
 
