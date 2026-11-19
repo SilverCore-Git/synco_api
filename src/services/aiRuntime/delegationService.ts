@@ -409,8 +409,29 @@ async function revokeOne(
     await closeAuthorizationsOf(ctx, d.id, EXIT_REASON[reason], reason === 'user_revoked' ? 'user' : 'api');
     await ctx.db.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: d.id } });
     await ctx.deps.notifyRuntime(d.runtimeId, { type: 'delegation.revoked', userId: d.userId, delegationId: d.id, reason });
+    if (USER_REVOKED_REASONS.has(reason)) {
+        await ctx.deps.notifyRuntime(d.runtimeId, { type: 'user.revoked', userId: d.userId, until: userRevokedUntil(ctx.now) });
+    }
     return true;
 }
+
+/**
+ * Raisons qui émettent `user.revoked` (00 §6 Q13 = A, L03c) : toute RÉVOCATION de la délégation
+ * active d'un utilisateur vers un runtime — il n'en a qu'une par runtime (`activeKey`), la révoquer
+ * révoque donc toutes ses délégations vers ce runtime. Pas pour `expired` (fin normale, le runtime
+ * efface les clés à `exp` de lui-même) ni `runtime_unpaired` (le runtime reçoit `runtime.unpaired`
+ * et son flux est fermé).
+ */
+const USER_REVOKED_REASONS: ReadonlySet<RevokeReason> = new Set<RevokeReason>([
+    'user_revoked', 'admin_revoked', 'member_left', 'member_not_allowed', 'user_banned',
+    'org_banned', 'ai_disabled', 'runtime_disabled',
+]);
+
+/**
+ * `until` de `user.revoked` (02 §8) : secondes Unix, BORNE HAUTE de la seconde courante, pour
+ * qu'un ticket `srt1` émis dans la même seconde que la révocation (`iat` tronqué) soit refusé lui aussi.
+ */
+export const userRevokedUntil = (now: Date): number => Math.ceil(now.getTime() / 1000);
 
 /** Sort du régime runtime chaque conversation autorisée par cette délégation, puis clôt les autorisations. */
 async function closeAuthorizationsOf(

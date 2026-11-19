@@ -3,7 +3,8 @@ import { FakeDb } from './conversationTestkit.js';
 import { makeTestDeps, type Recorded } from './conversationTestApp.js';
 import { W, seedWorld, sre1 } from './conversationFixtures.js';
 import { makeCtx, type ServiceCtx } from './conversationResult.js';
-import { removeEntriesForSpace, revokeDelegations } from './delegationService.js';
+import { adminRevokeDelegation, removeEntriesForSpace, revokeBannedUserDelegations, revokeDelegations, sweepOrphanDelegations, userRevokedUntil } from './delegationService.js';
+import { expireDelegations } from './runtimeMaintenance.js';
 
 // Départ d'un membre et perte d'accès à un espace (03 §8, appelés par membershipRevocation.ts).
 
@@ -48,5 +49,50 @@ describe('révocations liées aux appartenances', () => {
             ['d-a', 'revoked', 'member_left'],
             ['d-a2', 'active', null],
         ]);
+    });
+});
+
+describe('Q13 = A : user.revoked à chaque révocation de toutes les délégations d’un utilisateur (L03c)', () => {
+    const userRevoked = () => recorded.notifications.filter((n) => n.event.type === 'user.revoked');
+    const expected = () => [{ runtimeId: W.R1, event: { type: 'user.revoked', userId: W.A, until: userRevokedUntil(fake.now()) } }];
+
+    test('until = borne haute de la seconde courante (un ticket émis dans la même seconde est refusé)', () => {
+        expect(userRevokedUntil(new Date(1_795_000_000_000))).toBe(1_795_000_000);
+        expect(userRevokedUntil(new Date(1_795_000_000_001))).toBe(1_795_000_001);
+    });
+
+    for (const reason of ['user_revoked', 'admin_revoked', 'member_left', 'member_not_allowed', 'org_banned', 'ai_disabled', 'runtime_disabled'] as const) {
+        test(`${reason} → delegation.revoked puis user.revoked { userId, until = maintenant }`, async () => {
+            fake.advance(123);
+            await revokeDelegations(ctx, { orgId: W.O1, userId: W.A }, reason);
+            expect(userRevoked()).toEqual(expected());
+            const types = recorded.notifications.map((n) => n.event.type);
+            expect(types.indexOf('user.revoked')).toBeGreaterThan(types.indexOf('delegation.revoked'));
+        });
+    }
+
+    test('révocation par un admin d’une délégation désignée', async () => {
+        expect(await adminRevokeDelegation(ctx, W.O1, 'd-a')).toEqual({ ok: true, value: { revoked: true } });
+        expect(userRevoked()).toEqual(expected());
+    });
+
+    test('départ constaté par la maintenance (sweepOrphanDelegations)', async () => {
+        fake.setTable('orgMember', fake.rows('orgMember').filter((m) => !(m.userId === W.A && m.organizationId === W.O1)));
+        await sweepOrphanDelegations(ctx);
+        expect(userRevoked()).toEqual(expected());
+    });
+
+    test('bannissement de l’utilisateur', async () => {
+        fake.rows('user').find((u) => u.id === W.A)!.bannedAt = fake.now();
+        await revokeBannedUserDelegations(ctx, W.A);
+        expect(userRevoked()).toEqual(expected());
+    });
+
+    test('pas pour une expiration ni pour une délégation déjà révoquée', async () => {
+        fake.rows('aiRuntimeDelegation')[0].expiresAt = new Date(fake.now().getTime() - 1);
+        await expireDelegations(ctx);
+        expect(fake.rows('aiRuntimeDelegation')[0].status).toBe('expired');
+        await revokeDelegations(ctx, { userId: W.A }, 'user_revoked');
+        expect(userRevoked()).toEqual([]);
     });
 });

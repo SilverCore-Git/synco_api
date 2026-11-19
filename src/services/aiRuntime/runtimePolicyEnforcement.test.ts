@@ -67,6 +67,7 @@ describe('M2 : révocation à l’enregistrement de la configuration IA', () => 
         expect(recorded.notifications.map((n) => n.event)).toEqual([
             { type: 'conversation.revoked', sessionId: 's-b', reason: 'delegation_revoked' },
             { type: 'delegation.revoked', userId: W.B, delegationId: 'd-b', reason: 'member_not_allowed' },
+            { type: 'user.revoked', userId: W.B, until: Math.ceil(fake.now().getTime() / 1000) },
         ]);
     });
 
