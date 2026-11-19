@@ -391,7 +391,7 @@ export async function listPendingConversations(ctx: ServiceCtx, runtimeId: strin
     });
     if (!sessions.length) return [];
     const auths = await ctx.db.aiSessionAuthorization.findMany({
-        where: { activeSessionId: { in: sessions.map((s) => s.id) }, revokedAt: null, expiresAt: { gt: ctx.now }, runtimeId },
+        where: { activeSessionId: { in: sessions.map((s) => s.id) }, revokedAt: null, expiresAt: { gt: ctx.now }, runtimeId, orgId },
         select: { id: true, sessionId: true, delegationId: true },
     });
     const bySession = new Map(auths.map((a) => [a.sessionId, a]));
@@ -415,7 +415,11 @@ export async function listPendingConversations(ctx: ServiceCtx, runtimeId: strin
         else if (s.status === 'idle') wanted = withMessages.has(s.id);
         else if (s.status === 'awaiting_key' && s.awaitingKey) {
             const sep = s.awaitingKey.indexOf(':');
-            const entry = await ctx.db.aiRuntimeDelegationEntry.findFirst({
+            const delegation = await ctx.db.aiRuntimeDelegation.findFirst({
+                where: { id: auth.delegationId, runtimeId, orgId, status: 'active', expiresAt: { gt: ctx.now } },
+                select: { id: true },
+            });
+            const entry = delegation && await ctx.db.aiRuntimeDelegationEntry.findFirst({
                 where: { delegationId: auth.delegationId, kind: s.awaitingKey.slice(0, sep), ref: s.awaitingKey.slice(sep + 1) },
                 select: { id: true },
             });

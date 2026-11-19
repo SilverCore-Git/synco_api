@@ -198,6 +198,41 @@ describe('périmètre (03 §4 sécurité) : rien hors de l’org de la délégat
     });
 });
 
+describe("A : même runtimeId rattaché à une autre org — rien n'est servi hors de l'org du runtime", () => {
+    beforeEach(() => {
+        // Reliquat d'un désappairage/réappairage : délégation active, entrées, conversation et
+        // autorisation de l'org O2 rattachées à R1 (qui est aujourd'hui le runtime de O1).
+        fake.seed('aiRuntimeDelegation', {
+            id: 'deleg-x', userId: W.C, orgId: W.O2, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(),
+            expiresAt: new Date(fake.now().getTime() + DAY), wrap: 'srd1.x.y', mandateSignature: 'sig', wrapHash: 'h',
+            status: 'active', activeKey: `${W.C}:${W.R1}`,
+        });
+        fake.seed('aiRuntimeDelegationEntry', { delegationId: 'deleg-x', kind: 'thread', ref: W.T3, version: 1, ciphertext: sre1(), writtenBy: 'client' });
+        fake.seed('aiChatSession', { id: 'conv-x', userId: W.C, orgId: W.O2, regime: 'runtime', runtimeId: W.R1, status: 'queued' });
+        fake.seed('aiSessionAuthorization', {
+            id: 'auth-x', sessionId: 'conv-x', activeSessionId: 'conv-x', userId: W.C, orgId: W.O2, runtimeId: W.R1,
+            delegationId: 'deleg-x', expiresAt: new Date(fake.now().getTime() + DAY),
+        });
+    });
+
+    test('ni la délégation, ni ses entrées, ni la clé de signature, ni la conversation en attente', async () => {
+        const list = (await call(url('/delegations'), 'GET', R1)).body as Array<{ delegationId: string }>;
+        expect(list.map((d) => d.delegationId)).not.toContain('deleg-x');
+        expect((await call(url('/delegations/deleg-x/entries'), 'GET', R1)).status).toBe(404);
+        expect((await call(url('/delegations/deleg-x/status'), 'POST', R1, { status: 'ok' })).status).toBe(404);
+        expect((await call(url(`/users/${W.C}/sign-key`), 'GET', R1)).status).toBe(404);
+        const pending = (await call(url('/conversations?state=pending'), 'GET', R1)).body as Array<{ sessionId: string }>;
+        expect(pending.map((p) => p.sessionId)).not.toContain('conv-x');
+    });
+
+    test("son autorisation présentée par R1 (org O1) → auth_invalid, aucune donnée", async () => {
+        const h = { ...R1, 'x-synco-auth': 'auth-x' };
+        for (const p of ['/conversations/conv-x', `/e2ee/threads/${W.T3}/messages`, '/e2ee/members/keys']) {
+            expect((await call(url(p), 'GET', h)).body).toEqual({ error: 'auth_invalid' });
+        }
+    });
+});
+
 describe('autorisation expirée ou révoquée : tout est bloqué côté logique métier (mesure 6)', () => {
     const routes: Array<[string, string, unknown?]> = [
         ['GET', '/conversations/conv-a'],
