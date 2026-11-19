@@ -5,7 +5,15 @@ import { getRuntimeContext, getSessionAuthorization, sendRuntimeError } from '@/
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.js';
 import { loadAuthorizedConversation } from '@/services/aiRuntime/conversationLease.js';
-import { listMemberKeys, readThreadMessages, readWorkspaceSearchIndex } from '@/services/aiRuntime/conversationE2ee.js';
+import {
+    createRuntimeThread,
+    listMemberKeys,
+    openRuntimeUpload,
+    readThreadMessages,
+    readWorkspaceSearchIndex,
+    runtimeCreateThreadSchema,
+    runtimeUploadSchema,
+} from '@/services/aiRuntime/conversationE2ee.js';
 import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
 
 /**
@@ -18,12 +26,14 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
  *   GET    /e2ee/threads/:threadId/messages                 S+A  messages chiffrés d'un salon (?before=<messageId>&limit=≤100)
  *   GET    /e2ee/search-index/workspace/:workspaceId        S+A  index chiffrés, sans threadKeys
  *   GET    /e2ee/members/keys                               S+A  clés publiques des membres de l'org
+ *   POST   /e2ee/threads                                    S+A  créer un salon (outil create_thread, L03b)
+ *   POST   /e2ee/cdn/uploads                                S+A  ouvrir un envoi CDN (outil create_file, L03b)
  *
- * NON IMPLÉMENTÉES par L03 (remontées à l'orchestrateur) : `POST /e2ee/threads` et
- * `POST /e2ee/cdn/uploads`. La logique métier de création de salon (threads.ts) et d'ouverture
- * d'envoi CDN (cdnTransferRoutes.ts) vit dans des routes hors du périmètre de L03 : la réutiliser
- * exige d'abord de l'extraire en service (« mêmes services que la route HTTP », 04 §4.3). Tant que
- * ce n'est pas fait, ces chemins répondent 404 `not_found` (fin de chaîne du canal).
+ * Les deux routes d'écriture réutilisent EXACTEMENT les services des routes HTTP de l'utilisateur
+ * (threadCreationService.createThread, cdnTransfers.openCreateTransfer) avec l'utilisateur de
+ * l'autorisation ; elles exigent le bail courant (`leaseEpoch`) et la politique D5 de l'org.
+ * Réponses : 201 `Thread` (même forme que `POST /api/threads/…`) ; 201 `{ tid, fileId, cdnUrl,
+ * ticket, expiresAt, size, partSize, partCount }` (même forme que `POST /api/cdn/transfers/uploads`).
  */
 
 const messagesQuerySchema = z.object({
@@ -82,6 +92,38 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
             res.json({ members: await listMemberKeys(a.ctx, a.conv.session.orgId) });
         } catch (error) {
             console.error('[runtime] GET /e2ee/members/keys:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    router.post('/e2ee/threads', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const rt = getRuntimeContext(req);
+            const body = runtimeCreateThreadSchema.safeParse(rt.body);
+            if (!body.success) return sendRuntimeError(res, 'invalid_body');
+            const r = await createRuntimeThread(a.ctx, a.conv, rt.runtimeId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.status(201).json(r.value);
+        } catch (error) {
+            console.error('[runtime] POST /e2ee/threads:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    router.post('/e2ee/cdn/uploads', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const rt = getRuntimeContext(req);
+            const body = runtimeUploadSchema.safeParse(rt.body);
+            if (!body.success) return sendRuntimeError(res, 'invalid_body');
+            const r = await openRuntimeUpload(a.ctx, a.conv, rt.runtimeId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.status(201).json(r.value);
+        } catch (error) {
+            console.error('[runtime] POST /e2ee/cdn/uploads:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });

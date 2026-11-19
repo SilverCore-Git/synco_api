@@ -5,6 +5,9 @@ import type { AccessResult } from '@/utils/access.js';
 import type { RuntimeStreamEvent } from './runtimeStreamEvents.js';
 import type { OrgRuntimePolicy } from './runtimePolicyContract.js';
 import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import type { CreateThreadBody, CreatedThread, ThreadCreator, ThreadTarget } from '@/services/threadCreationService.js';
+import type { ServiceResult } from '@/services/ai/serviceResult.js';
+import type { CreateTransferInput, TransferTicket } from '@/cdn/cdnTransfers.js';
 
 /**
  * Dépendances des services et routes de L03 (conversations v2, délégations, canal interne).
@@ -34,6 +37,9 @@ export interface SessionStatusSocketPayload {
     regime: string | null;
 }
 
+/** Ouverture d'un envoi CDN : ticket, ou statut HTTP de l'erreur métier (`TransferError`). */
+export type UploadTransferResult = { ok: true; ticket: TransferTicket } | { ok: false; status: number };
+
 export interface ConversationDeps {
     db(): Promise<Db>;
     now(): Date;
@@ -51,6 +57,10 @@ export interface ConversationDeps {
     listTools(): Promise<ToolSpec[]>;
     /** Second verrou de L02 (04 §3.2) pour les routes S+A. */
     sessionAuthorization: RequestHandler;
+    /** Création de salon : MÊME service que `POST /api/threads/…` (threadCreationService.ts). */
+    createThread(creator: ThreadCreator, target: ThreadTarget, body: CreateThreadBody): Promise<ServiceResult<CreatedThread>>;
+    /** Ouverture d'envoi CDN : MÊME service que `POST /api/cdn/transfers/uploads` (`openCreateTransfer`). */
+    openUploadTransfer(userId: string, input: CreateTransferInput): Promise<UploadTransferResult>;
 }
 
 const PUSH_TEXT: Record<PushType, { title: string; body: string }> = {
@@ -126,4 +136,16 @@ export const defaultConversationDeps: ConversationDeps = {
         return (await import('@/services/ai/toolRegistry.js')).toolRegistry;
     },
     sessionAuthorization: lazySessionAuthorization,
+    async createThread(creator, target, body) {
+        return (await import('@/services/threadCreationService.js')).createThread(creator, target, body);
+    },
+    async openUploadTransfer(userId, input) {
+        const { openCreateTransfer, TransferError } = await import('@/cdn/cdnTransfers.js');
+        try {
+            return { ok: true, ticket: await openCreateTransfer(userId, input) };
+        } catch (error) {
+            if (error instanceof TransferError) return { ok: false, status: error.status };
+            throw error;
+        }
+    },
 };
