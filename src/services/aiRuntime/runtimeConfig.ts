@@ -78,7 +78,23 @@ export function loadAiRuntimeConfig(env: NodeJS.ProcessEnv = process.env): AiRun
 
     const previous = parsePublishedList('AI_TICKET_PREVIOUS_PUBLIC_KEYS', env.AI_TICKET_PREVIOUS_PUBLIC_KEYS);
     const next = parsePublishedList('AI_TICKET_NEXT_PUBLIC_KEYS', env.AI_TICKET_NEXT_PUBLIC_KEYS);
+    for (const [k, v] of Object.entries(previous)) {
+        if (next[k] !== undefined && next[k] !== v) throw new Error(`AI_TICKET_*_PUBLIC_KEYS : le kid « ${k} » désigne deux clés différentes`);
+    }
     const current = ed25519PublicKeyB64u(ticketKey);
+    // Clé propre aux tickets IA (02 §2) : jamais la clé des tickets CDN, même avec des domaines distincts.
+    const cdnPem = readSecret(env, 'CDN_TICKET_PRIVATE_KEY');
+    if (cdnPem) {
+        let cdnPublic: string | null = null;
+        try {
+            cdnPublic = ed25519PublicKeyB64u(createPrivateKey(cdnPem));
+        } catch {
+            cdnPublic = null; // clé CDN illisible : signalée par cdnConfig, pas ici
+        }
+        if (cdnPublic && (cdnPublic === current || Object.values({ ...previous, ...next }).includes(cdnPublic))) {
+            throw new Error('AI_TICKET_PRIVATE_KEY : doit être distincte de CDN_TICKET_PRIVATE_KEY');
+        }
+    }
     for (const [k, v] of Object.entries({ ...previous, ...next })) {
         if (k === kid && v !== current) throw new Error(`AI_TICKET_*_PUBLIC_KEYS : le kid courant « ${kid} » désigne une autre clé`);
     }

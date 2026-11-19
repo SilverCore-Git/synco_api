@@ -115,6 +115,12 @@ describe('configuration AI_TICKET_*', () => {
         expect(() => loadAiRuntimeConfig({ AI_TICKET_PRIVATE_KEY: ec, AI_TICKET_KID: 'k' })).toThrow();
         expect(() => loadAiRuntimeConfig({ AI_TICKET_PRIVATE_KEY: pem, AI_TICKET_KID: 'k', AI_TICKET_NEXT_PUBLIC_KEYS: 'k2=court' })).toThrow();
         expect(() => loadAiRuntimeConfig({ AI_TICKET_PRIVATE_KEY: pem, AI_TICKET_KID: 'k', AI_TICKET_NEXT_PUBLIC_KEYS: `k=${SPEC_PUB}` })).toThrow();
+        // Relecture M6 : même kid, deux clés ; clé IA = clé CDN.
+        const otherPub = createPublicKey(generateKeyPairSync('ed25519').privateKey).export({ format: 'jwk' }).x as string;
+        expect(() => loadAiRuntimeConfig({ AI_TICKET_PRIVATE_KEY: pem, AI_TICKET_KID: 'k', AI_TICKET_PREVIOUS_PUBLIC_KEYS: `old=${SPEC_PUB}`, AI_TICKET_NEXT_PUBLIC_KEYS: `old=${otherPub}` })).toThrow('deux clés');
+        expect(() => loadAiRuntimeConfig({ AI_TICKET_PRIVATE_KEY: pem, AI_TICKET_KID: 'k', CDN_TICKET_PRIVATE_KEY: pem })).toThrow('CDN_TICKET_PRIVATE_KEY');
+        const cdnPem = generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
+        expect(loadAiRuntimeConfig({ AI_TICKET_PRIVATE_KEY: pem, AI_TICKET_KID: 'k', CDN_TICKET_PRIVATE_KEY: cdnPem })?.ticketKid).toBe('k');
     });
 });
 
