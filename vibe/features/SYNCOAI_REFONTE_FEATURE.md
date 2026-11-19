@@ -330,5 +330,27 @@ org et runtime, régime runtime, `:sessionId` = celle de l'autorisation) avant t
   bail courant (autre `leaseEpoch`, bail expiré ou repris), et `403 tool_denied_by_policy` si
   `aiConfig.runtime.toolPolicy[name] === 'deny'` (D5 appliquée aussi par l'API, sans exécution). `ask`
   reste du ressort du worker (l'API ne voit pas la décision de l'utilisateur).
+- **PATCH historique** (`aiSessions.ts`) : écrit par `updateMany` conditionné (schéma inchangé depuis la
+  lecture ; hors régime runtime dès qu'il touche `messages`/`status`/`pendingToolCall`), `rev` incrémentée
+  sur toute écriture d'état ; perdant d'une course → `409 runtime_owned` ou `409 session_conflict`. Une
+  conversation `conv-gcm1-v1` refuse le clair (`messages`, `title`) au POST comme au PATCH.
+- **Identifiant de session sur le canal** : les routes S+A de L03 ne décident jamais d'un accès à partir
+  du chemin ; elles utilisent `getSessionAuthorization(req).sessionId` (relu en base). Le paramètre de
+  chemin s'appelle partout exactement `sessionId` (`/conversations/:sessionId/…`) et sert seulement à
+  REFUSER (`out_of_scope`) s'il diffère ; les routes `e2ee/*` et `delegations/:delegationId/entries` n'en
+  ont pas. Toutes les routes servant des données par runtime filtrent aussi par `orgId` du runtime.
+- **M2 — ce qui reste à faire, et par qui** :
+  - `enabled`, `allowedMembers`, org bannie, module IA : vérifiés au dépôt et à la bascule (L03) puis à
+    chaque requête du canal par le second verrou et les gardes de L02 (`runtimeChannelGuards`). Mais
+    **aucune révocation** n'est déclenchée quand un admin retire un membre de `allowedMembers`, désactive
+    le mode runtime ou le module IA, ou quand l'org est bannie : les délégations restent `active` (inutilisables
+    côté canal, mais encore listées par `GET /delegations` pour le runtime et `current` pour le client).
+  - À faire : à l'enregistrement de `aiConfig.runtime` (`orgs.ts`, PUT de la config IA, hors L02/L03 —
+    ou dans `orgAiConfig.ts`, L02) appeler `revokeDelegations(ctx, { orgId, userId }, 'admin_revoked')`
+    pour chaque membre sorti de `allowedMembers`, et `revokeDelegations(ctx, { orgId }, 'admin_revoked')`
+    quand `enabled` ou `activeModules.ai` passe à faux ; au bannissement (`orgBanMiddleware`/admin), même
+    appel. Proposition : l'orchestrateur l'attribue au lot d'intégration (fichier `orgs.ts` partagé), la
+    fonction de L03 est prête. En attendant, une passe de maintenance pourrait comparer la politique et
+    révoquer (non faite : la lecture de la politique est un stub de L02 tant qu'il n'est pas intégré).
 - **Non implémentées** : `POST /e2ee/threads`, `POST /e2ee/cdn/uploads` (la logique vit dans
   `threads.ts` / `cdnTransferRoutes.ts`, hors périmètre ; à extraire en service d'abord).
