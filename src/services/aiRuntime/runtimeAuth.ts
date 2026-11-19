@@ -369,7 +369,11 @@ export async function checkSessionAuthorization(
     routeSessionId: string | undefined,
 ): Promise<{ ok: true; context: SessionAuthorizationContext } | { ok: false; code: RuntimeChannelErrorCode }> {
     const fail = (code: RuntimeChannelErrorCode) => ({ ok: false as const, code });
-    const nowMs = deps.now() * 1000;
+    // `deps.now()` est en secondes entières (tronquées) : l'instant réel est dans
+    // [now, now + 1 s[. Les expirations sont comparées à la BORNE HAUTE, pour qu'une autorisation
+    // ou une délégation expirée depuis moins d'une seconde soit refusée ici comme par le contrôle
+    // métier de L03 (à la milliseconde) — on expire au plus 1 s trop tôt, jamais trop tard (L03b).
+    const nowMs = deps.now() * 1000 + 999;
 
     // 1. Autorisation trouvée, émise pour CE runtime et son org.
     const auth = await deps.store.findAuthorization(authId);
