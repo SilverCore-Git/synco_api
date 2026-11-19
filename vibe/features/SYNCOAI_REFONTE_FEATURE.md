@@ -324,5 +324,10 @@ org et runtime, régime runtime, `:sessionId` = celle de l'autorisation) avant t
   pousse elle-même les seules transitions qu'elle écrit (délais dépassés).
 - Raisons de révocation d'autorisation ajoutées : `delegation_expired`, `session_deleted`.
 - Une délégation remplacée, révoquée ou expirée perd ses entrées en base (inutilisables).
+- **Outils (04 §5, à reporter)** : `POST /conversations/:sessionId/tools/:name/execute` exige désormais le
+  corps `{ leaseEpoch, args? }` ; l'exécution est refusée `409 lease_conflict` si le worker ne détient plus le
+  bail courant (autre `leaseEpoch`, bail expiré ou repris), et `403 tool_denied_by_policy` si
+  `aiConfig.runtime.toolPolicy[name] === 'deny'` (D5 appliquée aussi par l'API, sans exécution). `ask`
+  reste du ressort du worker (l'API ne voit pas la décision de l'utilisateur).
 - **Non implémentées** : `POST /e2ee/threads`, `POST /e2ee/cdn/uploads` (la logique vit dans
   `threads.ts` / `cdnTransferRoutes.ts`, hors périmètre ; à extraire en service d'abord).

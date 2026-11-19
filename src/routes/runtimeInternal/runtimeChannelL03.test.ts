@@ -32,6 +32,13 @@ const tools: ToolSpec[] = [
         },
     },
     { name: 'search_messages', description: 'client', parameters: z.object({}), category: 'client', mutating: false },
+    {
+        name: 'delete_everything', description: 'interdit par la politique', parameters: z.object({}), category: 'server', mutating: true,
+        execute: async (ctx) => {
+            executed.push(ctx);
+            return { ok: true, data: null };
+        },
+    },
 ];
 
 function seedRuntimeConversation(id: string, userId: string, orgId: string, runtimeId: string, delegationId: string, authId: string) {
@@ -70,7 +77,7 @@ beforeEach(async () => {
     seedRuntimeConversation('conv-a2', W.A, W.O2, W.R2, DA2, 'auth-a2');
     fake.seed('encryptedSearchIndex', { workspaceId: W.S1, type: 't', resourceId: 'r', encryptedBlob: 'blob', iv: 'iv' });
 
-    const t = makeTestDeps(fake, { tools });
+    const t = makeTestDeps(fake, { tools, policy: { toolPolicy: { delete_everything: 'deny' } } });
     recorded = t.recorded;
     server = await startChannelApp([
         createRuntimeDelegationsRouter(t.deps),
@@ -362,19 +369,41 @@ describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
 });
 
 describe('outils et push (04 §5, 07 §7)', () => {
-    test('manifeste et exécution avec l’utilisateur et l’org DE L’AUTORISATION', async () => {
+    async function lease(): Promise<number> {
+        return ((await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).body as { leaseEpoch: number }).leaseEpoch;
+    }
+    const exec = (name: string, body: unknown) => call(url(`/conversations/conv-a/tools/${name}/execute`), 'POST', R1A, body);
+
+    test('manifeste et exécution avec l’utilisateur et l’org DE L’AUTORISATION, bail courant exigé', async () => {
         const m = await call(url('/conversations/conv-a/tools'), 'GET', R1A);
-        expect((m.body as Array<{ name: string }>).map((t) => t.name)).toEqual(['list_things', 'search_messages']);
-        const r = await call(url('/conversations/conv-a/tools/list_things/execute'), 'POST', R1A, { args: { q: 'x' }, });
+        expect((m.body as Array<{ name: string }>).map((t) => t.name)).toEqual(['list_things', 'search_messages', 'delete_everything']);
+        const epoch = await lease();
+        const r = await exec('list_things', { leaseEpoch: epoch, args: { q: 'x' } });
         expect(r.body).toEqual({ ok: true, data: { items: [] } });
         expect(executed).toEqual([{ orgId: W.O1, userId: W.A, args: { q: 'x' } }]);
-        expect((await call(url('/conversations/conv-a/tools/search_messages/execute'), 'POST', R1A, {})).status).toBe(404);
-        expect((await call(url('/conversations/conv-a/tools/list_things/execute'), 'POST', R1A, { args: {}, userId: W.B })).body).toEqual({ error: 'invalid_body' });
+        expect((await exec('search_messages', { leaseEpoch: epoch })).status).toBe(404);
+        expect((await exec('list_things', { leaseEpoch: epoch, args: {}, userId: W.B })).body).toEqual({ error: 'invalid_body' });
+        expect((await exec('list_things', { args: {} })).body).toEqual({ error: 'invalid_body' });
+    });
+
+    test('I2 : sans bail, bail d’un autre epoch ou bail expiré → lease_conflict, rien exécuté', async () => {
+        expect((await exec('list_things', { leaseEpoch: 0 })).body).toEqual({ error: 'lease_conflict' });
+        const epoch = await lease();
+        expect((await exec('list_things', { leaseEpoch: epoch + 1 })).body).toEqual({ error: 'lease_conflict' });
+        fake.advance(61_000);
+        expect((await exec('list_things', { leaseEpoch: epoch })).body).toEqual({ error: 'lease_conflict' });
+        expect(executed).toHaveLength(0);
+    });
+
+    test('I2 : outil `deny` dans la politique de l’org → tool_denied_by_policy, rien exécuté', async () => {
+        const epoch = await lease();
+        expect((await exec('delete_everything', { leaseEpoch: epoch })).body).toEqual({ error: 'tool_denied_by_policy' });
+        expect(executed).toHaveLength(0);
     });
 
     test('module IA désactivé → ai_disabled', async () => {
         (fake.rows('organization')[0].activeModules as Record<string, unknown>).ai = false;
-        expect((await call(url('/conversations/conv-a/tools/list_things/execute'), 'POST', R1A, {})).body).toEqual({ error: 'ai_disabled' });
+        expect((await exec('list_things', { leaseEpoch: 0 })).body).toEqual({ error: 'ai_disabled' });
     });
 
     test('push sans contenu, au plus 1 / 30 s par conversation', async () => {

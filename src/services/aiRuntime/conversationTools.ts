@@ -40,11 +40,31 @@ export async function executeServerTool(
     userId: string,
     name: string,
     args: unknown,
+    lease?: { sessionId: string; runtimeId: string; leaseEpoch: number },
 ): Promise<Result<ToolOutcome>> {
     const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { features: true, activeModules: true } });
     const features = Array.isArray(org?.features) ? (org.features as unknown[]) : [];
     const modules = (org?.activeModules ?? {}) as Record<string, unknown>;
     if (!org || !features.includes('ai') || modules.ai !== true) return err('ai_disabled');
+
+    // D5 appliquée aussi par l'API : un outil `deny` n'est jamais exécuté, même si le worker l'ignore.
+    const policy = await ctx.deps.readPolicy(modules.aiConfig);
+    if (policy.toolPolicy[name] === 'deny') return err('tool_denied_by_policy');
+
+    // Canal runtime : seul le worker qui détient le bail courant fait agir l'utilisateur (07 §4).
+    if (lease) {
+        const held = await ctx.db.aiChatSession.findFirst({
+            where: {
+                id: lease.sessionId,
+                regime: 'runtime',
+                leaseHolder: lease.runtimeId,
+                leaseEpoch: lease.leaseEpoch,
+                leaseExpiresAt: { gt: ctx.now },
+            },
+            select: { id: true },
+        });
+        if (!held) return err('lease_conflict');
+    }
 
     const perm = await ctx.deps.getPermission(userId, { orgId });
     if (!perm) return err('forbidden');

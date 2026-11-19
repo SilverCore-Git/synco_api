@@ -34,7 +34,8 @@ export type L03ErrorCode =
     | 'session_busy'
     | 'encryption_scheme_conflict'
     | 'inbox_full'
-    | 'rate_limited';
+    | 'rate_limited'
+    | 'tool_denied_by_policy';
 
 export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     delegation_invalid: 400,
@@ -62,6 +63,7 @@ export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     encryption_scheme_conflict: 409,
     inbox_full: 429,
     rate_limited: 429,
+    tool_denied_by_policy: 403,
 };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: L03ErrorCode };

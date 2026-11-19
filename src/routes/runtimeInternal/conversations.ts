@@ -156,10 +156,18 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
     });
 
     sa('/conversations/:sessionId/tools/:name/execute', 'post', async (req, res, ctx, conv) => {
-        const body = z.object({ args: z.unknown().optional() }).strict().safeParse(getRuntimeContext(req).body ?? {});
+        // `leaseEpoch` obligatoire (extension L03 de 04 §5) : seul le worker du bail courant exécute.
+        const body = z
+            .object({ leaseEpoch: z.number().int().min(0), args: z.unknown().optional() })
+            .strict()
+            .safeParse(getRuntimeContext(req).body);
         if (!body.success) return sendRuntimeError(res, 'invalid_body');
         const name = String(req.params.name);
-        const r = await executeServerTool(ctx, conv.session.orgId, conv.session.userId, name, body.data.args);
+        const r = await executeServerTool(ctx, conv.session.orgId, conv.session.userId, name, body.data.args, {
+            sessionId: conv.session.id,
+            runtimeId: getRuntimeContext(req).runtimeId,
+            leaseEpoch: body.data.leaseEpoch,
+        });
         if (!r.ok) return sendL03Error(res, r.code);
         res.json(r.value);
     });
