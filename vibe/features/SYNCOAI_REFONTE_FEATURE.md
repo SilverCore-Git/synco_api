@@ -257,3 +257,72 @@ tests d'accès de bout en bout de L03 se rejouent à l'intégration).
   (échecs par IP avant signature, débit par `runtimeId`, 09 §4) dans `runtimeChannelGuards`.
 - Journaux : `morgan` journalise le chemin réel (identifiants compris) des requêtes du canal ; 04 §7
   demande le gabarit. À traiter à l'intégration (modification de `index.ts`).
+
+## 11. L03 — Conversations v2, délégations, autorisations (réalisé)
+
+> Section propre à L03 (branche `syncoai/L03-conversations-v2`). Formats : `docs/plan/03`, `04`, `05 §6`,
+> `07`, `08` font foi ; ici, ce que l'API fait réellement et les écarts.
+
+### 11.1 Fichiers
+
+| Fichier | Contenu |
+|---|---|
+| `src/services/aiRuntime/conversationValidation.ts` | Formats (00 §3.2), `gcm1:`, historique chiffré (`StoredMessage` dont tout champ de contenu est `gcm1:`), liste blanche des entrées, trames de boîte |
+| `src/services/aiRuntime/conversationState.ts` | Règles pures : `encryptionScheme`, bascule, transitions « API au dépôt » (08 §2), PATCH historique, refus du régime server |
+| `src/services/aiRuntime/conversationLifecycle.ts` | Bascule, sortie du régime runtime (`exitRuntimeRegime`), boîte, journal + `ai:session-status` |
+| `src/services/aiRuntime/conversationLease.ts` | Contrôle métier S+A (`loadAuthorizedConversation`), bail, historique, statut, boîte, conversations en attente |
+| `src/services/aiRuntime/conversationE2ee.ts`, `conversationTools.ts` | Données E2EE dans le périmètre ; outils `server` |
+| `src/services/aiRuntime/delegationService.ts` | Dépôt, entrées, clés manquantes, révocations, mandat, perte d'accès |
+| `src/services/aiRuntime/runtimeMaintenance.ts` | Tâche de 60 s (expirations, délais de 7 j, purge) |
+| `src/services/aiRuntime/conversationDeps.ts` | Dépendances paresseuses (Prisma, sockets, push, code de L02) : modules importables sans base |
+| `src/services/aiRuntime/conversationTestkit.ts`, `conversationTestApp.ts`, `conversationFixtures.ts` | Base Prisma en mémoire et applications de test (pas des fichiers de test) |
+| Routes | `aiRuntimeDelegations.ts`, `aiRuntimeSessions.ts`, `runtimeInternal/{delegations,conversations,e2ee}.ts`, `aiSessions.ts`, `aiChat.ts`, `membershipRevocation.ts` |
+
+### 11.2 Routes utilisateur (réponses)
+
+| Route | Succès | Erreurs (`{ error }`) |
+|---|---|---|
+| `POST …/ai/runtime/delegations` | 201 `DelegationView` = `{ delegationId, runtimeId, scope, iat, exp, status, runtimeStatus, entryCount }` | `delegation_invalid` 400, `delegation_entry_forbidden` 403, `delegation_not_allowed` 403, `runtime_unavailable` 409, `ai_disabled` 403, `forbidden` 403, `rate_limited` 429 (10/h) |
+| `GET …/delegations/current` | 200 `{ delegation: DelegationView \| null }` | `forbidden` |
+| `GET …/delegations/current/missing` | 200 `[{ kind, ref, version }]` | `not_found` 404 (pas de délégation active → en créer une) |
+| `DELETE …/delegations/current` | 200 `{ revoked: string[] }` | |
+| `POST …/delegations/:id/entries` `{ entries }` (≤ 500) | 201 `{ added }` (doublons ignorés) | idem dépôt, `not_found`, `delegation_expired`/`revoked`, `rate_limited` (3 / 15 s) |
+| `DELETE …/delegations/:id` (propriétaire ou `ORG_AI`) | 200 `{ revoked: boolean }` | `forbidden`, `not_found` |
+| `GET …/delegations/:id/mandate` | 200 `{ delegationId, userId, orgId, runtimeId, scope, iat, exp, wrapHash, signature, certificate }` | `not_found` |
+| `GET …/ai/sessions/:id/key` | 200 `{ encryptedKey, version, creatorId, commitment, signature }` | `not_found` |
+| `POST …/sessions/:id/switch-to-runtime` | 200 `{ sessionId, regime, status: 'idle', rev, runtimeId, authId, encryptionScheme, expiresAt }` | `invalid_body`, `not_found`, `already_runtime`, `session_busy`, `encryption_scheme_conflict`, `rev_conflict`, `runtime_unavailable`, `delegation_*`, `ai_disabled` |
+| `POST …/sessions/:id/switch-to-local` | 200 `{ sessionId, regime: 'client', status: 'idle' }` | `not_found`, `not_runtime` |
+| `POST …/sessions/:id/inbox` (trame 05 §6.2 `{ t, … }`) | 201 nouveau / 200 doublon `{ id, status }` | `invalid_body`, `not_found`, `not_runtime`, `inbox_full` 429, `rate_limited` 429 |
+
+Routes historiques : `GET /ai/sessions` ajoute `regime`, `status`, `runtimeId`, `rev`, `lastErrorCode`,
+`awaitingKey`, `statusChangedAt` ; `PATCH` en régime runtime → 409 `runtime_owned` pour `messages`, `status`,
+`pendingToolCall` ; `POST /ai/chat` et `/chat/:id/tool-result` → 409 `runtime_owned` pour une conversation
+runtime ou `conv-gcm1-v1` ; `POST /ai/sessions` refuse un schéma inconnu et `regime: 'runtime'`.
+
+### 11.3 Canal interne (L03)
+
+Formes de 04 §4. Précisions : `GET /delegations/:id/entries` → `{ entries, next }` (`next` = curseur ou
+`null`) ; `GET /conversations/:id/inbox` → `{ items: [{ id, kind, source, createdAt, payload }] }`
+(`payload` = trame sans `t`) ; `POST …/lease` corps vide = prise, `{ leaseEpoch }` = renouvellement ;
+`POST …/tools/:name/execute` → 200 `{ ok: true, data }` ou `{ ok: false, status, message }` (erreur métier
+destinée au modèle), outil inconnu ou `client` → 404 `not_found` ; `POST …/push` → 202 ; `GET
+/e2ee/members/keys` → `{ members: [{ userId, publicKey, publicSignKey }] }`.
+
+Chaque route S+A : second verrou de L02, PUIS `loadAuthorizedConversation` (autorisation non révoquée et
+non expirée, délégation `active` et non expirée, utilisateur membre, conversation du même utilisateur,
+org et runtime, régime runtime, `:sessionId` = celle de l'autorisation) avant toute lecture.
+
+### 11.4 Écarts et extensions (à reporter dans `docs/plan/` si retenus)
+
+- `PUT …/transcript` et `POST …/status` acceptent `awaitingKey` (`"<kind>:<ref>"`, obligatoire avec
+  `awaiting_key`) — 04 §4.2 ne dit pas comment le runtime le transmet ; `transcript` accepte aussi `error`.
+- `GET /conversations?state=pending` inclut aussi `idle` avec des messages non consommés (filet contre la
+  course dépôt/fin de tour) ; une fin de tour `idle` avec un message en boîte est remise en `queued` par l'API.
+- Un dépôt de boîte par l'API réveille toujours le runtime (sauf `cancelled`).
+- `cancel` sur `queued`/`awaiting_*` passe en `cancelled` sans consommer les éléments (le worker décide).
+- Les push des transitions écrites par le runtime passent par `POST …/push` (le runtime décide) ; l'API
+  pousse elle-même les seules transitions qu'elle écrit (délais dépassés).
+- Raisons de révocation d'autorisation ajoutées : `delegation_expired`, `session_deleted`.
+- Une délégation remplacée, révoquée ou expirée perd ses entrées en base (inutilisables).
+- **Non implémentées** : `POST /e2ee/threads`, `POST /e2ee/cdn/uploads` (la logique vit dans
+  `threads.ts` / `cdnTransferRoutes.ts`, hors périmètre ; à extraire en service d'abord).
