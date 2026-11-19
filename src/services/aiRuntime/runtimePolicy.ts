@@ -24,7 +24,8 @@ import { isIdentifier } from './runtimeFormats.js';
  *     "memberIds": ["<userId>", …],          // identifiants 00 §3.2, dédoublonnés, ≤ 1000 ; [] si "all"
  *     "maxDelegationDays": 7,                // nombre (fraction admise : 1 h = 1/24), borné [1/24, 30]
  *     "toolPolicy": { "<outil>": "auto" | "ask" | "deny" },   // ≤ 200 entrées, nom ^[a-z0-9_]{1,64}$
- *     "limits": { "maxStepsPerTurn": 25, … } // entiers ≥ 1, bornés par les défauts de 09 §2 (abaissables seulement)
+ *     "limits": { "maxStepsPerTurn": 25, …,   // entiers ≥ 1, bornés par les défauts de 09 §2-§3 (abaissables seulement)
+ *                 "confirmationTimeoutSecs": 604800, "keyTimeoutSecs": 604800 }  // délais awaiting_* (09 §3, Q14 a)
  *   }
  *
  * LECTURE TOLÉRANTE (formats rétrocompatibles) : `runtime` absent ou non objet = mode runtime désactivé ;

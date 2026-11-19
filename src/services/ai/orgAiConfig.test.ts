@@ -173,8 +173,19 @@ describe('sous-clé runtime (refonte Synco AI, 07 §6)', () => {
         const { storedConfig } = applyAiConfigUpdate({ providers: { openai: { enabled: true } }, runtime: { ...runtime, extra: 'x' } }, { activeModulesAiConfig: undefined });
         expect(storedConfig.runtime).toEqual({
             enabled: true, members: 'list', memberIds: ['u1'], maxDelegationDays: 3, toolPolicy: { create_task: 'ask' },
-            limits: { maxStepsPerTurn: 10, maxTokensPerConversation: 2_000_000, maxTokensPerTurn: 300_000, maxTurnDurationSecs: 1_800, maxOutputTokensPerCall: 4_096 },
+            limits: {
+                maxStepsPerTurn: 10, maxTokensPerConversation: 2_000_000, maxTokensPerTurn: 300_000, maxTurnDurationSecs: 1_800, maxOutputTokensPerCall: 4_096,
+                confirmationTimeoutSecs: 604_800, keyTimeoutSecs: 604_800,
+            },
         });
+    });
+
+    test('délais awaiting_* de l\'org conservés (09 §3, Q14 a) ; ancien format sans eux : 7 jours', () => {
+        const withWaits = { ...runtime, limits: { confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 86_400 } };
+        expect(normalizeAiConfig({ providers: {}, runtime: withWaits }).runtime?.limits).toMatchObject({ confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 86_400 });
+        expect(applyAiConfigUpdate({ providers: {}, runtime: withWaits }, { activeModulesAiConfig: undefined }).storedConfig.runtime)
+            .toMatchObject({ limits: { confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 86_400 } });
+        expect(normalizeAiConfig({ providers: {}, runtime }).runtime?.limits).toMatchObject({ confirmationTimeoutSecs: 604_800, keyTimeoutSecs: 604_800 });
     });
 
     test('un client qui ignore runtime ne l\'efface pas ; runtime: null le supprime', () => {

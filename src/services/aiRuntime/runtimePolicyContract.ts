@@ -10,13 +10,17 @@
 
 export type RuntimeToolPolicy = 'auto' | 'ask' | 'deny';
 
-/** Plafonds de l'org nommés en 09 §2 (portée « org ») ; l'org peut les abaisser, jamais les relever. */
+/** Plafonds de l'org nommés en 09 §2 et §3 (portée « org ») ; l'org peut les abaisser, jamais les relever. */
 export interface OrgRuntimeLimits {
     maxStepsPerTurn: number;
     maxTokensPerConversation: number;
     maxTokensPerTurn: number;
     maxTurnDurationSecs: number;
     maxOutputTokensPerCall: number;
+    /** 09 §3 (00 §6 Q14 a = A, L03c) : `awaiting_confirmation` / `awaiting_user` au-delà → `failed` `confirmation_timeout`. */
+    confirmationTimeoutSecs: number;
+    /** 09 §3 (Q14 a = A) : `awaiting_key` au-delà → `failed` `key_timeout`. */
+    keyTimeoutSecs: number;
 }
 
 export interface OrgRuntimePolicy {
@@ -35,13 +39,15 @@ export interface OrgRuntimePolicy {
 export const RUNTIME_DELEGATION_MIN_DAYS = 1 / 24;
 export const RUNTIME_DELEGATION_MAX_DAYS = 30;
 
-/** Valeurs par défaut de 09 §2 (D6). */
+/** Valeurs par défaut de 09 §2 (D6) et 09 §3 (délais d'attente : 7 jours). */
 export const DEFAULT_ORG_RUNTIME_LIMITS: Readonly<OrgRuntimeLimits> = Object.freeze({
     maxStepsPerTurn: 25,
     maxTokensPerConversation: 2_000_000,
     maxTokensPerTurn: 300_000,
     maxTurnDurationSecs: 1_800,
     maxOutputTokensPerCall: 4_096,
+    confirmationTimeoutSecs: 604_800,
+    keyTimeoutSecs: 604_800,
 });
 
 /** Politique d'une org sans sous-clé `runtime` : mode runtime désactivé (lecture tolérante, 07 §6). */
