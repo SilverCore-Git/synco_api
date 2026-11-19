@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.js';
 import { depositInboxItem, switchToLocal, switchToRuntime, switchToRuntimeSchema } from '@/services/aiRuntime/conversationLifecycle.js';
@@ -32,7 +33,7 @@ export function createAiRuntimeSessionsRouter(deps: ConversationDeps = defaultCo
     });
 
     const fail = (res: Response, route: string, error: unknown) => {
-        console.error(`[aiRuntimeSessions] ${route}:`, (error as Error)?.message);
+        console.error(`[aiRuntimeSessions] ${route}:`, errorTag(error));
         if (!res.headersSent) res.status(500).json({ error: 'internal' });
     };
 

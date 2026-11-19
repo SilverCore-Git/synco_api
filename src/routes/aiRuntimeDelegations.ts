@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.js';
 import { ID_PATTERN, delegationDepositSchema, entriesAddSchema } from '@/services/aiRuntime/conversationValidation.js';
@@ -50,7 +51,7 @@ export function createAiRuntimeDelegationsRouter(deps: ConversationDeps = defaul
     };
 
     const fail = (res: Response, route: string, error: unknown) => {
-        console.error(`[aiRuntimeDelegations] ${route}:`, (error as Error)?.message);
+        console.error(`[aiRuntimeDelegations] ${route}:`, errorTag(error));
         if (!res.headersSent) res.status(500).json({ error: 'internal' });
     };
 

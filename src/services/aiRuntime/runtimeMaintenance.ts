@@ -1,3 +1,4 @@
+import { errorTag } from './conversationResult.js';
 import { defaultConversationDeps, type ConversationDeps } from './conversationDeps.js';
 import { makeCtx, type ServiceCtx } from './conversationResult.js';
 import { revokeDelegations } from './delegationService.js';
@@ -69,7 +70,7 @@ export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultCo
 export function startAiRuntimeMaintenance(): NodeJS.Timeout | null {
     const tick = () => {
         runAiRuntimeMaintenance().catch((error: unknown) => {
-            console.error('[aiRuntimeMaintenance] échec:', (error as Error)?.message);
+            console.error('[aiRuntimeMaintenance] échec:', errorTag(error));
         });
     };
     const timer = setInterval(tick, INTERVAL_MS);

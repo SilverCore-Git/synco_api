@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { z } from 'zod';
 import { getRuntimeContext, getSessionAuthorization, sendRuntimeError } from '@/services/aiRuntime/runtimeAuthContract.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
@@ -66,7 +67,7 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
                 mandateSignature: d.mandateSignature,
             })));
         } catch (error) {
-            console.error('[runtime] GET /delegations:', (error as Error)?.message);
+            console.error('[runtime] GET /delegations:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });
@@ -96,7 +97,7 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
             });
             res.json({ entries, next: entries.length === limit ? entries[entries.length - 1].id : null });
         } catch (error) {
-            console.error('[runtime] GET /delegations/:delegationId/entries:', (error as Error)?.message);
+            console.error('[runtime] GET /delegations/:delegationId/entries:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });
@@ -116,7 +117,7 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
             if (updated.count !== 1) return sendRuntimeError(res, 'not_found');
             res.status(204).end();
         } catch (error) {
-            console.error('[runtime] POST /delegations/:delegationId/status:', (error as Error)?.message);
+            console.error('[runtime] POST /delegations/:delegationId/status:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });
@@ -159,7 +160,7 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
             if (!result.ok) return sendL03Error(res, result.code);
             res.status(201).json(result.value);
         } catch (error) {
-            console.error('[runtime] POST /delegations/:delegationId/entries:', (error as Error)?.message);
+            console.error('[runtime] POST /delegations/:delegationId/entries:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });
@@ -184,7 +185,7 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
             });
             res.json({ publicSignKey: user?.publicSignKey ?? null, transitions });
         } catch (error) {
-            console.error('[runtime] GET /users/:userId/sign-key:', (error as Error)?.message);
+            console.error('[runtime] GET /users/:userId/sign-key:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });

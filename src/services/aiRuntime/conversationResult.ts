@@ -97,3 +97,14 @@ export class AbortTx extends Error {
         super(code);
     }
 }
+
+/**
+ * Étiquette d'erreur journalisable (04 §7) : nom et code seulement, JAMAIS `message` — Prisma y
+ * recopie l'invocation (valeurs comprises) et un outil peut y recopier ses arguments.
+ */
+export function errorTag(error: unknown): string {
+    if (typeof error !== 'object' || error === null) return typeof error;
+    const name = (error as { name?: unknown }).name;
+    const code = (error as { code?: unknown }).code;
+    return [typeof name === 'string' ? name : 'Error', typeof code === 'string' ? code : ''].filter(Boolean).join(':');
+}

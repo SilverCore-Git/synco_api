@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma.js';
+import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { io } from '@/websocket/ws.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 import { invalidateUserPermissions } from '@/utils/getPermission.js';
@@ -68,7 +69,7 @@ export async function revokeSpaceMembership(spaceId: string, userIds: string[]):
   try {
     await removeEntriesForSpace(await makeCtx(defaultConversationDeps), userIds, spaceId, threads.map(t => t.id));
   } catch (error) {
-    console.error('[membershipRevocation] entrées de délégation non retirées:', (error as Error)?.message);
+    console.error('[membershipRevocation] entrées de délégation non retirées:', errorTag(error));
   }
 
   const rooms = [`space:${spaceId}`, ...threads.map(t => `thread:${t.id}`)];
@@ -147,6 +148,6 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
   try {
     await revokeDelegations(await makeCtx(defaultConversationDeps), { orgId, userId }, 'member_left');
   } catch (error) {
-    console.error('[membershipRevocation] délégations Synco AI non révoquées:', (error as Error)?.message);
+    console.error('[membershipRevocation] délégations Synco AI non révoquées:', errorTag(error));
   }
 }

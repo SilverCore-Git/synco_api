@@ -1,3 +1,4 @@
+import { errorTag } from './conversationResult.js';
 import type { RequestHandler } from 'express';
 import type { PermissionResult } from '@/utils/getPermission.js';
 import type { AccessResult } from '@/utils/access.js';
@@ -95,7 +96,7 @@ export const defaultConversationDeps: ConversationDeps = {
         try {
             (await import('./runtimeStream.js')).notifyRuntime(runtimeId, event);
         } catch (error) {
-            console.error('[aiRuntime] notifyRuntime a échoué:', (error as Error)?.message);
+            console.error('[aiRuntime] notifyRuntime a échoué:', errorTag(error));
         }
     },
     async emitSessionStatus(userId, payload) {
@@ -103,7 +104,7 @@ export const defaultConversationDeps: ConversationDeps = {
             const { io } = await import('@/websocket/ws.js');
             io.to(`user:${userId}`).emit('ai:session-status', payload);
         } catch (error) {
-            console.error('[aiRuntime] ai:session-status non émis:', (error as Error)?.message);
+            console.error('[aiRuntime] ai:session-status non émis:', errorTag(error));
         }
     },
     async sendPush(userId, type, data) {

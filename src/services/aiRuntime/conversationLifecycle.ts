@@ -1,3 +1,4 @@
+import { errorTag } from './conversationResult.js';
 import { Prisma } from '@prisma/client';
 import {
     CONV_SCHEME,
@@ -462,6 +463,6 @@ export async function pushApiTransition(
     try {
         await ctx.deps.sendPush(session.userId, type, { orgId: session.orgId, sessionId: session.id });
     } catch (error) {
-        console.error('[aiRuntime] push non envoyé:', (error as Error)?.message);
+        console.error('[aiRuntime] push non envoyé:', errorTag(error));
     }
 }

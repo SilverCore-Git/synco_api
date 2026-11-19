@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { z } from 'zod';
 import { getRuntimeContext, getSessionAuthorization, sendRuntimeError } from '@/services/aiRuntime/runtimeAuthContract.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
@@ -51,7 +52,7 @@ import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversat
 type Handler = (req: Request, res: Response, ctx: ServiceCtx, conv: AuthorizedConversation) => Promise<void>;
 
 function internalError(res: Response, route: string, error: unknown): void {
-    console.error(`[runtime] ${route}:`, (error as Error)?.message);
+    console.error(`[runtime] ${route}:`, errorTag(error));
     if (!res.headersSent) res.status(500).json({ error: 'internal' });
 }
 

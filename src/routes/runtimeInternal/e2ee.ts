@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { z } from 'zod';
 import { getRuntimeContext, getSessionAuthorization, sendRuntimeError } from '@/services/aiRuntime/runtimeAuthContract.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
@@ -54,7 +55,7 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
             if (!r.ok) return sendL03Error(res, r.code);
             res.json(r.value);
         } catch (error) {
-            console.error('[runtime] GET /e2ee/threads/:threadId/messages:', (error as Error)?.message);
+            console.error('[runtime] GET /e2ee/threads/:threadId/messages:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });
@@ -69,7 +70,7 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
             if (!r.ok) return sendL03Error(res, r.code);
             res.json(r.value);
         } catch (error) {
-            console.error('[runtime] GET /e2ee/search-index/workspace/:workspaceId:', (error as Error)?.message);
+            console.error('[runtime] GET /e2ee/search-index/workspace/:workspaceId:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });
@@ -80,7 +81,7 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
             if (!a) return;
             res.json({ members: await listMemberKeys(a.ctx, a.conv.session.orgId) });
         } catch (error) {
-            console.error('[runtime] GET /e2ee/members/keys:', (error as Error)?.message);
+            console.error('[runtime] GET /e2ee/members/keys:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });
