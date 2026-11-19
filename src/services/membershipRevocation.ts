@@ -2,6 +2,9 @@ import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 import { invalidateUserPermissions } from '@/utils/getPermission.js';
+import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
+import { removeEntriesForSpace, revokeDelegations } from '@/services/aiRuntime/delegationService.js';
 
 /**
  * Révocation d'appartenance — un seul chemin pour l'expulsion d'une
@@ -59,6 +62,14 @@ export async function revokeSpaceMembership(spaceId: string, userIds: string[]):
     prisma.threadKey.deleteMany({ where: { userId: { in: userIds }, thread: { workspaceId: spaceId } } }),
     prisma.workspaceKey.deleteMany({ where: { userId: { in: userIds }, workspaceId: spaceId } }),
   ]);
+
+  // Synco AI Runtime (docs/plan/03 §8) : les clés de l'espace et de ses salons sortent des
+  // délégations de ces utilisateurs ; le runtime est notifié (delegation.entries_removed).
+  try {
+    await removeEntriesForSpace(await makeCtx(defaultConversationDeps), userIds, spaceId, threads.map(t => t.id));
+  } catch (error) {
+    console.error('[membershipRevocation] entrées de délégation non retirées:', (error as Error)?.message);
+  }
 
   const rooms = [`space:${spaceId}`, ...threads.map(t => `thread:${t.id}`)];
   for (const userId of userIds) {
@@ -130,4 +141,12 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
   // Ses tickets CDN cessent de valoir tout de suite ; ceux de ses autres
   // organisations sont simplement redemandés par son client.
   void revokeUserTickets(userId);
+
+  // Synco AI Runtime (docs/plan/03 §8) : délégations révoquées (member_left), autorisations
+  // révoquées, conversations runtime repassées en local, runtime notifié.
+  try {
+    await revokeDelegations(await makeCtx(defaultConversationDeps), { orgId, userId }, 'member_left');
+  } catch (error) {
+    console.error('[membershipRevocation] délégations Synco AI non révoquées:', (error as Error)?.message);
+  }
 }
