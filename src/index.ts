@@ -84,6 +84,7 @@ import activityReportsRouter from './routes/activityReports.js';
 import supportRouter from './routes/support.js';
 import { isAiRuntimeChannelApiPath, mountAiRuntimeBeforeAuth, mountAiRuntimeUserRoutes } from './routes/aiRuntimeMounts.js';
 import { attachRuntimeStream } from './services/aiRuntime/runtimeStream.js';
+import { AI_RUNTIME_USER_LIMIT_PER_MIN, isAiRuntimeUserApiPath, isRuntimeChannelPath, runtimeChannelLogPath } from './services/aiRuntime/runtimeHttpPolicy.js';
 import { startAiRuntimeMaintenance } from './services/aiRuntime/runtimeMaintenance.js';
 
 import './websocket/ws.js';
@@ -177,7 +178,11 @@ attachRuntimeStream(server);
 // route (secrets de liens, cf. audit MED-C), ni le token d'un webhook dans
 // le chemin lui-même — seul segment de `req.originalUrl` qui porte un secret
 // hors query string (audit QI15).
-morgan.token('url', (req: express.Request) => redactWebhookPath((req.originalUrl ?? req.url ?? '').split('?')[0]));
+// Canal interne du Synco AI Runtime : gabarit de route seulement, jamais les identifiants (docs/plan/04 §7).
+morgan.token('url', (req: express.Request) => {
+  const path = (req.originalUrl ?? req.url ?? '').split('?')[0];
+  return isRuntimeChannelPath(path) ? runtimeChannelLogPath(path) : redactWebhookPath(path);
+});
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -253,10 +258,12 @@ const passwordLimiter = rateLimit({
 // donc le budget — de l'organisation, facturé au tenant à chaque requête.
 // Quota par utilisateur authentifié plutôt que par IP (audit P15). Doit être
 // monté APRÈS authMiddleware pour disposer de req.user.
+// Les routes utilisateur du mode runtime (registre, délégations, synchro P11, bascules, tickets) ont
+// leur propre compteur, plus large (docs/plan/09 §4) : elles ne consomment pas le quota du chat.
 const aiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 30,
-  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  max: (req) => (isAiRuntimeUserApiPath(req.path) ? AI_RUNTIME_USER_LIMIT_PER_MIN : 30),
+  keyGenerator: (req) => `${req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown')}${isAiRuntimeUserApiPath(req.path) ? ':runtime' : ''}`,
   message: { error: 'Trop de requêtes IA, réessayez dans un instant.' },
   standardHeaders: true,
   legacyHeaders: false,
