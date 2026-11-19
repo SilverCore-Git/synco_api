@@ -127,7 +127,7 @@ describe('régime runtime et non-régression des anciennes conversations', () =>
             data: { title: 'Ancienne', messages: JSON.stringify([{ id: 'm1', role: 'user', content: 'clair', createdAt: 'x' }]), userId: OWNER_ID, orgId: ORG_ID },
         });
         const list = await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions`));
-        const item = list.find((s: any) => s.id === legacy.id);
+        const item = (list as Array<{ id: string }>).find((s) => s.id === legacy.id);
         expect(item).toMatchObject({ regime: null, status: 'idle', runtimeId: null, rev: 0, lastErrorCode: null, awaitingKey: null });
         const one = await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${legacy.id}`));
         expect(one.messages[0].content).toBe('clair');
