@@ -131,6 +131,16 @@ describe('dépôt de délégation (03 §7.1)', () => {
         expect((auth.expiresAt as Date).getTime()).toBe((fake.rows('aiRuntimeDelegation').find((d) => d.id === D2)?.expiresAt as Date).getTime());
     });
 
+    test("M1 : membre parti entre la pré-vérification et la transaction → refus, rien d'écrit", async () => {
+        await start();
+        fake.beforeTransaction = (db) => {
+            db.setTable('orgMember', db.rows('orgMember').filter((m) => m.userId !== W.A || m.organizationId !== W.O1));
+        };
+        const r = await call(server.url + base(), 'POST', as(W.A), depositBody(fake, D1, []));
+        expect(r.body).toEqual({ error: 'forbidden' });
+        expect(fake.rows('aiRuntimeDelegation')).toHaveLength(0);
+    });
+
     test('limite de 10 dépôts par heure', async () => {
         await start();
         for (let i = 0; i < 10; i++) {

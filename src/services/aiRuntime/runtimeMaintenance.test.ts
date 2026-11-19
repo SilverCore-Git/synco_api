@@ -62,4 +62,31 @@ describe('maintenance du mode runtime', () => {
         await runAiRuntimeMaintenance(deps);
         expect(fake.rows('aiChatInboxItem').map((i) => i.id)).toEqual(['recent', 'pending']);
     });
+
+    test('M1 : autorisation active vers une délégation révoquée → conversation repassée en local', async () => {
+        fake.seed('aiRuntimeDelegation', {
+            id: 'd-rev', userId: W.A, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(),
+            expiresAt: new Date(fake.now().getTime() + 86_400_000), wrap: 'srd1.a.b', mandateSignature: 's', wrapHash: 'h',
+            status: 'revoked', activeKey: null,
+        });
+        fake.seed('aiChatSession', { id: 's2', userId: W.A, orgId: W.O1, regime: 'runtime', runtimeId: W.R1, status: 'queued' });
+        fake.seed('aiSessionAuthorization', {
+            id: 'auth-2', sessionId: 's2', activeSessionId: 's2', userId: W.A, orgId: W.O1, runtimeId: W.R1, delegationId: 'd-rev',
+            expiresAt: new Date(fake.now().getTime() + 86_400_000),
+        });
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ regime: 'client', status: 'idle' });
+        expect(fake.rows('aiSessionAuthorization')[0]).toMatchObject({ activeSessionId: null });
+    });
+
+    test("M1 : délégation active d'un ex-membre → révoquée (member_left)", async () => {
+        fake.seed('aiRuntimeDelegation', {
+            id: 'd-b', userId: W.B, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(),
+            expiresAt: new Date(fake.now().getTime() + 86_400_000), wrap: 'srd1.a.b', mandateSignature: 's', wrapHash: 'h',
+            status: 'active', activeKey: `${W.B}:${W.R1}`,
+        });
+        fake.setTable('orgMember', fake.rows('orgMember').filter((m) => m.userId !== W.B));
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiRuntimeDelegation')[0]).toMatchObject({ status: 'revoked', revokedReason: 'member_left' });
+    });
 });

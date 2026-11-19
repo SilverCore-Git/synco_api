@@ -84,11 +84,30 @@ describe('bascule vers le runtime (04 §5)', () => {
         expect(session('conv-b').regime).toBeNull();
     });
 
-    test('tout ou rien : un conflit ne laisse aucune trace (rev, clé, entrée, autorisation)', async () => {
-        const r = await call(base('legacy-server') + '/switch-to-runtime', 'POST', as(W.A), switchBody('legacy-server', { baseRev: 5 }));
-        expect(r.body).toEqual({ error: 'rev_conflict' });
-        expect(session('legacy-server')).toMatchObject({ regime: null, encryptionScheme: null, rev: 0 });
-        for (const m of ['aiConversationKey', 'aiRuntimeDelegationEntry', 'aiSessionAuthorization']) expect(fake.rows(m)).toHaveLength(0);
+    test('tout ou rien : un échec DANS la transaction (après la bascule de la ligne) ne laisse aucune trace', async () => {
+        // La pré-vérification ne voit pas de CK ; une CK concurrente apparaît au début de la
+        // transaction : la création de la clé échoue APRÈS l'updateMany de la conversation.
+        fake.beforeTransaction = (db) => {
+            db.seed('aiConversationKey', { sessionId: 'legacy-server', userId: W.A, encryptedKey: 'concurrente' });
+        };
+        const r = await call(base('legacy-server') + '/switch-to-runtime', 'POST', as(W.A), switchBody('legacy-server'));
+        expect(r.status).toBe(409);
+        expect(session('legacy-server')).toMatchObject({ regime: null, encryptionScheme: null, rev: 0, leaseEpoch: 0, runtimeId: null });
+        expect(fake.rows('aiConversationKey').map((k) => k.encryptedKey)).toEqual(['concurrente']);
+        expect(fake.rows('aiRuntimeDelegationEntry')).toHaveLength(0);
+        expect(fake.rows('aiSessionAuthorization')).toHaveLength(0);
+        expect(fake.rows('aiChatSessionEvent')).toHaveLength(0);
+        expect(recorded.notifications).toHaveLength(0);
+    });
+
+    test('M1 : délégation révoquée entre la pré-vérification et la transaction → aucune autorisation créée', async () => {
+        fake.beforeTransaction = (db) => {
+            Object.assign(db.rows('aiRuntimeDelegation')[0], { status: 'revoked', activeKey: null });
+        };
+        const r = await call(base('legacy-server') + '/switch-to-runtime', 'POST', as(W.A), switchBody('legacy-server'));
+        expect(r.body).toEqual({ error: 'delegation_revoked' });
+        expect(session('legacy-server').regime).toBeNull();
+        expect(fake.rows('aiSessionAuthorization')).toHaveLength(0);
     });
 
     test('refus : régime server en attente, schéma inconnu, déjà runtime, clair dans l’historique, mauvais ref', async () => {

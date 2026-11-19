@@ -8,7 +8,7 @@ import {
     type DelegationEntryInput,
     type RawEntry,
 } from './conversationValidation.js';
-import { err, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
+import { AbortTx, err, errorTag, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { checkRuntimeEligibility, exitRuntimeRegime, recordStatusChange, type ExitReason } from './conversationLifecycle.js';
 import { z } from 'zod';
 import type { delegationDepositSchema } from './conversationValidation.js';
@@ -140,6 +140,10 @@ export async function depositDelegation(
     const expiresAt = new Date(body.exp * 1000);
     try {
         await ctx.db.$transaction(async (tx) => {
+            // Revalidation de l'appartenance dans la transaction (M1, face à revokeOrgMembership) ;
+            // le reliquat de course est rattrapé par la maintenance (sweepOrphanDelegations).
+            const stillMember = await tx.orgMember.findFirst({ where: { organizationId: orgId, userId }, select: { id: true } });
+            if (!stillMember) throw new AbortTx('forbidden');
             const previous = await tx.aiRuntimeDelegation.findMany({
                 where: { activeKey },
                 select: { id: true },
@@ -181,6 +185,7 @@ export async function depositDelegation(
             }
         });
     } catch (e) {
+        if (e instanceof AbortTx) return err(e.code);
         if (isUniqueViolation(e)) return err('delegation_invalid');
         throw e;
     }
@@ -363,36 +368,108 @@ export async function revokeDelegations(
     const targets = await ctx.db.aiRuntimeDelegation.findMany({ where, select: { id: true, userId: true, runtimeId: true } });
     const done: string[] = [];
     for (const d of targets) {
-        const moved = await ctx.db.aiRuntimeDelegation.updateMany({
-            where: { id: d.id, status: 'active' },
-            data: {
-                status: reason === 'expired' ? 'expired' : 'revoked',
-                activeKey: null,
-                revokedAt: ctx.now,
-                revokedReason: reason === 'expired' ? null : reason,
-            },
-        });
-        if (moved.count !== 1) continue;
-        done.push(d.id);
-        const auths = await ctx.db.aiSessionAuthorization.findMany({
-            where: { delegationId: d.id, revokedAt: null, activeSessionId: { not: null } },
-            select: { sessionId: true },
-        });
-        for (const a of auths) await exitRuntimeRegime(ctx, a.sessionId, EXIT_REASON[reason], reason === 'user_revoked' ? 'user' : 'api');
-        // Filet : toute autorisation encore rattachée à cette délégation est close.
-        await ctx.db.aiSessionAuthorization.updateMany({
-            where: { delegationId: d.id, revokedAt: null },
-            data: { activeSessionId: null, revokedAt: ctx.now, revokedReason: EXIT_REASON[reason] },
-        });
-        await ctx.db.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: d.id } });
-        await ctx.deps.notifyRuntime(d.runtimeId, {
-            type: 'delegation.revoked',
-            userId: d.userId,
-            delegationId: d.id,
-            reason,
-        });
+        // Une erreur sur une délégation n'interrompt pas les suivantes (M1) ; la maintenance
+        // (sweepOrphanAuthorizations) termine ce qui serait resté à mi-chemin.
+        try {
+            if (await revokeOne(ctx, d, reason)) done.push(d.id);
+        } catch (error) {
+            console.error('[aiRuntime] révocation de délégation interrompue:', errorTag(error));
+        }
     }
     return done;
+}
+
+async function revokeOne(
+    ctx: ServiceCtx,
+    d: { id: string; userId: string; runtimeId: string },
+    reason: RevokeReason,
+): Promise<boolean> {
+    const moved = await ctx.db.aiRuntimeDelegation.updateMany({
+        where: { id: d.id, status: 'active' },
+        data: {
+            status: reason === 'expired' ? 'expired' : 'revoked',
+            activeKey: null,
+            revokedAt: ctx.now,
+            revokedReason: reason === 'expired' ? null : reason,
+        },
+    });
+    if (moved.count !== 1) return false;
+    await closeAuthorizationsOf(ctx, d.id, EXIT_REASON[reason], reason === 'user_revoked' ? 'user' : 'api');
+    await ctx.db.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: d.id } });
+    await ctx.deps.notifyRuntime(d.runtimeId, { type: 'delegation.revoked', userId: d.userId, delegationId: d.id, reason });
+    return true;
+}
+
+/** Sort du régime runtime chaque conversation autorisée par cette délégation, puis clôt les autorisations. */
+async function closeAuthorizationsOf(
+    ctx: ServiceCtx,
+    delegationId: string,
+    reason: ExitReason,
+    actor: 'user' | 'api',
+): Promise<void> {
+    const auths = await ctx.db.aiSessionAuthorization.findMany({
+        where: { delegationId, revokedAt: null, activeSessionId: { not: null } },
+        select: { sessionId: true },
+    });
+    for (const a of auths) {
+        try {
+            await exitRuntimeRegime(ctx, a.sessionId, reason, actor);
+        } catch (error) {
+            console.error('[aiRuntime] sortie du régime runtime interrompue:', errorTag(error));
+        }
+    }
+    // Filet : toute autorisation encore rattachée à cette délégation est close.
+    await ctx.db.aiSessionAuthorization.updateMany({
+        where: { delegationId, revokedAt: null },
+        data: { activeSessionId: null, revokedAt: ctx.now, revokedReason: reason },
+    });
+}
+
+/**
+ * Maintenance (M1) : autorisations actives dont la délégation n'est plus active ou a expiré
+ * (révocation interrompue, course bascule/révocation) → conversations repassées en local.
+ */
+export async function sweepOrphanAuthorizations(ctx: ServiceCtx): Promise<number> {
+    const auths = await ctx.db.aiSessionAuthorization.findMany({
+        where: { revokedAt: null, activeSessionId: { not: null } },
+        select: { delegationId: true },
+    });
+    const ids = [...new Set(auths.map((a) => a.delegationId))];
+    if (!ids.length) return 0;
+    const live = await ctx.db.aiRuntimeDelegation.findMany({
+        where: { id: { in: ids }, status: 'active', expiresAt: { gt: ctx.now } },
+        select: { id: true },
+    });
+    const liveIds = new Set(live.map((d) => d.id));
+    let closed = 0;
+    for (const id of ids) {
+        if (liveIds.has(id)) continue;
+        try {
+            await closeAuthorizationsOf(ctx, id, 'delegation_revoked', 'api');
+            closed++;
+        } catch (error) {
+            console.error('[aiRuntime] autorisations orphelines non closes:', errorTag(error));
+        }
+    }
+    return closed;
+}
+
+/**
+ * Maintenance (M1) : délégation active d'un utilisateur qui n'est plus membre de l'org (dépôt
+ * concurrent d'un départ) → révoquée (`member_left`).
+ */
+export async function sweepOrphanDelegations(ctx: ServiceCtx): Promise<number> {
+    const active = await ctx.db.aiRuntimeDelegation.findMany({ where: { status: 'active' }, select: { userId: true, orgId: true } });
+    let revoked = 0;
+    const seen = new Set<string>();
+    for (const d of active) {
+        const key = `${d.userId}|${d.orgId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const member = await ctx.db.orgMember.findFirst({ where: { organizationId: d.orgId, userId: d.userId }, select: { id: true } });
+        if (!member) revoked += (await revokeDelegations(ctx, { orgId: d.orgId, userId: d.userId }, 'member_left')).length;
+    }
+    return revoked;
 }
 
 /** Révocation par un admin : délégation de cette org (03 §8). */

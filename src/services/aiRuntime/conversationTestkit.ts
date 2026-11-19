@@ -316,6 +316,8 @@ class FakeDelegate {
 export class FakeDb {
     private tables = new Map<string, Row[]>();
     private delegates = new Map<string, FakeDelegate>();
+    /** Appelé une fois, au début de la prochaine transaction interactive (avant son instantané). */
+    beforeTransaction: ((db: FakeDb) => void) | null = null;
     /** Horloge contrôlée par le test. */
     clock = new Date('2026-11-18T10:00:00.000Z');
 
@@ -352,6 +354,10 @@ export class FakeDb {
 
     async $transaction<T>(fn: ((tx: FakeDb) => Promise<T>) | Promise<unknown>[]): Promise<T | unknown[]> {
         if (Array.isArray(fn)) return Promise.all(fn);
+        // Écriture concurrente déjà validée au moment où la transaction commence (tests de course).
+        const hook = this.beforeTransaction;
+        this.beforeTransaction = null;
+        hook?.(this);
         const snapshot = new Map([...this.tables].map(([k, v]) => [k, structuredClone(v)]));
         try {
             return await fn(this.asProxy());

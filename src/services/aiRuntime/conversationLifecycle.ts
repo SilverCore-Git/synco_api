@@ -250,6 +250,14 @@ export async function switchToRuntime(
 
     try {
         const result = await ctx.db.$transaction(async (tx) => {
+            // Verrou et revalidation de la délégation DANS la transaction (M1) : une révocation
+            // concurrente soit attend ce commit (puis voit et révoque la nouvelle autorisation),
+            // soit l'a précédé (count = 0 → rien n'est écrit).
+            const stillActive = await tx.aiRuntimeDelegation.updateMany({
+                where: { id: delegation.id, status: 'active', expiresAt: { gt: ctx.now } },
+                data: { updatedAt: ctx.now },
+            });
+            if (stillActive.count !== 1) throw new AbortTx('delegation_revoked');
             const moved = await tx.aiChatSession.updateMany({
                 where: {
                     id: sessionId,
