@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma.js';
 import { Router, Request, Response } from 'express';
-import { checkLegacyPatch, canChangeEncryptionScheme } from '@/services/aiRuntime/conversationState.js';
+import { canChangeEncryptionScheme, checkConvContent } from '@/services/aiRuntime/conversationState.js';
+import { applyLegacyPatch } from '@/services/aiRuntime/conversationLegacyPatch.js';
 import { exitRuntimeRegime } from '@/services/aiRuntime/conversationLifecycle.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
@@ -130,6 +131,11 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
             res.status(400).json({ error: 'encryptionScheme inconnu' });
             return;
         }
+        const contentError = checkConvContent(encryptionScheme ?? null, { messages, title });
+        if (contentError) {
+            res.status(400).json({ error: contentError });
+            return;
+        }
         if (regime !== undefined && regime !== null && regime !== 'client' && regime !== 'server') {
             res.status(400).json({ error: 'regime invalide' });
             return;
@@ -176,24 +182,15 @@ router.patch('/:sessionId', async (req: Request, res: Response): Promise<void> =
         // Once a session is flagged E2EE (gateway provider), the scheme can never be cleared or
         // changed by a later PATCH — prevents an accidental/malicious downgrade back to plaintext.
         // Refonte Synco AI : en régime runtime, seul le runtime écrit messages/status/pendingToolCall
-        // (409 runtime_owned, docs/plan/03 §6.2) ; null → * limité aux schémas connus.
-        const refusal = checkLegacyPatch(existing, { title, messages, status, pendingToolCall, encryptionScheme });
-        if (refusal) {
-            res.status(refusal.status).json({ error: refusal.error });
+        // (409 runtime_owned, docs/plan/03 §6.2) ; null → * limité aux schémas connus ; écriture
+        // conditionnée à l'état lu (une bascule concurrente vers le runtime gagne → 409).
+        const outcome = await applyLegacyPatch(prisma, existing, { title, messages, status, pendingToolCall, encryptionScheme });
+        if (!outcome.ok) {
+            res.status(outcome.status).json({ error: outcome.error });
             return;
         }
 
-        const dataToUpdate: any = {};
-        if (title !== undefined) dataToUpdate.title = title;
-        if (messages !== undefined) dataToUpdate.messages = JSON.stringify(messages);
-        if (status !== undefined) dataToUpdate.status = status;
-        if (pendingToolCall !== undefined) dataToUpdate.pendingToolCall = pendingToolCall;
-        if (!existing.encryptionScheme && encryptionScheme !== undefined) dataToUpdate.encryptionScheme = encryptionScheme;
-
-        const updated = await prisma.aiChatSession.update({
-            where: { id: sessionId },
-            data: dataToUpdate
-        });
+        const updated = await prisma.aiChatSession.findUniqueOrThrow({ where: { id: sessionId } });
 
         res.json({ ...updated, messages: messages !== undefined ? messages : JSON.parse(updated.messages) });
     } catch (error) {

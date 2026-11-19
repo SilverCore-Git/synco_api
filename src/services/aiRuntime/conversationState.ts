@@ -1,4 +1,4 @@
-import { CONV_SCHEME, ENCRYPTION_SCHEMES, type InboxKind } from './conversationValidation.js';
+import { CONV_SCHEME, ENCRYPTION_SCHEMES, encryptedMessagesSchema, isGcm1, type InboxKind } from './conversationValidation.js';
 
 /**
  * Règles pures de la machine à états d'une conversation (synco_ai_runtime/docs/plan/08) et de
@@ -122,6 +122,9 @@ export function checkLegacyPatch(existing: RegimeView, body: LegacyPatchBody): L
             return { status: 400, error: 'encryptionScheme inconnu' };
         }
     }
+    const scheme = existing.encryptionScheme ?? (typeof body.encryptionScheme === 'string' ? body.encryptionScheme : null);
+    const content = checkConvContent(scheme, body);
+    if (content) return { status: 400, error: content };
     return null;
 }
 
@@ -131,5 +134,19 @@ export function checkLegacyPatch(existing: RegimeView, body: LegacyPatchBody): L
  */
 export function serverRegimeRefusal(session: RegimeView): 'runtime_owned' | null {
     if (isRuntimeOwned(session) || session.encryptionScheme === CONV_SCHEME) return 'runtime_owned';
+    return null;
+}
+
+/**
+ * Une conversation `conv-gcm1-v1` ne contient jamais de clair (03 §6.3), quel que soit son régime :
+ * `messages` au format chiffré et `title` en `gcm1:`, au POST comme au PATCH. `scheme` = schéma
+ * effectif après l'écriture.
+ */
+export function checkConvContent(scheme: string | null, body: { messages?: unknown; title?: unknown }): string | null {
+    if (scheme !== CONV_SCHEME) return null;
+    if (body.messages !== undefined && !encryptedMessagesSchema.safeParse(body.messages).success) {
+        return 'messages chiffrés (gcm1:) attendus pour une conversation conv-gcm1-v1';
+    }
+    if (body.title !== undefined && !isGcm1(body.title)) return 'titre chiffré (gcm1:) attendu pour une conversation conv-gcm1-v1';
     return null;
 }
