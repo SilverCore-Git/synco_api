@@ -373,7 +373,7 @@ describe('chaque route prévue atteint le routeur de son lot', () => {
     });
 });
 
-describe('socle réel : canal fermé par défaut, routeurs vides', () => {
+describe('socle réel : canal fermé par défaut, routeurs des lots montés', () => {
     test('toute requête du canal interne, connue ou non, est refusée 503 runtime_disabled', async () => {
         const paths: Array<[Method, string]> = [
             ['post', '/api/runtime/v1/register'],
@@ -387,11 +387,16 @@ describe('socle réel : canal fermé par défaut, routeurs vides', () => {
         }
     });
 
-    test('les routes utilisateur prévues ne répondent pas encore (routeurs vides)', async () => {
+    // Depuis l'intégration de L02 et L03, les routeurs ne sont plus vides : chaque route utilisateur
+    // prévue doit être prise en charge par le routeur de son lot, et ne jamais retomber sur la
+    // sentinelle de fin de chaîne (404 { owner: 'none' }).
+    test('les routes utilisateur prévues sont prises en charge par les routeurs des lots', async () => {
         for (const spec of Object.values(USER_SPEC)) {
             for (const [method, path] of spec.routes) {
                 const url = concrete(join(spec.prefix, path));
-                expect({ url, ...(await hit(realUrl, method, url)) }).toEqual({ url, status: 404, body: { owner: 'none' } });
+                const res = await hit(realUrl, method, url);
+                expect({ url, fellThrough: res.status === 404 && JSON.stringify(res.body) === JSON.stringify({ owner: 'none' }) })
+                    .toEqual({ url, fellThrough: false });
             }
         }
     });
