@@ -30,28 +30,31 @@ export function buildToolManifest(tools: readonly ToolSpec[]): ToolManifestEntry
 
 export type ToolOutcome = { ok: true; data: unknown } | { ok: false; status: number; message: string };
 
+export interface ToolLease {
+    sessionId: string;
+    runtimeId: string;
+    leaseEpoch: number;
+}
+
 /**
- * `userId` et `orgId` viennent de l'autorisation, jamais du corps. Le résultat (ou l'erreur métier
- * destinée au modèle) est renvoyé en clair au runtime ; le worker le chiffre avant de l'enregistrer.
+ * Conditions communes à toute action d'outil faite pour le runtime (outils `server` de 04 §5, et
+ * actions des outils du worker qui passent par une route dédiée : `create_thread` →
+ * `POST /e2ee/threads`, `create_file` → `POST /e2ee/cdn/uploads`) :
+ *   1. module IA actif dans l'org (`ai_disabled`) ;
+ *   2. D5 : un outil `deny` dans la politique de l'org n'est jamais exécuté, même si le worker
+ *      l'ignore (`tool_denied_by_policy`) ; `ask` reste du ressort du worker ;
+ *   3. canal runtime : seul le worker qui détient le bail courant fait agir l'utilisateur (07 §4,
+ *      `lease_conflict`).
  */
-export async function executeServerTool(
-    ctx: ServiceCtx,
-    orgId: string,
-    userId: string,
-    name: string,
-    args: unknown,
-    lease?: { sessionId: string; runtimeId: string; leaseEpoch: number },
-): Promise<Result<ToolOutcome>> {
+export async function checkToolGate(ctx: ServiceCtx, orgId: string, name: string, lease?: ToolLease): Promise<Result<null>> {
     const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { features: true, activeModules: true } });
     const features = Array.isArray(org?.features) ? (org.features as unknown[]) : [];
     const modules = (org?.activeModules ?? {}) as Record<string, unknown>;
     if (!org || !features.includes('ai') || modules.ai !== true) return err('ai_disabled');
 
-    // D5 appliquée aussi par l'API : un outil `deny` n'est jamais exécuté, même si le worker l'ignore.
     const policy = await ctx.deps.readPolicy(modules.aiConfig);
     if (policy.toolPolicy[name] === 'deny') return err('tool_denied_by_policy');
 
-    // Canal runtime : seul le worker qui détient le bail courant fait agir l'utilisateur (07 §4).
     if (lease) {
         const held = await ctx.db.aiChatSession.findFirst({
             where: {
@@ -65,6 +68,23 @@ export async function executeServerTool(
         });
         if (!held) return err('lease_conflict');
     }
+    return ok(null);
+}
+
+/**
+ * `userId` et `orgId` viennent de l'autorisation, jamais du corps. Le résultat (ou l'erreur métier
+ * destinée au modèle) est renvoyé en clair au runtime ; le worker le chiffre avant de l'enregistrer.
+ */
+export async function executeServerTool(
+    ctx: ServiceCtx,
+    orgId: string,
+    userId: string,
+    name: string,
+    args: unknown,
+    lease?: ToolLease,
+): Promise<Result<ToolOutcome>> {
+    const gate = await checkToolGate(ctx, orgId, name, lease);
+    if (!gate.ok) return gate;
 
     const perm = await ctx.deps.getPermission(userId, { orgId });
     if (!perm) return err('forbidden');

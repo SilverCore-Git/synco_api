@@ -5,9 +5,10 @@ import { validateRequest } from '../middleware/validation.js';
 import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
-import { isSpaceMember, requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
+import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
+import { createThread } from '@/services/threadCreationService.js';
 
 const router = Router();
 
@@ -120,112 +121,14 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
 
     try {
 
-      const orgId = String(req.params.orgId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = req.body;
       const userId = req.user!.sub;
-
-      const org = await prisma.organization.findUnique({ where: { id: orgId } });
-      if (!org) {
-        res.status(404).json({ error: 'Organization not found' });
+      // Logique métier partagée avec le canal du runtime Synco AI (threadCreationService.ts).
+      const result = await createThread({ userId, keyCreatorId: userId }, { kind: 'org', orgId: String(req.params.orgId) }, req.body);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
         return;
       }
-
-      const perm = await getPermission(userId, { orgId });
-      if (!perm || !perm.permissions['THREAD_CREATE']) {
-        res.status(403).json({ error: 'Forbidden: you cannot create threads in this organization' });
-        return;
-      }
-      if (isPrivate && !perm.permissions['THREAD_CREATE_PRIVATE']) {
-        res.status(403).json({ error: 'Vous ne pouvez pas créer de thread privé ici' });
-        return;
-      }
-
-      const category = await prisma.category.findFirst({
-        where: { id: categoryId, organizationId: orgId },
-      });
-      if (!category)
-      {
-        res.status(404).json({ error: 'Category not found in this organization' });
-        return;
-      }
-
-      let calculatedMembers: string[] = [];
-      if (isPrivate) {
-        calculatedMembers = accessMembersId || [];
-      } else {
-        calculatedMembers = keys && keys.length > 0 ? keys.map((k: any) => k.userId) : [userId];
-      }
-
-      if (!calculatedMembers.includes(userId))
-      {
-        calculatedMembers.push(userId);
-      }
-
-      // Added members must belong to the carrying organization.
-      if (calculatedMembers.length > 0) {
-        const validMembers = await prisma.orgMember.count({
-          where: { userId: { in: calculatedMembers }, organizationId: orgId },
-        });
-        if (validMembers !== calculatedMembers.length) {
-          res.status(400).json({ error: "Un ou plusieurs membres ne font pas partie de l'organisation" });
-          return;
-        }
-      }
-
-      // Same for ThreadKey recipients (same pattern as C7).
-      const keyRecipients: string[] = (keys ?? []).map((k: { userId: string }) => k.userId);
-      if (keyRecipients.length > 0) {
-        const validRecipients = await prisma.orgMember.count({
-          where: { userId: { in: keyRecipients }, organizationId: orgId },
-        });
-        if (validRecipients !== keyRecipients.length) {
-          res.status(400).json({ error: "Un ou plusieurs destinataires de clé ne sont pas membres" });
-          return;
-        }
-      }
-
-      const thread = await prisma.thread.create({
-        data: {
-          name,
-          type,
-          index,
-          categoryId,
-          ownerId: userId,
-          membersId: calculatedMembers,
-          organizationId: orgId,
-          isReadOnly: isReadOnly || false,
-          isPrivate: isPrivate || false,
-          writersId: writersId || [],
-          // Tous les salons (texte ET vocal) doivent être E2EE — un salon
-          // vocal créé sans ThreadKey ne pourrait plus jamais être chiffré.
-          e2eeKeys: keys && keys.length > 0 ? {
-            // FC4 §2 : creatorId est toujours l'appelant authentifié, jamais
-            // une valeur du corps de la requête — commitment/signature sont
-            // partagés par tout le lot (une seule ThreadKey, un scellé par
-            // destinataire).
-            create: keys.map((k: { userId: string; encryptedKey: string }) => ({
-              userId: k.userId,
-              encryptedKey: k.encryptedKey,
-              creatorId: userId,
-              commitment: commitment ?? null,
-              signature: signature ?? null,
-            }))
-          } : undefined
-        },
-      });
-
-      const response: Thread = parsePrismaThread(thread);
-
-      const eventPayload = { orgId, thread: response };
-      if (response.isPrivate) {
-          response.membersId.forEach(uid => {
-              io.to(`user:${uid}`).emit("thread:created", eventPayload);
-          });
-      } else {
-          io.to(`org:${orgId}`).emit("thread:created", eventPayload);
-      }
-
-      res.status(201).json(response);
+      res.status(201).json(result.data.thread);
 
     } 
     catch (error) {
@@ -240,115 +143,14 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
     
   try {
 
-      const spaceId = String(req.params.spaceId);
-      const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = req.body;
       const userId = req.user!.sub;
-
-      const space = await prisma.workSpace.findUnique({ where: { id: spaceId } });
-      if (!space)
-      {
-        res.status(404).json({ error: 'WorkSpace not found' });
+      // Logique métier partagée avec le canal du runtime Synco AI (threadCreationService.ts).
+      const result = await createThread({ userId, keyCreatorId: userId }, { kind: 'space', spaceId: String(req.params.spaceId) }, req.body);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
         return;
       }
-
-      const perm = await getPermission(userId, { spaceId });
-      if (!perm || !perm.permissions['THREAD_CREATE']) {
-        res.status(403).json({ error: 'Forbidden: you cannot create threads in this space' });
-        return;
-      }
-      if (isPrivate && !perm.permissions['THREAD_CREATE_PRIVATE']) {
-        res.status(403).json({ error: 'Vous ne pouvez pas créer de thread privé dans ce space' });
-        return;
-      }
-      // THREAD_CREATE est accordé à MEMBER par défaut : sans ce contrôle, tout
-      // membre de l'org créait des salons dans un espace restreint (audit QA12).
-      if (!(await isSpaceMember(userId, spaceId, perm))) {
-        res.status(403).json({ error: "Unauthorized: vous n'êtes pas membre de cet espace" });
-        return;
-      }
-
-      const category = await prisma.category.findFirst({
-        where: { id: categoryId, workspaceId: spaceId },
-      });
-      if (!category)
-      {
-        res.status(404).json({ error: 'Category not found in this space' });
-        return;
-      }
-
-      let calculatedMembers: string[] = [];
-      if (isPrivate) {
-        calculatedMembers = accessMembersId || [];
-      } else {
-        calculatedMembers = keys && keys.length > 0 ? keys.map((k: any) => k.userId) : [userId];
-      }
-
-      if (!calculatedMembers.includes(userId))
-      {
-        calculatedMembers.push(userId);
-      }
-
-      // Added members must belong to the space's organization.
-      if (calculatedMembers.length > 0) {
-        const validMembers = await prisma.orgMember.count({
-          where: { userId: { in: calculatedMembers }, organizationId: space.orgId },
-        });
-        if (validMembers !== calculatedMembers.length) {
-          res.status(400).json({ error: "Un ou plusieurs membres ne font pas partie de l'organisation" });
-          return;
-        }
-      }
-
-      // Same for ThreadKey recipients (same pattern as C7).
-      const keyRecipients: string[] = (keys ?? []).map((k: { userId: string }) => k.userId);
-      if (keyRecipients.length > 0) {
-        const validRecipients = await prisma.orgMember.count({
-          where: { userId: { in: keyRecipients }, organizationId: space.orgId },
-        });
-        if (validRecipients !== keyRecipients.length) {
-          res.status(400).json({ error: "Un ou plusieurs destinataires de clé ne sont pas membres" });
-          return;
-        }
-      }
-
-      const thread = await prisma.thread.create({
-        data: {
-          name,
-          type,
-          index,
-          categoryId,
-          ownerId: userId,
-          membersId: calculatedMembers,
-          workspaceId: spaceId,
-          isReadOnly: isReadOnly || false,
-          isPrivate: isPrivate || false,
-          writersId: writersId || [],
-          // Tous les salons (texte ET vocal) doivent être E2EE — un salon
-          // vocal créé sans ThreadKey ne pourrait plus jamais être chiffré.
-          e2eeKeys: keys && keys.length > 0 ? {
-            create: keys.map((k: { userId: string; encryptedKey: string }) => ({
-              userId: k.userId,
-              encryptedKey: k.encryptedKey,
-              creatorId: userId,
-              commitment: commitment ?? null,
-              signature: signature ?? null,
-            }))
-          } : undefined
-        },
-      });
-
-      const response: Thread = parsePrismaThread(thread);
-
-      const eventPayload = { orgId: space.orgId, thread: response };
-      if (response.isPrivate) {
-          response.membersId.forEach(uid => {
-              io.to(`user:${uid}`).emit("thread:created", eventPayload);
-          });
-      } else {
-          io.to(`org:${space.orgId}`).emit("thread:created", eventPayload);
-      }
-
-      res.status(201).json(response);
+      res.status(201).json(result.data.thread);
 
     } 
     catch (error) {

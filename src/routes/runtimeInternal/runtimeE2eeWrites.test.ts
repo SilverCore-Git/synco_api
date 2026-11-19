@@ -1,0 +1,240 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
+import { call, makeTestDeps, startChannelApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
+import { createRuntimeDelegationsRouter } from './delegations.js';
+import { createRuntimeConversationsRouter } from './conversations.js';
+import { createRuntimeE2eeRouter } from './e2ee.js';
+
+// Canal interne, écritures E2EE pour le compte de l'utilisateur (04 §4.3, L03b) :
+// POST /e2ee/threads (outil create_thread) et POST /e2ee/cdn/uploads (outil create_file).
+// Second verrou PERMISSIF (conversationTestApp.ts) : chaque refus vient de la logique de la route.
+// Le service de création de salon est le VRAI (threadCreationService, celui de routes/threads.ts) ;
+// celui d'envoi CDN est remplacé par un enregistreur (il exige base et CDN : testé par
+// src/cdn/cdnTransfers.test.ts en recette).
+
+let fake: FakeDb;
+let server: TestServer;
+let recorded: Recorded;
+let orgCategory: string;
+let spaceCategory: string;
+const DA = 'deleg-a';
+const DB_ = 'deleg-b';
+const DAY = 86_400_000;
+
+async function start(options: TestDepsOptions = {}): Promise<void> {
+    const t = makeTestDeps(fake, options);
+    recorded = t.recorded;
+    server = await startChannelApp([
+        createRuntimeDelegationsRouter(t.deps),
+        createRuntimeConversationsRouter(t.deps),
+        createRuntimeE2eeRouter(t.deps),
+    ]);
+}
+
+beforeEach(async () => {
+    fake = new FakeDb();
+    seedWorld(fake);
+    const exp = new Date(fake.now().getTime() + DAY);
+    for (const [id, userId] of [[DA, W.A], [DB_, W.B]] as const) {
+        fake.seed('aiRuntimeDelegation', {
+            id, userId, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(), expiresAt: exp, wrap: `srd1.${id}.x`,
+            mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${userId}:${W.R1}`,
+        });
+    }
+    fake.seed('aiRuntimeDelegationEntry', { delegationId: DA, kind: 'space', ref: W.S1, version: 1, ciphertext: sre1(), writtenBy: 'client' });
+    for (const [id, userId, delegationId, authId] of [['conv-a', W.A, DA, 'auth-a'], ['conv-b', W.B, DB_, 'auth-b']] as const) {
+        fake.seed('aiChatSession', {
+            id, userId, orgId: W.O1, regime: 'runtime', runtimeId: W.R1, status: 'running', encryptionScheme: 'conv-gcm1-v1',
+            messages: JSON.stringify([encMessage('m1')]), title: gcm1('t'), rev: 1,
+        });
+        fake.seed('aiSessionAuthorization', {
+            id: authId, sessionId: id, activeSessionId: id, userId, orgId: W.O1, runtimeId: W.R1, delegationId, expiresAt: exp,
+        });
+    }
+    orgCategory = String(fake.seed('category', { organizationId: W.O1 }).id);
+    spaceCategory = String(fake.seed('category', { workspaceId: W.S1 }).id);
+    fake.seed('category', { organizationId: W.O2 });
+    await start();
+});
+
+afterEach(async () => {
+    await server.close();
+});
+
+const url = (p: string) => `${server.url}/api/runtime/v1${p}`;
+const headers = (authId: string) => ({ 'x-test-runtime': W.R1, 'x-test-org': W.O1, 'x-synco-auth': authId });
+const A = headers('auth-a');
+
+async function lease(sessionId = 'conv-a', h = A): Promise<number> {
+    const r = await call(url(`/conversations/${sessionId}/lease`), 'POST', h, {});
+    return (r.body as { leaseEpoch: number }).leaseEpoch;
+}
+
+const COMMITMENT = Buffer.alloc(32, 7).toString('base64');
+const SIGNATURE = Buffer.alloc(64, 9).toString('base64');
+
+function threadBody(leaseEpoch: number, extra: Record<string, unknown> = {}) {
+    return {
+        leaseEpoch, name: 'Projets', type: 'text', index: 0, categoryId: orgCategory,
+        keys: [{ userId: W.A, encryptedKey: 'sealed-a' }, { userId: W.B, encryptedKey: 'sealed-b' }],
+        commitment: COMMITMENT, signature: SIGNATURE, ...extra,
+    };
+}
+
+describe('POST /e2ee/threads — salon créé pour l’utilisateur (03 §10)', () => {
+    test("salon de l'org : propriétaire = utilisateur de l'autorisation, clés rt1:<délégation>, évènement émis", async () => {
+        const epoch = await lease();
+        const r = await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch));
+        expect(r.status).toBe(201);
+        const thread = r.body as { id: string; ownerId: string; membersId: string[]; workspaceId?: string };
+        expect(thread).toMatchObject({ ownerId: W.A, membersId: [W.A, W.B], name: 'Projets' });
+        const keys = fake.rows('threadKey').filter((k) => k.threadId === thread.id);
+        expect(keys.map((k) => [k.userId, k.creatorId, k.commitment, k.signature])).toEqual([
+            [W.A, `rt1:${DA}`, COMMITMENT, SIGNATURE],
+            [W.B, `rt1:${DA}`, COMMITMENT, SIGNATURE],
+        ]);
+        expect(recorded.threadEvents).toEqual([{ rooms: [`org:${W.O1}`], orgId: W.O1, threadId: thread.id }]);
+
+        // Puis le runtime ajoute l'entrée de la clé qu'il a créée à la délégation (règle L03, 03 §10).
+        const entry = { entries: [{ kind: 'thread', ref: thread.id, version: 1, ciphertext: sre1(thread.id) }] };
+        expect((await call(url(`/delegations/${DA}/entries`), 'POST', A, entry)).status).toBe(201);
+        // …mais pas à la délégation d'un autre utilisateur, même avec l'autorisation de celui-ci.
+        expect((await call(url(`/delegations/${DB_}/entries`), 'POST', headers('auth-b'), entry)).body).toEqual({ error: 'forbidden' });
+    });
+
+    test("salon d'un espace de l'org dont l'utilisateur est membre", async () => {
+        const epoch = await lease();
+        const r = await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { spaceId: W.S1, categoryId: spaceCategory }));
+        expect(r.status).toBe(201);
+        expect((r.body as { workspaceId: string }).workspaceId).toBe(W.S1);
+    });
+
+    test('creatorId jamais lu du corps : tout champ inconnu est refusé', async () => {
+        const epoch = await lease();
+        for (const extra of [{ creatorId: W.B }, { ownerId: W.B }, { userId: W.B }, { orgId: W.O2 }]) {
+            expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, extra))).body).toEqual({ error: 'invalid_body' });
+        }
+        expect(fake.rows('thread').filter((t) => t.name === 'Projets')).toHaveLength(0);
+    });
+
+    test('enveloppe rt1 : commitment et signature au format attendu, ensemble ou pas du tout', async () => {
+        const epoch = await lease();
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { signature: undefined }))).body).toEqual({ error: 'invalid_body' });
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { commitment: 'abc' }))).body).toEqual({ error: 'invalid_body' });
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { commitment: undefined, signature: undefined }))).status).toBe(201);
+    });
+
+    test("espace d'une autre org ou inconnu → out_of_scope ; espace sans l'utilisateur → forbidden (même service que HTTP)", async () => {
+        const epoch = await lease();
+        fake.seed('workSpace', { id: 'space-o2', orgId: W.O2, membersId: [W.A] });
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { spaceId: 'space-o2' }))).body).toEqual({ error: 'out_of_scope' });
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { spaceId: 'nope' }))).body).toEqual({ error: 'out_of_scope' });
+        const b = await lease('conv-b', headers('auth-b'));
+        expect((await call(url('/e2ee/threads'), 'POST', headers('auth-b'), threadBody(b, { spaceId: W.S1, categoryId: spaceCategory }))).body)
+            .toEqual({ error: 'forbidden' });
+    });
+
+    test("droits de l'utilisateur : salon privé sans THREAD_CREATE_PRIVATE → forbidden ; destinataire hors org → invalid_body", async () => {
+        const b = await lease('conv-b', headers('auth-b'));
+        expect((await call(url('/e2ee/threads'), 'POST', headers('auth-b'), threadBody(b, { isPrivate: true, accessMembersId: [W.B] }))).body)
+            .toEqual({ error: 'forbidden' });
+        const epoch = await lease();
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { keys: [{ userId: W.C, encryptedKey: 'x' }] }))).body)
+            .toEqual({ error: 'invalid_body' });
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { categoryId: 'cnotacategory0000000000000' }))).body)
+            .toEqual({ error: 'not_found' });
+        expect(fake.rows('thread').filter((t) => t.name === 'Projets')).toHaveLength(0);
+    });
+
+    test('bail exigé : sans bail, epoch périmé ou bail expiré → lease_conflict, rien créé', async () => {
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(0))).body).toEqual({ error: 'lease_conflict' });
+        const epoch = await lease();
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch + 1))).body).toEqual({ error: 'lease_conflict' });
+        fake.advance(61_000);
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch))).body).toEqual({ error: 'lease_conflict' });
+        expect((await call(url('/e2ee/threads'), 'POST', A, { name: 'x' })).body).toEqual({ error: 'invalid_body' });
+        expect(fake.rows('thread').filter((t) => t.name === 'Projets')).toHaveLength(0);
+    });
+
+    test('autorisation révoquée ou expirée, délégation révoquée : bloqué avant toute écriture', async () => {
+        const epoch = await lease();
+        const auth = fake.rows('aiSessionAuthorization')[0];
+        auth.expiresAt = new Date(fake.now().getTime() - 1);
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch))).body).toEqual({ error: 'auth_expired' });
+        auth.expiresAt = new Date(fake.now().getTime() + DAY);
+        Object.assign(fake.rows('aiRuntimeDelegation')[0], { status: 'revoked', activeKey: null });
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch))).body).toEqual({ error: 'delegation_revoked' });
+        Object.assign(auth, { revokedAt: fake.now(), activeSessionId: null });
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch))).body).toEqual({ error: 'auth_revoked' });
+        expect(fake.rows('thread').filter((t) => t.name === 'Projets')).toHaveLength(0);
+    });
+});
+
+describe('politique D5 et module IA', () => {
+    test('create_thread / create_file en deny → tool_denied_by_policy, rien créé ni ouvert', async () => {
+        await server.close();
+        await start({ policy: { toolPolicy: { create_thread: 'deny', create_file: 'deny' } } });
+        const epoch = await lease();
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch))).body).toEqual({ error: 'tool_denied_by_policy' });
+        expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'tool_denied_by_policy' });
+        expect(fake.rows('thread').filter((t) => t.name === 'Projets')).toHaveLength(0);
+        expect(recorded.uploads).toHaveLength(0);
+    });
+
+    test('module IA désactivé → ai_disabled', async () => {
+        const epoch = await lease();
+        (fake.rows('organization')[0].activeModules as Record<string, unknown>).ai = false;
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch))).body).toEqual({ error: 'ai_disabled' });
+        expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'ai_disabled' });
+    });
+});
+
+function uploadBody(leaseEpoch: number, extra: Record<string, unknown> = {}) {
+    return {
+        leaseEpoch, workspaceId: W.S1, fileName: 'notes.md', size: 100, partSize: 116, mimeType: 'text/markdown',
+        encryptedFileKey: 'v3:wrapped', keyVersion: 1, iv: `v2:100:${Buffer.alloc(8).toString('base64')}`, ...extra,
+    };
+}
+
+describe('POST /e2ee/cdn/uploads — envoi CDN pour l’utilisateur (outil create_file)', () => {
+    test("espace de l'org, accessible, clé déléguée : MÊME service que la route HTTP, au nom de l'utilisateur", async () => {
+        const epoch = await lease();
+        const r = await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { folderId: 'folder-1', orgId: W.O1 }));
+        expect(r).toEqual({ status: 201, body: { tid: 't-1', fileId: 'f-1', cdnUrl: 'https://cdn.test', ticket: 'tk', expiresAt: 0, size: 100, partSize: 116, partCount: 1 } });
+        expect(recorded.uploads).toEqual([{
+            userId: W.A,
+            input: {
+                orgId: W.O1, workspaceId: W.S1, folderId: 'folder-1', fileName: 'notes.md', size: 100, partSize: 116, mimeType: 'text/markdown',
+                encryptedFileKey: 'v3:wrapped', keyVersion: 1, iv: `v2:100:${Buffer.alloc(8).toString('base64')}`,
+            },
+        }]);
+    });
+
+    test("autre org (orgId ou espace) → out_of_scope ; DM, support, message, tâche : refusés", async () => {
+        const epoch = await lease();
+        fake.seed('workSpace', { id: 'space-o2', orgId: W.O2, membersId: [W.A] });
+        expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { orgId: W.O2 }))).body).toEqual({ error: 'out_of_scope' });
+        expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { workspaceId: 'space-o2' }))).body).toEqual({ error: 'out_of_scope' });
+        for (const extra of [{ dmMessageId: 'dm-1' }, { supportTicketId: '0f0e0d0c-0b0a-4908-8706-050403020100' }, { messageId: 'm-1' }, { taskId: 't-1' }, { workspaceId: undefined }]) {
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, extra))).body).toEqual({ error: 'invalid_body' });
+        }
+        expect(recorded.uploads).toHaveLength(0);
+    });
+
+    test("espace sans l'utilisateur → forbidden ; clé de cette version absente de la délégation → key_not_delegated", async () => {
+        const epoch = await lease();
+        expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { keyVersion: 2 }))).body).toEqual({ error: 'key_not_delegated' });
+        fake.rows('workSpace')[0].membersId = [];
+        expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'forbidden' });
+        expect(recorded.uploads).toHaveLength(0);
+    });
+
+    test('bail exigé ; refus métier du service (UPLOAD, quota…) → forbidden sans message', async () => {
+        expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(0))).body).toEqual({ error: 'lease_conflict' });
+        await server.close();
+        await start({ uploadResult: { ok: false, status: 403 } });
+        const epoch = await lease();
+        expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'forbidden' });
+    });
+});

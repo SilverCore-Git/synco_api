@@ -11,6 +11,7 @@ import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 import { deleteSupportNotificationsForCreator, isSupportStaff } from '@/services/supportService.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
+import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { z } from 'zod';
 
 const router = Router();
@@ -672,6 +673,8 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
     });
 
     if (features !== undefined) emitOrgModulesUpdated(id, org.features, org.activeModules);
+    // Module IA retiré de l'abonnement : délégations du mode runtime révoquées (L03b, M2).
+    if (features !== undefined) await onOrgAiStateChanged(id);
 
     res.json({
       ...org,
@@ -727,6 +730,9 @@ router.post('/organizations/:id/ban', async (req: Request, res: Response): Promi
         // moment où ils l'apprennent.
         invalidateOrgBanState(orgId);
         notifyOrgBanned(orgId, bannedAt, org.bannedReason);
+        // Mode runtime de Synco AI : délégations révoquées (org_banned), conversations repassées
+        // en local (L03b, M2). Le second verrou refusait déjà toute requête du runtime.
+        await onOrgAiStateChanged(orgId);
 
         // Fire-and-forget, même raisonnement que l'alerte de changement
         // d'e-mail (routes/users.ts) : le bannissement est déjà effectif des
@@ -772,6 +778,9 @@ router.delete('/organizations/:id/ban', async (req: Request, res: Response): Pro
 
         invalidateOrgBanState(orgId);
         notifyOrgUnbanned(orgId);
+        // Cache de l'état IA lu par le canal du runtime invalidé (rien n'est restauré : les
+        // délégations révoquées au bannissement doivent être redéposées par les membres).
+        await onOrgAiStateChanged(orgId);
 
         // Fire-and-forget, même raisonnement que l'alerte de bannissement
         // ci-dessus : le débannissement est déjà effectif, un échec d'envoi

@@ -2,7 +2,9 @@ import express, { type NextFunction, type Request, type RequestHandler, type Res
 import type { Server } from 'http';
 import type { PermissionResult } from '@/utils/getPermission.js';
 import type { ToolSpec } from '@/services/ai/toolRegistry.js';
-import type { ConversationDeps, PushType, SessionStatusSocketPayload } from './conversationDeps.js';
+import type { ConversationDeps, PushType, SessionStatusSocketPayload, UploadTransferResult } from './conversationDeps.js';
+import type { CreateTransferInput } from '@/cdn/cdnTransfers.js';
+import { createThread, type ThreadCreationDeps } from '@/services/threadCreationService.js';
 import type { RuntimeStreamEvent } from './runtimeStreamEvents.js';
 import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimePolicy } from './runtimePolicyContract.js';
 import type { FakeDb } from './conversationTestkit.js';
@@ -23,16 +25,25 @@ export interface Recorded {
     notifications: Array<{ runtimeId: string; event: RuntimeStreamEvent }>;
     statuses: Array<{ userId: string; payload: SessionStatusSocketPayload }>;
     pushes: Array<{ userId: string; type: PushType; data: { orgId: string; sessionId: string } }>;
+    /** Appels au service d'envoi CDN (remplacé : il exige la base et la configuration du CDN). */
+    uploads: Array<{ userId: string; input: CreateTransferInput }>;
+    /** `thread:created` émis par le VRAI service de création de salon. */
+    threadEvents: Array<{ rooms: string[]; orgId: string; threadId: string }>;
 }
 
 export interface TestDepsOptions {
     policy?: Partial<OrgRuntimePolicy>;
     tools?: ToolSpec[];
     sessionAuthorization?: RequestHandler;
+    /** Réponse du service d'envoi CDN remplacé (défaut : un ticket factice). */
+    uploadResult?: UploadTransferResult;
 }
 
 function permission(role: string, isOwner: boolean): PermissionResult {
-    const permissions = { READ: true, ORG_AI: role === 'ADMIN' || isOwner } as unknown as PermissionResult['permissions'];
+    const admin = role === 'ADMIN' || isOwner;
+    const permissions = {
+        READ: true, ORG_AI: admin, THREAD_CREATE: role !== 'GUEST', THREAD_CREATE_PRIVATE: admin, UPLOAD: role !== 'GUEST',
+    } as unknown as PermissionResult['permissions'];
     return { role, isOwner, canWrite: true, isTargetOwner: false, permissions };
 }
 
@@ -58,7 +69,7 @@ export function permissiveSessionAuthorization(fake: FakeDb): RequestHandler {
 }
 
 export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { deps: ConversationDeps; recorded: Recorded } {
-    const recorded: Recorded = { notifications: [], statuses: [], pushes: [] };
+    const recorded: Recorded = { notifications: [], statuses: [], pushes: [], uploads: [], threadEvents: [] };
     const memberOf = (userId: string, orgId: string) =>
         fake.rows('orgMember').find((m) => m.userId === userId && m.organizationId === orgId);
     const orgOwner = (orgId: string) => fake.rows('organization').find((o) => o.id === orgId)?.ownerId;
@@ -75,6 +86,21 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         ...options.policy,
     };
     const tools = options.tools ?? [];
+    // Le VRAI service de création de salon (celui de routes/threads.ts), sur la base en mémoire.
+    const threadDeps: ThreadCreationDeps = {
+        db: async () => fake.asDb(),
+        async getPermission(userId, target) {
+            const orgId = target.orgId ?? String(fake.rows('workSpace').find((s) => s.id === target.spaceId)?.orgId ?? '');
+            return perm(userId, orgId);
+        },
+        async isSpaceMember(userId, spaceId, p) {
+            if (p.isOwner) return true;
+            return ((fake.rows('workSpace').find((s) => s.id === spaceId)?.membersId as string[]) ?? []).includes(userId);
+        },
+        async emit(rooms, payload) {
+            recorded.threadEvents.push({ rooms, orgId: payload.orgId, threadId: payload.thread.id });
+        },
+    };
     const deps: ConversationDeps = {
         db: async () => fake.asDb(),
         now: () => fake.now(),
@@ -117,6 +143,14 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         getToolSpec: async (name) => tools.find((t) => t.name === name),
         listTools: async () => tools,
         sessionAuthorization: options.sessionAuthorization ?? permissiveSessionAuthorization(fake),
+        createThread: (creator, target, body) => createThread(creator, target, body, threadDeps),
+        async openUploadTransfer(userId, input) {
+            recorded.uploads.push({ userId, input });
+            return options.uploadResult ?? {
+                ok: true,
+                ticket: { tid: 't-1', fileId: 'f-1', cdnUrl: 'https://cdn.test', ticket: 'tk', expiresAt: 0, size: input.size, partSize: input.partSize, partCount: 1 },
+            };
+        },
     };
     return { deps, recorded };
 }
