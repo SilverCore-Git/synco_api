@@ -169,10 +169,13 @@ describe('dépôt du certificat : règle d’URL de la crate et drapeau de déve
         }
     });
 
-    test('AI_RUNTIME_ALLOW_DEV_HTTP_URL : « true » seulement, jamais en production', () => {
+    test('AI_RUNTIME_ALLOW_DEV_HTTP_URL : « true » seulement, et seulement si NODE_ENV=development', () => {
         expect(isRuntimeDevHttpUrlAllowed({})).toBe(false);
-        expect(isRuntimeDevHttpUrlAllowed({ AI_RUNTIME_ALLOW_DEV_HTTP_URL: 'false' })).toBe(false);
-        expect(isRuntimeDevHttpUrlAllowed({ AI_RUNTIME_ALLOW_DEV_HTTP_URL: '1' })).toBe(false);
+        expect(isRuntimeDevHttpUrlAllowed({ AI_RUNTIME_ALLOW_DEV_HTTP_URL: 'false', NODE_ENV: 'development' })).toBe(false);
+        expect(isRuntimeDevHttpUrlAllowed({ AI_RUNTIME_ALLOW_DEV_HTTP_URL: '1', NODE_ENV: 'development' })).toBe(false);
+        expect(isRuntimeDevHttpUrlAllowed({ AI_RUNTIME_ALLOW_DEV_HTTP_URL: 'true' })).toBe(false);
+        expect(isRuntimeDevHttpUrlAllowed({ AI_RUNTIME_ALLOW_DEV_HTTP_URL: 'true', NODE_ENV: 'test' })).toBe(false);
+        expect(isRuntimeDevHttpUrlAllowed({ AI_RUNTIME_ALLOW_DEV_HTTP_URL: 'true', NODE_ENV: 'staging' })).toBe(false);
         expect(isRuntimeDevHttpUrlAllowed({ AI_RUNTIME_ALLOW_DEV_HTTP_URL: 'true', NODE_ENV: 'development' })).toBe(true);
         expect(isRuntimeDevHttpUrlAllowed({ AI_RUNTIME_ALLOW_DEV_HTTP_URL: 'true', NODE_ENV: 'production' })).toBe(false);
     });
