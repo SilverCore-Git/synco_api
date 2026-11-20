@@ -220,6 +220,8 @@ describe('révocations et mandat (03 §7.3, §8, §10)', () => {
         const types = recorded.notifications.map((n) => n.event.type);
         expect(types).toContain('conversation.revoked');
         expect(types).toContain('delegation.revoked');
+        // Q13 = A (L03c) : liste de révocation des tickets du runtime alimentée.
+        expect(types[types.length - 1]).toBe('user.revoked');
     });
 
     test('révocation admin : membre sans ORG_AI refusé, propriétaire autorisé', async () => {

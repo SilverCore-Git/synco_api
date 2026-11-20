@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { z } from 'zod';
-import type { KeyObject } from 'crypto';
+import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
+import { rt1EnvelopeBytes } from '@/services/aiRuntime/conversationE2ee.js';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
 import { makeTestDeps, type Recorded } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
@@ -8,7 +9,7 @@ import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversat
 import { checkSessionAuthorization, createRuntimeChannelAuth } from '@/services/aiRuntime/runtimeAuth.js';
 import { RuntimeNonceCache } from '@/services/aiRuntime/runtimeRequestSigning.js';
 import { readOrgRuntimePolicy } from '@/services/aiRuntime/runtimePolicy.js';
-import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
+import { onOrgAiStateChanged, onUserBanned } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import {
     fakeDbRuntimeStore,
     runtimeKey,
@@ -251,6 +252,22 @@ describe('autorisation ou délégation expirée/révoquée : bloquée par le sec
         expect((await send({ ...R1, authId: 'auth-b' }, 'GET', '/conversations/conv-b')).status).toBe(200);
     });
 
+    test('utilisateur banni de la plateforme : refusé tout de suite, puis toutes ses délégations révoquées (Q17 = C)', async () => {
+        fake.rows('user').find((u) => u.id === W.A)!.bannedAt = fake.now();
+        await expectAll('auth_invalid');
+        await onUserBanned(W.A, deps);
+        // Ses délégations dans TOUTES ses orgs ; B intact.
+        expect([DA, DA2, DB_].map((id) => {
+            const d = fake.rows('aiRuntimeDelegation').find((x) => x.id === id)!;
+            return [id, d.status, d.revokedReason ?? null];
+        })).toEqual([[DA, 'revoked', 'user_banned'], [DA2, 'revoked', 'user_banned'], [DB_, 'active', null]]);
+        expect(fake.rows('aiChatSession').find((x) => x.id === 'conv-a')).toMatchObject({ regime: 'client' });
+        expect(recorded.notifications).toContainEqual({ runtimeId: W.R1, event: { type: 'delegation.revoked', userId: W.A, delegationId: DA, reason: 'user_banned' } });
+        const list = (await send(R1, 'GET', '/delegations')).body as Array<{ delegationId: string }>;
+        expect(list.map((d) => d.delegationId)).toEqual([DB_]);
+        expect((await send({ ...R1, authId: 'auth-b' }, 'GET', '/conversations/conv-b')).status).toBe(200);
+    });
+
     test('org bannie ou module IA coupé → ai_disabled, même sur une route S', async () => {
         fake.rows('organization').find((o) => o.id === W.O1)!.bannedAt = fake.now();
         expect((await send(R1A, 'GET', '/conversations/conv-a')).body).toEqual({ error: 'ai_disabled' });
@@ -272,6 +289,11 @@ describe('second verrou seul, sur la même base (défaut d’intégration corrig
 
     test('valide → contexte issu de la base', async () => {
         expect(await check()).toMatchObject({ ok: true, context: { userId: W.A, sessionId: 'conv-a', delegationId: DA } });
+    });
+
+    test('utilisateur banni, délégation encore active → auth_invalid (Q17 = C)', async () => {
+        fake.rows('user').find((u) => u.id === W.A)!.bannedAt = fake.now();
+        expect(await check()).toEqual({ ok: false, code: 'auth_invalid' });
     });
 
     test('autorisation ou délégation expirée depuis moins d’une seconde → refusée', async () => {
@@ -331,6 +353,33 @@ describe('écritures E2EE (L03b) derrière le vrai second verrou', () => {
         expect((await send(R1A, 'POST', `/delegations/${DA}/entries`, entry)).status).toBe(201);
         expect((await send({ ...R1, authId: 'auth-b' }, 'POST', `/delegations/${DB_}/entries`, entry)).body).toEqual({ error: 'forbidden' });
         expect((await send(R1A, 'POST', `/delegations/${DB_}/entries`, entry)).body).toEqual({ error: 'out_of_scope' });
+    });
+
+    test('Q11 = B : salon créé sans enveloppe, puis enveloppe rt1 posée une fois par la délégation créatrice', async () => {
+        const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+        const jwk = pair.publicKey.export({ format: 'jwk' });
+        fake.rows('aiRuntime').find((r) => r.id === W.R1)!.cskPublicKey = `{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}`;
+        const epoch = await lease();
+        const created = await send(R1A, 'POST', '/e2ee/threads', {
+            leaseEpoch: epoch, name: 'Signé', type: 'text', index: 0, categoryId: category,
+            keys: [{ userId: W.A, encryptedKey: 'sealed-a' }, { userId: W.B, encryptedKey: 'sealed-b' }],
+        });
+        const threadId = (created.body as { id: string }).id;
+        const commitment = Buffer.alloc(32, 5).toString('base64');
+        const env = (delegationId: string, leaseEpoch = epoch) => ({
+            leaseEpoch, ctx: `thread:${threadId}`, version: 1, commitment,
+            signature: sign('sha256', Buffer.from(rt1EnvelopeBytes(`thread:${threadId}`, 1, commitment, delegationId)), { key: pair.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64'),
+        });
+        const path = `/e2ee/threads/${threadId}/key-envelope`;
+        // Sans autorisation : refusé par le second verrou ; autorisation de B : pas sa délégation.
+        expect((await send(R1, 'POST', path, env(DA))).body).toEqual({ error: 'auth_invalid' });
+        const epochB = await lease({ ...R1, authId: 'auth-b' }, 'conv-b');
+        expect((await send({ ...R1, authId: 'auth-b' }, 'POST', path, env(DB_, epochB))).body).toEqual({ error: 'forbidden' });
+        expect(await send(R1A, 'POST', path, env(DA))).toMatchObject({ status: 200, body: { threadId, updated: 2 } });
+        expect(fake.rows('threadKey').filter((k) => k.threadId === threadId).map((k) => [k.creatorId, k.commitment])).toEqual([[`rt1:${DA}`, commitment], [`rt1:${DA}`, commitment]]);
+        // Utilisateur banni entre-temps : plus rien (Q17).
+        fake.rows('user').find((u) => u.id === W.A)!.bannedAt = fake.now();
+        expect((await send(R1A, 'POST', path, env(DA))).body).toEqual({ error: 'auth_invalid' });
     });
 
     test('envoi CDN : espace de l’org délégué → ticket ; au nom de A, org forcée', async () => {

@@ -116,3 +116,14 @@ export function reloadAiRuntimeConfig(env: NodeJS.ProcessEnv = process.env): AiR
 }
 
 export const isAiRuntimeEnabled = (): boolean => aiRuntimeConfig() !== null;
+
+/**
+ * Développement seulement (00 §6 Q12 = A, L03c) : `AI_RUNTIME_ALLOW_DEV_HTTP_URL=true` laisse l'API
+ * accepter un certificat dont l'URL est `http://localhost:<port>` ou `http://127.0.0.1:<port>`
+ * (`UrlPolicy::DevelopmentHttp` de la crate). Désactivé par défaut, et actif SEULEMENT si
+ * `NODE_ENV=development` strictement (convention du dépôt : index.ts, pinSecurityService.ts) ; toute
+ * autre valeur, absence comprise, l'ignore. Les clients ne l'acceptent que si leur propre build le permet.
+ */
+export function isRuntimeDevHttpUrlAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+    return env.AI_RUNTIME_ALLOW_DEV_HTTP_URL?.trim() === 'true' && env.NODE_ENV === 'development';
+}

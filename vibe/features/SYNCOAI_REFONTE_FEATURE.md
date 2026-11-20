@@ -540,3 +540,150 @@ Plafond de corps du canal : 256 Kio pour `POST /e2ee/threads` (≈ 300 destinata
   le runtime est accepté en TOFU par les clients. À trancher : id proposé par le runtime (cuid validé par
   l'API) ou route de pose a posteriori de `commitment`/`signature` sur les ThreadKey `rt1:<délégation>`.
 
+
+## 13. L03c — Conformité aux décisions du point d'étape B (Q11 à Q17) (réalisé)
+
+> Lot de conformité (branche `syncoai/L03c-conformite-spec`). Le tableau « Décisions du point d'étape B »
+> de `docs/plan/00 §5` fait foi ; ici, ce que l'API fait réellement et ce qu'il faut reporter dans
+> `docs/plan/` (§13.8). Q16 : ratifié tel quel, aucun changement de code.
+
+### 13.1 Q17 = C — utilisateur banni de la plateforme
+
+| Protection | Où | Effet |
+|---|---|---|
+| Révocation | `POST /api/admin/users/:id/ban` → `onUserBanned(userId)` (`runtimePolicyEnforcement.ts`), après l'écriture de `bannedAt` et `invalidateBanState` | `revokeBannedUserDelegations` : TOUTES ses délégations actives, dans toutes ses orgs → `revoked` / **`user_banned`** (entrées effacées, autorisations closes `delegation_revoked`, conversations repassées en local, `delegation.revoked` puis `user.revoked`). Ne lève jamais. La levée du bannissement ne restaure rien. |
+| Filet | maintenance, `sweepBannedUserDelegations` (après `sweepPolicyViolations`) | Délégation active d'un utilisateur dont `bannedAt` est posé → `user_banned` |
+| Second verrou | `checkSessionAuthorization` étape 4 : `RuntimeStore.isUserBanned(userId)` (Prisma : `getBanState`, même cache de 15 s que `banMiddleware`, invalidé par la route) | `403 auth_invalid` |
+| Contrôle métier | `loadAuthorizedConversation` relit `User.bannedAt` en base (sans cache) ; compte absent → refusé | `403 auth_invalid` |
+| Routes utilisateur du mode runtime | déjà derrière `app.use('/api', banMiddleware)` (montées après, `index.ts`) | `403 ACCOUNT_BANNED` ; ordre vérifié par `aiRuntimeBan.test.ts` |
+
+`revokedReason` est une `String` : aucune migration. Tests qui échouent sans chaque protection (vérifié par
+mutation) : `runtimeChannelE2e.test.ts` (second verrou seul + bout en bout), `runtimeChannelL03.test.ts`
+(contrôle métier seul), `runtimePolicyEnforcement.test.ts` (révocation, filet), `aiRuntimeBan.test.ts`
+(appel dans `admin.ts`, ordre de `banMiddleware`).
+
+### 13.2 Q13 = A — `user.revoked`
+
+`revokeOne` (`delegationService.ts`) émet, après `delegation.revoked`, `{ type: "user.revoked", userId,
+until }` sur le flux du runtime de la délégation, pour les raisons `user_revoked`, `admin_revoked`
+(une ou toutes), `member_left` (route et maintenance), `member_not_allowed`, `user_banned`, `org_banned`,
+`ai_disabled`, `runtime_disabled`. Pas pour `expired` ni `runtime_unpaired`. `until` = secondes Unix,
+**borne haute** de la seconde courante (`Math.ceil`), pour qu'un `srt1` émis dans la même seconde
+(`iat` tronqué) soit refusé lui aussi. Un utilisateur n'a qu'une délégation active par runtime
+(`activeKey`) : révoquer celle-ci révoque toutes ses délégations vers ce runtime.
+
+### 13.3 Q11 = B — pose de l'enveloppe rt1 après la création d'un salon
+
+`POST /api/runtime/v1/e2ee/threads/:threadId/key-envelope` — **S+A**, liste fermée de 04 §4.3.
+
+Corps strict (tout champ inconnu → `400 invalid_body`) :
+
+```json
+{ "leaseEpoch": 3, "ctx": "thread:<threadId>", "version": 1,
+  "commitment": "<b64 de 32 octets>", "signature": "<b64 de 64 octets, ECDSA P-256 P1363>" }
+```
+
+Contrôles, dans l'ordre (après le second verrou et `loadAuthorizedConversation`) :
+
+| # | Contrôle | Refus |
+|---|---|---|
+| 1 | `:threadId` au format 00 §3.2 ; corps ; `ctx = "thread:" + :threadId` ; `version = 1` (une ThreadKey n'a qu'une version) | `400 invalid_body` |
+| 2 | Porte de l'outil `create_thread` : module IA ; D5 `deny` ; bail courant (`leaseEpoch`) | `403 ai_disabled`, `403 tool_denied_by_policy`, `409 lease_conflict` |
+| 3 | Salon de l'org de l'autorisation (inconnu ou autre org : même réponse) | `403 out_of_scope` |
+| 4 | Utilisateur de l'autorisation a accès au salon MAINTENANT (`requireThreadAccess`) | `403 forbidden` |
+| 5 | Au moins une ThreadKey du salon de `creatorId = "rt1:" + delegationId de l'autorisation` (salon d'un membre, d'un autre utilisateur ou d'une délégation remplacée : rien à poser) | `403 forbidden` |
+| 6 | Une ThreadKey `rt1:` de ce salon porte déjà une enveloppe DIFFÉRENTE | `409 envelope_exists` |
+| 7 | Signature vérifiée avec la clé `csk` du certificat du runtime sur `"synco-key-envelope-rt-v1|" ctx "|" version "|" commitment "|" delegationId` (03 §10). L'API n'a pas la clé du salon : `commitment` n'est vérifié que par les clients | `400 invalid_body` |
+| 8 | Écriture UNE fois : `updateMany` conditionné (`threadId`, `creatorId`, `commitment = null`, `signature = null`) ; course perdue contre une autre enveloppe | `409 envelope_exists` |
+
+`commitment` et `signature` doivent être en base64 **canonique** (`decodeB64Exact` : longueur exacte,
+bits de fin nuls, comme `from_b64` de la crate) — aussi dans `POST /e2ee/threads` (relecture I1).
+
+**Limite inhérente à l'option B** : l'API n'a pas la clé du salon, elle ne peut donc pas vérifier
+`commitment`. Un runtime (bogué ou compromis) peut poser une enveloppe correctement signée mais avec un
+engagement faux : les clients à jour refusent alors la clé de ce salon, et comme la pose est définitive il
+n'y a **aucune voie de reprise** en v1 (sauf intervention en base). Un runtime compromis peut de toute façon
+nuire aux salons qu'il crée ; le risque est d'abord celui d'un bogue (à couvrir par les vecteurs de L01/L07).
+
+Succès : `200 { "threadId": "<id>", "updated": <nombre de ThreadKey écrites> }` ; la même enveloppe
+reposée → `200` avec `updated: 0` (idempotent, reprise après coupure réseau). Aucune entrée de délégation
+n'est exigée (ordre libre avec `POST /delegations/:delegationId/entries`). Nouveau code : `envelope_exists`
+(409). Séquence du runtime : `POST /e2ee/threads` (sans `commitment`/`signature`) → id → signer
+`thread:<id>` → `POST …/key-envelope` → `POST /delegations/:delegationId/entries`. Entre la création et la
+pose, le salon reste accepté en TOFU par les clients (00 §5, Q11). Vecteurs `rt1-envelope.json` de la
+crate copiés dans `tests/vectors/synco-e2ee/` et rejoués.
+
+### 13.4 Q12 = A — URL canonique
+
+`canonicalRuntimeUrl(raw, { allowDevHttp })` (`runtimeFormats.ts`) porte EXACTEMENT
+`canonical_runtime_url` de la crate (minuscules ASCII seulement, IPv6 / `_` / `//` / ponctuation du chemin
+refusés, port à zéros de tête canonisé) ; `isCanonicalRuntimeUrl` = `check_canonical_url` ; le dépôt du
+certificat (`validateRuntimeCertificate`) exige une URL déjà canonique. `http://localhost|127.0.0.1:<port>`
+seulement si `AI_RUNTIME_ALLOW_DEV_HTTP_URL=true` **et** `NODE_ENV=development` strictement
+(`.env.example`, désactivé par défaut ; relecture M1). Vecteurs `runtime-identity.json` (`urlCases`, 41 cas) et `runtime-cert.json`
+copiés à l'identique dans `tests/vectors/synco-e2ee/` ; `vectors.test.ts` vérifie la copie contre la crate
+si elle est à côté de `synco_api` (ou `SYNCO_E2EE_VECTORS_DIR`).
+
+### 13.5 Q14 — limites de la politique
+
+- (a) = A : `aiConfig.runtime.limits.confirmationTimeoutSecs` (`awaiting_confirmation`, `awaiting_user` →
+  `failed` `confirmation_timeout`) et `keyTimeoutSecs` (`awaiting_key` → `failed` `key_timeout`), entiers
+  ≥ 1, défaut **604 800** (7 j), abaissables seulement (même normalisation que les autres `limits`,
+  conservée par `normalizeAiConfig`). La maintenance lit les délais de chaque org (comparaison stricte à
+  `statusChangedAt`, résolution = passe de 60 s) ; politique illisible → défaut. Ancien format sans ces
+  champs : 7 j. Ces champs apparaissent aussi dans `GET /api/runtime/v1/llm-policy` (`runtime.limits`).
+- (b) = B : aucun changement de code (voir §13.7).
+
+### 13.6 Q15 = A — journal écrit par le worker
+
+`PUT /conversations/:sessionId/transcript` et `POST /conversations/:sessionId/status` acceptent
+`events?: [{ type, code? }]` : `type` ∈ `tool_unknown_outcome`, `lease_lost` ; `code` facultatif
+`^[a-z0-9_]{1,64}$` (nom d'outil, epoch…) ; objets stricts, 20 au plus (sinon `400 invalid_body`).
+Écrits en `AiChatSessionEvent` (`actor: "runtime"`, `fromState`/`toState` nuls) **seulement** si
+l'écriture qui les porte réussit (dans la transaction pour `transcript`). Champ absent : inchangé.
+
+### 13.6 bis Relecture indépendante : corrections et limites connues
+
+Corrigé : I1 (base64 canonique, §13.3), I2 (`POST …/status` : statut et `events` dans la même transaction,
+un échec n'écrit ni l'un ni l'autre), M1 (drapeau de développement, §13.4), M8 (journal :
+`/e2ee/threads/:id/key-envelope`). Limites notées, sans code :
+
+- **M3** : un délai `awaiting_*` de 1 s est admis (entier ≥ 1). **Question ouverte pour l'utilisateur** :
+  fixer un minimum (par exemple 1 h).
+- **M4** : aucune rétention des `AiChatSessionEvent` (supprimés seulement avec la conversation) ; un worker
+  qui a perdu son bail ne peut pas écrire son propre `lease_lost` (les `events` exigent le bail courant) :
+  c'est le worker suivant qui le constate et l'écrit.
+- **M5** : `POST /tickets/llm` ne passe que par le second verrou (pas de `loadAuthorizedConversation`) :
+  pour un utilisateur banni, jusqu'à 15 s de retard sur une autre instance (cache de `getBanState`) si la
+  révocation au bannissement a échoué ; la révocation (ou le filet de 60 s) ferme ensuite l'autorisation.
+- **M7** : un runtime déjà appairé avec une URL que la règle de la crate refuse (IPv6, `_`, `//`,
+  ponctuation…) sera refusé (`cert_invalid`) à sa prochaine recertification : à mettre dans la note de
+  version (changer d'URL avant de recertifier).
+
+### 13.7 À documenter dans l'écran admin (L11)
+
+- **Q14 (b) = B** : baisser `maxDelegationDays` n'écourte pas les délégations existantes ; elles courent
+  jusqu'à leur `exp` (≤ 30 j). Pour couper tout de suite : révoquer (une délégation ou toutes, 03 §8.1).
+- Délais `confirmationTimeoutSecs` / `keyTimeoutSecs` (§13.5) : abaissables seulement, 7 j au plus.
+- Bannir un utilisateur de la plateforme révoque ses délégations dans toutes ses orgs ; la levée ne les
+  restaure pas (il redélègue depuis son appareil).
+
+### 13.8 À reporter dans `docs/plan/`
+
+- **00 §6** : Q11 à Q17 « tranchées, appliquées par L03c ».
+- **01 §3** : retirer « Écart connu (Q12) » ; l'API applique `canonical_runtime_url` (vecteurs `urlCases`),
+  drapeau `AI_RUNTIME_ALLOW_DEV_HTTP_URL` (dev, ignoré en production). 01 §7.1 : `cert_invalid` aussi pour
+  une URL non canonique selon la crate.
+- **02 §8**, **04 §6** : `user.revoked` est émis (§13.2 : raisons, `until` = borne haute de la seconde) ;
+  retirer « Jamais émis en v1 ».
+- **03 §8.1** : cause « Utilisateur banni de la plateforme » → `revoked` / `user_banned` ; retirer
+  « bannissement d'un utilisateur » des non-traités. **07 §3** : `revokedReason` prend `user_banned`.
+- **03 §10**, **04 §4.3** : route `POST /e2ee/threads/:threadId/key-envelope` (§13.3, forme et codes,
+  base64 canonique, limite « commitment non vérifiable, pas de reprise ») ; retirer la question ouverte. **04 §8** : code `envelope_exists` (409).
+- **04 §3.2** étape 4 et précisions : « utilisateur non banni de la plateforme (`User.bannedAt`) » →
+  `auth_invalid`, au second verrou ET dans `loadAuthorizedConversation`.
+- **04 §4.2** : `events?` dans `transcript` et `status` (§13.6). **07 §5**, **08 §5** : retirer « aucune
+  route ne permet… » ; le worker écrit `tool_unknown_outcome` / `lease_lost` par `events`.
+- **07 §6**, **09 §3** : `limits.confirmationTimeoutSecs`, `limits.keyTimeoutSecs` (défaut 604 800,
+  abaissables) ; retirer « fixes dans l'API ». **04 §4.1** `llm-policy` : `limits` les contient.
+- **09 §1** (ou 07 §6) : Q14 (b), baisse de `maxDelegationDays` sans effet rétroactif.

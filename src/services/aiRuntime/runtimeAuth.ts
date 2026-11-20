@@ -389,9 +389,14 @@ export async function checkSessionAuthorization(
     if (delegation.status === 'expired') return fail('delegation_expired');
     if (delegation.status !== 'active') return fail('delegation_revoked');
     if (delegation.expiresAt.getTime() <= nowMs) return fail('delegation_expired');
-    // 4. Toujours membre, org non bannie, politique runtime de l'org.
-    const [perm, org] = await Promise.all([deps.store.getPermission(auth.userId, auth.orgId), deps.store.findOrgAiState(auth.orgId)]);
-    if (!perm || !org || org.banned || !isRuntimeAllowedForUser(readOrgRuntimePolicy(org.aiConfig), auth.userId)) return fail('auth_invalid');
+    // 4. Toujours membre, utilisateur non banni de la plateforme (00 §6 Q17 = C, L03c), org non
+    // bannie, politique runtime de l'org.
+    const [perm, org, userBanned] = await Promise.all([
+        deps.store.getPermission(auth.userId, auth.orgId),
+        deps.store.findOrgAiState(auth.orgId),
+        deps.store.isUserBanned(auth.userId),
+    ]);
+    if (!perm || userBanned || !org || org.banned || !isRuntimeAllowedForUser(readOrgRuntimePolicy(org.aiConfig), auth.userId)) return fail('auth_invalid');
     // 5. Conversation : propriétaire, org, régime runtime sur CE runtime ; :sessionId de la route.
     if (routeSessionId !== undefined && routeSessionId !== auth.sessionId) return fail('out_of_scope');
     const session = await deps.store.findSession(auth.sessionId);

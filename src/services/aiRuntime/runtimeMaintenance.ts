@@ -1,59 +1,101 @@
 import { errorTag } from './conversationResult.js';
 import { defaultConversationDeps, type ConversationDeps } from './conversationDeps.js';
 import { makeCtx, type ServiceCtx } from './conversationResult.js';
-import { revokeDelegations, sweepOrphanAuthorizations, sweepOrphanDelegations, sweepPolicyViolations } from './delegationService.js';
+import {
+    revokeDelegations,
+    sweepBannedUserDelegations,
+    sweepOrphanAuthorizations,
+    sweepOrphanDelegations,
+    sweepPolicyViolations,
+} from './delegationService.js';
 import { pushApiTransition, recordStatusChange } from './conversationLifecycle.js';
+import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimeLimits } from './runtimePolicyContract.js';
 
 /**
  * Tâche périodique du mode runtime (synco_ai_runtime/docs/plan/07 §9, 08 §2, 09 §3), sur le modèle de
  * `src/cdn/cdnMaintenance.ts`, idempotente (plusieurs instances de l'API peuvent la lancer) :
  *   1. délégations actives expirées → `expired` (activeKey = null), autorisations révoquées,
  *      conversations repassées en local (08 §3), runtime notifié ;
- *   2. délais d'attente : `awaiting_confirmation` / `awaiting_user` depuis 7 jours → `failed`
- *      (`confirmation_timeout`) ; `awaiting_key` depuis 7 jours → `failed` (`key_timeout`), push ;
+ *   2. délais d'attente : `awaiting_confirmation` / `awaiting_user` depuis `confirmationTimeoutSecs`
+ *      → `failed` (`confirmation_timeout`) ; `awaiting_key` depuis `keyTimeoutSecs` → `failed`
+ *      (`key_timeout`), push. Délais lus dans `aiConfig.runtime.limits` de l'org (7 jours par
+ *      défaut, abaissables seulement : 09 §3, 00 §6 Q14 a = A, L03c) ;
  *   1 bis. délégations d'un ex-membre, autorisations pointant vers une délégation inactive
  *      (révocation interrompue, course) → révoquées / conversations repassées en local ;
  *   1 ter. délégations que l'état IA de l'org ne permet plus (org bannie, module IA ou mode runtime
  *      coupé, membre retiré des membres autorisés : L03b, M2) → révoquées (filet de
  *      `onOrgAiStateChanged`, appelé par les routes qui modifient cet état) ;
+ *   1 quater. délégations d'un utilisateur banni de la plateforme → révoquées (`user_banned`,
+ *      filet de `onUserBanned`, L03c, 00 §6 Q17) ;
  *   3. éléments de boîte consommés depuis plus de 7 jours supprimés.
  *
  * SIGNATURE GELÉE : index.ts appelle `startAiRuntimeMaintenance()` une fois au démarrage.
  */
 
 const INTERVAL_MS = 60 * 1000;
-export const WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
+/** Délai d'attente par défaut (09 §3) : plafond des délais réglables par l'org. */
+export const WAIT_TIMEOUT_MS = DEFAULT_ORG_RUNTIME_LIMITS.confirmationTimeoutSecs * 1000;
 export const INBOX_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 export async function expireDelegations(ctx: ServiceCtx): Promise<number> {
     return (await revokeDelegations(ctx, { expiredOnly: true }, 'expired')).length;
 }
 
-const TIMEOUTS: Array<{ statuses: string[]; code: string }> = [
-    { statuses: ['awaiting_confirmation', 'awaiting_user'], code: 'confirmation_timeout' },
-    { statuses: ['awaiting_key'], code: 'key_timeout' },
+const TIMEOUTS: Array<{ statuses: string[]; code: string; limit: 'confirmationTimeoutSecs' | 'keyTimeoutSecs' }> = [
+    { statuses: ['awaiting_confirmation', 'awaiting_user'], code: 'confirmation_timeout', limit: 'confirmationTimeoutSecs' },
+    { statuses: ['awaiting_key'], code: 'key_timeout', limit: 'keyTimeoutSecs' },
 ];
+const WAIT_STATUSES = TIMEOUTS.flatMap((t) => t.statuses);
+
+/**
+ * Délais d'attente de l'org (09 §3) : `aiConfig.runtime.limits` normalisé par `readPolicy`
+ * (entier ≥ 1, jamais au-delà du défaut de 7 jours). Politique illisible : défaut, jamais plus long.
+ */
+async function orgWaitLimits(ctx: ServiceCtx, orgId: string): Promise<Pick<OrgRuntimeLimits, 'confirmationTimeoutSecs' | 'keyTimeoutSecs'>> {
+    try {
+        const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { activeModules: true } });
+        const modules = (org?.activeModules ?? {}) as Record<string, unknown>;
+        const { limits } = await ctx.deps.readPolicy(modules.aiConfig);
+        return {
+            confirmationTimeoutSecs: Math.min(limits.confirmationTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.confirmationTimeoutSecs),
+            keyTimeoutSecs: Math.min(limits.keyTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.keyTimeoutSecs),
+        };
+    } catch (error) {
+        console.error('[aiRuntimeMaintenance] délais de l’org illisibles, défaut appliqué:', errorTag(error));
+        return DEFAULT_ORG_RUNTIME_LIMITS;
+    }
+}
 
 export async function failTimedOutWaits(ctx: ServiceCtx): Promise<number> {
-    const limit = new Date(ctx.now.getTime() - WAIT_TIMEOUT_MS);
+    const waiting = await ctx.db.aiChatSession.findMany({
+        where: { regime: 'runtime', status: { in: WAIT_STATUSES } },
+        select: { orgId: true },
+    });
     let failed = 0;
-    for (const { statuses, code } of TIMEOUTS) {
-        const sessions = await ctx.db.aiChatSession.findMany({
-            where: { regime: 'runtime', status: { in: statuses }, statusChangedAt: { lt: limit } },
-            select: { id: true, userId: true, orgId: true, status: true },
+    for (const orgId of new Set(waiting.map((w) => w.orgId))) {
+        const limits = await orgWaitLimits(ctx, orgId);
+        for (const t of TIMEOUTS) failed += await failOrgWaits(ctx, orgId, t.statuses, t.code, new Date(ctx.now.getTime() - limits[t.limit] * 1000));
+    }
+    return failed;
+}
+
+async function failOrgWaits(ctx: ServiceCtx, orgId: string, statuses: string[], code: string, limit: Date): Promise<number> {
+    const sessions = await ctx.db.aiChatSession.findMany({
+        where: { orgId, regime: 'runtime', status: { in: statuses }, statusChangedAt: { lt: limit } },
+        select: { id: true, userId: true, orgId: true, status: true },
+    });
+    let failed = 0;
+    for (const s of sessions) {
+        const moved = await ctx.db.aiChatSession.updateMany({
+            where: { id: s.id, regime: 'runtime', status: s.status, statusChangedAt: { lt: limit } },
+            data: { status: 'failed', lastErrorCode: code, awaitingKey: null, statusChangedAt: ctx.now },
         });
-        for (const s of sessions) {
-            const moved = await ctx.db.aiChatSession.updateMany({
-                where: { id: s.id, regime: 'runtime', status: s.status, statusChangedAt: { lt: limit } },
-                data: { status: 'failed', lastErrorCode: code, awaitingKey: null, statusChangedAt: ctx.now },
-            });
-            if (moved.count !== 1) continue;
-            failed++;
-            await recordStatusChange(ctx, {
-                sessionId: s.id, userId: s.userId, orgId: s.orgId, from: s.status, to: 'failed', actor: 'api', code, regime: 'runtime',
-            });
-            await pushApiTransition(ctx, s, 'failed', code);
-        }
+        if (moved.count !== 1) continue;
+        failed++;
+        await recordStatusChange(ctx, {
+            sessionId: s.id, userId: s.userId, orgId: s.orgId, from: s.status, to: 'failed', actor: 'api', code, regime: 'runtime',
+        });
+        await pushApiTransition(ctx, s, 'failed', code);
     }
     return failed;
 }
@@ -70,6 +112,7 @@ export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultCo
     await expireDelegations(ctx);
     await sweepOrphanDelegations(ctx);
     await sweepPolicyViolations(ctx);
+    await sweepBannedUserDelegations(ctx);
     await sweepOrphanAuthorizations(ctx);
     await failTimedOutWaits(ctx);
     await purgeConsumedInbox(ctx);

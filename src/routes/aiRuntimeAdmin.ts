@@ -109,7 +109,9 @@ export function createAiRuntimeAdminRouter(deps: AiRuntimeRouteDeps = defaultAiR
             }
             const body: unknown = req.body;
             const raw = body && typeof body === 'object' ? (body as Record<string, unknown>).certificate : undefined;
-            const checked = validateRuntimeCertificate(raw, { orgId: ctx.orgId, adminId: ctx.userId, nowSecs: deps.nowSecs() });
+            const checked = validateRuntimeCertificate(raw, {
+                orgId: ctx.orgId, adminId: ctx.userId, nowSecs: deps.nowSecs(), allowDevHttp: deps.allowDevHttpRuntimeUrl?.() === true,
+            });
             if (!checked.ok) {
                 res.status(400).json({ error: checked.code });
                 return;

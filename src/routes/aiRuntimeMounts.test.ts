@@ -90,7 +90,8 @@ const CHANNEL_SPEC: Record<keyof RuntimeInternalRouters, { owner: string; routes
         owner: 'L03:runtimeInternal/e2ee',
         routes: [
             ['get', '/e2ee/threads/:threadId/messages'], ['get', '/e2ee/search-index/workspace/:workspaceId'],
-            ['get', '/e2ee/members/keys'], ['post', '/e2ee/threads'], ['post', '/e2ee/cdn/uploads'],
+            ['get', '/e2ee/members/keys'], ['post', '/e2ee/threads'], ['post', '/e2ee/threads/:threadId/key-envelope'],
+            ['post', '/e2ee/cdn/uploads'],
         ],
     },
 };

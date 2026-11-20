@@ -344,7 +344,7 @@ export async function wakeAwaitingKey(
  */
 export type PolicyRevokeReason = 'org_banned' | 'ai_disabled' | 'runtime_disabled' | 'member_not_allowed';
 
-export type RevokeReason = 'user_revoked' | 'admin_revoked' | 'member_left' | 'runtime_unpaired' | 'expired' | PolicyRevokeReason;
+export type RevokeReason = 'user_revoked' | 'admin_revoked' | 'member_left' | 'runtime_unpaired' | 'expired' | 'user_banned' | PolicyRevokeReason;
 
 const EXIT_REASON: Record<RevokeReason, ExitReason> = {
     user_revoked: 'delegation_revoked',
@@ -353,6 +353,7 @@ const EXIT_REASON: Record<RevokeReason, ExitReason> = {
     ai_disabled: 'delegation_revoked',
     runtime_disabled: 'delegation_revoked',
     member_not_allowed: 'delegation_revoked',
+    user_banned: 'delegation_revoked',
     member_left: 'member_left',
     runtime_unpaired: 'runtime_unpaired',
     expired: 'delegation_expired',
@@ -408,8 +409,29 @@ async function revokeOne(
     await closeAuthorizationsOf(ctx, d.id, EXIT_REASON[reason], reason === 'user_revoked' ? 'user' : 'api');
     await ctx.db.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: d.id } });
     await ctx.deps.notifyRuntime(d.runtimeId, { type: 'delegation.revoked', userId: d.userId, delegationId: d.id, reason });
+    if (USER_REVOKED_REASONS.has(reason)) {
+        await ctx.deps.notifyRuntime(d.runtimeId, { type: 'user.revoked', userId: d.userId, until: userRevokedUntil(ctx.now) });
+    }
     return true;
 }
+
+/**
+ * Raisons qui émettent `user.revoked` (00 §6 Q13 = A, L03c) : toute RÉVOCATION de la délégation
+ * active d'un utilisateur vers un runtime — il n'en a qu'une par runtime (`activeKey`), la révoquer
+ * révoque donc toutes ses délégations vers ce runtime. Pas pour `expired` (fin normale, le runtime
+ * efface les clés à `exp` de lui-même) ni `runtime_unpaired` (le runtime reçoit `runtime.unpaired`
+ * et son flux est fermé).
+ */
+const USER_REVOKED_REASONS: ReadonlySet<RevokeReason> = new Set<RevokeReason>([
+    'user_revoked', 'admin_revoked', 'member_left', 'member_not_allowed', 'user_banned',
+    'org_banned', 'ai_disabled', 'runtime_disabled',
+]);
+
+/**
+ * `until` de `user.revoked` (02 §8) : secondes Unix, BORNE HAUTE de la seconde courante, pour
+ * qu'un ticket `srt1` émis dans la même seconde que la révocation (`iat` tronqué) soit refusé lui aussi.
+ */
+export const userRevokedUntil = (now: Date): number => Math.ceil(now.getTime() / 1000);
 
 /** Sort du régime runtime chaque conversation autorisée par cette délégation, puis clôt les autorisations. */
 async function closeAuthorizationsOf(
@@ -526,6 +548,35 @@ export async function sweepPolicyViolations(ctx: ServiceCtx): Promise<number> {
             revoked += (await enforceOrgRuntimePolicy(ctx, orgId)).revoked.length;
         } catch (error) {
             console.error('[aiRuntime] politique runtime non appliquée:', errorTag(error));
+        }
+    }
+    return revoked;
+}
+
+/**
+ * Utilisateur banni de la plateforme (00 §6 Q17 = C, L03c) : TOUTES ses délégations, dans toutes
+ * ses orgs, sont révoquées (`user_banned`). Le second verrou et `loadAuthorizedConversation`
+ * refusent déjà ses requêtes (`auth_invalid`) ; ici le runtime efface ses clés et ses
+ * conversations repassent en local. La levée du bannissement ne restaure rien.
+ */
+export async function revokeBannedUserDelegations(ctx: ServiceCtx, userId: string): Promise<string[]> {
+    const user = await ctx.db.user.findUnique({ where: { id: userId }, select: { bannedAt: true } });
+    if (!user?.bannedAt) return [];
+    return revokeDelegations(ctx, { userId }, 'user_banned');
+}
+
+/** Maintenance (Q17, filet) : délégations actives d'un utilisateur banni → révoquées (`user_banned`). */
+export async function sweepBannedUserDelegations(ctx: ServiceCtx): Promise<number> {
+    const active = await ctx.db.aiRuntimeDelegation.findMany({ where: { status: 'active' }, select: { userId: true } });
+    const userIds = [...new Set(active.map((d) => d.userId))];
+    if (!userIds.length) return 0;
+    const banned = await ctx.db.user.findMany({ where: { id: { in: userIds }, bannedAt: { not: null } }, select: { id: true } });
+    let revoked = 0;
+    for (const u of banned) {
+        try {
+            revoked += (await revokeDelegations(ctx, { userId: u.id }, 'user_banned')).length;
+        } catch (error) {
+            console.error('[aiRuntime] délégations d’un utilisateur banni non révoquées:', errorTag(error));
         }
     }
     return revoked;

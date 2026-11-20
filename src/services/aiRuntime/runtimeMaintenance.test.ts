@@ -4,6 +4,7 @@ import { makeTestDeps, type Recorded } from './conversationTestApp.js';
 import { W, seedWorld } from './conversationFixtures.js';
 import { WAIT_TIMEOUT_MS, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
 import type { ConversationDeps } from './conversationDeps.js';
+import { readOrgRuntimePolicy } from './runtimePolicy.js';
 
 // Tâche périodique (07 §9, 08 §2, 09 §3) — sans base.
 
@@ -88,5 +89,58 @@ describe('maintenance du mode runtime', () => {
         fake.setTable('orgMember', fake.rows('orgMember').filter((m) => m.userId !== W.B));
         await runAiRuntimeMaintenance(deps);
         expect(fake.rows('aiRuntimeDelegation')[0]).toMatchObject({ status: 'revoked', revokedReason: 'member_left' });
+    });
+});
+
+describe('Q14 a = A : délais awaiting_* réglables par l’org (09 §3, L03c)', () => {
+    const HOUR = 3_600_000;
+    const s = (id: string) => fake.rows('aiChatSession').find((r) => r.id === id)!;
+    const setLimits = (orgId: string, limits: Record<string, unknown>) => {
+        fake.rows('organization').find((o) => o.id === orgId)!.activeModules = { ai: true, aiConfig: { runtime: { enabled: true, limits } } };
+    };
+
+    beforeEach(() => {
+        // Politique RÉELLEMENT lue dans activeModules.aiConfig (pas la politique fixe des tests de L03).
+        deps = { ...deps, readPolicy: async (aiConfig) => readOrgRuntimePolicy(aiConfig) };
+        for (const [id, orgId, status] of [['c1', W.O1, 'awaiting_confirmation'], ['u1', W.O1, 'awaiting_user'], ['k1', W.O1, 'awaiting_key'], ['c2', W.O2, 'awaiting_confirmation'], ['k2', W.O2, 'awaiting_key']] as const) {
+            fake.seed('aiChatSession', {
+                id, userId: W.A, orgId, regime: 'runtime', status, statusChangedAt: new Date(fake.now().getTime() - 2 * HOUR),
+                ...(status === 'awaiting_key' ? { awaitingKey: 'thread:t' } : {}),
+            });
+        }
+    });
+
+    test('délais abaissés par l’org : appliqués à SES conversations seulement', async () => {
+        setLimits(W.O1, { confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 7_200 });
+        await runAiRuntimeMaintenance(deps);
+        expect(['c1', 'u1', 'k1', 'c2', 'k2'].map((id) => [id, s(id).status, s(id).lastErrorCode ?? null])).toEqual([
+            ['c1', 'failed', 'confirmation_timeout'],
+            ['u1', 'failed', 'confirmation_timeout'],
+            ['k1', 'awaiting_key', null], // 2 h écoulées, délai 2 h : pas encore (comparaison stricte)
+            ['c2', 'awaiting_confirmation', null],
+            ['k2', 'awaiting_key', null],
+        ]);
+        fake.advance(1);
+        await runAiRuntimeMaintenance(deps);
+        expect(s('k1')).toMatchObject({ status: 'failed', lastErrorCode: 'key_timeout' });
+    });
+
+    test('abaissables seulement : une valeur au-dessus de 7 jours est ramenée à 7 jours', async () => {
+        setLimits(W.O1, { confirmationTimeoutSecs: 30 * 86_400, keyTimeoutSecs: 0 });
+        expect(readOrgRuntimePolicy({ runtime: { limits: { confirmationTimeoutSecs: 30 * 86_400, keyTimeoutSecs: 0 } } }).limits).toMatchObject({
+            confirmationTimeoutSecs: 604_800, keyTimeoutSecs: 604_800,
+        });
+        fake.advance(WAIT_TIMEOUT_MS - 2 * HOUR - 1);
+        await runAiRuntimeMaintenance(deps);
+        expect(s('c1').status).toBe('awaiting_confirmation');
+        fake.advance(2);
+        await runAiRuntimeMaintenance(deps);
+        expect(s('c1')).toMatchObject({ status: 'failed', lastErrorCode: 'confirmation_timeout' });
+    });
+
+    test('politique illisible : défaut de 7 jours, jamais plus long ni d’échec de la passe', async () => {
+        deps = { ...deps, readPolicy: async () => { throw new Error('boom'); } };
+        await runAiRuntimeMaintenance(deps);
+        expect(s('c1').status).toBe('awaiting_confirmation');
     });
 });

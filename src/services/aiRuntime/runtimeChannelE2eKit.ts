@@ -71,6 +71,9 @@ export function fakeDbRuntimeStore(fake: FakeDb, deps: Pick<ConversationDeps, 'g
                 : null;
         },
         getPermission: (userId, orgId) => deps.getPermission(userId, { orgId }),
+        async isUserBanned(userId) {
+            return !!find('user', (u) => u.id === userId)?.bannedAt;
+        },
         pairRuntime: unsupported,
         unpairRuntime: unsupported,
         markRegistered: unsupported,

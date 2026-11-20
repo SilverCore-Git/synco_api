@@ -994,3 +994,68 @@ Spec : `vibe/features/SYNCOAI_REFONTE_FEATURE.md` §12.
 2. Trancher la question de l'enveloppe rt1 d'un salon dont l'id n'est pas encore connu (§12.5).
 3. Recette sur base : `src/security/fc4-key-signing.db.test.ts`, `pentest-2026-10-01.db.test.ts` (routes de salon), `src/cdn/cdnTransfers.test.ts`.
 
+
+---
+
+## 📅 **2026-11-19 - L03c : conformité aux décisions Q11 à Q17 du point d'étape B**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Moyenne  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Appliquer dans synco_api les décisions de l'utilisateur sur Q11 à Q17 (`synco_ai_runtime/docs/plan/00 §5`,
+« Décisions du point d'étape B »). Spec : `vibe/features/SYNCOAI_REFONTE_FEATURE.md` §13.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/routes/aiRuntimeBan.test.ts` | Câblage du bannissement (appel dans `admin.ts`, ordre de `banMiddleware`) |
+| `tests/vectors/synco-e2ee/` | Copies à l'identique des vecteurs de la crate (`rt1-envelope.json`, `runtime-identity.json`, `runtime-cert.json`) et `vectors.test.ts` |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/routes/admin.ts` | Bannissement d'un utilisateur → `onUserBanned` (Q17) |
+| `src/services/aiRuntime/runtimeAuth.ts`, `runtimeStore.ts`, `runtimeStore.memory.ts`, `runtimeChannelE2eKit.ts` | Second verrou : `isUserBanned` (Q17) |
+| `src/services/aiRuntime/conversationLease.ts` | Contrôle métier : `User.bannedAt` (Q17) ; `events` dans transcript/status (Q15) |
+| `src/services/aiRuntime/delegationService.ts`, `runtimePolicyEnforcement.ts`, `runtimeMaintenance.ts` | `user_banned`, filet, `user.revoked` (Q13), délais par org (Q14 a) |
+| `src/services/aiRuntime/conversationE2ee.ts`, `conversationResult.ts`, `src/routes/runtimeInternal/e2ee.ts` | `POST /e2ee/threads/:threadId/key-envelope`, `envelope_exists` (Q11) |
+| `src/services/aiRuntime/runtimeFormats.ts`, `runtimeRegistry.ts`, `runtimeConfig.ts`, `runtimeRouteDeps.ts`, `src/routes/aiRuntimeAdmin.ts`, `.env.example` | URL canonique de la crate, `AI_RUNTIME_ALLOW_DEV_HTTP_URL` (Q12) |
+| `src/services/aiRuntime/runtimePolicyContract.ts`, `runtimePolicy.ts` | `limits.confirmationTimeoutSecs`, `limits.keyTimeoutSecs` (Q14 a) |
+| Tests | `runtimeChannelE2e`, `runtimeChannelL03`, `runtimeE2eeWrites`, `runtimePolicyEnforcement`, `runtimeMaintenance`, `delegationService`, `aiRuntimeDelegations`, `aiRuntimeMounts`, `orgAiConfig` |
+| `vibe/features/SYNCOAI_REFONTE_FEATURE.md` | §13 |
+
+### **Fonctionnalités Implémentées**
+✅ **Q17** : utilisateur banni refusé par le second verrou et le contrôle métier (`auth_invalid`), délégations révoquées (`user_banned`) + filet.  
+✅ **Q13** : `user.revoked { userId, until }` à chaque révocation (sauf expiration, désappairage).  
+✅ **Q11** : pose unique, signée et vérifiée, de l'enveloppe rt1 d'un salon créé par le runtime.  
+✅ **Q12** : règle d'URL de la crate, vecteurs partagés, drapeau de développement.  
+✅ **Q14 a** : délais `awaiting_*` réglables par l'org ; **Q14 b** : documenté pour L11 (aucun code).  
+✅ **Q15** : `events` (`tool_unknown_outcome`, `lease_lost`) dans transcript/status.  
+✅ **Q16** : ratifié, aucun changement.  
+✅ `bun test` : 711 pass / 19 fail (base 601 / 19, les 19 exigent `DATABASE_URL`) ; type-check : 3 erreurs préexistantes.  
+
+### **Commit**
+
+```bash
+faefbde fix(ai): utilisateur banni refusé par le canal runtime et délégations révoquées (Q17)
+f25b64e feat(ai): émettre user.revoked à chaque révocation des délégations d'un utilisateur (Q13)
+0a343db test(ai): typage des tests de user.revoked (Q13)
+658b558 feat(ai): route du canal pour poser l'enveloppe rt1 d'un salon créé par le runtime (Q11)
+25322be fix(ai): règle d'URL canonique du runtime identique à la crate synco-e2ee (Q12)
+15dd570 feat(ai): délais awaiting_* réglables par l'org dans aiConfig.runtime.limits (Q14 a)
+864dd0c feat(ai): journal tool_unknown_outcome et lease_lost écrit par le worker (Q15)
+344f552 docs(ai): section L03c de la spec API (Q11 à Q17) et Q14 b pour l'écran admin
+```
+
+**Date** : 2026-11-19  
+
+### **Prochaines Étapes**
+1. Reporter §13.8 dans `synco_ai_runtime/docs/plan/`.
+2. L07 : séquence `POST /e2ee/threads` → signer `thread:<id>` → `POST …/key-envelope` → entrée ; `events` à la reprise.
+3. L05 : liste de révocation alimentée par `user.revoked` (`until` en secondes, borne haute).
+4. Recette sur base : bannissement réel (`POST /api/admin/users/:id/ban`) avec délégations actives.

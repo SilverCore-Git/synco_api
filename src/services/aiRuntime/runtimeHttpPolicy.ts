@@ -15,7 +15,7 @@ import { RUNTIME_CHANNEL_PREFIX } from './runtimeAuthContract.js';
 const CHANNEL_STATIC_SEGMENTS = new Set([
     'register', 'unpair', 'stream', 'llm-policy', 'metrics', 'tickets', 'llm', 'delegations', 'entries', 'status',
     'users', 'sign-key', 'conversations', 'lease', 'transcript', 'inbox', 'tools', 'execute', 'push', 'e2ee',
-    'threads', 'messages', 'search-index', 'workspace', 'members', 'keys', 'cdn', 'uploads',
+    'threads', 'messages', 'search-index', 'workspace', 'members', 'keys', 'cdn', 'uploads', 'key-envelope',
 ]);
 
 /** Insensible à la casse, comme le routage Express (`/API/Runtime/V1/…` atteint le canal). */

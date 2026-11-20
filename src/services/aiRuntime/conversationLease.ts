@@ -84,6 +84,11 @@ export async function loadAuthorizedConversation(
 
     const perm = await ctx.deps.getPermission(record.userId, { orgId: record.orgId });
     if (!perm) return err('auth_invalid');
+    // Utilisateur banni de la plateforme (Q17 = C, L03c) : relu en base, sans cache. Le runtime
+    // n'agit plus pour lui, même si sa délégation n'a pas encore été révoquée (course, échec de
+    // la révocation au bannissement : la maintenance termine). Compte absent : refusé aussi.
+    const user = await ctx.db.user.findUnique({ where: { id: record.userId }, select: { bannedAt: true } });
+    if (!user || user.bannedAt) return err('auth_invalid');
 
     const session = await ctx.db.aiChatSession.findFirst({
         where: {
@@ -176,6 +181,25 @@ const awaitingKeySchema = z.string().refine((v) => {
 const errorCodeSchema = z.enum(CONVERSATION_ERROR_CODES);
 const workerStatusSchema = z.enum(WORKER_WRITABLE_STATUSES);
 
+/**
+ * Évènements du journal que le worker peut écrire (07 §5, 08 §5 ; 00 §6 Q15 = A, L03c), SANS
+ * contenu : `tool_unknown_outcome` (outil mutant interrompu, jamais relancé) et `lease_lost` (bail
+ * perdu constaté par le worker). `code` : code machine borné (nom d'outil, epoch…), jamais un
+ * argument ni un résultat. Écrits en `AiChatSessionEvent` (acteur `runtime`) seulement si
+ * l'écriture qui les porte réussit (bail courant).
+ */
+export const WORKER_EVENT_TYPES = ['tool_unknown_outcome', 'lease_lost'] as const;
+export const MAX_WORKER_EVENTS = 20;
+const workerEventsSchema = z
+    .array(
+        z.object({ type: z.enum(WORKER_EVENT_TYPES), code: z.string().regex(/^[a-z0-9_]{1,64}$/).optional() }).strict(),
+    )
+    .max(MAX_WORKER_EVENTS);
+type WorkerEvent = z.infer<typeof workerEventsSchema>[number];
+
+const workerEventRows = (sessionId: string, events: readonly WorkerEvent[] | undefined) =>
+    (events ?? []).map((e) => ({ sessionId, type: e.type, actor: 'runtime', code: e.code ?? null }));
+
 export const transcriptSchema = z
     .object({
         leaseEpoch: z.number().int().min(0),
@@ -189,6 +213,8 @@ export const transcriptSchema = z
         error: errorCodeSchema.optional(),
         /** Extension L03 : `"<kind>:<ref>"`, obligatoire avec `awaiting_key` (08 §2). */
         awaitingKey: awaitingKeySchema.optional(),
+        /** Q15 = A (L03c) : évènements du journal sans contenu. */
+        events: workerEventsSchema.optional(),
     })
     .strict();
 export type TranscriptBody = z.infer<typeof transcriptSchema>;
@@ -199,6 +225,7 @@ export const statusSchema = z
         status: workerStatusSchema,
         error: errorCodeSchema.optional(),
         awaitingKey: awaitingKeySchema.optional(),
+        events: workerEventsSchema.optional(),
     })
     .strict();
 export type StatusBody = z.infer<typeof statusSchema>;
@@ -312,6 +339,8 @@ export async function writeTranscript(
                     data: { consumedAt: ctx.now },
                 });
             }
+            const events = workerEventRows(sessionId, body.events);
+            if (events.length) await tx.aiChatSessionEvent.createMany({ data: events });
             return body.baseRev + 1;
         });
         await afterWorkerWrite(ctx, runtimeId, { session: conv.session, from: before, to: body.status, code: body.error ?? null });
@@ -331,16 +360,27 @@ export async function writeStatus(
     if (!checkAwaitingKey(body.status, body.awaitingKey)) return err('invalid_body');
     const sessionId = conv.session.id;
     const before = conv.session.status;
-    const w = await ctx.db.aiChatSession.updateMany({
-        where: { id: sessionId, regime: 'runtime', runtimeId, leaseHolder: runtimeId, leaseEpoch: body.leaseEpoch, leaseExpiresAt: { gt: ctx.now } },
-        data: {
-            status: body.status,
-            lastErrorCode: body.error ?? null,
-            awaitingKey: body.awaitingKey ?? null,
-            ...(body.status !== before ? { statusChangedAt: ctx.now } : {}),
-        },
-    });
-    if (w.count !== 1) return err('lease_conflict');
+    // Statut et évènements du worker dans la MÊME transaction (comme writeTranscript) : un échec de
+    // l'insertion annule le statut, la reprise ne double ni n'orpheline rien.
+    try {
+        await ctx.db.$transaction(async (tx) => {
+            const w = await tx.aiChatSession.updateMany({
+                where: { id: sessionId, regime: 'runtime', runtimeId, leaseHolder: runtimeId, leaseEpoch: body.leaseEpoch, leaseExpiresAt: { gt: ctx.now } },
+                data: {
+                    status: body.status,
+                    lastErrorCode: body.error ?? null,
+                    awaitingKey: body.awaitingKey ?? null,
+                    ...(body.status !== before ? { statusChangedAt: ctx.now } : {}),
+                },
+            });
+            if (w.count !== 1) throw new AbortTx('lease_conflict');
+            const events = workerEventRows(sessionId, body.events);
+            if (events.length) await tx.aiChatSessionEvent.createMany({ data: events });
+        });
+    } catch (e) {
+        if (e instanceof AbortTx) return err(e.code);
+        throw e;
+    }
     await afterWorkerWrite(ctx, runtimeId, { session: conv.session, from: before, to: body.status, code: body.error ?? null });
     return ok({ status: body.status });
 }

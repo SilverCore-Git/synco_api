@@ -1,8 +1,8 @@
 import {
     canonicalEcJwk,
-    canonicalRuntimeUrl,
     decodeB64Exact,
     decodeB64uExact,
+    isCanonicalRuntimeUrl,
     isIdentifier,
     isSafeUint,
     isUuid,
@@ -43,11 +43,13 @@ const CERT_FIELDS = ['adminId', 'issuedAt', 'keys', 'orgId', 'runtimeId', 'seria
 
 /**
  * Validation de forme (01 §6.2, contraintes 00 §3.2) : types exacts, aucun champ en plus, `orgId` =
- * org de la route, `adminId` = appelant, URL déjà canonique, clés bien formées (point sur la courbe).
+ * org de la route, `adminId` = appelant, URL déjà canonique selon la règle EXACTE de la crate
+ * (`check_canonical_url`, 01 §3 ; `allowDevHttp` = `UrlPolicy::DevelopmentHttp`, faux par défaut),
+ * clés bien formées (point sur la courbe).
  */
 export function validateRuntimeCertificate(
     raw: unknown,
-    expected: { orgId: string; adminId: string; nowSecs: number },
+    expected: { orgId: string; adminId: string; nowSecs: number; allowDevHttp?: boolean },
 ): { ok: true; cert: RuntimeCertificate } | { ok: false; code: 'cert_invalid' } {
     const invalid = { ok: false as const, code: 'cert_invalid' as const };
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return invalid;
@@ -55,7 +57,7 @@ export function validateRuntimeCertificate(
     if (Object.keys(c).sort().join(',') !== CERT_FIELDS.join(',')) return invalid;
     if (c.v !== 1 || c.orgId !== expected.orgId || !isIdentifier(c.orgId)) return invalid;
     if (!isUuid(c.runtimeId)) return invalid;
-    if (typeof c.url !== 'string' || canonicalRuntimeUrl(c.url) !== c.url) return invalid;
+    if (!isCanonicalRuntimeUrl(c.url, { allowDevHttp: expected.allowDevHttp === true })) return invalid;
     if (c.adminId !== expected.adminId || !isIdentifier(c.adminId)) return invalid;
     if (!isSafeUint(c.issuedAt) || c.issuedAt > expected.nowSecs + CERT_MAX_FUTURE_SECS) return invalid;
     if (!isSafeUint(c.serial) || c.serial < 1 || c.serial > 2_147_483_647) return invalid;

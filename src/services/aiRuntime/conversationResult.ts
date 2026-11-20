@@ -35,7 +35,9 @@ export type L03ErrorCode =
     | 'encryption_scheme_conflict'
     | 'inbox_full'
     | 'rate_limited'
-    | 'tool_denied_by_policy';
+    | 'tool_denied_by_policy'
+    // enveloppe rt1 posée après la création d'un salon (00 §6 Q11 = B, L03c)
+    | 'envelope_exists';
 
 export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     delegation_invalid: 400,
@@ -64,6 +66,7 @@ export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     inbox_full: 429,
     rate_limited: 429,
     tool_denied_by_policy: 403,
+    envelope_exists: 409,
 };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: L03ErrorCode };

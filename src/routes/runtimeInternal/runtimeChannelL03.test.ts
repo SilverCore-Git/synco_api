@@ -282,6 +282,13 @@ describe('autorisation expirée ou révoquée : tout est bloqué côté logique 
         fake.rows('aiChatSession')[0].regime = 'client';
         await expectAll('out_of_scope');
     });
+
+    test('utilisateur banni de la plateforme, délégation encore active (Q17 = C, L03c)', async () => {
+        fake.rows('user').find((u) => u.id === W.A)!.bannedAt = fake.now();
+        await expectAll('auth_invalid');
+        // B, non banni, est servi normalement.
+        expect((await call(url('/conversations/conv-b'), 'GET', { ...R1A, 'x-synco-auth': 'auth-b' })).status).toBe(200);
+    });
 });
 
 describe('bail et jeton de clôture (07 §4) : jamais deux baux actifs', () => {
@@ -357,6 +364,70 @@ describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
         expect(ok.body).toEqual({ rev: 4 });
         expect(fake.rows('aiChatInboxItem')[0].consumedAt).not.toBeNull();
         expect(fake.rows('aiChatSessionEvent').some((e) => e.type === 'status' && e.toState === 'running')).toBe(true);
+    });
+
+    test('Q15 = A : events [{ type, code? }] écrits en AiChatSessionEvent, sans contenu, seulement si l’écriture réussit', async () => {
+        const epoch = await lease();
+        const workerEvents = () => fake.rows('aiChatSessionEvent')
+            .filter((e) => e.type === 'tool_unknown_outcome' || e.type === 'lease_lost')
+            .map((e) => [e.type, e.actor, e.code, e.fromState, e.toState]);
+        // Écriture refusée (révision périmée, bail périmé) : aucun évènement.
+        expect((await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
+            leaseEpoch: epoch, baseRev: 2, messages: [], status: 'running', pendingToolCall: null, consumedInbox: [],
+            events: [{ type: 'tool_unknown_outcome', code: 'create_task' }],
+        })).body).toEqual({ error: 'rev_conflict' });
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch + 1, status: 'running', events: [{ type: 'lease_lost' }] })).body)
+            .toEqual({ error: 'lease_conflict' });
+        expect(workerEvents()).toEqual([]);
+        // Écritures réussies.
+        expect((await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
+            leaseEpoch: epoch, baseRev: 3, messages: [encMessage('m1')], status: 'running', pendingToolCall: null, consumedInbox: [],
+            events: [{ type: 'tool_unknown_outcome', code: 'create_task' }],
+        })).body).toEqual({ rev: 4 });
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'running', events: [{ type: 'lease_lost', code: '7' }, { type: 'lease_lost' }] })).status).toBe(200);
+        expect(workerEvents()).toEqual([
+            ['tool_unknown_outcome', 'runtime', 'create_task', null, null],
+            ['lease_lost', 'runtime', '7', null, null],
+            ['lease_lost', 'runtime', null, null, null],
+        ]);
+        // Champ absent : rétrocompatible ; types limités, code machine borné, pas de contenu.
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'idle' })).status).toBe(200);
+        for (const events of [
+            [{ type: 'status' }],
+            [{ type: 'switch_to_local' }],
+            [{ type: 'lease_lost', code: 'Texte libre avec espaces' }],
+            [{ type: 'lease_lost', code: 'x'.repeat(65) }],
+            [{ type: 'lease_lost', detail: 'contenu' }],
+            [{ type: 'tool_unknown_outcome', code: gcm1('chiffré') }],
+            Array.from({ length: 21 }, () => ({ type: 'lease_lost' })),
+            { type: 'lease_lost' },
+        ]) {
+            expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'idle', events })).body).toEqual({ error: 'invalid_body' });
+        }
+        expect(workerEvents()).toHaveLength(3);
+    });
+
+    test('Q15 (relecture I2) : échec d’écriture des évènements → statut annulé, rien d’orphelin ni de doublé', async () => {
+        const epoch = await lease();
+        const events = fake.delegate('aiChatSessionEvent');
+        const original = events.createMany.bind(events);
+        let fail = true;
+        events.createMany = async (args) => {
+            if (fail) {
+                fail = false;
+                throw new Error('boom');
+            }
+            return original(args);
+        };
+        const body = { leaseEpoch: epoch, status: 'failed', error: 'internal', events: [{ type: 'lease_lost', code: '1' }] };
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, body)).status).toBe(500);
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ status: 'idle', lastErrorCode: null });
+        expect(fake.rows('aiChatSessionEvent').filter((e) => e.type === 'lease_lost' || (e.type === 'status' && e.toState === 'failed'))).toEqual([]);
+        // Reprise : un seul évènement, statut et journal de transition écrits.
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, body)).status).toBe(200);
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ status: 'failed', lastErrorCode: 'internal' });
+        expect(fake.rows('aiChatSessionEvent').filter((e) => e.type === 'lease_lost')).toHaveLength(1);
+        expect(fake.rows('aiChatSessionEvent').some((e) => e.type === 'status' && e.toState === 'failed')).toBe(true);
     });
 
     test('du clair est refusé dans une conversation conv-gcm1-v1', async () => {

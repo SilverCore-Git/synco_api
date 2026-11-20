@@ -4,7 +4,7 @@ import { makeTestDeps, type Recorded } from './conversationTestApp.js';
 import { W, seedWorld, sre1 } from './conversationFixtures.js';
 import type { ConversationDeps } from './conversationDeps.js';
 import { readOrgRuntimePolicy } from './runtimePolicy.js';
-import { onOrgAiStateChanged } from './runtimePolicyEnforcement.js';
+import { onOrgAiStateChanged, onUserBanned } from './runtimePolicyEnforcement.js';
 import { runAiRuntimeMaintenance } from './runtimeMaintenance.js';
 
 // L03b, relecture M2 de L03 : l'état IA de l'org (bannissement, module IA, mode runtime, membres
@@ -67,6 +67,7 @@ describe('M2 : révocation à l’enregistrement de la configuration IA', () => 
         expect(recorded.notifications.map((n) => n.event)).toEqual([
             { type: 'conversation.revoked', sessionId: 's-b', reason: 'delegation_revoked' },
             { type: 'delegation.revoked', userId: W.B, delegationId: 'd-b', reason: 'member_not_allowed' },
+            { type: 'user.revoked', userId: W.B, until: Math.ceil(fake.now().getTime() / 1000) },
         ]);
     });
 
@@ -123,5 +124,39 @@ describe('M2 : filet de la maintenance (écriture hors des routes, autre instanc
         org(W.O2).bannedAt = fake.now();
         await runAiRuntimeMaintenance(failing);
         expect(deleg('d-a2')).toMatchObject({ status: 'revoked', revokedReason: 'org_banned' });
+    });
+});
+
+describe('Q17 = C : bannissement d’un UTILISATEUR de la plateforme (L03c)', () => {
+    const user = (id: string) => fake.rows('user').find((u) => u.id === id)!;
+
+    test('toutes ses délégations, dans toutes ses orgs, révoquées (user_banned) ; les autres intactes', async () => {
+        user(W.B).bannedAt = fake.now();
+        await onUserBanned(W.B, deps);
+        expect(statusOf('d-a', 'd-b', 'd-a2')).toEqual([['d-a', 'active', null], ['d-b', 'revoked', 'user_banned'], ['d-a2', 'active', null]]);
+        expect(fake.rows('aiRuntimeDelegationEntry').some((e) => e.delegationId === 'd-b')).toBe(false);
+        expect(fake.rows('aiChatSession').find((s) => s.id === 's-b')).toMatchObject({ regime: 'client', status: 'idle' });
+        expect(recorded.notifications.map((n) => n.event)).toContainEqual({ type: 'delegation.revoked', userId: W.B, delegationId: 'd-b', reason: 'user_banned' });
+        user(W.A).bannedAt = fake.now();
+        await onUserBanned(W.A, deps);
+        expect(statusOf('d-a', 'd-a2')).toEqual([['d-a', 'revoked', 'user_banned'], ['d-a2', 'revoked', 'user_banned']]);
+    });
+
+    test('appel sans bannissement en base (levée entre-temps, appel erroné) : rien n’est révoqué', async () => {
+        await onUserBanned(W.B, deps);
+        expect(deleg('d-b').status).toBe('active');
+    });
+
+    test('filet de la maintenance : utilisateur banni hors de la route (script, autre instance)', async () => {
+        user(W.A).bannedAt = fake.now();
+        await runAiRuntimeMaintenance(deps);
+        expect(statusOf('d-a', 'd-b', 'd-a2')).toEqual([['d-a', 'revoked', 'user_banned'], ['d-b', 'active', null], ['d-a2', 'revoked', 'user_banned']]);
+    });
+
+    test('une erreur de la passe immédiate ne remonte jamais à la route de bannissement', async () => {
+        const failing: ConversationDeps = { ...deps, db: async () => { throw new Error('boom'); } };
+        user(W.A).bannedAt = fake.now();
+        await onUserBanned(W.A, failing);
+        expect(deleg('d-a').status).toBe('active');
     });
 });
