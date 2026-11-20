@@ -596,6 +596,15 @@ Contrôles, dans l'ordre (après le second verrou et `loadAuthorizedConversation
 | 7 | Signature vérifiée avec la clé `csk` du certificat du runtime sur `"synco-key-envelope-rt-v1|" ctx "|" version "|" commitment "|" delegationId` (03 §10). L'API n'a pas la clé du salon : `commitment` n'est vérifié que par les clients | `400 invalid_body` |
 | 8 | Écriture UNE fois : `updateMany` conditionné (`threadId`, `creatorId`, `commitment = null`, `signature = null`) ; course perdue contre une autre enveloppe | `409 envelope_exists` |
 
+`commitment` et `signature` doivent être en base64 **canonique** (`decodeB64Exact` : longueur exacte,
+bits de fin nuls, comme `from_b64` de la crate) — aussi dans `POST /e2ee/threads` (relecture I1).
+
+**Limite inhérente à l'option B** : l'API n'a pas la clé du salon, elle ne peut donc pas vérifier
+`commitment`. Un runtime (bogué ou compromis) peut poser une enveloppe correctement signée mais avec un
+engagement faux : les clients à jour refusent alors la clé de ce salon, et comme la pose est définitive il
+n'y a **aucune voie de reprise** en v1 (sauf intervention en base). Un runtime compromis peut de toute façon
+nuire aux salons qu'il crée ; le risque est d'abord celui d'un bogue (à couvrir par les vecteurs de L01/L07).
+
 Succès : `200 { "threadId": "<id>", "updated": <nombre de ThreadKey écrites> }` ; la même enveloppe
 reposée → `200` avec `updated: 0` (idempotent, reprise après coupure réseau). Aucune entrée de délégation
 n'est exigée (ordre libre avec `POST /delegations/:delegationId/entries`). Nouveau code : `envelope_exists`
@@ -610,8 +619,8 @@ crate copiés dans `tests/vectors/synco-e2ee/` et rejoués.
 `canonical_runtime_url` de la crate (minuscules ASCII seulement, IPv6 / `_` / `//` / ponctuation du chemin
 refusés, port à zéros de tête canonisé) ; `isCanonicalRuntimeUrl` = `check_canonical_url` ; le dépôt du
 certificat (`validateRuntimeCertificate`) exige une URL déjà canonique. `http://localhost|127.0.0.1:<port>`
-seulement si `AI_RUNTIME_ALLOW_DEV_HTTP_URL=true` (`.env.example`, désactivé par défaut, **ignoré si
-`NODE_ENV=production`**). Vecteurs `runtime-identity.json` (`urlCases`, 41 cas) et `runtime-cert.json`
+seulement si `AI_RUNTIME_ALLOW_DEV_HTTP_URL=true` **et** `NODE_ENV=development` strictement
+(`.env.example`, désactivé par défaut ; relecture M1). Vecteurs `runtime-identity.json` (`urlCases`, 41 cas) et `runtime-cert.json`
 copiés à l'identique dans `tests/vectors/synco-e2ee/` ; `vectors.test.ts` vérifie la copie contre la crate
 si elle est à côté de `synco_api` (ou `SYNCO_E2EE_VECTORS_DIR`).
 
@@ -633,6 +642,24 @@ si elle est à côté de `synco_api` (ou `SYNCO_E2EE_VECTORS_DIR`).
 Écrits en `AiChatSessionEvent` (`actor: "runtime"`, `fromState`/`toState` nuls) **seulement** si
 l'écriture qui les porte réussit (dans la transaction pour `transcript`). Champ absent : inchangé.
 
+### 13.6 bis Relecture indépendante : corrections et limites connues
+
+Corrigé : I1 (base64 canonique, §13.3), I2 (`POST …/status` : statut et `events` dans la même transaction,
+un échec n'écrit ni l'un ni l'autre), M1 (drapeau de développement, §13.4), M8 (journal :
+`/e2ee/threads/:id/key-envelope`). Limites notées, sans code :
+
+- **M3** : un délai `awaiting_*` de 1 s est admis (entier ≥ 1). **Question ouverte pour l'utilisateur** :
+  fixer un minimum (par exemple 1 h).
+- **M4** : aucune rétention des `AiChatSessionEvent` (supprimés seulement avec la conversation) ; un worker
+  qui a perdu son bail ne peut pas écrire son propre `lease_lost` (les `events` exigent le bail courant) :
+  c'est le worker suivant qui le constate et l'écrit.
+- **M5** : `POST /tickets/llm` ne passe que par le second verrou (pas de `loadAuthorizedConversation`) :
+  pour un utilisateur banni, jusqu'à 15 s de retard sur une autre instance (cache de `getBanState`) si la
+  révocation au bannissement a échoué ; la révocation (ou le filet de 60 s) ferme ensuite l'autorisation.
+- **M7** : un runtime déjà appairé avec une URL que la règle de la crate refuse (IPv6, `_`, `//`,
+  ponctuation…) sera refusé (`cert_invalid`) à sa prochaine recertification : à mettre dans la note de
+  version (changer d'URL avant de recertifier).
+
 ### 13.7 À documenter dans l'écran admin (L11)
 
 - **Q14 (b) = B** : baisser `maxDelegationDays` n'écourte pas les délégations existantes ; elles courent
@@ -651,8 +678,8 @@ l'écriture qui les porte réussit (dans la transaction pour `transcript`). Cham
   retirer « Jamais émis en v1 ».
 - **03 §8.1** : cause « Utilisateur banni de la plateforme » → `revoked` / `user_banned` ; retirer
   « bannissement d'un utilisateur » des non-traités. **07 §3** : `revokedReason` prend `user_banned`.
-- **03 §10**, **04 §4.3** : route `POST /e2ee/threads/:threadId/key-envelope` (§13.3, forme et codes) ;
-  retirer la question ouverte. **04 §8** : code `envelope_exists` (409).
+- **03 §10**, **04 §4.3** : route `POST /e2ee/threads/:threadId/key-envelope` (§13.3, forme et codes,
+  base64 canonique, limite « commitment non vérifiable, pas de reprise ») ; retirer la question ouverte. **04 §8** : code `envelope_exists` (409).
 - **04 §3.2** étape 4 et précisions : « utilisateur non banni de la plateforme (`User.bannedAt`) » →
   `auth_invalid`, au second verrou ET dans `loadAuthorizedConversation`.
 - **04 §4.2** : `events?` dans `transcript` et `status` (§13.6). **07 §5**, **08 §5** : retirer « aucune
