@@ -360,18 +360,27 @@ export async function writeStatus(
     if (!checkAwaitingKey(body.status, body.awaitingKey)) return err('invalid_body');
     const sessionId = conv.session.id;
     const before = conv.session.status;
-    const w = await ctx.db.aiChatSession.updateMany({
-        where: { id: sessionId, regime: 'runtime', runtimeId, leaseHolder: runtimeId, leaseEpoch: body.leaseEpoch, leaseExpiresAt: { gt: ctx.now } },
-        data: {
-            status: body.status,
-            lastErrorCode: body.error ?? null,
-            awaitingKey: body.awaitingKey ?? null,
-            ...(body.status !== before ? { statusChangedAt: ctx.now } : {}),
-        },
-    });
-    if (w.count !== 1) return err('lease_conflict');
-    const events = workerEventRows(sessionId, body.events);
-    if (events.length) await ctx.db.aiChatSessionEvent.createMany({ data: events });
+    // Statut et évènements du worker dans la MÊME transaction (comme writeTranscript) : un échec de
+    // l'insertion annule le statut, la reprise ne double ni n'orpheline rien.
+    try {
+        await ctx.db.$transaction(async (tx) => {
+            const w = await tx.aiChatSession.updateMany({
+                where: { id: sessionId, regime: 'runtime', runtimeId, leaseHolder: runtimeId, leaseEpoch: body.leaseEpoch, leaseExpiresAt: { gt: ctx.now } },
+                data: {
+                    status: body.status,
+                    lastErrorCode: body.error ?? null,
+                    awaitingKey: body.awaitingKey ?? null,
+                    ...(body.status !== before ? { statusChangedAt: ctx.now } : {}),
+                },
+            });
+            if (w.count !== 1) throw new AbortTx('lease_conflict');
+            const events = workerEventRows(sessionId, body.events);
+            if (events.length) await tx.aiChatSessionEvent.createMany({ data: events });
+        });
+    } catch (e) {
+        if (e instanceof AbortTx) return err(e.code);
+        throw e;
+    }
     await afterWorkerWrite(ctx, runtimeId, { session: conv.session, from: before, to: body.status, code: body.error ?? null });
     return ok({ status: body.status });
 }

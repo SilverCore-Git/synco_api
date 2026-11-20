@@ -407,6 +407,29 @@ describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
         expect(workerEvents()).toHaveLength(3);
     });
 
+    test('Q15 (relecture I2) : échec d’écriture des évènements → statut annulé, rien d’orphelin ni de doublé', async () => {
+        const epoch = await lease();
+        const events = fake.delegate('aiChatSessionEvent');
+        const original = events.createMany.bind(events);
+        let fail = true;
+        events.createMany = async (args) => {
+            if (fail) {
+                fail = false;
+                throw new Error('boom');
+            }
+            return original(args);
+        };
+        const body = { leaseEpoch: epoch, status: 'failed', error: 'internal', events: [{ type: 'lease_lost', code: '1' }] };
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, body)).status).toBe(500);
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ status: 'idle', lastErrorCode: null });
+        expect(fake.rows('aiChatSessionEvent').filter((e) => e.type === 'lease_lost' || (e.type === 'status' && e.toState === 'failed'))).toEqual([]);
+        // Reprise : un seul évènement, statut et journal de transition écrits.
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, body)).status).toBe(200);
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ status: 'failed', lastErrorCode: 'internal' });
+        expect(fake.rows('aiChatSessionEvent').filter((e) => e.type === 'lease_lost')).toHaveLength(1);
+        expect(fake.rows('aiChatSessionEvent').some((e) => e.type === 'status' && e.toState === 'failed')).toBe(true);
+    });
+
     test('du clair est refusé dans une conversation conv-gcm1-v1', async () => {
         const epoch = await lease();
         const r = await call(url('/conversations/conv-a/transcript'), 'PUT', R1A, {
