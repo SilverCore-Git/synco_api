@@ -75,6 +75,15 @@ describe('enveloppe rt1 (03 §10) — vecteurs de la crate', () => {
         });
     }
 
+    test('signature en base64 NON canonique (bits de fin non nuls, mêmes octets) → refusée comme par la crate', () => {
+        const last = v.signature[v.signature.length - 3];
+        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        const variant = alphabet[alphabet.indexOf(last) + 1];
+        const altered = `${v.signature.slice(0, -3)}${variant}==`;
+        expect(Buffer.from(altered, 'base64').equals(Buffer.from(v.signature, 'base64'))).toBe(true);
+        expect(verifyRt1Envelope(v.csk, v.bytes, altered)).toBe(false);
+    });
+
     test('clé illisible ou signature de mauvaise longueur → refusée', () => {
         expect(verifyRt1Envelope('{', v.bytes, v.signature)).toBe(false);
         expect(verifyRt1Envelope({ kty: 'EC' }, v.bytes, v.signature)).toBe(false);

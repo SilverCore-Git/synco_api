@@ -7,7 +7,7 @@ import { err, ok, type L03ErrorCode, type Result, type ServiceCtx } from './conv
 import type { AuthorizedConversation } from './conversationLease.js';
 import { checkToolGate } from './conversationTools.js';
 import { formatIntSchema, idSchema } from './conversationValidation.js';
-import { parseEcPublicJwk } from './runtimeFormats.js';
+import { decodeB64Exact, parseEcPublicJwk } from './runtimeFormats.js';
 
 /**
  * Données E2EE de l'org servies au runtime (04 §4.3), DANS LE PÉRIMÈTRE de la délégation :
@@ -135,9 +135,13 @@ export async function listMemberKeys(ctx: ServiceCtx, orgId: string) {
 export const RUNTIME_THREAD_TOOL = 'create_thread';
 export const RUNTIME_UPLOAD_TOOL = 'create_file';
 
-/** Engagement FC4 (SHA-256, b64) et signature ECDSA P-256 P1363 (64 octets, b64) : 03 §10. */
-const commitmentSchema = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
-const rtSignatureSchema = z.string().regex(/^[A-Za-z0-9+/]{86}==$/);
+/**
+ * Engagement FC4 (SHA-256, b64) et signature ECDSA P-256 P1363 (64 octets, b64) : 03 §10. Base64
+ * CANONIQUE exigé (bits de fin nuls, `decodeB64Exact`), comme `from_b64` de la crate : une valeur
+ * que les clients stricts refusent ne doit jamais être posée (elle ne peut plus être remplacée).
+ */
+const commitmentSchema = z.string().refine((v) => decodeB64Exact(v, 32) !== null);
+const rtSignatureSchema = z.string().refine((v) => decodeB64Exact(v, 64) !== null);
 
 /**
  * Corps de `POST /e2ee/threads` : champs de `createThreadSchema` (validators/index.ts) + `spaceId?`
@@ -301,8 +305,8 @@ export function verifyRt1Envelope(cskJwk: unknown, bytes: string, signatureB64: 
     }
     const parsed = parseEcPublicJwk(jwk);
     if (!parsed) return false;
-    const sig = Buffer.from(signatureB64, 'base64');
-    if (sig.length !== 64) return false;
+    const sig = decodeB64Exact(signatureB64, 64);
+    if (!sig) return false;
     try {
         const key = createPublicKey({ key: { ...parsed }, format: 'jwk' });
         return verifySignature('sha256', Buffer.from(bytes, 'utf8'), { key, dsaEncoding: 'ieee-p1363' }, sig);

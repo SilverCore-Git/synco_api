@@ -258,6 +258,15 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
     });
 
     const commitmentOf = (n: number) => Buffer.alloc(32, n).toString('base64');
+    const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    /** Dernier caractère de données + 1 : un bit de remplissage posé, octets décodés inchangés. */
+    const nonCanonical = (b64: string) => {
+        const pad = b64.length - b64.replace(/=+$/, '').length;
+        const i = b64.length - pad - 1;
+        const out = `${b64.slice(0, i)}${B64[B64.indexOf(b64[i]) + 1]}${'='.repeat(pad)}`;
+        expect(Buffer.from(out, 'base64').equals(Buffer.from(b64, 'base64'))).toBe(true);
+        return out;
+    };
     function envelope(threadId: string, leaseEpoch: number, opts: { n?: number; key?: KeyObject; delegationId?: string; ctx?: string; version?: number } = {}) {
         const ctx = opts.ctx ?? `thread:${threadId}`;
         const version = opts.version ?? 1;
@@ -324,6 +333,9 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
             { ...good, commitment: Buffer.alloc(31, 1).toString('base64') },
             { ...good, signature: Buffer.alloc(63, 1).toString('base64') },
             { ...good, signature: undefined },
+            // Base64 non canonique (bits de fin non nuls) : mêmes octets, refusé par les clients stricts.
+            { ...good, signature: nonCanonical(good.signature) },
+            { ...good, commitment: nonCanonical(good.commitment) },
             { ...good, creatorId: `rt1:${DB_}` },
             { ...good, leaseEpoch: undefined },
         ]) {
