@@ -15,8 +15,9 @@ export default function parsePrismaOrg(org: any): Org
       memberCount: org.members.length,
       onlineCount: org.onlineCount,
       // Invitations nominatives en attente : elles occupent une place (PC30). Servi par GET /:orgId
-      // seulement (0 ailleurs). Places prises = memberCount + pendingInviteCount.
-      pendingInviteCount: Number(org.pendingInviteCount || 0),
+      // seulement, et seulement à qui gère les membres (propriétaire ou ORG_MEMBERS) ; null sinon.
+      // Places prises = memberCount + pendingInviteCount.
+      pendingInviteCount: typeof org.pendingInviteCount === 'number' ? org.pendingInviteCount : null,
       totalStorageUsed: Number(org.totalStorageUsed || 0),
     },
     config: {

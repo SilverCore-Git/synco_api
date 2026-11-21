@@ -906,7 +906,7 @@ de l'autre. Pas de SQL brut. La limite par org `Organization.maxUsers` (admin) r
 
 **Exposé au front** : `GET /api/orgs/:orgId` — `config.memberLimit` (1000, aussi dans les autres réponses qui
 passent par `parsePrismaOrg`), `stats.memberCount` (membres) et `stats.pendingInviteCount` (invitations
-nominatives en attente ; 0 hors `GET /:orgId`). Places prises = `memberCount + pendingInviteCount`.
+nominatives en attente ; servi par `GET /:orgId` au propriétaire et aux détenteurs de `ORG_MEMBERS` seulement, `null` sinon et hors de cette route). Places prises = `memberCount + pendingInviteCount`.
 
 **Tests** : `orgMemberLimit.test.ts`, `parsePrismaOrg.limit.test.ts` (sans base) ;
 `orgMemberLimit.db.test.ts` (décompte, refus, course à `limite − 1`, vérifiée : échoue en `ReadCommitted`) et

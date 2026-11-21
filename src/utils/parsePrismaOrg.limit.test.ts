@@ -7,6 +7,8 @@ describe('limite de membres (PC30) — exposée au front', () => {
         expect(org.config?.memberLimit).toBe(1000);
         expect(org.stats.pendingInviteCount).toBe(4);
         expect(org.stats.memberCount).toBe(0);
-        expect(parsePrismaOrg({ id: 'o', name: 'O', ownerId: 'u', members: [], homeThreads: [] }).stats.pendingInviteCount).toBe(0);
+        expect(parsePrismaOrg({ id: 'o', name: 'O', ownerId: 'u', members: [], homeThreads: [] }).stats.pendingInviteCount).toBeNull();
+        expect(parsePrismaOrg({ id: 'o', name: 'O', ownerId: 'u', members: [], homeThreads: [], pendingInviteCount: null }).stats.pendingInviteCount).toBeNull();
+        expect(parsePrismaOrg({ id: 'o', name: 'O', ownerId: 'u', members: [], homeThreads: [], pendingInviteCount: 0 }).stats.pendingInviteCount).toBe(0);
     });
 });

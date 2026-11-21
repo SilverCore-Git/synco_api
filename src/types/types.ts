@@ -54,8 +54,9 @@ export interface Org {
   stats: {
     memberCount: number;
     onlineCount: number;
-    /** Invitations nominatives en attente (elles occupent une place, PC30) ; servi par GET /:orgId. */
-    pendingInviteCount: number;
+    /** Invitations nominatives en attente (elles occupent une place, PC30) ; servi par GET /:orgId
+     *  à qui gère les membres (propriétaire ou ORG_MEMBERS), null sinon. */
+    pendingInviteCount: number | null;
     totalStorageUsed: number;
   };
   maxUsers: number;

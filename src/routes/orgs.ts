@@ -108,7 +108,10 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
     });
 
-    const pendingInviteCount = await countPendingNamedInvites(prisma, orgId);
+    // Réservé à qui gère les membres (propriétaire ou ORG_MEMBERS) ; null pour les autres.
+    const pendingInviteCount = perm.isOwner || perm.permissions['ORG_MEMBERS']
+        ? await countPendingNamedInvites(prisma, orgId)
+        : null;
 
     const finalOrg = { 
         ...org, 
