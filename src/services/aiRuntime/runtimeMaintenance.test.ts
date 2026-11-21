@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb } from './conversationTestkit.js';
 import { makeTestDeps, type Recorded } from './conversationTestApp.js';
 import { W, seedWorld } from './conversationFixtures.js';
-import { WAIT_TIMEOUT_MS, purgeOldSessionEvents, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
+import { WAIT_TIMEOUT_MS, purgeOldSessionEvents, purgeOldThreadEnvelopeEvents, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
 import { makeCtx } from './conversationResult.js';
 import type { ConversationDeps } from './conversationDeps.js';
 import { readOrgRuntimePolicy } from './runtimePolicy.js';
@@ -83,6 +83,26 @@ describe('maintenance du mode runtime', () => {
         expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['old-4', 'keep']);
         expect(await purgeOldSessionEvents(ctx, { batchSize: 2, maxBatches: 2 })).toBe(1);
         expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['keep']);
+    });
+
+    test('PC29 : AiThreadEnvelopeEvent conservé un an — 366 j purgé, 364 j gardé', async () => {
+        const DAY = 86_400_000;
+        const at = (days: number) => new Date(fake.now().getTime() - days * DAY);
+        const row = (id: string, createdAt: Date) => ({ id, threadId: 't', orgId: W.O1, type: 'reset', actor: 'user', actorId: W.A, keys: 1, createdAt });
+        fake.seed('aiThreadEnvelopeEvent', row('x-366', at(366)));
+        fake.seed('aiThreadEnvelopeEvent', row('x-364', at(364)));
+        fake.seed('aiThreadEnvelopeEvent', row('x-new', at(0)));
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiThreadEnvelopeEvent').map((e) => e.id)).toEqual(['x-364', 'x-new']);
+    });
+
+    test('PC29 : purge des enveloppes bornée par lots', async () => {
+        const old = new Date(fake.now().getTime() - 400 * 86_400_000);
+        for (let i = 0; i < 5; i++) fake.seed('aiThreadEnvelopeEvent', { id: `o-${i}`, threadId: 't', orgId: W.O1, type: 'repose', actor: 'runtime', keys: 1, createdAt: old });
+        const ctx = await makeCtx(deps);
+        expect(await purgeOldThreadEnvelopeEvents(ctx, { batchSize: 2, maxBatches: 2 })).toBe(4);
+        expect(await purgeOldThreadEnvelopeEvents(ctx, { batchSize: 2, maxBatches: 2 })).toBe(1);
+        expect(fake.rows('aiThreadEnvelopeEvent')).toEqual([]);
     });
 
     test('M1 : autorisation active vers une délégation révoquée → conversation repassée en local', async () => {

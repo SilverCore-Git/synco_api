@@ -784,6 +784,11 @@ maintenance, **par lots** (relecture M5 : au plus 5 lots de 1 000 par passe, les
 appuyés sur `@@index([createdAt])` (`schema.prisma`, `prisma db push`). Les autres limites de §13.6 bis (M4 `lease_lost` écrit par le worker suivant, M5) restent
 documentées, sans code.
 
+**PC29 (L03e) — `AiThreadEnvelopeEvent` conservé UN AN.** `purgeOldThreadEnvelopeEvents`
+(`runtimeMaintenance.ts`) supprime les lignes de plus de 365 jours (strictement : 366 j purgé, 364 j
+gardé), même purge bornée que ci-dessus (5 lots de 1 000 par passe, plus anciens d'abord), appuyée sur
+`@@index([createdAt])` déjà présent. Aucun changement de schéma.
+
 ### 14.8 Q21 — réparation d'une enveloppe `rt1` fausse (C + nouvelle pose) — révisé après relecture
 
 **Réinitialisation** (utilisateur) : `POST /api/orgs/:orgId/ai/runtime/threads/:threadId/key-envelope/reset`,
@@ -873,3 +878,36 @@ modèle `AiThreadEnvelopeEvent` ; `@@index([createdAt])` sur `AiChatSessionEvent
   clés (§14.5). **11** : `displayName` dans le dashboard.
 - **00 §6** : Q18, Q19, Q20, Q21, Q23, Q30 tranchées et appliquées par L03d ; `user.revoked` non émis à
   l'expiration (PC24, inchangé).
+
+## 15. L03e — limite de 1 000 membres par organisation (PC30)
+
+**Constante** : `ORG_MEMBER_LIMIT = 1000` (`src/config/orgLimits.ts`), valeur unique côté API, recopiée
+dans synco_app (à garder synchronisée).
+
+**Places prises** = `OrgMember` + invitations NOMINATIVES (`OrgInvite.email` renseigné) en attente, c'est-à-dire
+non expirées (`expiresAt` nul = jamais) et non consommées (`uses < maxUses`). Un lien réutilisable
+(`email` nul) ne prend une place qu'au moment où il est accepté. Une invitation nominative remplacée
+(renvoi) ou acceptée est exclue du décompte de sa propre opération (sa place devient celle du membre).
+
+**Où** (`services/orgMemberLimit.ts`, `services/orgInvites.ts`, routes `orgs.users.ts`) :
+
+| Voie | Contrôle |
+|---|---|
+| `POST /api/orgs/users/inviteLink/email` | place libre, dans la même transaction Serializable que la suppression des doublons et la création |
+| `POST /api/orgs/users/inviteLink/accept` (seule voie d'ajout d'un `OrgMember`) | déjà-membre d'abord (ne consomme plus d'usage), puis place libre, puis usage et adhésion, une transaction Serializable |
+| `POST /api/orgs/users/inviteLink/create` (lien réutilisable) | refusé si l'org est pleine (inutile) ; le lien lui-même ne compte pas |
+| `POST /api/orgs` (création d'org) | inchangé : l'org naît avec un membre, le propriétaire |
+
+Aucune autre voie n'écrit `OrgMember` (`grep`). Comptage et écriture dans UNE transaction `Serializable` ;
+sur conflit de sérialisation (P2034) la transaction perdante est rejouée (6 essais) et voit alors la ligne
+de l'autre. Pas de SQL brut. La limite par org `Organization.maxUsers` (admin) reste contrôlée à part.
+
+**Refus** : `409 { "error": "org_member_limit", "limit": 1000 }` (aucun autre champ) sur les trois routes.
+
+**Exposé au front** : `GET /api/orgs/:orgId` — `config.memberLimit` (1000, aussi dans les autres réponses qui
+passent par `parsePrismaOrg`), `stats.memberCount` (membres) et `stats.pendingInviteCount` (invitations
+nominatives en attente ; 0 hors `GET /:orgId`). Places prises = `memberCount + pendingInviteCount`.
+
+**Tests** : `orgMemberLimit.test.ts`, `parsePrismaOrg.limit.test.ts` (sans base) ;
+`orgMemberLimit.db.test.ts` (décompte, refus, course à `limite − 1`, vérifiée : échoue en `ReadCommitted`) et
+`routes/orgs.users.limit.db.test.ts` (1 000 membres, formes de refus HTTP) exigent `DATABASE_URL`, ignorés sinon.

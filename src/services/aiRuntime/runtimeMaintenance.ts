@@ -28,7 +28,8 @@ import { DEFAULT_ORG_RUNTIME_LIMITS, RUNTIME_WAIT_TIMEOUT_MIN_SECS, type OrgRunt
  *   1 quater. délégations d'un utilisateur banni de la plateforme → révoquées (`user_banned`,
  *      filet de `onUserBanned`, L03c, 00 §6 Q17) ;
  *   3. éléments de boîte consommés depuis plus de 7 jours supprimés ;
- *   4. évènements du journal des conversations de plus de 90 jours supprimés (Q20, L03d).
+ *   4. évènements du journal des conversations de plus de 90 jours supprimés (Q20, L03d) ;
+ *   5. évènements `AiThreadEnvelopeEvent` de plus d'un an supprimés (PC29, L03e).
  *
  * SIGNATURE GELÉE : index.ts appelle `startAiRuntimeMaintenance()` une fois au démarrage.
  */
@@ -147,6 +148,33 @@ export async function purgeOldSessionEvents(
     return total;
 }
 
+/**
+ * Rétention du journal des réinitialisations / nouvelles poses d'enveloppe (`AiThreadEnvelopeEvent`) :
+ * UN AN (PC29, L03e). Même purge bornée que le journal des conversations, par l'index `createdAt`.
+ */
+export const THREAD_ENVELOPE_EVENT_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+
+export async function purgeOldThreadEnvelopeEvents(
+    ctx: ServiceCtx,
+    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES } = {},
+): Promise<number> {
+    const before = new Date(ctx.now.getTime() - THREAD_ENVELOPE_EVENT_RETENTION_MS);
+    let total = 0;
+    for (let i = 0; i < maxBatches; i++) {
+        const batch = await ctx.db.aiThreadEnvelopeEvent.findMany({
+            where: { createdAt: { lt: before } },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            take: batchSize,
+            select: { id: true },
+        });
+        if (!batch.length) break;
+        const { count } = await ctx.db.aiThreadEnvelopeEvent.deleteMany({ where: { id: { in: batch.map((e) => e.id) } } });
+        total += count;
+        if (batch.length < batchSize) break;
+    }
+    return total;
+}
+
 export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultConversationDeps): Promise<void> {
     const ctx = await makeCtx(deps);
     await expireDelegations(ctx);
@@ -157,6 +185,7 @@ export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultCo
     await failTimedOutWaits(ctx);
     await purgeConsumedInbox(ctx);
     await purgeOldSessionEvents(ctx);
+    await purgeOldThreadEnvelopeEvents(ctx);
 }
 
 export function startAiRuntimeMaintenance(): NodeJS.Timeout | null {
