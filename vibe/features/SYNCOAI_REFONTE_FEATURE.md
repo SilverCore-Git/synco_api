@@ -844,6 +844,34 @@ Champs servis aux clients avec la ThreadKey : `envelopeResetAt`, `envelopeDelega
 `get-thread-access`, jeton LiveKit) ; `GET /api/search-index/workspace/:id` et `GET /api/spaces/:id/keys`
 renvoient la ligne complète (`envelopeResetAt`, `envelopeResetBy`, `envelopeDelegationId` compris).
 
+**Réinitialisations en attente** (PC31, L03f) : `notifyRuntime(thread.envelope_reset)` n'est qu'un
+réveil sans garantie de livraison ; un runtime hors ligne le perd, et une seconde réinitialisation
+donnerait `envelope_not_set`. Le runtime relit donc, à chaque reconnexion :
+`GET /api/runtime/v1/e2ee/threads/envelope-resets?limit=&cursor=` — **S seule**, comme la repose.
+`limit` 1 à 500 (100 par défaut), `cursor` opaque (`400 invalid_body` si illisible ou paramètre inconnu).
+
+```json
+{ "items": [ { "threadId": "…", "userId": "…", "delegationId": "…", "resetAt": "<ISO>" } ],
+  "nextCursor": "<opaque>" }
+```
+
+`nextCursor` est `null` en dernière page. Ordre stable `resetAt`, `threadId` (puis `userId`). Un item
+est une paire (salon, délégant) qui remplit : une ThreadKey `rt1:<d>` dont `d` est une délégation de
+**ce** runtime et de **son** org, avec `envelopeResetAt` non nul et `commitment` comme `signature`
+nuls ; salon de l'org du runtime ; délégant non banni et ayant accès au salon maintenant ; délégation
+`active` non expirée du délégant vers ce runtime, runtime actif (même règle que `reposers` de la
+réinitialisation, factorisée dans `activeReposers`) — `delegationId` est celle à signer. Ni clé, ni
+enveloppe, ni contenu. Une enveloppe reposée, ou un salon d'un autre runtime ou d'une autre org,
+disparaît de la liste. Une paire dont une autre clé réinitialisée du même délégant porte déjà une
+enveloppe n'est pas servie (la repose donnerait `envelope_exists`).
+
+**Coût par page** : budget de `min(4 × limit, 2000)` paires **examinées** par appel, écartées comprises.
+Budget épuisé : la page rend les items déjà trouvés (éventuellement aucun) et un `nextCursor` placé après
+la dernière paire examinée ; le runtime suit `nextCursor` jusqu'à `null`. Une paire écartée ne se revoit
+qu'au prochain parcours complet. Caches par appel : salon, bannissement et délégation active par
+utilisateur. Index `ThreadKey @@index([envelopeResetAt])` (schéma : `prisma db push` à lancer par
+l'utilisateur, non lancé ici).
+
 **Ce que le runtime doit faire** (le serveur n'est pas de confiance) : à `thread.envelope_reset`,
 vérifier **avant de signer** qu'il a lui-même créé ce salon (registre local des salons créés, comme les
 garde-fous `created_key` de 03 §10.1) et qu'il détient la clé du salon (entrée `thread:<id>` déchiffrée
@@ -867,7 +895,8 @@ modèle `AiThreadEnvelopeEvent` ; `@@index([createdAt])` sur `AiChatSessionEvent
 - **04 §4.2** : `POST …/push` (§14.6 : état courant, une par entrée, 6 / min, `{ sent }`) ; **09 §4** :
   remplacer « push 1 / 30 s ».
 - **04 §4.3** : `categoryId` facultatif + `no_default_category` ; `GET /e2ee/members/keys?spaceId=` ;
-  route S `POST /e2ee/threads/:threadId/key-envelope/repose` (§14.8) ; la route S+A refuse les ThreadKey
+  route S `POST /e2ee/threads/:threadId/key-envelope/repose` et route S
+  `GET /e2ee/threads/envelope-resets` (§14.8, PC31) ; la route S+A refuse les ThreadKey
   réinitialisées. **03 §10.1** : retirer « aucune voie de reprise »,
   décrire §14.8.
 - **04 §6** : trame `thread.envelope_reset` (`delegationId` = délégation active à signer). **04 §8** :

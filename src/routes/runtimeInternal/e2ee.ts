@@ -19,6 +19,7 @@ import {
     runtimeThreadEnvelopeSchema,
     runtimeUploadSchema,
 } from '@/services/aiRuntime/conversationE2ee.js';
+import { listPendingEnvelopeResets } from '@/services/aiRuntime/threadEnvelopeReset.js';
 import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
 
 /**
@@ -35,6 +36,7 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
  *   POST   /e2ee/threads                                    S+A  créer un salon (outil create_thread, L03b)
  *   POST   /e2ee/threads/:threadId/key-envelope             S+A  poser l'enveloppe rt1 du salon créé (Q11 = B, L03c)
  *   POST   /e2ee/threads/:threadId/key-envelope/repose      S    reposer l'enveloppe rt1 après une réinitialisation (Q21, L03d)
+ *   GET    /e2ee/threads/envelope-resets?limit=&cursor=     S    réinitialisations rt1 en attente de nouvelle pose (PC31, L03f)
  *   POST   /e2ee/cdn/uploads                                S+A  ouvrir un envoi CDN (outil create_file, L03b)
  *
  * Les deux routes d'écriture réutilisent EXACTEMENT les services des routes HTTP de l'utilisateur
@@ -48,6 +50,11 @@ const messagesQuerySchema = z.object({
     before: z.string().regex(ID_PATTERN).optional(),
     limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+
+const envelopeResetsQuerySchema = z.object({
+    limit: z.coerce.number().int().min(1).max(500).default(100),
+    cursor: z.string().min(1).max(512).optional(),
+}).strict();
 
 const membersKeysQuerySchema = z.object({ spaceId: z.string().regex(ID_PATTERN).optional() }).strict();
 
@@ -158,6 +165,22 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
             res.json(r.value);
         } catch (error) {
             console.error('[runtime] POST /e2ee/threads/:threadId/key-envelope/repose:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    // PC31 (L03f) : S seule, comme la repose. Déclarée avant toute route `/e2ee/threads/:threadId/…`.
+    router.get('/e2ee/threads/envelope-resets', async (req: Request, res: Response) => {
+        try {
+            const rt = getRuntimeContext(req);
+            const query = envelopeResetsQuerySchema.safeParse(req.query);
+            if (!query.success) return sendRuntimeError(res, 'invalid_body');
+            const ctx = await makeCtx(deps);
+            const r = await listPendingEnvelopeResets(ctx, rt, query.data.limit, query.data.cursor);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            console.error('[runtime] GET /e2ee/threads/envelope-resets:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });

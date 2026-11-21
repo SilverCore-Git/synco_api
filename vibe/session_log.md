@@ -244,6 +244,42 @@ npm run dev
 
 ---
 
+## 📅 **2026-11-21 - L03f : réinitialisations rt1 en attente (PC31)**
+
+**Priorité** : ⭐⭐⭐⭐ · **Complexité** : Moyenne · **Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+`thread.envelope_reset` n'est qu'un réveil : un runtime hors ligne perd la réinitialisation et le salon reste sans enveloppe. Route S de relecture à la reconnexion (`vibe/features/SYNCOAI_REFONTE_FEATURE.md` §14.8).
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/routes/runtimeInternal/runtimeEnvelopeResets.test.ts` | 9 tests : nominal, délégation renouvelée, ordre et pagination, bornes, autre runtime / org, déjà reposée, sans délégation, banni / sans accès, sans S |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/services/aiRuntime/threadEnvelopeReset.ts` | `activeReposers` (règle des `reposers`, factorisée) ; `listPendingEnvelopeResets` |
+| `src/routes/runtimeInternal/e2ee.ts` | `GET /e2ee/threads/envelope-resets` (S seule) |
+| `src/services/aiRuntime/runtimeHttpPolicy.ts` | `envelope-resets` dans `CHANNEL_STATIC_SEGMENTS` |
+| `prisma/schema.prisma` | `@@index([envelopeResetAt])` sur `ThreadKey` |
+| `vibe/features/SYNCOAI_REFONTE_FEATURE.md` | §14.8 et §14.9 |
+
+### **Fonctionnalités Implémentées**
+✅ **Route S** : `{ items: [{ threadId, userId, delegationId, resetAt }], nextCursor }`, `limit` 1 à 500 (100), curseur opaque, ordre `resetAt`, `threadId`, `userId`.  
+✅ **Filtres** : délégations du runtime et de son org, salon de l'org, banni / accès, délégation active vers ce runtime.  
+✅ **Revue Opus** : budget de `min(4 × limit, 2000)` paires examinées par page (curseur après la dernière examinée, écartées revues au prochain parcours complet), caches par appel, paire non servie si une autre clé du même délégant porte déjà une enveloppe.  
+✅ **Schéma** : `ThreadKey @@index([envelopeResetAt])` ; `prisma db push` à lancer par l'utilisateur (non lancé).  
+
+**Date** : 2026-11-21  
+
+### **Prochaines Étapes**
+1. Lot runtime L08c : consommer la route à chaque reconnexion.
+
+---
+
 ## 📅 **30 Août 2026 - Archivage des Tâches (Todo Module)**
 
 **Durée** : Session complète  
