@@ -72,7 +72,7 @@ const CHANNEL_SPEC: Record<keyof RuntimeInternalRouters, { owner: string; routes
         routes: [
             ['get', '/delegations'], ['get', '/delegations/:delegationId/entries'],
             ['post', '/delegations/:delegationId/status'], ['post', '/delegations/:delegationId/entries'],
-            ['get', '/users/:userId/sign-key'],
+            ['get', '/users/:userId/sign-key'], ['get', '/authorizations'],
         ],
     },
     conversations: {

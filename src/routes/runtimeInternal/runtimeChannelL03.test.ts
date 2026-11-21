@@ -516,6 +516,69 @@ describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
     });
 });
 
+describe('Q18 / PC17 (L03d) : autorisations actives du runtime et noms d’affichage', () => {
+    const R2 = { 'x-test-runtime': W.R2, 'x-test-org': W.O2 };
+    type Page = { authorizations: Array<Record<string, unknown>>; next: string | null };
+    const list = async (h: Record<string, string>, q = '?state=active') => (await call(url(`/authorizations${q}`), 'GET', h)).body as Page;
+    const ids = (p: Page) => p.authorizations.map((a) => a.authId);
+    const setUser = (id: string, v: Record<string, unknown>) => Object.assign(fake.rows('user').find((u) => u.id === id)!, v);
+
+    test('forme exacte ; seulement l’org ET le runtime appelants', async () => {
+        setUser(W.A, { name: 'Alice Martin', pseudo: 'alice', email: 'alice@example.org' });
+        const p = await list(R1);
+        expect(p).toEqual({
+            authorizations: [
+                { authId: 'auth-a', sessionId: 'conv-a', userId: W.A, delegationId: DA, exp: Math.floor((fake.now().getTime() + DAY) / 1000), displayName: 'Alice Martin' },
+                { authId: 'auth-b', sessionId: 'conv-b', userId: W.B, delegationId: DB_, exp: Math.floor((fake.now().getTime() + DAY) / 1000), displayName: null },
+            ],
+            next: null,
+        });
+        expect(ids(await list(R2))).toEqual(['auth-a2']);
+        // Runtime de l'org 1 annoncé avec l'org 2 (contexte incohérent) : rien de l'org 2 ni du runtime 1.
+        expect(ids(await list({ 'x-test-runtime': W.R1, 'x-test-org': W.O2 }))).toEqual([]);
+    });
+
+    test('exclues : autorisation révoquée ou expirée, délégation révoquée ou expirée, ex-membre, banni', async () => {
+        const auth = (id: string) => fake.rows('aiSessionAuthorization').find((a) => a.id === id)!;
+        const deleg = (id: string) => fake.rows('aiRuntimeDelegation').find((d) => d.id === id)!;
+        Object.assign(auth('auth-b'), { activeSessionId: null, revokedAt: fake.now() });
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        Object.assign(auth('auth-b'), { activeSessionId: 'conv-b', revokedAt: null });
+        Object.assign(deleg(DB_), { status: 'revoked', activeKey: null });
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        Object.assign(deleg(DB_), { status: 'active', expiresAt: new Date(fake.now().getTime() - 1) });
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        Object.assign(deleg(DB_), { expiresAt: new Date(fake.now().getTime() + DAY) });
+        auth('auth-b').expiresAt = new Date(fake.now().getTime() - 1);
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        auth('auth-b').expiresAt = new Date(fake.now().getTime() + DAY);
+        expect(ids(await list(R1))).toEqual(['auth-a', 'auth-b']);
+        fake.setTable('orgMember', fake.rows('orgMember').filter((m) => !(m.userId === W.B && m.organizationId === W.O1)));
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        setUser(W.A, { bannedAt: fake.now() });
+        expect(ids(await list(R1))).toEqual([]);
+    });
+
+    test('pagination par authId ; requête invalide → invalid_body', async () => {
+        const first = await list(R1, '?state=active&limit=1');
+        expect([ids(first), first.next]).toEqual([['auth-a'], 'auth-a']);
+        const second = await list(R1, '?state=active&limit=1&after=auth-a');
+        expect([ids(second), second.next]).toEqual([['auth-b'], 'auth-b']);
+        expect(await list(R1, '?state=active&limit=1&after=auth-b')).toEqual({ authorizations: [], next: null });
+        for (const q of ['', '?state=all', '?state=active&limit=501', '?state=active&after=auth-a2', '?state=active&after=inconnue', '?state=active&x=1']) {
+            expect((await call(url(`/authorizations${q}`), 'GET', R1)).body).toEqual({ error: 'invalid_body' });
+        }
+    });
+
+    test('PC17 : GET /delegations porte displayName, jamais l’e-mail', async () => {
+        setUser(W.A, { name: 'alice@example.org', pseudo: 'Alice', email: 'alice@example.org' });
+        setUser(W.B, { name: 'bob@example.org', pseudo: null, email: 'bob@example.org' });
+        const body = (await call(url('/delegations'), 'GET', R1)).body as Array<{ userId: string; displayName: string | null }>;
+        expect(body.map((d) => [d.userId, d.displayName])).toEqual([[W.A, 'Alice'], [W.B, null]]);
+        expect(JSON.stringify(body)).not.toContain('@');
+    });
+});
+
 describe('outils et push (04 §5, 07 §7)', () => {
     async function lease(): Promise<number> {
         return ((await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).body as { leaseEpoch: number }).leaseEpoch;

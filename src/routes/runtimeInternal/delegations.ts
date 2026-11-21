@@ -8,6 +8,7 @@ import { loadAuthorizedConversation } from '@/services/aiRuntime/conversationLea
 import { threadOrg } from '@/services/aiRuntime/conversationE2ee.js';
 import { addEntries } from '@/services/aiRuntime/delegationService.js';
 import { ID_PATTERN, checkEntryKind, entriesAddSchema, type DelegationEntryInput } from '@/services/aiRuntime/conversationValidation.js';
+import { AUTHORIZATIONS_PAGE_MAX, displayNamesFor, listActiveAuthorizations } from '@/services/aiRuntime/runtimeDirectory.js';
 
 /**
  * Canal interne `/api/runtime/v1` — Délégations et clés de signature des utilisateurs, vues du runtime.
@@ -18,11 +19,12 @@ import { ID_PATTERN, checkEntryKind, entriesAddSchema, type DelegationEntryInput
  * `getRuntimeContext(req).body` (unknown, validé ici). Les routes S+A ajoutent le second verrou de
  * L02 au niveau de la route, puis le contrôle métier `loadAuthorizedConversation`.
  *
- *   GET    /delegations                                     S    délégations actives de l'org pour ce runtime
+ *   GET    /delegations                                     S    délégations actives de l'org pour ce runtime (+ displayName, PC17)
  *   GET    /delegations/:delegationId/entries               S    entrées paginées (?after=&limit=≤500)
  *   POST   /delegations/:delegationId/status                S    { status: ok | unusable } (03 §12)
  *   POST   /delegations/:delegationId/entries               S+A  le runtime ajoute l'entrée d'une clé qu'il a créée (03 §10)
  *   GET    /users/:userId/sign-key                          S    { publicSignKey, transitions }
+ *   GET    /authorizations?state=active                     S    autorisations de session actives (Q18, L03d), paginées (?after=&limit=≤500)
  *
  * Aucun `router.use()` qui répond (routeurs du canal montés sur le même préfixe).
  */
@@ -44,6 +46,12 @@ const entriesQuerySchema = z.object({
     limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 
+const authorizationsQuerySchema = z.object({
+    state: z.literal('active'),
+    after: z.string().regex(ID_PATTERN).optional(),
+    limit: z.coerce.number().int().min(1).max(AUTHORIZATIONS_PAGE_MAX).optional(),
+}).strict();
+
 const runtimeStatusSchema = z.object({ status: z.enum(['ok', 'unusable']) }).strict();
 
 export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultConversationDeps): Router {
@@ -58,6 +66,8 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
                 orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
                 select: { id: true, userId: true, scope: true, issuedAt: true, expiresAt: true, wrap: true, mandateSignature: true },
             });
+            // PC17 (L03d) : nom d'affichage du délégant pour le dashboard du runtime, jamais l'e-mail.
+            const names = await displayNamesFor(ctx, rows.map((d) => d.userId));
             res.json(rows.map((d) => ({
                 delegationId: d.id,
                 userId: d.userId,
@@ -66,6 +76,7 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
                 exp: toSecs(d.expiresAt),
                 wrap: d.wrap,
                 mandateSignature: d.mandateSignature,
+                displayName: names.get(d.userId) ?? null,
             })));
         } catch (error) {
             console.error('[runtime] GET /delegations:', errorTag(error));
@@ -168,6 +179,23 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
             res.status(201).json(result.value);
         } catch (error) {
             console.error('[runtime] POST /delegations/:delegationId/entries:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    // Q18 (L03d) : réconciliation du superviseur au démarrage / à la reconnexion du flux, en un appel
+    // (au lieu d'un GET /conversations/:sessionId par conversation connue).
+    router.get('/authorizations', async (req: Request, res: Response) => {
+        try {
+            const query = authorizationsQuerySchema.safeParse(req.query);
+            if (!query.success) return sendRuntimeError(res, 'invalid_body');
+            const ctx = await makeCtx(deps);
+            const rt = getRuntimeContext(req);
+            const page = await listActiveAuthorizations(ctx, rt, query.data.after, query.data.limit ?? AUTHORIZATIONS_PAGE_MAX);
+            if (!page) return sendRuntimeError(res, 'invalid_body');
+            res.json(page);
+        } catch (error) {
+            console.error('[runtime] GET /authorizations:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });
