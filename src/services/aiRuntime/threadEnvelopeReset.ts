@@ -76,7 +76,7 @@ export async function resetRuntimeThreadEnvelope(
             creatorId: { startsWith: RT1_PREFIX },
             OR: [{ commitment: { not: null } }, { signature: { not: null } }],
         },
-        data: { commitment: null, signature: null, envelopeResetAt: resetAt, envelopeResetBy: userId },
+        data: { commitment: null, signature: null, envelopeDelegationId: null, envelopeResetAt: resetAt, envelopeResetBy: userId },
     });
     if (count === 0) return err('envelope_not_set'); // course perdue contre une autre réinitialisation
 

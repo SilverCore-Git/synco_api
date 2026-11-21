@@ -378,6 +378,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         const first = envelope(threadId, epoch);
         expect(await post(threadId, first)).toEqual({ status: 200, body: { threadId, updated: 2 } });
         expect(keysOf(threadId)).toEqual([[W.A, first.commitment, first.signature], [W.B, first.commitment, first.signature]]);
+        expect(fake.rows('threadKey').filter((k) => k.threadId === threadId).map((k) => k.envelopeDelegationId)).toEqual([DA, DA]);
         expect(await post(threadId, first)).toEqual({ status: 200, body: { threadId, updated: 0 } });
         expect(await post(threadId, envelope(threadId, epoch, { n: 2 }))).toEqual({ status: 409, body: { error: 'envelope_exists' } });
         expect(keysOf(threadId)).toEqual([[W.A, first.commitment, first.signature], [W.B, first.commitment, first.signature]]);
@@ -536,9 +537,13 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
             // Signée pour l'ancienne délégation : refusée (la signature porte la délégation de l'autorisation).
             expect((await post(threadId, envelope(threadId, epoch, { n: 7, delegationId: DA }))).body).toEqual({ error: 'invalid_body' });
             expect(await post(threadId, renewed)).toEqual({ status: 200, body: { threadId, updated: 2 } });
-            expect(fake.rows('threadKey').filter((k) => k.threadId === threadId).map((k) => [k.creatorId, k.commitment])).toEqual([
-                ['rt1:deleg-a-2', renewed.commitment], ['rt1:deleg-a-2', renewed.commitment],
+            // Relecture I3 : creatorId inchangé ; la délégation signataire est dans envelopeDelegationId.
+            expect(fake.rows('threadKey').filter((k) => k.threadId === threadId).map((k) => [k.creatorId, k.commitment, k.envelopeDelegationId])).toEqual([
+                [`rt1:${DA}`, renewed.commitment, 'deleg-a-2'], [`rt1:${DA}`, renewed.commitment, 'deleg-a-2'],
             ]);
+            // La délégation signataire ne gagne pas le droit de créateur (entrée de délégation, delegations.ts).
+            const entry = { entries: [{ kind: 'thread', ref: threadId, version: 1, ciphertext: sre1(threadId) }] };
+            expect((await call(url('/delegations/deleg-a-2/entries'), 'POST', A, entry)).body).toEqual({ error: 'forbidden' });
         });
     });
 

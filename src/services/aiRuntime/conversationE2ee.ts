@@ -396,7 +396,7 @@ export function verifyRt1Envelope(cskJwk: unknown, bytes: string, signatureB64: 
  *   4. au moins une ThreadKey du salon de `creatorId = rt1:<delegationId de l'autorisation>`
  *      (`forbidden` : salon créé par quelqu'un d'autre, ou par une délégation précédente — sauf
  *      nouvelle pose après réinitialisation, Q21 : délégation précédente du même utilisateur vers ce
- *      runtime, ThreadKey réinitialisées ; `creatorId` passe alors à la délégation courante) ;
+ *      runtime, ThreadKey réinitialisées ; `envelopeDelegationId` = délégation courante) ;
  *   5. signature vérifiée par la clé `csk` du runtime (`invalid_body`) ;
  *   6. une seule fois : écriture conditionnée (`commitment` et `signature` encore nuls) ; une
  *      enveloppe DIFFÉRENTE déjà posée → `envelope_exists` ; la même → succès idempotent.
@@ -425,7 +425,8 @@ export async function postRuntimeThreadEnvelope(
         // Nouvelle pose après une réinitialisation (00 §6 Q21, L03d) alors que la délégation créatrice
         // a été remplacée depuis (renouvellement, 03 §7.1) : seulement des ThreadKey RÉINITIALISÉES et
         // sans enveloppe, créées par une délégation du MÊME utilisateur vers CE runtime dans CETTE org.
-        // L'enveloppe est alors signée pour la délégation courante, qui devient `creatorId`.
+        // L'enveloppe est alors signée pour la délégation courante (`envelopeDelegationId`) ; `creatorId`
+        // ne change pas (relecture I3 : la délégation courante ne gagne aucun droit de créateur).
         const reset = await ctx.db.threadKey.findMany({
             where: { threadId, creatorId: { startsWith: 'rt1:' }, envelopeResetAt: { not: null }, commitment: null, signature: null },
             select: { creatorId: true, commitment: true, signature: true },
@@ -449,11 +450,11 @@ export async function postRuntimeThreadEnvelope(
 
     const { count } = await ctx.db.threadKey.updateMany({
         where: { threadId, creatorId: { in: creators }, commitment: null, signature: null },
-        data: { commitment: body.commitment, signature: body.signature, creatorId },
+        data: { commitment: body.commitment, signature: body.signature, envelopeDelegationId: conv.delegationId },
     });
     // Course perdue contre une autre pose : relire, l'enveloppe gagnante peut être différente.
     if (count < keys.length) {
-        const after = await ctx.db.threadKey.findMany({ where: { threadId, creatorId }, select: { commitment: true, signature: true } });
+        const after = await ctx.db.threadKey.findMany({ where: { threadId, creatorId: { in: creators } }, select: { commitment: true, signature: true } });
         if (after.some((k) => !sameEnvelope(k))) return err('envelope_exists');
     }
     return ok({ threadId, updated: count });
