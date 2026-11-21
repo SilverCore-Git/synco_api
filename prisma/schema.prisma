@@ -693,6 +693,8 @@ model ThreadKey {
   thread Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
   @@unique([threadId, userId])
+  // L03f : recherche des réinitialisations rt1 en attente (`envelopeResetAt` non nul).
+  @@index([envelopeResetAt])
 }
 
 model OrgKey {
