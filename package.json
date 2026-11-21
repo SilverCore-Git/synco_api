@@ -4,6 +4,8 @@
   "description": "REST API for SilverTeams - Secure Collaboration Platform",
   "type": "module",
   "scripts": {
+    "setup": "git config core.hooksPath .githooks",
+    "check:secrets": "node scripts/check-secrets.mjs --all",
     "prisma:migrate": "prisma migrate dev",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
