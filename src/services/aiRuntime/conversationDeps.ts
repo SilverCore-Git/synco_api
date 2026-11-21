@@ -121,16 +121,28 @@ export const defaultConversationDeps: ConversationDeps = {
         }
     },
     async sendPush(userId, type, data) {
+        // createAndSendNotification : notification persistée (centre de notifications), push FCM (web et
+        // Android) et APNS (iOS) selon les préférences de l'utilisateur (`push`, `mentionsOnly`, `sound`),
+        // e-mail seulement en mode « tout » (notificationService.ts).
         const { createAndSendNotification } = await import('@/services/notificationService.js');
         const text = PUSH_TEXT[type];
-        await createAndSendNotification({
+        const notification = await createAndSendNotification({
             userId,
             senderId: userId,
             type,
             title: text.title,
             body: text.body,
-            data: { ...data, route: `/${data.orgId}/ai?session=${data.sessionId}` },
+            data: { ...data, type, route: `/${data.orgId}/ai?session=${data.sessionId}` },
         });
+        // Comme les autres notifications (agendaService, tasksService…) : sans cet évènement, le centre de
+        // notifications d'un client ouvert (useNotification.ts, 'notification:push') ne se met à jour
+        // qu'au rechargement (L03d, Q19 / PC21).
+        try {
+            const { io } = await import('@/websocket/ws.js');
+            io.to(`user:${userId}`).emit('notification:push', notification);
+        } catch (error) {
+            console.error('[aiRuntime] notification:push non émis:', errorTag(error));
+        }
     },
     async getToolSpec(name) {
         return (await import('@/services/ai/toolRegistry.js')).getToolSpec(name);

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
 import { call, makeTestDeps, startChannelApp, type Recorded, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
-import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
+import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import type { ToolSpec } from '@/services/ai/toolRegistry.js';
 import { createRuntimeConversationsRouter } from './conversations.js';
 import { createRuntimeDelegationsRouter } from './delegations.js';
@@ -57,6 +57,7 @@ beforeEach(async () => {
     seedWorld(fake);
     inboxDepositLimiter.reset();
     pushLimiter.reset();
+    pushOnceLimiter.reset();
     executed.length = 0;
     const exp = new Date(fake.now().getTime() + DAY);
     const deleg = (id: string, userId: string, orgId: string, runtimeId: string) =>
@@ -617,10 +618,42 @@ describe('outils et push (04 §5, 07 §7)', () => {
         expect((await exec('list_things', { leaseEpoch: 0 })).body).toEqual({ error: 'ai_disabled' });
     });
 
-    test('push sans contenu, au plus 1 / 30 s par conversation', async () => {
-        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'AI_TURN_DONE' })).status).toBe(202);
-        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'AI_FAILED' })).body).toEqual({ error: 'rt_rate_limited' });
+    const push = async (type: string) => (await call(url('/conversations/conv-a/push'), 'POST', R1A, { type })).body;
+    const enter = (status: string) => {
+        Object.assign(fake.rows('aiChatSession')[0], { status, statusChangedAt: fake.now() });
+        fake.advance(1_000);
+    };
+
+    test('push sans contenu, pour l’état courant, une fois par entrée dans cet état', async () => {
+        enter('idle');
+        expect(await push('AI_TURN_DONE')).toEqual({ sent: true });
+        expect(await push('AI_TURN_DONE')).toEqual({ sent: false }); // doublon de la même entrée
+        expect(await push('AI_FAILED')).toEqual({ sent: false }); // état non courant
         expect(recorded.pushes).toEqual([{ userId: W.A, type: 'AI_TURN_DONE', data: { orgId: W.O1, sessionId: 'conv-a' } }]);
-        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'MESSAGE' })).body).toEqual({ error: 'invalid_body' });
+        expect(await push('MESSAGE')).toEqual({ error: 'invalid_body' });
+    });
+
+    test('Q19 / PC21 : une question posée juste après une confirmation est bien notifiée', async () => {
+        enter('awaiting_confirmation');
+        expect(await push('AI_AWAITING_CONFIRMATION')).toEqual({ sent: true });
+        enter('running'); // l'utilisateur a confirmé, 1 s plus tard
+        enter('awaiting_user'); // l'agent pose une question, encore 1 s plus tard
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        enter('running');
+        enter('awaiting_user'); // nouvelle question : nouvelle entrée, nouvelle notification
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        expect(recorded.pushes.map((p) => p.type)).toEqual(['AI_AWAITING_CONFIRMATION', 'AI_AWAITING_USER', 'AI_AWAITING_USER']);
+    });
+
+    test('plafond de sécurité : au plus 6 notifications par minute et par conversation', async () => {
+        for (let i = 0; i < 6; i++) {
+            enter('awaiting_user');
+            expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        }
+        enter('awaiting_user');
+        expect(await push('AI_AWAITING_USER')).toEqual({ error: 'rt_rate_limited' });
+        fake.advance(60_000);
+        enter('awaiting_user');
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
     });
 });

@@ -68,6 +68,15 @@ export function wakeReason(kind: InboxKind): 'inbox' | 'decision' {
 }
 
 /** Push dû à une transition écrite par le runtime ou l'API (08 §2, règles communes). */
+/** État que doit avoir la conversation pour qu'un push du runtime de ce type soit envoyé (07 §7, L03d). */
+export const PUSH_STATUS: Readonly<Record<'AI_TURN_DONE' | 'AI_AWAITING_CONFIRMATION' | 'AI_AWAITING_KEY' | 'AI_AWAITING_USER' | 'AI_FAILED', string>> = {
+    AI_TURN_DONE: 'idle',
+    AI_AWAITING_CONFIRMATION: 'awaiting_confirmation',
+    AI_AWAITING_KEY: 'awaiting_key',
+    AI_AWAITING_USER: 'awaiting_user',
+    AI_FAILED: 'failed',
+};
+
 export function pushForStatus(status: string, lastErrorCode: string | null):
     | 'AI_TURN_DONE' | 'AI_AWAITING_CONFIRMATION' | 'AI_AWAITING_KEY' | 'AI_AWAITING_USER' | 'AI_FAILED' | null {
     switch (status) {
