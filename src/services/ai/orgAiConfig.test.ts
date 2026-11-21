@@ -188,6 +188,12 @@ describe('sous-clé runtime (refonte Synco AI, 07 §6)', () => {
         expect(normalizeAiConfig({ providers: {}, runtime }).runtime?.limits).toMatchObject({ confirmationTimeoutSecs: 604_800, keyTimeoutSecs: 604_800 });
     });
 
+    test('Q19 (L03d) : délais awaiting_* sous 1 h ramenés à 1 h à l’enregistrement', () => {
+        const tooShort = { ...runtime, limits: { confirmationTimeoutSecs: 1, keyTimeoutSecs: 600 } };
+        expect(applyAiConfigUpdate({ providers: {}, runtime: tooShort }, { activeModulesAiConfig: undefined }).storedConfig.runtime)
+            .toMatchObject({ limits: { confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 3_600 } });
+    });
+
     test('un client qui ignore runtime ne l\'efface pas ; runtime: null le supprime', () => {
         const current = { activeModulesAiConfig: { providers: {}, runtime } };
         expect((applyAiConfigUpdate({ providers: { openai: { enabled: true } } }, current).storedConfig.runtime as { enabled: boolean }).enabled).toBe(true);

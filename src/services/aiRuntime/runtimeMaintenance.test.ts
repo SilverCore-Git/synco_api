@@ -138,6 +138,32 @@ describe('Q14 a = A : délais awaiting_* réglables par l’org (09 §3, L03c)',
         expect(s('c1')).toMatchObject({ status: 'failed', lastErrorCode: 'confirmation_timeout' });
     });
 
+    test('Q19 : plancher d’1 h à l’écriture (normalisation) — valeur plus basse ramenée à 1 h', () => {
+        expect(readOrgRuntimePolicy({ runtime: { limits: { confirmationTimeoutSecs: 1, keyTimeoutSecs: 3_599 } } }).limits).toMatchObject({
+            confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 3_600,
+        });
+        expect(readOrgRuntimePolicy({ runtime: { limits: { confirmationTimeoutSecs: 3_601, keyTimeoutSecs: 7_200 } } }).limits).toMatchObject({
+            confirmationTimeoutSecs: 3_601, keyTimeoutSecs: 7_200,
+        });
+    });
+
+    test('Q19 : plancher d’1 h à l’application — une valeur plus basse déjà en base ne fait rien échouer avant 1 h', async () => {
+        // Politique lue SANS normalisation (ancienne valeur stockée, lecteur remplacé) : 60 s.
+        deps = {
+            ...deps,
+            readPolicy: async () => ({ ...readOrgRuntimePolicy({ runtime: { enabled: true } }), limits: { ...readOrgRuntimePolicy({}).limits, confirmationTimeoutSecs: 60, keyTimeoutSecs: 1 } }),
+        };
+        fake.seed('aiChatSession', { id: 'q1', userId: W.A, orgId: W.O1, regime: 'runtime', status: 'awaiting_user', statusChangedAt: new Date(fake.now().getTime() - 30 * 60_000) });
+        fake.seed('aiChatSession', { id: 'q2', userId: W.A, orgId: W.O1, regime: 'runtime', status: 'awaiting_key', awaitingKey: 'thread:t', statusChangedAt: new Date(fake.now().getTime() - 30 * 60_000) });
+        await runAiRuntimeMaintenance(deps);
+        expect([s('q1').status, s('q2').status]).toEqual(['awaiting_user', 'awaiting_key']);
+        // Les conversations en attente depuis 2 h (beforeEach) échouent : le plancher est 1 h, pas 7 jours.
+        expect(s('c1')).toMatchObject({ status: 'failed', lastErrorCode: 'confirmation_timeout' });
+        fake.advance(30 * 60_000 + 1);
+        await runAiRuntimeMaintenance(deps);
+        expect([s('q1').lastErrorCode, s('q2').lastErrorCode]).toEqual(['confirmation_timeout', 'key_timeout']);
+    });
+
     test('politique illisible : défaut de 7 jours, jamais plus long ni d’échec de la passe', async () => {
         deps = { ...deps, readPolicy: async () => { throw new Error('boom'); } };
         await runAiRuntimeMaintenance(deps);

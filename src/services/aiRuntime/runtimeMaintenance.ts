@@ -9,7 +9,7 @@ import {
     sweepPolicyViolations,
 } from './delegationService.js';
 import { pushApiTransition, recordStatusChange } from './conversationLifecycle.js';
-import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimeLimits } from './runtimePolicyContract.js';
+import { DEFAULT_ORG_RUNTIME_LIMITS, RUNTIME_WAIT_TIMEOUT_MIN_SECS, type OrgRuntimeLimits } from './runtimePolicyContract.js';
 
 /**
  * Tâche périodique du mode runtime (synco_ai_runtime/docs/plan/07 §9, 08 §2, 09 §3), sur le modèle de
@@ -19,7 +19,7 @@ import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimeLimits } from './runtimePoli
  *   2. délais d'attente : `awaiting_confirmation` / `awaiting_user` depuis `confirmationTimeoutSecs`
  *      → `failed` (`confirmation_timeout`) ; `awaiting_key` depuis `keyTimeoutSecs` → `failed`
  *      (`key_timeout`), push. Délais lus dans `aiConfig.runtime.limits` de l'org (7 jours par
- *      défaut, abaissables seulement : 09 §3, 00 §6 Q14 a = A, L03c) ;
+ *      défaut, abaissables seulement : 09 §3, 00 §6 Q14 a = A, L03c ; jamais sous 1 h : Q19, L03d) ;
  *   1 bis. délégations d'un ex-membre, autorisations pointant vers une délégation inactive
  *      (révocation interrompue, course) → révoquées / conversations repassées en local ;
  *   1 ter. délégations que l'état IA de l'org ne permet plus (org bannie, module IA ou mode runtime
@@ -56,9 +56,12 @@ async function orgWaitLimits(ctx: ServiceCtx, orgId: string): Promise<Pick<OrgRu
         const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { activeModules: true } });
         const modules = (org?.activeModules ?? {}) as Record<string, unknown>;
         const { limits } = await ctx.deps.readPolicy(modules.aiConfig);
+        // Bornes réappliquées ici (Q19, L03d) : jamais sous 1 h ni au-delà de 7 jours, quelle que soit la
+        // valeur lue (ancienne valeur en base, lecteur de politique remplacé).
+        const clamp = (v: number, max: number) => Math.max(RUNTIME_WAIT_TIMEOUT_MIN_SECS, Math.min(v, max));
         return {
-            confirmationTimeoutSecs: Math.min(limits.confirmationTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.confirmationTimeoutSecs),
-            keyTimeoutSecs: Math.min(limits.keyTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.keyTimeoutSecs),
+            confirmationTimeoutSecs: clamp(limits.confirmationTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.confirmationTimeoutSecs),
+            keyTimeoutSecs: clamp(limits.keyTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.keyTimeoutSecs),
         };
     } catch (error) {
         console.error('[aiRuntimeMaintenance] délais de l’org illisibles, défaut appliqué:', errorTag(error));
