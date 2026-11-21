@@ -449,6 +449,14 @@ describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
         expect(fake.rows('aiChatSession')[0]).toMatchObject({ status: 'awaiting_key', awaitingKey: `thread:${W.T2}` });
     });
 
+    test('Q30 : provider_not_configured est un code de 08 §6 accepté (statut et historique)', async () => {
+        const epoch = await lease();
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'failed', error: 'provider_not_configured' })).status).toBe(200);
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ status: 'failed', lastErrorCode: 'provider_not_configured' });
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'failed', error: 'provider_unconfigured' })).body)
+            .toEqual({ error: 'invalid_body' });
+    });
+
     test('fin de tour avec un message resté dans la boîte : remise en file et réveil', async () => {
         const epoch = await lease();
         fake.seed('aiChatInboxItem', { id: 'late', sessionId: 'conv-a', kind: 'message', payload: '{}', source: 'api' });
