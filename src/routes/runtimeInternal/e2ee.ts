@@ -11,6 +11,8 @@ import {
     listSpaceMemberKeysForRuntime,
     openRuntimeUpload,
     postRuntimeThreadEnvelope,
+    reposeRuntimeThreadEnvelope,
+    runtimeReposeEnvelopeSchema,
     readThreadMessages,
     readWorkspaceSearchIndex,
     runtimeCreateThreadSchema,
@@ -32,6 +34,7 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
  *   GET    /e2ee/members/keys?spaceId=<id>                  S+A  … des membres d'un espace visible du délégant (Q23 b, L03d)
  *   POST   /e2ee/threads                                    S+A  créer un salon (outil create_thread, L03b)
  *   POST   /e2ee/threads/:threadId/key-envelope             S+A  poser l'enveloppe rt1 du salon créé (Q11 = B, L03c)
+ *   POST   /e2ee/threads/:threadId/key-envelope/repose      S    reposer l'enveloppe rt1 après une réinitialisation (Q21, L03d)
  *   POST   /e2ee/cdn/uploads                                S+A  ouvrir un envoi CDN (outil create_file, L03b)
  *
  * Les deux routes d'écriture réutilisent EXACTEMENT les services des routes HTTP de l'utilisateur
@@ -138,6 +141,23 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
             res.json(r.value);
         } catch (error) {
             console.error('[runtime] POST /e2ee/threads/:threadId/key-envelope:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    // Q21 (relecture I2) : S seule — ni autorisation de session, ni bail, ni D5 (reposeRuntimeThreadEnvelope).
+    router.post('/e2ee/threads/:threadId/key-envelope/repose', async (req: Request, res: Response) => {
+        try {
+            const rt = getRuntimeContext(req);
+            const threadId = String(req.params.threadId);
+            const body = runtimeReposeEnvelopeSchema.safeParse(rt.body);
+            if (!ID_PATTERN.test(threadId) || !body.success) return sendRuntimeError(res, 'invalid_body');
+            const ctx = await makeCtx(deps);
+            const r = await reposeRuntimeThreadEnvelope(ctx, rt, threadId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            console.error('[runtime] POST /e2ee/threads/:threadId/key-envelope/repose:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });

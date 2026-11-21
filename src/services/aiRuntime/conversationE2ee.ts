@@ -174,8 +174,8 @@ export const RUNTIME_UPLOAD_TOOL = 'create_file';
  * CANONIQUE exigé (bits de fin nuls, `decodeB64Exact`), comme `from_b64` de la crate : une valeur
  * que les clients stricts refusent ne doit jamais être posée (elle ne peut plus être remplacée).
  */
-const commitmentSchema = z.string().refine((v) => decodeB64Exact(v, 32) !== null);
-const rtSignatureSchema = z.string().refine((v) => decodeB64Exact(v, 64) !== null);
+export const commitmentSchema = z.string().refine((v) => decodeB64Exact(v, 32) !== null);
+export const rtSignatureSchema = z.string().refine((v) => decodeB64Exact(v, 64) !== null);
 
 /**
  * Corps de `POST /e2ee/threads` : champs de `createThreadSchema` (validators/index.ts) + `spaceId?`
@@ -394,9 +394,8 @@ export function verifyRt1Envelope(cskJwk: unknown, bytes: string, signatureB64: 
  *   3. salon de l'org de l'autorisation (`out_of_scope`), accessible MAINTENANT à l'utilisateur
  *      (`forbidden`) ;
  *   4. au moins une ThreadKey du salon de `creatorId = rt1:<delegationId de l'autorisation>`
- *      (`forbidden` : salon créé par quelqu'un d'autre, ou par une délégation précédente — sauf
- *      nouvelle pose après réinitialisation, Q21 : délégation précédente du même utilisateur vers ce
- *      runtime, ThreadKey réinitialisées ; `envelopeDelegationId` = délégation courante) ;
+ *      jamais réinitialisée (`forbidden` : salon créé par quelqu'un d'autre, par une délégation
+ *      précédente, ou réinitialisé — la nouvelle pose passe par `reposeRuntimeThreadEnvelope`) ;
  *   5. signature vérifiée par la clé `csk` du runtime (`invalid_body`) ;
  *   6. une seule fois : écriture conditionnée (`commitment` et `signature` encore nuls) ; une
  *      enveloppe DIFFÉRENTE déjà posée → `envelope_exists` ; la même → succès idempotent.
@@ -418,26 +417,11 @@ export async function postRuntimeThreadEnvelope(
     const access = await ctx.deps.requireThreadAccess(userId, threadId);
     if (!access.ok) return err('forbidden');
 
+    // Relecture I2 : un seul chemin pour la nouvelle pose après réinitialisation (route S
+    // `…/key-envelope/repose`) ; ici, seulement des ThreadKey jamais réinitialisées de CETTE délégation.
     const creatorId = `rt1:${conv.delegationId}`;
-    let creators = [creatorId];
-    let keys = await ctx.db.threadKey.findMany({ where: { threadId, creatorId }, select: { commitment: true, signature: true } });
-    if (!keys.length) {
-        // Nouvelle pose après une réinitialisation (00 §6 Q21, L03d) alors que la délégation créatrice
-        // a été remplacée depuis (renouvellement, 03 §7.1) : seulement des ThreadKey RÉINITIALISÉES et
-        // sans enveloppe, créées par une délégation du MÊME utilisateur vers CE runtime dans CETTE org.
-        // L'enveloppe est alors signée pour la délégation courante (`envelopeDelegationId`) ; `creatorId`
-        // ne change pas (relecture I3 : la délégation courante ne gagne aucun droit de créateur).
-        const reset = await ctx.db.threadKey.findMany({
-            where: { threadId, creatorId: { startsWith: 'rt1:' }, envelopeResetAt: { not: null }, commitment: null, signature: null },
-            select: { creatorId: true, commitment: true, signature: true },
-        });
-        const ids = [...new Set(reset.map((k) => String(k.creatorId).slice(4)))];
-        const owned = ids.length
-            ? await ctx.db.aiRuntimeDelegation.findMany({ where: { id: { in: ids }, userId, runtimeId, orgId }, select: { id: true } })
-            : [];
-        creators = owned.map((d) => `rt1:${d.id}`);
-        keys = reset.filter((k) => creators.includes(String(k.creatorId)));
-    }
+    const creators = [creatorId];
+    const keys = await ctx.db.threadKey.findMany({ where: { threadId, creatorId, envelopeResetAt: null }, select: { commitment: true, signature: true } });
     if (!keys.length) return err('forbidden');
     const sameEnvelope = (k: { commitment: string | null; signature: string | null }) =>
         k.commitment === body.commitment && k.signature === body.signature;
@@ -449,13 +433,95 @@ export async function postRuntimeThreadEnvelope(
     if (!runtime || !verifyRt1Envelope(runtime.cskPublicKey, bytes, body.signature)) return err('invalid_body');
 
     const { count } = await ctx.db.threadKey.updateMany({
-        where: { threadId, creatorId: { in: creators }, commitment: null, signature: null },
+        where: { threadId, creatorId: { in: creators }, envelopeResetAt: null, commitment: null, signature: null },
         data: { commitment: body.commitment, signature: body.signature, envelopeDelegationId: conv.delegationId },
     });
-    // Course perdue contre une autre pose : relire, l'enveloppe gagnante peut être différente.
+    // Course perdue contre une autre pose (ou une réinitialisation) : relire.
     if (count < keys.length) {
-        const after = await ctx.db.threadKey.findMany({ where: { threadId, creatorId: { in: creators } }, select: { commitment: true, signature: true } });
+        const after = await ctx.db.threadKey.findMany({ where: { threadId, creatorId: { in: creators }, envelopeResetAt: null }, select: { commitment: true, signature: true } });
         if (after.some((k) => !sameEnvelope(k))) return err('envelope_exists');
+    }
+    return ok({ threadId, updated: count });
+}
+
+// ---------------------------------------------------------------------------
+// Nouvelle pose après une réinitialisation (00 §6 Q21, relecture L03d I2) — route S seule
+// ---------------------------------------------------------------------------
+
+/**
+ * `POST /e2ee/threads/:threadId/key-envelope/repose` : la trame `thread.envelope_reset` arrive hors de
+ * toute conversation ; la repose ne doit donc dépendre ni d'une autorisation de session, ni d'un bail,
+ * ni de la politique D5 (sinon le salon resterait sans enveloppe). Elle n'a besoin que de :
+ *   - la signature du runtime (canal) ;
+ *   - `delegationId` = délégation ACTIVE et non expirée de ce runtime, dans son org (`not_found`) ;
+ *   - salon de l'org (`out_of_scope`), utilisateur de la délégation non banni et ayant accès au salon
+ *     MAINTENANT (`forbidden`) ;
+ *   - ThreadKey RÉINITIALISÉES (`envelopeResetAt` non nul) dont `creatorId` est une délégation du MÊME
+ *     utilisateur vers CE runtime dans CETTE org (`forbidden` sinon : jamais réinitialisé, autre
+ *     utilisateur, autre runtime) ;
+ *   - signature `csk` sur les octets de 03 §10 avec `delegationId` (`invalid_body`).
+ * Écriture conditionnée (`commitment` et `signature` nuls) : `envelopeDelegationId = delegationId`,
+ * `creatorId` inchangé (relecture I3). Même enveloppe déjà posée → `updated: 0` ; autre → `envelope_exists`.
+ * Le runtime, qui ne fait pas confiance au serveur, vérifie AVANT de signer qu'il a lui-même créé ce
+ * salon et qu'il en détient la clé (§14.8 de la spec).
+ */
+export const runtimeReposeEnvelopeSchema = z
+    .object({
+        delegationId: idSchema,
+        ctx: z.string().max(80),
+        version: z.number().int(),
+        commitment: commitmentSchema,
+        signature: rtSignatureSchema,
+    })
+    .strict();
+export type RuntimeReposeEnvelopeBody = z.infer<typeof runtimeReposeEnvelopeSchema>;
+
+export async function reposeRuntimeThreadEnvelope(
+    ctx: ServiceCtx,
+    rt: { runtimeId: string; orgId: string },
+    threadId: string,
+    body: RuntimeReposeEnvelopeBody,
+): Promise<Result<{ threadId: string; updated: number }>> {
+    if (body.ctx !== `thread:${threadId}` || body.version !== THREAD_KEY_VERSION) return err('invalid_body');
+    const delegation = await ctx.db.aiRuntimeDelegation.findFirst({
+        where: { id: body.delegationId, runtimeId: rt.runtimeId, orgId: rt.orgId, status: 'active', expiresAt: { gt: ctx.now } },
+        select: { id: true, userId: true },
+    });
+    if (!delegation) return err('not_found');
+    if ((await threadOrg(ctx, threadId)) !== rt.orgId) return err('out_of_scope');
+    const user = await ctx.db.user.findUnique({ where: { id: delegation.userId }, select: { bannedAt: true } });
+    if (!user || user.bannedAt) return err('forbidden');
+    if (!(await ctx.deps.requireThreadAccess(delegation.userId, threadId)).ok) return err('forbidden');
+
+    const rt1 = await ctx.db.threadKey.findMany({
+        where: { threadId, creatorId: { startsWith: 'rt1:' } },
+        select: { creatorId: true, commitment: true, signature: true, envelopeResetAt: true },
+    });
+    const ids = [...new Set(rt1.map((k) => String(k.creatorId).slice(4)))];
+    const mine = ids.length
+        ? await ctx.db.aiRuntimeDelegation.findMany({
+            where: { id: { in: ids }, userId: delegation.userId, runtimeId: rt.runtimeId, orgId: rt.orgId },
+            select: { id: true },
+        })
+        : [];
+    const creators = mine.map((d) => `rt1:${d.id}`);
+    const keys = rt1.filter((k) => creators.includes(String(k.creatorId)) && k.envelopeResetAt !== null);
+    if (!keys.length) return err('forbidden');
+    const same = (k: { commitment: string | null; signature: string | null }) => k.commitment === body.commitment && k.signature === body.signature;
+    if (keys.some((k) => (k.commitment !== null || k.signature !== null) && !same(k))) return err('envelope_exists');
+
+    const runtime = await ctx.db.aiRuntime.findUnique({ where: { id: rt.runtimeId }, select: { cskPublicKey: true } });
+    const bytes = rt1EnvelopeBytes(body.ctx, body.version, body.commitment, delegation.id);
+    if (!runtime || !verifyRt1Envelope(runtime.cskPublicKey, bytes, body.signature)) return err('invalid_body');
+
+    const where = { threadId, creatorId: { in: creators }, envelopeResetAt: { not: null } };
+    const { count } = await ctx.db.threadKey.updateMany({
+        where: { ...where, commitment: null, signature: null },
+        data: { commitment: body.commitment, signature: body.signature, envelopeDelegationId: delegation.id },
+    });
+    if (count < keys.length) {
+        const after = await ctx.db.threadKey.findMany({ where, select: { commitment: true, signature: true } });
+        if (after.some((k) => !same(k))) return err('envelope_exists');
     }
     return ok({ threadId, updated: count });
 }

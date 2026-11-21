@@ -41,7 +41,9 @@ export type L03ErrorCode =
     // create_thread sans categoryId dans une org ou un espace sans catégorie visible (00 §6 Q23, L03d)
     | 'no_default_category'
     // réinitialisation d'une enveloppe rt1 : aucune enveloppe posée (00 §6 Q21, L03d)
-    | 'envelope_not_set';
+    | 'envelope_not_set'
+    // réinitialisation refusée : aucune nouvelle pose possible (runtime désappairé, aucune délégation active)
+    | 'repose_unavailable';
 
 export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     delegation_invalid: 400,
@@ -73,6 +75,7 @@ export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     envelope_exists: 409,
     no_default_category: 409,
     envelope_not_set: 409,
+    repose_unavailable: 409,
 };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: L03ErrorCode };

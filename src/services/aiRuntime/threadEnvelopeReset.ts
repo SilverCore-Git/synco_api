@@ -26,7 +26,10 @@ import { ID_PATTERN } from './conversationValidation.js';
  *   - socket `thread:key-envelope-reset` `{ orgId, threadId, resetAt, resetBy }` aux mêmes salles que
  *     `thread:created` ;
  *   - flux du runtime de chaque délégation créatrice : `thread.envelope_reset { threadId, userId,
- *     delegationId }` → le runtime repose par `POST /e2ee/threads/:threadId/key-envelope`.
+ *     delegationId }` (`delegationId` = délégation ACTIVE du délégant vers ce runtime, à signer) → le runtime repose par `POST /e2ee/threads/:threadId/key-envelope/repose`
+ *     (route S, sans conversation ni bail : conversationE2ee.ts, relecture I2).
+ * Refus préalable (relecture I2) : runtime créateur désappairé, ou aucune délégation active du délégant
+ * vers lui → `409 repose_unavailable`, rien n'est modifié.
  * Journal : les deux champs ci-dessus (dernière réinitialisation) et une ligne de journal serveur
  * (identifiants seulement, aucun secret).
  */
@@ -69,6 +72,22 @@ export async function resetRuntimeThreadEnvelope(
 
     if (!keys.some((k) => k.commitment !== null || k.signature !== null)) return err('envelope_not_set');
 
+    // Relecture I2 : jamais de salon cassé sans voie de retour. La nouvelle pose exige le runtime
+    // créateur encore appairé (actif, même org) et une délégation ACTIVE du délégant vers lui.
+    const reposers: Array<{ runtimeId: string; userId: string; activeDelegationId: string }> = [];
+    for (const d of delegations) {
+        const runtime = await ctx.db.aiRuntime.findUnique({ where: { id: d.runtimeId }, select: { status: true, orgId: true } });
+        if (!runtime || runtime.status !== 'active' || runtime.orgId !== orgId) continue;
+        const active = await ctx.db.aiRuntimeDelegation.findFirst({
+            where: { userId: d.userId, runtimeId: d.runtimeId, orgId, status: 'active', expiresAt: { gt: ctx.now } },
+            select: { id: true },
+        });
+        if (active && !reposers.some((r) => r.runtimeId === d.runtimeId && r.userId === d.userId)) {
+            reposers.push({ runtimeId: d.runtimeId, userId: d.userId, activeDelegationId: active.id });
+        }
+    }
+    if (!reposers.length) return err('repose_unavailable');
+
     const resetAt = ctx.now;
     const { count } = await ctx.db.threadKey.updateMany({
         where: {
@@ -89,8 +108,9 @@ export async function resetRuntimeThreadEnvelope(
     } catch (error) {
         console.error('[aiRuntime] thread:key-envelope-reset non émis:', errorTag(error));
     }
-    for (const d of delegations) {
-        await ctx.deps.notifyRuntime(d.runtimeId, { type: 'thread.envelope_reset', threadId, userId: d.userId, delegationId: d.id });
+    // `delegationId` = délégation ACTIVE avec laquelle reposer (celle que la route de repose exige).
+    for (const r of reposers) {
+        await ctx.deps.notifyRuntime(r.runtimeId, { type: 'thread.envelope_reset', threadId, userId: r.userId, delegationId: r.activeDelegationId });
     }
     return ok({ threadId, reset: count, envelopeResetAt: resetAt.toISOString() });
 }
