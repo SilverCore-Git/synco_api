@@ -8,6 +8,7 @@ import type { ToolSpec } from '@/services/ai/toolRegistry.js';
 import type { CreateThreadBody, CreatedThread, ThreadCreator, ThreadTarget } from '@/services/threadCreationService.js';
 import type { ServiceResult } from '@/services/ai/serviceResult.js';
 import type { CreateTransferInput, TransferTicket } from '@/cdn/cdnTransfers.js';
+import type { SpaceMemberKey } from '@/services/spaceMemberKeysService.js';
 
 /**
  * Dépendances des services et routes de L03 (conversations v2, délégations, canal interne).
@@ -28,6 +29,13 @@ export type PushType =
     | 'AI_AWAITING_KEY'
     | 'AI_AWAITING_USER'
     | 'AI_FAILED';
+
+export interface ThreadEnvelopeResetPayload {
+    orgId: string;
+    threadId: string;
+    resetAt: string;
+    resetBy: string;
+}
 
 export interface SessionStatusSocketPayload {
     orgId: string;
@@ -61,6 +69,10 @@ export interface ConversationDeps {
     createThread(creator: ThreadCreator, target: ThreadTarget, body: CreateThreadBody): Promise<ServiceResult<CreatedThread>>;
     /** Ouverture d'envoi CDN : MÊME service que `POST /api/cdn/transfers/uploads` (`openCreateTransfer`). */
     openUploadTransfer(userId: string, input: CreateTransferInput): Promise<UploadTransferResult>;
+    /** `thread:key-envelope-reset` sur les salles données (mêmes salles que `thread:created`). */
+    emitThreadEnvelopeReset(rooms: string[], payload: ThreadEnvelopeResetPayload): Promise<void>;
+    /** Clés publiques des membres d'un espace : MÊME service que `GET /api/spaces/:spaceId/members-keys`. */
+    listSpaceMemberKeys(userId: string, spaceId: string): Promise<ServiceResult<SpaceMemberKey[]>>;
 }
 
 const PUSH_TEXT: Record<PushType, { title: string; body: string }> = {
@@ -118,16 +130,28 @@ export const defaultConversationDeps: ConversationDeps = {
         }
     },
     async sendPush(userId, type, data) {
+        // createAndSendNotification : notification persistée (centre de notifications), push FCM (web et
+        // Android) et APNS (iOS) selon les préférences de l'utilisateur (`push`, `mentionsOnly`, `sound`),
+        // e-mail seulement en mode « tout » (notificationService.ts).
         const { createAndSendNotification } = await import('@/services/notificationService.js');
         const text = PUSH_TEXT[type];
-        await createAndSendNotification({
+        const notification = await createAndSendNotification({
             userId,
             senderId: userId,
             type,
             title: text.title,
             body: text.body,
-            data: { ...data, route: `/${data.orgId}/ai?session=${data.sessionId}` },
+            data: { ...data, type, route: `/${data.orgId}/ai?session=${data.sessionId}` },
         });
+        // Comme les autres notifications (agendaService, tasksService…) : sans cet évènement, le centre de
+        // notifications d'un client ouvert (useNotification.ts, 'notification:push') ne se met à jour
+        // qu'au rechargement (L03d, Q19 / PC21).
+        try {
+            const { io } = await import('@/websocket/ws.js');
+            io.to(`user:${userId}`).emit('notification:push', notification);
+        } catch (error) {
+            console.error('[aiRuntime] notification:push non émis:', errorTag(error));
+        }
     },
     async getToolSpec(name) {
         return (await import('@/services/ai/toolRegistry.js')).getToolSpec(name);
@@ -138,6 +162,13 @@ export const defaultConversationDeps: ConversationDeps = {
     sessionAuthorization: lazySessionAuthorization,
     async createThread(creator, target, body) {
         return (await import('@/services/threadCreationService.js')).createThread(creator, target, body);
+    },
+    async emitThreadEnvelopeReset(rooms, payload) {
+        const { io } = await import('@/websocket/ws.js');
+        for (const room of rooms) io.to(room).emit('thread:key-envelope-reset', payload);
+    },
+    async listSpaceMemberKeys(userId, spaceId) {
+        return (await import('@/services/spaceMemberKeysService.js')).listSpaceMemberKeys(userId, spaceId);
     },
     async openUploadTransfer(userId, input) {
         const { openCreateTransfer, TransferError } = await import('@/cdn/cdnTransfers.js');

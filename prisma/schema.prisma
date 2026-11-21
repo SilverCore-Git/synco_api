@@ -678,6 +678,17 @@ model ThreadKey {
   commitment String? @db.Text
   signature  String? @db.Text
 
+  // Refonte Synco AI (00 §6 Q21, L03d) : dernière réinitialisation de l'enveloppe rt1 d'un salon créé
+  // par le runtime (admin de l'org ou délégant), avant une nouvelle pose par le runtime. Visible des
+  // clients : une enveloppe épinglée qui change n'est jamais acceptée en silence. Null = jamais.
+  envelopeResetAt DateTime?
+  envelopeResetBy String?
+  // Délégation dont le runtime a signé l'enveloppe rt1 COURANTE (relecture L03d, I3). `creatorId` ne
+  // change jamais (rt1:<délégation de création>) ; après une nouvelle pose par une délégation plus
+  // récente, c'est ce champ qui désigne le mandat à vérifier. Null = pas d'enveloppe rt1, ou posée avant
+  // ce champ (alors la délégation de creatorId).
+  envelopeDelegationId String?
+
   // Relations
   thread Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
@@ -1826,7 +1837,33 @@ model AiChatSessionEvent {
   createdAt DateTime      @default(now())
 
   @@index([sessionId, createdAt])
+  /// Purge de rétention à 90 jours (runtimeMaintenance.ts, relecture L03d M5).
+  @@index([createdAt])
   @@map("ai_chat_session_events")
+}
+
+/// Journal des enveloppes rt1 des salons créés par le runtime (00 §6 Q21, relecture L03d M4) : une ligne
+/// par réinitialisation (humain) et par nouvelle pose (runtime). Aucun contenu, aucune clé : identifiants
+/// et compte de ThreadKey seulement. Sans relation (le salon peut être supprimé, le journal reste lisible).
+model AiThreadEnvelopeEvent {
+  id           String   @id @default(cuid())
+  threadId     String
+  orgId        String
+  /// 'reset' | 'repose'
+  type         String
+  /// 'user' (réinitialisation) | 'runtime' (nouvelle pose)
+  actor        String
+  /// userId de l'auteur (reset) ou runtimeId (repose)
+  actorId      String
+  /// délégation signataire (repose) ; null pour un reset
+  delegationId String?
+  /// nombre de ThreadKey modifiées
+  keys         Int
+  createdAt    DateTime @default(now())
+
+  @@index([threadId, createdAt])
+  @@index([orgId, createdAt])
+  @@map("ai_thread_envelope_events")
 }
 
 // ============================================

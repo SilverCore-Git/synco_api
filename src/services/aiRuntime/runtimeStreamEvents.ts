@@ -23,6 +23,11 @@ export type RuntimeStreamEvent =
       }
     | { type: 'delegation.revoked'; userId: string; delegationId: string; reason: string }
     | { type: 'user.revoked'; userId: string; until: number }
+    // L03d (00 §6 Q21) : l'enveloppe rt1 d'un salon créé par cette délégation a été réinitialisée par un
+    // humain ; le runtime la repose par POST /e2ee/threads/:threadId/key-envelope/repose, signée pour
+    // `delegationId` (délégation ACTIVE du délégant vers ce runtime). Ignorée par un runtime
+    // qui ne la connaît pas (type inconnu → ignoré, runtime-protocol/src/stream.rs).
+    | { type: 'thread.envelope_reset'; threadId: string; userId: string; delegationId: string }
     | { type: 'runtime.unpaired' }
     | { type: 'ping' };
 

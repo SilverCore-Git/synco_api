@@ -50,7 +50,7 @@ const USER_SPEC: Record<keyof AiRuntimeUserRouters, { owner: string; prefix: str
     admin: {
         owner: 'L02:aiRuntimeAdmin',
         prefix: '/api/orgs/o1/ai/runtime',
-        routes: [['get', '/'], ['post', '/'], ['delete', '/']],
+        routes: [['get', '/'], ['post', '/'], ['delete', '/'], ['post', '/threads/:threadId/key-envelope/reset']],
     },
     tickets: {
         owner: 'L02:aiRuntimeTickets',
@@ -72,7 +72,7 @@ const CHANNEL_SPEC: Record<keyof RuntimeInternalRouters, { owner: string; routes
         routes: [
             ['get', '/delegations'], ['get', '/delegations/:delegationId/entries'],
             ['post', '/delegations/:delegationId/status'], ['post', '/delegations/:delegationId/entries'],
-            ['get', '/users/:userId/sign-key'],
+            ['get', '/users/:userId/sign-key'], ['get', '/authorizations'],
         ],
     },
     conversations: {
@@ -91,6 +91,7 @@ const CHANNEL_SPEC: Record<keyof RuntimeInternalRouters, { owner: string; routes
         routes: [
             ['get', '/e2ee/threads/:threadId/messages'], ['get', '/e2ee/search-index/workspace/:workspaceId'],
             ['get', '/e2ee/members/keys'], ['post', '/e2ee/threads'], ['post', '/e2ee/threads/:threadId/key-envelope'],
+            ['post', '/e2ee/threads/:threadId/key-envelope/repose'],
             ['post', '/e2ee/cdn/uploads'],
         ],
     },
@@ -279,7 +280,7 @@ describe('index.ts : ordre de montage', () => {
         expect(user).toBeGreaterThan(at("app.use('/api/orgs/:orgId/ai/sessions', aiSessionsRouter);"));
         expect(user).toBeGreaterThan(at("app.use('/api/orgs/:orgId/ai/key', aiSessionKeyRouter);"));
         expect(user).toBeGreaterThan(at("app.use('/api/orgs/:orgId/ai', aiChatRouter);"));
-        expect(user).toBeGreaterThan(at("app.use('/api/orgs/:orgId/ai', authMiddleware, orgBanMiddleware, aiLimiter);"));
+        expect(user).toBeGreaterThan(at("app.use('/api/orgs/:orgId/ai', authMiddleware, orgBanMiddleware, aiLimiter, aiKeySyncLimiters.perUser);"));
         expect(user).toBeLessThan(at("app.use('/api/orgs', orgsRouter);"));
     });
 
@@ -297,12 +298,19 @@ describe('index.ts : ordre de montage', () => {
     });
 
     test('le limiteur global /api ignore le canal interne (et seulement lui)', () => {
-        expect(indexSource).toContain("skip: (req) => req.path.startsWith('/cdn/') || isAiRuntimeChannelApiPath(req.path),");
+        expect(indexSource).toContain("skip: (req) => req.path.startsWith('/cdn/') || isAiRuntimeChannelApiPath(req.path) || isAiKeySyncExpressRequest(req),");
         expect(isAiRuntimeChannelApiPath('/runtime/v1/register')).toBe(true);
         expect(isAiRuntimeChannelApiPath('/runtime/v1')).toBe(true);
         expect(isAiRuntimeChannelApiPath('/runtime/v10/register')).toBe(false);
         expect(isAiRuntimeChannelApiPath('/orgs/o1/ai/runtime')).toBe(false);
         expect(isAiRuntimeChannelApiPath('/ai/ticket-keys')).toBe(false);
+    });
+
+    test('PC19 : synchro des clés exemptée du limiteur par IP, limitée par utilisateur après authMiddleware', () => {
+        expect(at("app.use('/api', aiKeySyncLimiters.authFailures);")).toBeGreaterThan(at("app.use('/api', apiLimiter);"));
+        expect(indexSource).toContain("app.use('/api/orgs/:orgId/ai', authMiddleware, orgBanMiddleware, aiLimiter, aiKeySyncLimiters.perUser);");
+        expect(at("app.use('/api/orgs/:orgId/ai', authMiddleware, orgBanMiddleware, aiLimiter, aiKeySyncLimiters.perUser);"))
+            .toBeLessThan(at('mountAiRuntimeUserRoutes(app);'));
     });
 
     test('la lecture de index.ts a bien trouvé les routeurs IA existants', () => {

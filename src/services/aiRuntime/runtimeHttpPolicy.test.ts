@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { clientAddressBehindProxies, isAiRuntimeUserApiPath, isRuntimeChannelPath, runtimeChannelLogPath, trustProxyHopsFromEnv } from './runtimeHttpPolicy.js';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import type { Server } from 'http';
+import type { AddressInfo } from 'net';
+import { clientAddressBehindProxies, createAiKeySyncLimiters, isAiKeySyncRequest, isAiRuntimeUserApiPath, isRuntimeChannelPath, runtimeChannelLogPath, trustProxyHopsFromEnv } from './runtimeHttpPolicy.js';
 
 describe('journaux du canal (04 §7)', () => {
     test('gabarit sans identifiant ni requête', () => {
@@ -52,5 +55,86 @@ describe('adresse du client hors Express (trust proxy N, relecture I2)', () => {
         expect(trustProxyHopsFromEnv({ TRUST_PROXY_HOPS: '1' })).toBe(1);
         expect(trustProxyHopsFromEnv({})).toBe(0);
         expect(trustProxyHopsFromEnv({ TRUST_PROXY_HOPS: 'x' })).toBe(0);
+    });
+});
+
+describe('PC19 (L03d) : synchro des clés derrière un NAT', () => {
+    test('requêtes reconnues : courante, manquantes, entrées, renouvellement — et elles seules', () => {
+        const yes: Array<[string, string]> = [
+            ['GET', '/api/orgs/o1/ai/runtime/delegations/current'], ['GET', '/api/orgs/o1/ai/runtime/delegations/current/missing'],
+            ['POST', '/api/orgs/o1/ai/runtime/delegations/d-1/entries'], ['POST', '/api/orgs/o1/ai/runtime/delegations'],
+            ['get', '/API/Orgs/o1/AI/Runtime/Delegations/Current/'],
+        ];
+        const no: Array<[string, string]> = [
+            ['DELETE', '/api/orgs/o1/ai/runtime/delegations/current'], ['GET', '/api/orgs/o1/ai/runtime/delegations/d-1/mandate'],
+            ['DELETE', '/api/orgs/o1/ai/runtime/delegations'], ['GET', '/api/orgs/o1/ai/runtime'], ['POST', '/api/orgs/o1/ai/chat'],
+            ['POST', '/api/orgs/o1/ai/runtime/delegations/d-1/entries/x'], ['GET', '/api/orgs/o1/ai/runtime/delegations/current/missing/x'],
+            ['POST', '/api/orgs/o1/ai/runtime/delegations/current/missing'], ['GET', '/api/runtime/v1/delegations'],
+        ];
+        for (const [m, p] of yes) expect({ m, p, ok: isAiKeySyncRequest(m, p) }).toEqual({ m, p, ok: true });
+        for (const [m, p] of no) expect({ m, p, ok: isAiKeySyncRequest(m, p) }).toEqual({ m, p, ok: false });
+    });
+
+    async function nat(limits: { authFailuresPerIp: number; perUser: number }) {
+        const { authFailures, perUser } = createAiKeySyncLimiters({ ...limits, windowMs: 60_000 });
+        const app = express();
+        app.set('trust proxy', false);
+        app.use('/api', authFailures);
+        // authMiddleware simulé : jeton = identifiant de l'utilisateur, absent → 401.
+        app.use('/api/orgs/:orgId/ai', (req: Request, res: Response, next: NextFunction) => {
+            const sub = req.header('authorization');
+            if (!sub) return void res.status(401).json({ error: 'unauthorized' });
+            req.user = { sub } as Request['user'];
+            next();
+        }, perUser);
+        // Refus métier (403) d'un utilisateur authentifié, par exemple non-membre de l'org.
+        app.use((req: Request, res: Response) => void (req.user?.sub === 'refused' ? res.status(403).json({ error: 'forbidden' }) : res.json({ ok: true })));
+        const server: Server = await new Promise((resolve) => {
+            const s = app.listen(0, () => resolve(s));
+        });
+        const port = (server.address() as AddressInfo).port;
+        const hit = async (path: string, user?: string, method = 'GET') =>
+            (await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: user ? { authorization: user } : {} })).status;
+        return { hit, close: () => new Promise<void>((r) => server.close(() => r())) };
+    }
+
+    test('quota PAR UTILISATEUR : deux membres derrière la même adresse ne se gênent pas', async () => {
+        const t = await nat({ authFailuresPerIp: 100, perUser: 3 });
+        try {
+            const path = '/api/orgs/o1/ai/runtime/delegations/current/missing';
+            for (let i = 0; i < 3; i++) expect(await t.hit(path, 'alice')).toBe(200);
+            expect(await t.hit(path, 'alice')).toBe(429);
+            for (let i = 0; i < 3; i++) expect(await t.hit(path, 'bob')).toBe(200);
+            expect(await t.hit(path, 'bob')).toBe(429);
+            // Hors synchro : le limiteur par utilisateur ne s'applique pas.
+            expect(await t.hit('/api/orgs/o1/ai/runtime', 'alice')).toBe(200);
+        } finally {
+            await t.close();
+        }
+    });
+
+    test('relecture M8 : un 403 métier ne consomme pas le compteur d’échecs de l’adresse', async () => {
+        const t = await nat({ authFailuresPerIp: 2, perUser: 100 });
+        try {
+            const path = '/api/orgs/o1/ai/runtime/delegations/current';
+            for (let i = 0; i < 5; i++) expect(await t.hit(path, 'refused')).toBe(403);
+            expect(await t.hit(path, 'alice')).toBe(200);
+        } finally {
+            await t.close();
+        }
+    });
+
+    test('sans jeton valide : les échecs sont comptés par adresse', async () => {
+        const t = await nat({ authFailuresPerIp: 2, perUser: 100 });
+        try {
+            const path = '/api/orgs/o1/ai/runtime/delegations/d-1/entries';
+            expect(await t.hit(path, undefined, 'POST')).toBe(401);
+            expect(await t.hit(path, undefined, 'POST')).toBe(401);
+            expect(await t.hit(path, undefined, 'POST')).toBe(429);
+            // Les requêtes authentifiées réussies ne consomment pas ce compteur… mais il est plein pour l'adresse.
+            expect(await t.hit(path, 'alice', 'POST')).toBe(429);
+        } finally {
+            await t.close();
+        }
     });
 });

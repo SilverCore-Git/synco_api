@@ -9,7 +9,7 @@ import {
     sweepPolicyViolations,
 } from './delegationService.js';
 import { pushApiTransition, recordStatusChange } from './conversationLifecycle.js';
-import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimeLimits } from './runtimePolicyContract.js';
+import { DEFAULT_ORG_RUNTIME_LIMITS, RUNTIME_WAIT_TIMEOUT_MIN_SECS, type OrgRuntimeLimits } from './runtimePolicyContract.js';
 
 /**
  * Tâche périodique du mode runtime (synco_ai_runtime/docs/plan/07 §9, 08 §2, 09 §3), sur le modèle de
@@ -19,7 +19,7 @@ import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimeLimits } from './runtimePoli
  *   2. délais d'attente : `awaiting_confirmation` / `awaiting_user` depuis `confirmationTimeoutSecs`
  *      → `failed` (`confirmation_timeout`) ; `awaiting_key` depuis `keyTimeoutSecs` → `failed`
  *      (`key_timeout`), push. Délais lus dans `aiConfig.runtime.limits` de l'org (7 jours par
- *      défaut, abaissables seulement : 09 §3, 00 §6 Q14 a = A, L03c) ;
+ *      défaut, abaissables seulement : 09 §3, 00 §6 Q14 a = A, L03c ; jamais sous 1 h : Q19, L03d) ;
  *   1 bis. délégations d'un ex-membre, autorisations pointant vers une délégation inactive
  *      (révocation interrompue, course) → révoquées / conversations repassées en local ;
  *   1 ter. délégations que l'état IA de l'org ne permet plus (org bannie, module IA ou mode runtime
@@ -27,7 +27,8 @@ import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimeLimits } from './runtimePoli
  *      `onOrgAiStateChanged`, appelé par les routes qui modifient cet état) ;
  *   1 quater. délégations d'un utilisateur banni de la plateforme → révoquées (`user_banned`,
  *      filet de `onUserBanned`, L03c, 00 §6 Q17) ;
- *   3. éléments de boîte consommés depuis plus de 7 jours supprimés.
+ *   3. éléments de boîte consommés depuis plus de 7 jours supprimés ;
+ *   4. évènements du journal des conversations de plus de 90 jours supprimés (Q20, L03d).
  *
  * SIGNATURE GELÉE : index.ts appelle `startAiRuntimeMaintenance()` une fois au démarrage.
  */
@@ -56,9 +57,12 @@ async function orgWaitLimits(ctx: ServiceCtx, orgId: string): Promise<Pick<OrgRu
         const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { activeModules: true } });
         const modules = (org?.activeModules ?? {}) as Record<string, unknown>;
         const { limits } = await ctx.deps.readPolicy(modules.aiConfig);
+        // Bornes réappliquées ici (Q19, L03d) : jamais sous 1 h ni au-delà de 7 jours, quelle que soit la
+        // valeur lue (ancienne valeur en base, lecteur de politique remplacé).
+        const clamp = (v: number, max: number) => Math.max(RUNTIME_WAIT_TIMEOUT_MIN_SECS, Math.min(v, max));
         return {
-            confirmationTimeoutSecs: Math.min(limits.confirmationTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.confirmationTimeoutSecs),
-            keyTimeoutSecs: Math.min(limits.keyTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.keyTimeoutSecs),
+            confirmationTimeoutSecs: clamp(limits.confirmationTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.confirmationTimeoutSecs),
+            keyTimeoutSecs: clamp(limits.keyTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.keyTimeoutSecs),
         };
     } catch (error) {
         console.error('[aiRuntimeMaintenance] délais de l’org illisibles, défaut appliqué:', errorTag(error));
@@ -107,6 +111,42 @@ export async function purgeConsumedInbox(ctx: ServiceCtx): Promise<number> {
     return count;
 }
 
+/**
+ * Rétention du journal d'évènements des conversations (`AiChatSessionEvent`) : 90 jours (00 §6 Q20,
+ * décision PC22, L03d). Le journal ne porte aucun contenu (types, états, codes machine) ; au-delà, il
+ * n'est plus utile au diagnostic. Les évènements sont aussi supprimés avec leur conversation.
+ */
+export const SESSION_EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * Purge BORNÉE (relecture M5) : au plus `maxBatches` lots de `batchSize` évènements par passe (5 000 /
+ * min par défaut), les plus anciens d'abord, par l'index `createdAt` ; un arriéré se résorbe en
+ * plusieurs passes sans jamais tenir un gros verrou.
+ */
+export const SESSION_EVENT_PURGE_BATCH = 1_000;
+export const SESSION_EVENT_PURGE_MAX_BATCHES = 5;
+
+export async function purgeOldSessionEvents(
+    ctx: ServiceCtx,
+    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES } = {},
+): Promise<number> {
+    const before = new Date(ctx.now.getTime() - SESSION_EVENT_RETENTION_MS);
+    let total = 0;
+    for (let i = 0; i < maxBatches; i++) {
+        const batch = await ctx.db.aiChatSessionEvent.findMany({
+            where: { createdAt: { lt: before } },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            take: batchSize,
+            select: { id: true },
+        });
+        if (!batch.length) break;
+        const { count } = await ctx.db.aiChatSessionEvent.deleteMany({ where: { id: { in: batch.map((e) => e.id) } } });
+        total += count;
+        if (batch.length < batchSize) break;
+    }
+    return total;
+}
+
 export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultConversationDeps): Promise<void> {
     const ctx = await makeCtx(deps);
     await expireDelegations(ctx);
@@ -116,6 +156,7 @@ export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultCo
     await sweepOrphanAuthorizations(ctx);
     await failTimedOutWaits(ctx);
     await purgeConsumedInbox(ctx);
+    await purgeOldSessionEvents(ctx);
 }
 
 export function startAiRuntimeMaintenance(): NodeJS.Timeout | null {

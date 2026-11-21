@@ -111,6 +111,8 @@ router.post('/token', async (req: Request, res: Response) => {
             creatorId: threadKey?.creatorId ?? null,
             commitment: threadKey?.commitment ?? null,
             signature: threadKey?.signature ?? null,
+            envelopeResetAt: threadKey?.envelopeResetAt?.toISOString() ?? null, // Q21 (Synco AI, L03d)
+            envelopeDelegationId: threadKey?.envelopeDelegationId ?? null,
         });
 
     } 

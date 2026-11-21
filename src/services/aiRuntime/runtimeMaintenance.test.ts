@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb } from './conversationTestkit.js';
 import { makeTestDeps, type Recorded } from './conversationTestApp.js';
 import { W, seedWorld } from './conversationFixtures.js';
-import { WAIT_TIMEOUT_MS, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
+import { WAIT_TIMEOUT_MS, purgeOldSessionEvents, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
+import { makeCtx } from './conversationResult.js';
 import type { ConversationDeps } from './conversationDeps.js';
 import { readOrgRuntimePolicy } from './runtimePolicy.js';
 
@@ -62,6 +63,26 @@ describe('maintenance du mode runtime', () => {
         fake.seed('aiChatInboxItem', { id: 'pending', sessionId: 's', kind: 'message', payload: '{}', source: 'api' });
         await runAiRuntimeMaintenance(deps);
         expect(fake.rows('aiChatInboxItem').map((i) => i.id)).toEqual(['recent', 'pending']);
+    });
+
+    test('Q20 : évènements du journal de plus de 90 jours purgés, les plus récents conservés', async () => {
+        const DAY = 86_400_000;
+        fake.seed('aiChatSessionEvent', { id: 'e-old', sessionId: 's', type: 'status', actor: 'api', createdAt: new Date(fake.now().getTime() - 90 * DAY - 1) });
+        fake.seed('aiChatSessionEvent', { id: 'e-edge', sessionId: 's', type: 'lease_lost', actor: 'runtime', createdAt: new Date(fake.now().getTime() - 90 * DAY) });
+        fake.seed('aiChatSessionEvent', { id: 'e-new', sessionId: 's', type: 'status', actor: 'api', createdAt: fake.now() });
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['e-edge', 'e-new']);
+    });
+
+    test('Q20 (relecture M5) : purge bornée par lots, l’arriéré se résorbe en plusieurs passes', async () => {
+        const old = new Date(fake.now().getTime() - 91 * 86_400_000);
+        for (let i = 0; i < 5; i++) fake.seed('aiChatSessionEvent', { id: `old-${i}`, sessionId: 's', type: 'status', actor: 'api', createdAt: old });
+        fake.seed('aiChatSessionEvent', { id: 'keep', sessionId: 's', type: 'status', actor: 'api', createdAt: fake.now() });
+        const ctx = await makeCtx(deps);
+        expect(await purgeOldSessionEvents(ctx, { batchSize: 2, maxBatches: 2 })).toBe(4);
+        expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['old-4', 'keep']);
+        expect(await purgeOldSessionEvents(ctx, { batchSize: 2, maxBatches: 2 })).toBe(1);
+        expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['keep']);
     });
 
     test('M1 : autorisation active vers une délégation révoquée → conversation repassée en local', async () => {
@@ -136,6 +157,32 @@ describe('Q14 a = A : délais awaiting_* réglables par l’org (09 §3, L03c)',
         fake.advance(2);
         await runAiRuntimeMaintenance(deps);
         expect(s('c1')).toMatchObject({ status: 'failed', lastErrorCode: 'confirmation_timeout' });
+    });
+
+    test('Q19 : plancher d’1 h à l’écriture (normalisation) — valeur plus basse ramenée à 1 h', () => {
+        expect(readOrgRuntimePolicy({ runtime: { limits: { confirmationTimeoutSecs: 1, keyTimeoutSecs: 3_599 } } }).limits).toMatchObject({
+            confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 3_600,
+        });
+        expect(readOrgRuntimePolicy({ runtime: { limits: { confirmationTimeoutSecs: 3_601, keyTimeoutSecs: 7_200 } } }).limits).toMatchObject({
+            confirmationTimeoutSecs: 3_601, keyTimeoutSecs: 7_200,
+        });
+    });
+
+    test('Q19 : plancher d’1 h à l’application — une valeur plus basse déjà en base ne fait rien échouer avant 1 h', async () => {
+        // Politique lue SANS normalisation (ancienne valeur stockée, lecteur remplacé) : 60 s.
+        deps = {
+            ...deps,
+            readPolicy: async () => ({ ...readOrgRuntimePolicy({ runtime: { enabled: true } }), limits: { ...readOrgRuntimePolicy({}).limits, confirmationTimeoutSecs: 60, keyTimeoutSecs: 1 } }),
+        };
+        fake.seed('aiChatSession', { id: 'q1', userId: W.A, orgId: W.O1, regime: 'runtime', status: 'awaiting_user', statusChangedAt: new Date(fake.now().getTime() - 30 * 60_000) });
+        fake.seed('aiChatSession', { id: 'q2', userId: W.A, orgId: W.O1, regime: 'runtime', status: 'awaiting_key', awaitingKey: 'thread:t', statusChangedAt: new Date(fake.now().getTime() - 30 * 60_000) });
+        await runAiRuntimeMaintenance(deps);
+        expect([s('q1').status, s('q2').status]).toEqual(['awaiting_user', 'awaiting_key']);
+        // Les conversations en attente depuis 2 h (beforeEach) échouent : le plancher est 1 h, pas 7 jours.
+        expect(s('c1')).toMatchObject({ status: 'failed', lastErrorCode: 'confirmation_timeout' });
+        fake.advance(30 * 60_000 + 1);
+        await runAiRuntimeMaintenance(deps);
+        expect([s('q1').lastErrorCode, s('q2').lastErrorCode]).toEqual(['confirmation_timeout', 'key_timeout']);
     });
 
     test('politique illisible : défaut de 7 jours, jamais plus long ni d’échec de la passe', async () => {

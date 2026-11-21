@@ -24,7 +24,8 @@ import {
 import { depositInboxItem } from '@/services/aiRuntime/conversationLifecycle.js';
 import { inboxFrameSchema } from '@/services/aiRuntime/conversationValidation.js';
 import { buildToolManifest, executeServerTool } from '@/services/aiRuntime/conversationTools.js';
-import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
+import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
+import { PUSH_STATUS } from '@/services/aiRuntime/conversationState.js';
 
 /**
  * Canal interne `/api/runtime/v1` — Conversations en régime runtime (04 §4.1, §4.2, 07 §4, 08).
@@ -44,7 +45,7 @@ import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversat
  *   POST   /conversations/:sessionId/inbox                  S+A  dépôt durable idempotent (05 §6)
  *   GET    /conversations/:sessionId/tools                  S+A  manifeste des outils
  *   POST   /conversations/:sessionId/tools/:name/execute    S+A  outil server (04 §5)
- *   POST   /conversations/:sessionId/push                   S+A  notification push sans contenu, ≤ 1/30 s
+ *   POST   /conversations/:sessionId/push                   S+A  notification sans contenu, une par entrée d'état (≤ 6 / min)
  *
  * Journaux : jamais de corps, de valeur gcm1:, d'argument ni de résultat d'outil (04 §7).
  */
@@ -176,8 +177,27 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
     sa('/conversations/:sessionId/push', 'post', async (req, res, ctx, conv) => {
         const body = pushBodySchema.safeParse(getRuntimeContext(req).body);
         if (!body.success) return sendRuntimeError(res, 'invalid_body');
-        if (!pushLimiter.take(conv.session.id, ctx.now.getTime())) return sendRuntimeError(res, 'rt_rate_limited');
-        await ctx.deps.sendPush(conv.session.userId, body.data.type, { orgId: conv.session.orgId, sessionId: conv.session.id });
+        // Q19 / PC21 (L03d) : la notification annonce l'état COURANT de la conversation, une fois par
+        // entrée dans cet état. État déjà quitté (l'utilisateur a répondu, un message a relancé le tour)
+        // ou notification déjà envoyée pour cette entrée → rien à envoyer (`sent: false`).
+        const row = await ctx.db.aiChatSession.findUnique({ where: { id: conv.session.id }, select: { status: true, statusChangedAt: true } });
+        if (!row || row.status !== PUSH_STATUS[body.data.type]) return void res.status(202).json({ sent: false });
+        // Relecture I1 : plafond par minute AVANT le jeton « une fois », et jeton rendu si l'envoi échoue :
+        // une question refusée en 429 ou dont l'envoi a levé est notifiée au nouvel essai du runtime.
+        const now = ctx.now.getTime();
+        if (!pushLimiter.take(conv.session.id, now)) return sendRuntimeError(res, 'rt_rate_limited');
+        const once = `${conv.session.id}:${body.data.type}:${row.statusChangedAt?.getTime() ?? 0}`;
+        if (!pushOnceLimiter.take(once, now)) {
+            pushLimiter.release(conv.session.id); // un doublon ne consomme pas le plafond
+            return void res.status(202).json({ sent: false });
+        }
+        try {
+            await ctx.deps.sendPush(conv.session.userId, body.data.type, { orgId: conv.session.orgId, sessionId: conv.session.id });
+        } catch (error) {
+            pushOnceLimiter.release(once);
+            pushLimiter.release(conv.session.id);
+            throw error;
+        }
         res.status(202).json({ sent: true });
     });
 

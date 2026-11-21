@@ -1059,3 +1059,92 @@ f25b64e feat(ai): émettre user.revoked à chaque révocation des délégations 
 2. L07 : séquence `POST /e2ee/threads` → signer `thread:<id>` → `POST …/key-envelope` → entrée ; `events` à la reprise.
 3. L05 : liste de révocation alimentée par `user.revoked` (`until` en secondes, borne haute).
 4. Recette sur base : bannissement réel (`POST /api/admin/users/:id/ban`) avec délégations actives.
+
+
+---
+
+## 📅 **2026-11-21 - L03d : compléments de l'API pour le runtime (décisions de la porte C)**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Moyenne  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Appliquer dans synco_api les décisions de la porte C (`suivi.md` PC5, PC16–PC24) : Q18, Q19, Q20, Q21,
+Q23, Q30, noms d'affichage (PC17), limiteur NAT (PC19). Spec : `vibe/features/SYNCOAI_REFONTE_FEATURE.md` §14.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/services/aiRuntime/runtimeDirectory.ts` (+ test) | `listActiveAuthorizations` (Q18), `safeDisplayName` / `displayNamesFor` (PC17) |
+| `src/services/spaceMemberKeysService.ts` (+ test) | Logique de `GET /api/spaces/:spaceId/members-keys`, partagée avec le canal (Q23 b) |
+| `src/services/aiRuntime/threadEnvelopeReset.ts` | Réinitialisation d'une enveloppe rt1 (Q21) |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `prisma/schema.prisma` | `ThreadKey.envelopeResetAt`, `envelopeResetBy` (nullables) — **`prisma db push` requis** |
+| `src/routes/runtimeInternal/delegations.ts`, `e2ee.ts`, `conversations.ts` | `GET /authorizations`, `displayName`, `members/keys?spaceId=`, push par entrée d'état |
+| `src/services/aiRuntime/conversationE2ee.ts`, `conversationResult.ts`, `conversationValidation.ts` | catégorie par défaut, nouvelle pose, codes `no_default_category`, `envelope_not_set`, `provider_not_configured` |
+| `src/services/aiRuntime/runtimePolicy*.ts`, `runtimeMaintenance.ts` | plancher 1 h (Q19), rétention 90 j (Q20) |
+| `src/services/aiRuntime/runtimeHttpPolicy.ts`, `src/index.ts` | limiteurs de la synchro des clés (PC19) |
+| `src/services/aiRuntime/conversationDeps.ts`, `conversationRateLimit.ts`, `conversationState.ts` | `notification:push`, `pushOnceLimiter` |
+| `src/services/aiRuntime/runtimeStreamEvents.ts` | trame `thread.envelope_reset` |
+| `src/routes/aiRuntimeAdmin.ts` | `POST /threads/:threadId/key-envelope/reset` |
+| `src/routes/spaces.ts` | `members-keys` délègue au service (réponse inchangée) |
+| `src/websocket/routes/thread.ts`, `src/routes/LiveKit.ts` | `envelopeResetAt` servi avec la ThreadKey |
+
+### **Fonctionnalités Implémentées**
+✅ **Q18** : `GET /api/runtime/v1/authorizations?state=active` paginée.  
+✅ **PC17** : `displayName` (jamais l'e-mail) dans `GET /delegations` et `/authorizations`.  
+✅ **Q30** : `provider_not_configured`.  
+✅ **Q23** : catégorie par défaut (`no_default_category`) et `GET /e2ee/members/keys?spaceId=`.  
+✅ **PC19** : synchro des clés hors limiteur par IP, 300 / 15 min par utilisateur.  
+✅ **Q19** : plancher 1 h ; push « question de l'agent » jamais perdu, `notification:push` émis.  
+✅ **Q20** : purge des évènements > 90 j.  
+✅ **Q21** : réinitialisation (admin ou délégant), journal, socket, flux, nouvelle pose.  
+✅ `bun test` : 743 pass / 19 fail (base 713 / 19, mêmes 19 : `DATABASE_URL`) ; type-check : 3 erreurs préexistantes ; vecteurs `ai-runtime` régénérés à l'identique.
+
+### **Commit**
+
+```bash
+8ae100f feat(ai): code provider_not_configured accepté dans lastErrorCode (Q30)
+5bd5ead feat(ai): plancher d'1 h sur les délais awaiting_*, à l'écriture et à l'application (Q19)
+b7681d1 feat(ai): rétention de 90 jours du journal d'évènements des conversations (Q20)
+94d6a4e feat(ai): route du canal GET /authorizations?state=active et noms d'affichage des délégants (Q18, PC17)
+591ef27 feat(ai): create_thread réel — catégorie par défaut et clés des membres d'un espace sur le canal (Q23)
+74834c1 feat(ai): synchro des clés du mode runtime limitée par utilisateur, hors limiteur global par IP (PC19)
+fd59278 fix(ai): notification de question de l'agent jamais perdue, centre de notifications à jour en direct (Q19, PC21)
+4466d6e feat(ai): réparation d'une enveloppe rt1 fausse — réinitialisation par un humain puis nouvelle pose par le runtime (Q21)
+28e7935 docs(ai): section L03d de la spec API (Q18-Q21, Q23, Q30, PC17, PC19)
+```
+
+**Date** : 2026-11-21  
+
+### **Prochaines Étapes**
+1. `prisma db push` (champs `ThreadKey.envelopeResetAt`, `envelopeResetBy`) sur la base désignée par l'utilisateur.
+2. Reporter §14.9 dans `synco_ai_runtime/docs/plan/`.
+3. Runtime : `/authorizations` à la reconnexion, `displayName` au dashboard, `categoryId` facultatif, `members/keys?spaceId=`, `thread.envelope_reset` → nouvelle pose.
+4. App (L10/L11/L12) : bouton de réinitialisation, `envelopeResetAt` à l'épinglage, `?session=` de la notification.
+
+### **Corrections après revue (2026-11-21)**
+
+| Point | Correction | Commit |
+|---|---|---|
+| I1 | Push : plafond 6 / min avant le jeton « une fois » ; jeton et place rendus si l'envoi lève ; un doublon ne consomme pas le plafond | 5c7a96a |
+| I3 | Nouvelle pose : `creatorId` inchangé, `ThreadKey.envelopeDelegationId` (servi avec `envelopeResetAt`) | cd96d04 |
+| I2 | Route S `POST /api/runtime/v1/e2ee/threads/:threadId/key-envelope/repose` (sans conversation, bail ni D5) ; S+A refuse les clés réinitialisées ; `409 repose_unavailable` ; tests des 4 mutations relevées | 138a43b |
+| M1 | Curseur de `/authorizations` lu sans filtre d'activité | 9e7819f |
+| M3 | `thread:key-envelope-reset` sur `space:<id>` pour un salon d'espace | ea5bf79, 052e030 (test corrigé : ea5bf79 contenait un test en échec, commité par erreur de script) |
+| M4 | Modèle `AiThreadEnvelopeEvent` (reset, repose), même transaction | 5e7bfb2 |
+| M5 | Purge par lots (5 × 1 000 par passe), `@@index([createdAt])` | 217adaa |
+| M8 | Limiteur d'échecs par IP : 401 seulement | 53c9863 |
+
+Schéma à appliquer par `prisma db push` : `ThreadKey.envelopeResetAt`, `envelopeResetBy`, `envelopeDelegationId`,
+modèle `AiThreadEnvelopeEvent`, index `AiChatSessionEvent.createdAt`. M2, M6, M7 et `mentionsOnly` : en attente
+de l'utilisateur (`notificationService.ts` non modifié).
+
+| M2 | Réinitialisation : accès actuel au salon exigé de l'administrateur aussi, vérifié en premier ; salon inconnu, d'une autre org ou inaccessible → même `403 forbidden` (plus de `404` pour un salon inconnu) | 02ac171 |

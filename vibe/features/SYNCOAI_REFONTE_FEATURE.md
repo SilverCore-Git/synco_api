@@ -687,3 +687,189 @@ un échec n'écrit ni l'un ni l'autre), M1 (drapeau de développement, §13.4), 
 - **07 §6**, **09 §3** : `limits.confirmationTimeoutSecs`, `limits.keyTimeoutSecs` (défaut 604 800,
   abaissables) ; retirer « fixes dans l'API ». **04 §4.1** `llm-policy` : `limits` les contient.
 - **09 §1** (ou 07 §6) : Q14 (b), baisse de `maxDelegationDays` sans effet rétroactif.
+
+## 14. L03d — Compléments pour le runtime (décisions de la porte C) (réalisé)
+
+> Lot `syncoai/L03d-complements-runtime` (décisions du 2026-11-21, `suivi.md` PC5, PC16–PC24). Ici, ce
+> que l'API fait réellement ; §14.9 liste ce qu'il faut reporter dans `docs/plan/`.
+
+### 14.1 Q18 — `GET /api/runtime/v1/authorizations?state=active` (S)
+
+Requête : `state=active` obligatoire, `after=<authId>` (curseur), `limit` 1 à 500 (500 par défaut) ;
+tout autre paramètre ou valeur, ou curseur hors liste → `400 invalid_body`. Réponse :
+
+```json
+{ "authorizations": [{ "authId": "…", "sessionId": "…", "userId": "…", "delegationId": "…",
+                        "exp": 1765000000, "displayName": "Alice Martin" }],
+  "next": "<authId>" }
+```
+
+Curseur (relecture M1) : `(createdAt, id)` de l'autorisation `after`, lue parmi celles du runtime et de
+l'org appelants SANS filtre d'activité (une autorisation révoquée entre deux pages reste un curseur
+valide) ; une autorisation d'un autre runtime ou d'une autre org → `400 invalid_body`.
+Autorisations de l'org ET du runtime appelants (contexte signé) : non révoquées, non expirées, encore
+l'autorisation active de leur conversation, délégation `active` non expirée du même runtime et de la
+même org, utilisateur membre de l'org et non banni (mêmes conditions que le second verrou). Ordre de
+création ; la page est lue puis filtrée : elle peut compter moins de `limit` éléments, seul
+`next = null` marque la fin. `exp` = expiration de l'autorisation en secondes Unix. Pour le
+superviseur : un appel par (re)connexion du flux au lieu d'un `GET /conversations/:sessionId` par
+conversation connue.
+
+### 14.2 PC17 — noms d'affichage des délégants
+
+`displayName: string | null` ajouté à chaque élément de `GET /delegations` et de `GET /authorizations`
+(rien d'autre : l'annuaire reste limité aux utilisateurs qui ont une délégation vers ce runtime).
+Règle (`runtimeDirectory.ts`, `safeDisplayName`) : `User.name`, sinon `User.pseudo`, en écartant toute
+valeur qui contient `@` ou égale l'e-mail (le realm a `username == email` et `name` retombe sur l'e-mail
+sans prénom ni nom) ; caractères de contrôle remplacés, 128 caractères au plus ; sinon `null` (le
+dashboard affiche l'identifiant). Jamais l'e-mail. Le runtime ignore déjà les champs inconnus
+(`DelegationRecord`, `runtime-protocol/src/api.rs`).
+
+### 14.3 Q30 — `provider_not_configured`
+
+Ajouté à `CONVERSATION_ERROR_CODES` (`lastErrorCode`, `error` de `transcript` / `status`) : fournisseur
+non activé pour l'org, sans clé, ou passerelle refusée. `provider_error` reste l'échec d'un fournisseur
+configuré.
+
+### 14.4 Q23 — `create_thread` dans un espace
+
+- (a) `POST /e2ee/threads` : `categoryId` devient **facultatif**. Absent → la première catégorie visible
+  de la cible dans l'ordre d'affichage de l'app (`index`, puis `createdAt`, puis `id`) : accueil de l'org
+  (toutes ses catégories, comme `GET /api/categories/org/:orgId`), ou catégories de l'espace dont
+  l'utilisateur est membre (`membersId`, comme `GET /api/categories/space/:spaceId`). Espace : accès
+  vérifié avant (`403 forbidden`, rien appris de ses catégories). Aucune → **`409 no_default_category`**
+  (nouveau code). Fourni → inchangé (contrôlé par le service HTTP).
+- (b) `GET /e2ee/members/keys?spaceId=<id>` (S+A) → `{ "members": [{ userId, publicKey, publicSignKey }] }` :
+  espace de l'org de l'autorisation (`403 out_of_scope` sinon, inconnu compris), utilisateur membre de
+  l'espace maintenant (`requireSpaceAccess`, `403 forbidden`), puis le **même service** que
+  `GET /api/spaces/:spaceId/members-keys` (`spaceMemberKeysService.ts`, route HTTP inchangée) ; seuls
+  les membres encore membres de l'org. Sans `spaceId` : inchangé (membres de l'org). Paramètre inconnu
+  ou `spaceId` mal formé → `400 invalid_body`.
+
+### 14.5 PC19 — synchro des clés derrière un NAT
+
+`isAiKeySyncRequest` (`runtimeHttpPolicy.ts`) : `GET …/ai/runtime/delegations/current`,
+`GET …/current/missing`, `POST …/delegations/:delegationId/entries`, `POST …/delegations`
+(renouvellement à l'ouverture). Exemptées du limiteur global `/api` (300 / 15 min / IP) ; à la place
+(`createAiKeySyncLimiters`, `index.ts`) : échecs d'authentification (**401 seulement**, relecture M8 :
+un 403 métier d'un utilisateur authentifié ne compte pas) **par IP** 300 / 15 min
+avant `authMiddleware`, puis **par utilisateur** 300 / 15 min après. Justification dans le code : une
+ouverture coûte 2 à 4 requêtes, un évènement de clé 2 ; l'IP d'un bureau n'est plus partagée. Les
+limites des services (entrées 3 / 15 s, dépôts 10 / h, `aiLimiter` 120 / min) restent.
+
+### 14.6 Q19 — plancher d'1 h et notifications
+
+- `confirmationTimeoutSecs` / `keyTimeoutSecs` : une valeur valide sous 3 600 est **ramenée à 3 600**
+  (`RUNTIME_WAIT_TIMEOUT_MIN_SECS`), à l'écriture (`normalizeStoredRuntimePolicy`, donc
+  `PUT/PATCH` de la config IA) ET à l'application (maintenance, qui reborne [1 h, 7 j] toute valeur
+  lue, y compris une ancienne valeur en base). Une valeur invalide (< 1, non entière) → défaut 7 j.
+- Chaîne « question de l'agent → notification » vérifiée : worker → `POST …/push` → `sendPush` →
+  `createAndSendNotification` (notification persistée, FCM web + Android, APNS iOS, préférences
+  `push` / `mentionsOnly` / `sound` respectées, e-mail seulement en mode « tout »). Deux trous comblés :
+  1. la limite de 1 / 30 s par conversation (tous types) **perdait** la notification d'une question posée
+     moins de 30 s après une autre notification. Désormais une notification par **entrée** dans l'état
+     qu'elle annonce (`AI_TURN_DONE`↔`idle`, `AI_AWAITING_CONFIRMATION`↔`awaiting_confirmation`,
+     `AI_AWAITING_USER`↔`awaiting_user`, `AI_AWAITING_KEY`↔`awaiting_key`, `AI_FAILED`↔`failed`) :
+     état non courant ou doublon de la même entrée → `202 { "sent": false }` ; plafond de sécurité
+     6 / min / conversation (`429 rt_rate_limited`) ; envoi → `202 { "sent": true }`. Ordre (relecture
+     I1) : plafond d'abord, puis jeton « une fois » ; un doublon rend sa place dans le plafond ; si l'envoi
+     lève (→ `500 internal`), jeton et place sont rendus : le nouvel essai du runtime est notifié ;
+  2. `notification:push` n'était pas émis : le centre de notifications d'un client ouvert ne se mettait
+     à jour qu'au rechargement. `data` porte aussi `type`.
+
+### 14.7 Q20 — rétention
+
+`purgeOldSessionEvents` : `AiChatSessionEvent` de plus de **90 jours** supprimés à chaque passe de
+maintenance, **par lots** (relecture M5 : au plus 5 lots de 1 000 par passe, les plus anciens d'abord),
+appuyés sur `@@index([createdAt])` (`schema.prisma`, `prisma db push`). Les autres limites de §13.6 bis (M4 `lease_lost` écrit par le worker suivant, M5) restent
+documentées, sans code.
+
+### 14.8 Q21 — réparation d'une enveloppe `rt1` fausse (C + nouvelle pose) — révisé après relecture
+
+**Réinitialisation** (utilisateur) : `POST /api/orgs/:orgId/ai/runtime/threads/:threadId/key-envelope/reset`,
+corps vide. Autorisés : administrateur de l'org (propriétaire ou `ORG_AI`), ou délégant créateur (une
+ThreadKey `rt1:<sa délégation de CETTE org>`) — **dans les deux cas avec l'accès ACTUEL au salon**
+(relecture M2, décision de l'utilisateur), vérifié en premier : salon inconnu, d'une autre org ou
+inaccessible → la même réponse `403 forbidden` (aucun oracle d'existence ni de nature du salon).
+
+| Réponse | Cas |
+|---|---|
+| `200 { "threadId", "reset": <n>, "envelopeResetAt": "<ISO>" }` | enveloppe retirée |
+| `403 forbidden` | salon inconnu, d'une autre org, ou sans accès actuel (admin compris) ; ou ni admin, ni délégant créateur |
+| `404 not_found` | salon accessible mais non créé par un runtime |
+| `409 envelope_not_set` | aucune enveloppe posée (rien n'est marqué) ou course perdue |
+| `409 repose_unavailable` | **refus préalable** (relecture I2) : runtime créateur désappairé (statut ≠ `active` ou autre org), ou aucune délégation `active` non expirée du délégant vers lui ; rien n'est modifié |
+
+Effets, dans une transaction : `commitment`, `signature`, `envelopeDelegationId` remis à null,
+`envelopeResetAt` / `envelopeResetBy` posés, **évènement `AiThreadEnvelopeEvent`** (`type: "reset"`,
+`actor: "user"`, `actorId`, `keys`) — relecture M4. Puis socket `thread:key-envelope-reset { orgId,
+threadId, resetAt, resetBy }` sur les salles de `newMessageNotif.ts` (membres d'un salon privé,
+`space:<id>` pour un salon d'espace, `org:<id>` sinon — relecture M3), et trame
+**`thread.envelope_reset { threadId, userId, delegationId }`** au runtime créateur, `delegationId` étant
+la délégation **active** du délégant avec laquelle reposer.
+
+**Nouvelle pose** (runtime) : `POST /api/runtime/v1/e2ee/threads/:threadId/key-envelope/repose` — **S
+seule** (relecture I2 : la trame arrive hors de toute conversation ; ni autorisation de session, ni bail,
+ni politique D5). Corps strict :
+
+```json
+{ "delegationId": "<délégation ACTIVE>", "ctx": "thread:<threadId>", "version": 1,
+  "commitment": "<b64 de 32 octets>", "signature": "<b64 de 64 octets, P1363>" }
+```
+
+| # | Contrôle | Refus |
+|---|---|---|
+| 1 | `:threadId`, corps, `ctx`, `version = 1` | `400 invalid_body` |
+| 2 | `delegationId` = délégation `active` non expirée de CE runtime dans SON org | `404 not_found` |
+| 3 | salon de l'org | `403 out_of_scope` |
+| 4 | utilisateur de la délégation non banni, accès au salon maintenant | `403 forbidden` |
+| 5 | ThreadKey **réinitialisées** (`envelopeResetAt` non nul) dont `creatorId` est une délégation du **même utilisateur** vers **ce runtime** dans **cette org** | `403 forbidden` |
+| 6 | enveloppe différente déjà reposée | `409 envelope_exists` (même enveloppe → `200`, `updated: 0`) |
+| 7 | signature `csk` du runtime sur `synco-key-envelope-rt-v1|ctx|version|commitment|delegationId` | `400 invalid_body` |
+| 8 | écriture conditionnée (`commitment`/`signature` nuls) + évènement `AiThreadEnvelopeEvent` (`type: "repose"`, `actor: "runtime"`, `actorId` = runtimeId, `delegationId`) dans une transaction | `409 envelope_exists` |
+
+Succès `200 { "threadId", "updated": <n> }`. **`creatorId` ne change jamais** (relecture I3) ; la
+délégation signataire est notée dans **`ThreadKey.envelopeDelegationId`** (null = enveloppe posée par la
+délégation de `creatorId`, ou aucune) ; la règle d'entrée de délégation (`delegations.ts`, `POST
+/delegations/:delegationId/entries`) reste fondée sur `creatorId` (testé : la délégation signataire n'y
+gagne aucun droit). La route S+A `POST /e2ee/threads/:threadId/key-envelope` **n'accepte plus** les
+ThreadKey réinitialisées : un seul chemin de repose.
+
+Champs servis aux clients avec la ThreadKey : `envelopeResetAt`, `envelopeDelegationId` (socket
+`get-thread-access`, jeton LiveKit) ; `GET /api/search-index/workspace/:id` et `GET /api/spaces/:id/keys`
+renvoient la ligne complète (`envelopeResetAt`, `envelopeResetBy`, `envelopeDelegationId` compris).
+
+**Ce que le runtime doit faire** (le serveur n'est pas de confiance) : à `thread.envelope_reset`,
+vérifier **avant de signer** qu'il a lui-même créé ce salon (registre local des salons créés, comme les
+garde-fous `created_key` de 03 §10.1) et qu'il détient la clé du salon (entrée `thread:<id>` déchiffrée
+de la délégation active) ; recalculer `commitment` depuis la clé réelle, jamais depuis une valeur
+servie par l'API ; signer pour le `delegationId` de la trame. **Contrainte, à traiter par le lot
+runtime** : si aucun processus du runtime ne détient plus la clé (délégation renouvelée sans l'entrée,
+redémarrage avant la synchro P11), la repose attend la prochaine synchro du délégant ; l'API n'y peut
+rien (elle n'a pas la clé).
+
+Choix (B écartée) : l'API ne sait pas si un client a épinglé, et un runtime fautif pourrait remplacer en
+boucle ; un humain qui constate le refus décide. La sécurité ne dépend pas de l'API : la nouvelle
+enveloppe reste signée par la `csk` du runtime certifié et `commitment` est vérifié par les clients ; un
+serveur malveillant peut seulement réinitialiser (déni de service), jamais forger.
+
+**Schéma** (`prisma db push`) : `ThreadKey.envelopeResetAt`, `envelopeResetBy`, `envelopeDelegationId` ;
+modèle `AiThreadEnvelopeEvent` ; `@@index([createdAt])` sur `AiChatSessionEvent`.
+
+### 14.9 À reporter dans `docs/plan/`
+
+- **04 §4.1** : `GET /authorizations?state=active` (§14.1) ; `GET /delegations` porte `displayName`.
+- **04 §4.2** : `POST …/push` (§14.6 : état courant, une par entrée, 6 / min, `{ sent }`) ; **09 §4** :
+  remplacer « push 1 / 30 s ».
+- **04 §4.3** : `categoryId` facultatif + `no_default_category` ; `GET /e2ee/members/keys?spaceId=` ;
+  route S `POST /e2ee/threads/:threadId/key-envelope/repose` (§14.8) ; la route S+A refuse les ThreadKey
+  réinitialisées. **03 §10.1** : retirer « aucune voie de reprise »,
+  décrire §14.8.
+- **04 §6** : trame `thread.envelope_reset` (`delegationId` = délégation active à signer). **04 §8** :
+  `no_default_category` (409) ; routes utilisateur : `envelope_not_set` (409), `repose_unavailable` (409). **08 §6** : `provider_not_configured`.
+- **07 §3** (ThreadKey) : `envelopeResetAt`, `envelopeResetBy`, `envelopeDelegationId` ; modèle
+  `AiThreadEnvelopeEvent`. **07 §5** : rétention 90 j.
+- **07 §6**, **09 §3** : délais `awaiting_*` dans [1 h, 7 j]. **09 §4** : limiteur de la synchro des
+  clés (§14.5). **11** : `displayName` dans le dashboard.
+- **00 §6** : Q18, Q19, Q20, Q21, Q23, Q30 tranchées et appliquées par L03d ; `user.revoked` non émis à
+  l'expiration (PC24, inchangé).

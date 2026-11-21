@@ -17,6 +17,7 @@ import { fileManager } from '@/cdn/FileManager.js';
 import { io } from '@/websocket/ws.js';
 import { createSpaceMeta, updateSpaceMeta } from '../services/spacesService.js';
 import { createAndSendNotification } from '../services/notificationService.js';
+import { listSpaceMemberKeys } from '../services/spaceMemberKeysService.js';
 
 const router = Router();
 
@@ -162,28 +163,14 @@ router.get('/:spaceId/members-keys', async (req: Request, res: Response): Promis
     const spaceId = String(req.params.spaceId);
     const userId = req.user!.sub;
 
-    const perm = await getPermission(userId, { spaceId });
-    if (!perm) {
-      res.status(403).json({ error: 'Unauthorized' });
+    // Logique partagée avec le canal du runtime Synco AI (spaceMemberKeysService.ts) ; réponse inchangée.
+    const result = await listSpaceMemberKeys(userId, spaceId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
 
-    const workspace = await prisma.workSpace.findFirst({
-      where: { id: spaceId },
-      select: { membersId: true }
-    });
-
-    if (!workspace) {
-      res.status(404).json({ error: 'Workspace not found' });
-      return;
-    }
-
-    const users = await prisma.user.findMany({
-      where: { id: { in: workspace.membersId } },
-      select: { id: true, publicKey: true }
-    });
-
-    res.json(users);
+    res.json(result.data.map((u) => ({ id: u.id, publicKey: u.publicKey })));
   } catch (error) {
     console.error("GET Members Keys Error:", error);
     res.status(500).json({ error: 'Internal Server Error' });

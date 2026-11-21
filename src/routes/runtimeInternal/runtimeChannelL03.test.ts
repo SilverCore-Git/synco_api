@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
 import { call, makeTestDeps, startChannelApp, type Recorded, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
-import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
+import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import type { ToolSpec } from '@/services/ai/toolRegistry.js';
 import { createRuntimeConversationsRouter } from './conversations.js';
 import { createRuntimeDelegationsRouter } from './delegations.js';
@@ -57,6 +57,7 @@ beforeEach(async () => {
     seedWorld(fake);
     inboxDepositLimiter.reset();
     pushLimiter.reset();
+    pushOnceLimiter.reset();
     executed.length = 0;
     const exp = new Date(fake.now().getTime() + DAY);
     const deleg = (id: string, userId: string, orgId: string, runtimeId: string) =>
@@ -449,6 +450,14 @@ describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
         expect(fake.rows('aiChatSession')[0]).toMatchObject({ status: 'awaiting_key', awaitingKey: `thread:${W.T2}` });
     });
 
+    test('Q30 : provider_not_configured est un code de 08 §6 accepté (statut et historique)', async () => {
+        const epoch = await lease();
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'failed', error: 'provider_not_configured' })).status).toBe(200);
+        expect(fake.rows('aiChatSession')[0]).toMatchObject({ status: 'failed', lastErrorCode: 'provider_not_configured' });
+        expect((await call(url('/conversations/conv-a/status'), 'POST', R1A, { leaseEpoch: epoch, status: 'failed', error: 'provider_unconfigured' })).body)
+            .toEqual({ error: 'invalid_body' });
+    });
+
     test('fin de tour avec un message resté dans la boîte : remise en file et réveil', async () => {
         const epoch = await lease();
         fake.seed('aiChatInboxItem', { id: 'late', sessionId: 'conv-a', kind: 'message', payload: '{}', source: 'api' });
@@ -508,6 +517,72 @@ describe('historique, statut, boîte (07 §4.3, 05 §6.2, 08)', () => {
     });
 });
 
+describe('Q18 / PC17 (L03d) : autorisations actives du runtime et noms d’affichage', () => {
+    const R2 = { 'x-test-runtime': W.R2, 'x-test-org': W.O2 };
+    type Page = { authorizations: Array<Record<string, unknown>>; next: string | null };
+    const list = async (h: Record<string, string>, q = '?state=active') => (await call(url(`/authorizations${q}`), 'GET', h)).body as Page;
+    const ids = (p: Page) => p.authorizations.map((a) => a.authId);
+    const setUser = (id: string, v: Record<string, unknown>) => Object.assign(fake.rows('user').find((u) => u.id === id)!, v);
+
+    test('forme exacte ; seulement l’org ET le runtime appelants', async () => {
+        setUser(W.A, { name: 'Alice Martin', pseudo: 'alice', email: 'alice@example.org' });
+        const p = await list(R1);
+        expect(p).toEqual({
+            authorizations: [
+                { authId: 'auth-a', sessionId: 'conv-a', userId: W.A, delegationId: DA, exp: Math.floor((fake.now().getTime() + DAY) / 1000), displayName: 'Alice Martin' },
+                { authId: 'auth-b', sessionId: 'conv-b', userId: W.B, delegationId: DB_, exp: Math.floor((fake.now().getTime() + DAY) / 1000), displayName: null },
+            ],
+            next: null,
+        });
+        expect(ids(await list(R2))).toEqual(['auth-a2']);
+        // Runtime de l'org 1 annoncé avec l'org 2 (contexte incohérent) : rien de l'org 2 ni du runtime 1.
+        expect(ids(await list({ 'x-test-runtime': W.R1, 'x-test-org': W.O2 }))).toEqual([]);
+    });
+
+    test('exclues : autorisation révoquée ou expirée, délégation révoquée ou expirée, ex-membre, banni', async () => {
+        const auth = (id: string) => fake.rows('aiSessionAuthorization').find((a) => a.id === id)!;
+        const deleg = (id: string) => fake.rows('aiRuntimeDelegation').find((d) => d.id === id)!;
+        Object.assign(auth('auth-b'), { activeSessionId: null, revokedAt: fake.now() });
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        Object.assign(auth('auth-b'), { activeSessionId: 'conv-b', revokedAt: null });
+        Object.assign(deleg(DB_), { status: 'revoked', activeKey: null });
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        Object.assign(deleg(DB_), { status: 'active', expiresAt: new Date(fake.now().getTime() - 1) });
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        Object.assign(deleg(DB_), { expiresAt: new Date(fake.now().getTime() + DAY) });
+        auth('auth-b').expiresAt = new Date(fake.now().getTime() - 1);
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        auth('auth-b').expiresAt = new Date(fake.now().getTime() + DAY);
+        expect(ids(await list(R1))).toEqual(['auth-a', 'auth-b']);
+        fake.setTable('orgMember', fake.rows('orgMember').filter((m) => !(m.userId === W.B && m.organizationId === W.O1)));
+        expect(ids(await list(R1))).toEqual(['auth-a']);
+        setUser(W.A, { bannedAt: fake.now() });
+        expect(ids(await list(R1))).toEqual([]);
+    });
+
+    test('pagination par authId ; requête invalide → invalid_body', async () => {
+        const first = await list(R1, '?state=active&limit=1');
+        expect([ids(first), first.next]).toEqual([['auth-a'], 'auth-a']);
+        const second = await list(R1, '?state=active&limit=1&after=auth-a');
+        expect([ids(second), second.next]).toEqual([['auth-b'], 'auth-b']);
+        expect(await list(R1, '?state=active&limit=1&after=auth-b')).toEqual({ authorizations: [], next: null });
+        // Relecture M1 : autorisation du curseur révoquée entre deux pages → la page suivante, pas un 400.
+        Object.assign(fake.rows('aiSessionAuthorization').find((a) => a.id === 'auth-a')!, { activeSessionId: null, revokedAt: fake.now() });
+        expect(ids(await list(R1, '?state=active&limit=1&after=auth-a'))).toEqual(['auth-b']);
+        for (const q of ['', '?state=all', '?state=active&limit=501', '?state=active&after=auth-a2', '?state=active&after=inconnue', '?state=active&x=1']) {
+            expect((await call(url(`/authorizations${q}`), 'GET', R1)).body).toEqual({ error: 'invalid_body' });
+        }
+    });
+
+    test('PC17 : GET /delegations porte displayName, jamais l’e-mail', async () => {
+        setUser(W.A, { name: 'alice@example.org', pseudo: 'Alice', email: 'alice@example.org' });
+        setUser(W.B, { name: 'bob@example.org', pseudo: null, email: 'bob@example.org' });
+        const body = (await call(url('/delegations'), 'GET', R1)).body as Array<{ userId: string; displayName: string | null }>;
+        expect(body.map((d) => [d.userId, d.displayName])).toEqual([[W.A, 'Alice'], [W.B, null]]);
+        expect(JSON.stringify(body)).not.toContain('@');
+    });
+});
+
 describe('outils et push (04 §5, 07 §7)', () => {
     async function lease(): Promise<number> {
         return ((await call(url('/conversations/conv-a/lease'), 'POST', R1A, {})).body as { leaseEpoch: number }).leaseEpoch;
@@ -546,10 +621,80 @@ describe('outils et push (04 §5, 07 §7)', () => {
         expect((await exec('list_things', { leaseEpoch: 0 })).body).toEqual({ error: 'ai_disabled' });
     });
 
-    test('push sans contenu, au plus 1 / 30 s par conversation', async () => {
-        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'AI_TURN_DONE' })).status).toBe(202);
-        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'AI_FAILED' })).body).toEqual({ error: 'rt_rate_limited' });
+    const push = async (type: string) => (await call(url('/conversations/conv-a/push'), 'POST', R1A, { type })).body;
+    const enter = (status: string) => {
+        Object.assign(fake.rows('aiChatSession')[0], { status, statusChangedAt: fake.now() });
+        fake.advance(1_000);
+    };
+
+    test('push sans contenu, pour l’état courant, une fois par entrée dans cet état', async () => {
+        enter('idle');
+        expect(await push('AI_TURN_DONE')).toEqual({ sent: true });
+        expect(await push('AI_TURN_DONE')).toEqual({ sent: false }); // doublon de la même entrée
+        expect(await push('AI_FAILED')).toEqual({ sent: false }); // état non courant
         expect(recorded.pushes).toEqual([{ userId: W.A, type: 'AI_TURN_DONE', data: { orgId: W.O1, sessionId: 'conv-a' } }]);
-        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'MESSAGE' })).body).toEqual({ error: 'invalid_body' });
+        expect(await push('MESSAGE')).toEqual({ error: 'invalid_body' });
+    });
+
+    test('Q19 / PC21 : une question posée juste après une confirmation est bien notifiée', async () => {
+        enter('awaiting_confirmation');
+        expect(await push('AI_AWAITING_CONFIRMATION')).toEqual({ sent: true });
+        enter('running'); // l'utilisateur a confirmé, 1 s plus tard
+        enter('awaiting_user'); // l'agent pose une question, encore 1 s plus tard
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        enter('running');
+        enter('awaiting_user'); // nouvelle question : nouvelle entrée, nouvelle notification
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        expect(recorded.pushes.map((p) => p.type)).toEqual(['AI_AWAITING_CONFIRMATION', 'AI_AWAITING_USER', 'AI_AWAITING_USER']);
+    });
+
+    test('relecture I1 : question refusée en 429 puis nouvel essai après 60 s → notifiée', async () => {
+        for (let i = 0; i < 6; i++) {
+            enter('awaiting_confirmation');
+            expect(await push('AI_AWAITING_CONFIRMATION')).toEqual({ sent: true });
+        }
+        enter('awaiting_user');
+        expect(await push('AI_AWAITING_USER')).toEqual({ error: 'rt_rate_limited' });
+        fake.advance(60_000);
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true }); // même entrée d'état, pas perdue
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: false });
+    });
+
+    test('relecture I1 : envoi qui lève puis nouvel essai → notifiée ; un doublon ne consomme pas le plafond', async () => {
+        await server.close();
+        const t = makeTestDeps(fake, { tools });
+        let fail = true;
+        const deps = {
+            ...t.deps,
+            async sendPush(userId: string, type: Parameters<typeof t.deps.sendPush>[1], data: { orgId: string; sessionId: string }) {
+                if (fail) {
+                    fail = false;
+                    throw new Error('fcm');
+                }
+                return t.deps.sendPush(userId, type, data);
+            },
+        };
+        server = await startChannelApp([createRuntimeConversationsRouter(deps)]);
+        enter('awaiting_user');
+        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'AI_AWAITING_USER' })).status).toBe(500);
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        expect(t.recorded.pushes.map((p) => p.type)).toEqual(['AI_AWAITING_USER']);
+        for (let i = 0; i < 10; i++) expect(await push('AI_AWAITING_USER')).toEqual({ sent: false });
+        for (let i = 0; i < 4; i++) {
+            enter('awaiting_user');
+            expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        }
+    });
+
+    test('plafond de sécurité : au plus 6 notifications par minute et par conversation', async () => {
+        for (let i = 0; i < 6; i++) {
+            enter('awaiting_user');
+            expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        }
+        enter('awaiting_user');
+        expect(await push('AI_AWAITING_USER')).toEqual({ error: 'rt_rate_limited' });
+        fake.advance(60_000);
+        enter('awaiting_user');
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
     });
 });

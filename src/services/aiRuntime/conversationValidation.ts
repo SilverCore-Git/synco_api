@@ -52,9 +52,14 @@ export const WORKER_WRITABLE_STATUSES = [
     'cancelled',
 ] as const;
 
-/** Codes de 08 §6 (`lastErrorCode`). */
+/**
+ * Codes de 08 §6 (`lastErrorCode`). `provider_not_configured` (00 §6 Q30, PC16, L03d) : le fournisseur
+ * demandé n'est pas activé pour l'org, n'a pas de clé, ou sa passerelle est refusée — distinct de
+ * `provider_error` (fournisseur configuré qui échoue).
+ */
 export const CONVERSATION_ERROR_CODES = [
     'provider_error',
+    'provider_not_configured',
     'provider_auth',
     'budget_exceeded',
     'step_limit',

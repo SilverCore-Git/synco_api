@@ -191,6 +191,11 @@ export default (io: Server, socket: Socket) => {
                 creatorId: userThreadKey.creatorId,
                 commitment: userThreadKey.commitment,
                 signature: userThreadKey.signature,
+                // Synco AI (Q21, L03d) : enveloppe rt1 réinitialisée par un humain — une enveloppe
+                // épinglée qui disparaît ou change n'est jamais acceptée en silence.
+                envelopeResetAt: userThreadKey.envelopeResetAt?.toISOString() ?? null,
+                // Délégation dont le mandat couvre l'enveloppe courante (null : celle de creatorId).
+                envelopeDelegationId: userThreadKey.envelopeDelegationId ?? null,
             });
 
         } catch (error) {

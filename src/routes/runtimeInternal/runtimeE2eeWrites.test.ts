@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
 import { rt1EnvelopeBytes } from '@/services/aiRuntime/conversationE2ee.js';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
-import { call, makeTestDeps, startChannelApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { call, makeTestDeps, startChannelApp, startUserApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { defaultAiRuntimeRouteDeps } from '@/services/aiRuntime/runtimeRouteDeps.js';
+import { createAiRuntimeAdminRouter } from '../aiRuntimeAdmin.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
 import { createRuntimeDelegationsRouter } from './delegations.js';
 import { createRuntimeConversationsRouter } from './conversations.js';
@@ -173,6 +175,91 @@ describe('POST /e2ee/threads — salon créé pour l’utilisateur (03 §10)', (
     });
 });
 
+describe('Q23 a (L03d) : catégorie par défaut quand categoryId est absent', () => {
+    const created = () => fake.rows('thread').filter((t) => t.name === 'Projets');
+    const noCategory = (extra: Record<string, unknown> = {}) => (epoch: number) => {
+        const { categoryId: _c, ...body } = threadBody(epoch, extra);
+        return body;
+    };
+
+    test("salon de l'org : première catégorie de l'accueil (index, puis création, puis id)", async () => {
+        const epoch = await lease();
+        const later = String(fake.seed('category', { organizationId: W.O1, index: 1 }).id);
+        fake.seed('category', { organizationId: W.O1, index: 2 });
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory()(epoch))).status).toBe(201);
+        fake.rows('category').find((c) => c.id === orgCategory)!.index = 5;
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory()(epoch))).status).toBe(201);
+        expect(created().map((t) => t.categoryId)).toEqual([orgCategory, later]);
+        // Un categoryId explicite reste prioritaire et contrôlé par le service HTTP.
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch))).status).toBe(201);
+        expect(created().map((t) => t.categoryId)).toEqual([orgCategory, later, orgCategory]);
+    });
+
+    test("salon d'espace : première catégorie de l'espace VISIBLE par l'utilisateur", async () => {
+        const epoch = await lease();
+        fake.seed('category', { workspaceId: W.S1, index: 0, membersId: [W.B] });
+        const visible = String(fake.seed('category', { workspaceId: W.S1, index: 3, membersId: [W.A] }).id);
+        fake.seed('category', { workspaceId: W.S1, index: 4, membersId: [W.A] });
+        const r = await call(url('/e2ee/threads'), 'POST', A, noCategory({ spaceId: W.S1 })(epoch));
+        expect(r.status).toBe(201);
+        expect(created().map((t) => [t.workspaceId, t.categoryId])).toEqual([[W.S1, visible]]);
+    });
+
+    test('aucune catégorie → 409 no_default_category, rien créé', async () => {
+        const epoch = await lease();
+        fake.setTable('category', fake.rows('category').filter((c) => c.organizationId !== W.O1));
+        expect(await call(url('/e2ee/threads'), 'POST', A, noCategory()(epoch))).toEqual({ status: 409, body: { error: 'no_default_category' } });
+        // Espace dont aucune catégorie n'est visible par l'utilisateur.
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory({ spaceId: W.S1 })(epoch))).body).toEqual({ error: 'no_default_category' });
+        expect(created()).toHaveLength(0);
+    });
+
+    test("espace non visible → forbidden (rien appris de ses catégories) ; autre org ou inconnu → out_of_scope", async () => {
+        fake.seed('category', { workspaceId: W.S1, index: 0, membersId: [W.A, W.B] });
+        const b = await lease('conv-b', headers('auth-b'));
+        expect((await call(url('/e2ee/threads'), 'POST', headers('auth-b'), noCategory({ spaceId: W.S1 })(b))).body).toEqual({ error: 'forbidden' });
+        const epoch = await lease();
+        fake.seed('workSpace', { id: 'space-o2', orgId: W.O2, membersId: [W.A] });
+        fake.seed('category', { workspaceId: 'space-o2', index: 0, membersId: [W.A] });
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory({ spaceId: 'space-o2' })(epoch))).body).toEqual({ error: 'out_of_scope' });
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory({ spaceId: 'nope' })(epoch))).body).toEqual({ error: 'out_of_scope' });
+        expect(created()).toHaveLength(0);
+    });
+});
+
+describe('Q23 b (L03d) : GET /e2ee/members/keys?spaceId= — membres d’un espace visible du délégant', () => {
+    const keys = async (q: string, h = A) => call(url(`/e2ee/members/keys${q}`), 'GET', h);
+
+    test("membres de l'espace encore membres de l'org, avec clés RSA et de signature", async () => {
+        fake.rows('workSpace').find((s) => s.id === W.S1)!.membersId = [W.A, W.B, W.C];
+        expect((await keys(`?spaceId=${W.S1}`)).body).toEqual({
+            members: [
+                { userId: W.A, publicKey: `pk-${W.A}`, publicSignKey: `spk-${W.A}` },
+                { userId: W.B, publicKey: `pk-${W.B}`, publicSignKey: `spk-${W.B}` },
+            ],
+        });
+        // Sans spaceId : inchangé (membres de l'org).
+        expect(((await keys('')).body as { members: Array<{ userId: string }> }).members.map((m) => m.userId)).toEqual([W.A, W.B]);
+    });
+
+    test('espace non visible → forbidden ; autre org ou inconnu → out_of_scope ; requête invalide → invalid_body', async () => {
+        expect((await keys(`?spaceId=${W.S1}`, headers('auth-b'))).body).toEqual({ error: 'forbidden' });
+        fake.seed('workSpace', { id: 'space-o2', orgId: W.O2, membersId: [W.A] });
+        expect((await keys('?spaceId=space-o2')).body).toEqual({ error: 'out_of_scope' });
+        expect((await keys('?spaceId=nope')).body).toEqual({ error: 'out_of_scope' });
+        for (const q of ['?spaceId=a%20b', `?spaceId=${W.S1}&x=1`]) expect((await keys(q)).body).toEqual({ error: 'invalid_body' });
+    });
+
+    test('délégation révoquée ou autorisation expirée : refusé avant toute lecture', async () => {
+        const auth = fake.rows('aiSessionAuthorization')[0];
+        auth.expiresAt = new Date(fake.now().getTime() - 1);
+        expect((await keys(`?spaceId=${W.S1}`)).body).toEqual({ error: 'auth_expired' });
+        auth.expiresAt = new Date(fake.now().getTime() + DAY);
+        Object.assign(fake.rows('aiRuntimeDelegation')[0], { status: 'revoked', activeKey: null });
+        expect((await keys(`?spaceId=${W.S1}`)).body).toEqual({ error: 'delegation_revoked' });
+    });
+});
+
 describe('politique D5 et module IA', () => {
     test('create_thread / create_file en deny → tool_denied_by_policy, rien créé ni ouvert', async () => {
         await server.close();
@@ -291,6 +378,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         const first = envelope(threadId, epoch);
         expect(await post(threadId, first)).toEqual({ status: 200, body: { threadId, updated: 2 } });
         expect(keysOf(threadId)).toEqual([[W.A, first.commitment, first.signature], [W.B, first.commitment, first.signature]]);
+        expect(fake.rows('threadKey').filter((k) => k.threadId === threadId).map((k) => k.envelopeDelegationId)).toEqual([DA, DA]);
         expect(await post(threadId, first)).toEqual({ status: 200, body: { threadId, updated: 0 } });
         expect(await post(threadId, envelope(threadId, epoch, { n: 2 }))).toEqual({ status: 409, body: { error: 'envelope_exists' } });
         expect(keysOf(threadId)).toEqual([[W.A, first.commitment, first.signature], [W.B, first.commitment, first.signature]]);
@@ -356,6 +444,201 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         await server.close();
         await start({ policy: { toolPolicy: { create_thread: 'deny' } } });
         expect((await post(threadId, envelope(threadId, epoch))).body).toEqual({ error: 'tool_denied_by_policy' });
+    });
+
+    // -----------------------------------------------------------------------
+    // Q21 (L03d) : réinitialisation par un humain, puis nouvelle pose par le runtime créateur
+    // -----------------------------------------------------------------------
+    describe('Q21 : réinitialisation de l’enveloppe rt1 et nouvelle pose', () => {
+        const D = 'user-d';
+        const R3 = '33333333-4444-4555-8666-777777777777';
+        let user: TestServer;
+        let userRecorded: Recorded;
+
+        beforeEach(async () => {
+            fake.seed('user', { id: D, publicKey: 'pk-d', publicSignKey: 'spk-d' });
+            fake.seed('orgMember', { organizationId: W.O1, userId: D, role: 'MEMBER' });
+            const t = makeTestDeps(fake);
+            userRecorded = t.recorded;
+            user = await startUserApp([['/api/orgs/:orgId/ai/runtime', createAiRuntimeAdminRouter(defaultAiRuntimeRouteDeps, t.deps)]]);
+        });
+        afterEach(async () => {
+            await user.close();
+        });
+
+        const reset = (threadId: string, as: string, orgId: string = W.O1) =>
+            call(`${user.url}/api/orgs/${orgId}/ai/runtime/threads/${threadId}/key-envelope/reset`, 'POST', { 'x-test-user': as });
+        /** Route S seule : signature du runtime (en-têtes de test), AUCUNE autorisation de session. */
+        const repose = (threadId: string, delegationId: string, opts: { n?: number; key?: KeyObject; runtimeId?: string; signFor?: string } = {}) => {
+            const e = envelope(threadId, 0, { n: opts.n ?? 9, key: opts.key, delegationId: opts.signFor ?? delegationId });
+            const { leaseEpoch: _l, ...rest } = e;
+            return call(url(`/e2ee/threads/${threadId}/key-envelope/repose`), 'POST', { 'x-test-runtime': opts.runtimeId ?? W.R1, 'x-test-org': W.O1 }, { delegationId, ...rest });
+        };
+        const rows = (threadId: string) => fake.rows('threadKey').filter((k) => k.threadId === threadId);
+
+        async function posed(): Promise<{ threadId: string; epoch: number; first: ReturnType<typeof envelope> }> {
+            const { threadId, epoch } = await createUnsigned();
+            const first = envelope(threadId, epoch);
+            expect((await post(threadId, first)).status).toBe(200);
+            return { threadId, epoch, first };
+        }
+        function renew(): void {
+            Object.assign(fake.rows('aiRuntimeDelegation').find((d) => d.id === DA)!, { status: 'superseded', activeKey: null });
+            fake.seed('aiRuntimeDelegation', {
+                id: 'deleg-a-2', userId: W.A, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
+                wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.A}:${W.R1}`,
+            });
+            fake.rows('aiSessionAuthorization').find((a) => a.id === 'auth-a')!.delegationId = 'deleg-a-2';
+        }
+
+        test('admin : enveloppe retirée, journalisée, signalée ; repose par la route S, sans conversation ni bail ni D5', async () => {
+            const { threadId, epoch } = await posed();
+            expect(await reset(threadId, W.A)).toEqual({ status: 200, body: { threadId, reset: 2, envelopeResetAt: fake.now().toISOString() } });
+            expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
+            expect(rows(threadId).map((k) => [k.creatorId, k.envelopeResetBy, k.envelopeDelegationId, k.envelopeResetAt instanceof Date]))
+                .toEqual([[`rt1:${DA}`, W.A, null, true], [`rt1:${DA}`, W.A, null, true]]);
+            expect(userRecorded.notifications).toEqual([{ runtimeId: W.R1, event: { type: 'thread.envelope_reset', threadId, userId: W.A, delegationId: DA } }]);
+            expect(await reset(threadId, W.A)).toEqual({ status: 409, body: { error: 'envelope_not_set' } });
+            // Un seul chemin : la route S+A refuse les ThreadKey réinitialisées.
+            expect((await post(threadId, envelope(threadId, epoch, { n: 8 }))).body).toEqual({ error: 'forbidden' });
+            // Aucune conversation active, outil create_thread en deny : la repose aboutit quand même.
+            Object.assign(fake.rows('aiSessionAuthorization').find((a) => a.id === 'auth-a')!, { activeSessionId: null, revokedAt: fake.now() });
+            await server.close();
+            await start({ policy: { toolPolicy: { create_thread: 'deny' } } });
+            const { leaseEpoch: _l, ...signed } = envelope(threadId, 0, { n: 9 });
+            const send = () => call(url(`/e2ee/threads/${threadId}/key-envelope/repose`), 'POST', { 'x-test-runtime': W.R1, 'x-test-org': W.O1 }, { delegationId: DA, ...signed });
+            expect(await send()).toEqual({ status: 200, body: { threadId, updated: 2 } });
+            expect(rows(threadId).map((k) => [k.creatorId, k.commitment, k.envelopeDelegationId])).toEqual([
+                [`rt1:${DA}`, signed.commitment, DA], [`rt1:${DA}`, signed.commitment, DA],
+            ]);
+            expect(await send()).toEqual({ status: 200, body: { threadId, updated: 0 } }); // idempotent
+            // Relecture M4 : évènements persistants, sans contenu.
+            expect(fake.rows('aiThreadEnvelopeEvent').map((e) => [e.threadId, e.orgId, e.type, e.actor, e.actorId, e.delegationId, e.keys])).toEqual([
+                [threadId, W.O1, 'reset', 'user', W.A, null, 2],
+                [threadId, W.O1, 'repose', 'runtime', W.R1, DA, 2],
+            ]);
+            expect(await repose(threadId, DA, { n: 10 })).toEqual({ status: 409, body: { error: 'envelope_exists' } });
+        });
+
+        test('repose : délégation inactive ou d’un autre runtime → not_found ; mauvaise signature → invalid_body ; utilisateur sans accès → forbidden', async () => {
+            const { threadId } = await posed();
+            expect((await reset(threadId, W.A)).status).toBe(200);
+            expect((await repose(threadId, 'deleg-inconnue')).body).toEqual({ error: 'not_found' });
+            expect((await repose(threadId, DA, { key: otherKey })).body).toEqual({ error: 'invalid_body' });
+            expect((await repose(threadId, DA, { signFor: DB_ })).body).toEqual({ error: 'invalid_body' });
+            expect((await repose(threadId, DB_)).body).toEqual({ error: 'forbidden' }); // autre utilisateur
+            expect((await repose(W.T3, DA)).body).toEqual({ error: 'out_of_scope' });
+            fake.rows('thread').find((t) => t.id === threadId)!.isPrivate = true;
+            fake.rows('thread').find((t) => t.id === threadId)!.membersId = [W.B];
+            expect((await repose(threadId, DA)).body).toEqual({ error: 'forbidden' });
+            fake.rows('thread').find((t) => t.id === threadId)!.membersId = [W.A, W.B];
+            Object.assign(fake.rows('aiRuntimeDelegation').find((d) => d.id === DA)!, { status: 'revoked', activeKey: null });
+            expect((await repose(threadId, DA)).body).toEqual({ error: 'not_found' });
+            expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
+        });
+
+        test('mutation : une délégation du même utilisateur vers un AUTRE runtime ne repose pas', async () => {
+            const { threadId } = await posed();
+            expect((await reset(threadId, W.A)).status).toBe(200);
+            const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+            const jwk = pair.publicKey.export({ format: 'jwk' });
+            fake.seed('aiRuntime', { id: R3, orgId: W.O1, status: 'active', cskPublicKey: `{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}` });
+            fake.seed('aiRuntimeDelegation', {
+                id: 'deleg-a-r3', userId: W.A, orgId: W.O1, runtimeId: R3, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
+                wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.A}:${R3}`,
+            });
+            expect((await repose(threadId, 'deleg-a-r3', { runtimeId: R3, key: pair.privateKey })).body).toEqual({ error: 'forbidden' });
+            expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
+        });
+
+        test('mutation : une nouvelle délégation ne pose jamais sur un salon non réinitialisé', async () => {
+            const { threadId } = await createUnsigned(); // ni enveloppe, ni réinitialisation
+            renew();
+            expect((await repose(threadId, 'deleg-a-2')).body).toEqual({ error: 'forbidden' });
+            expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
+        });
+
+        test('délégation créatrice remplacée : repose par la délégation ACTIVE, creatorId inchangé (I3)', async () => {
+            const { threadId } = await posed();
+            renew();
+            expect((await reset(threadId, W.A)).status).toBe(200);
+            expect(userRecorded.notifications.map((n) => n.event)).toEqual([{ type: 'thread.envelope_reset', threadId, userId: W.A, delegationId: 'deleg-a-2' }]);
+            expect((await repose(threadId, DA)).body).toEqual({ error: 'not_found' }); // remplacée
+            expect((await repose(threadId, 'deleg-a-2')).status).toBe(200);
+            expect(rows(threadId).map((k) => [k.creatorId, k.envelopeDelegationId])).toEqual([[`rt1:${DA}`, 'deleg-a-2'], [`rt1:${DA}`, 'deleg-a-2']]);
+            const entry = { entries: [{ kind: 'thread', ref: threadId, version: 1, ciphertext: sre1(threadId) }] };
+            expect((await call(url('/delegations/deleg-a-2/entries'), 'POST', A, entry)).body).toEqual({ error: 'forbidden' });
+        });
+
+        test('réinitialisation refusée d’avance si la repose est impossible (repose_unavailable)', async () => {
+            const { threadId } = await posed();
+            Object.assign(fake.rows('aiRuntimeDelegation').find((d) => d.id === DA)!, { status: 'revoked', activeKey: null });
+            expect(await reset(threadId, W.A)).toEqual({ status: 409, body: { error: 'repose_unavailable' } });
+            Object.assign(fake.rows('aiRuntimeDelegation').find((d) => d.id === DA)!, { status: 'active', activeKey: `${W.A}:${W.R1}` });
+            fake.rows('aiRuntime').find((r) => r.id === W.R1)!.status = 'revoked'; // désappairé
+            expect(await reset(threadId, W.A)).toEqual({ status: 409, body: { error: 'repose_unavailable' } });
+            expect(rows(threadId).every((k) => k.commitment !== null && k.envelopeResetAt === null)).toBe(true);
+            expect(userRecorded.notifications).toEqual([]);
+            expect(fake.rows('aiThreadEnvelopeEvent')).toEqual([]);
+        });
+
+        test('relecture M3 : salon d’espace → salle de l’espace ; salon de l’org → salle de l’org', async () => {
+            const { threadId, epoch } = await posed();
+            expect((await reset(threadId, W.A)).status).toBe(200);
+            const r = await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { spaceId: W.S1, categoryId: spaceCategory, commitment: undefined, signature: undefined }));
+            const spaceThread = (r.body as { id: string }).id;
+            expect((await post(spaceThread, envelope(spaceThread, epoch))).status).toBe(200);
+            expect((await reset(spaceThread, W.A)).status).toBe(200);
+            expect(userRecorded.envelopeResets.map((e) => e.rooms)).toEqual([[`org:${W.O1}`], [`space:${W.S1}`]]);
+        });
+
+        test('relecture M2 : administrateur sans accès au salon privé → même refus qu’un utilisateur quelconque', async () => {
+            const { threadId } = await posed();
+            Object.assign(fake.rows('thread').find((t) => t.id === threadId)!, { isPrivate: true, membersId: [W.B] });
+            // A est propriétaire de l'org (administrateur) mais n'a plus accès au salon.
+            expect(await reset(threadId, W.A)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            expect(await reset(threadId, W.A)).toEqual(await reset('inconnu', W.A));
+            expect(rows(threadId).every((k) => k.commitment !== null && k.envelopeResetAt === null)).toBe(true);
+            expect(userRecorded.notifications).toEqual([]);
+        });
+
+        test('mutation : réinitialisation sans enveloppe présente → envelope_not_set, rien marqué', async () => {
+            const { threadId } = await createUnsigned();
+            expect(await reset(threadId, W.A)).toEqual({ status: 409, body: { error: 'envelope_not_set' } });
+            expect(rows(threadId).map((k) => k.envelopeResetAt)).toEqual([null, null]);
+            expect(userRecorded.notifications).toEqual([]);
+        });
+
+        test('mutation : la délégation créatrice d’une AUTRE org ne fait pas du délégant un ayant droit', async () => {
+            fake.seed('aiRuntimeDelegation', {
+                id: 'deleg-b-o2', userId: W.B, orgId: W.O2, runtimeId: W.R2, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
+                wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.B}:${W.R2}`,
+            });
+            for (const u of [W.A, W.B]) fake.seed('threadKey', { threadId: W.T1 + '-x', userId: u, encryptedKey: 'k', creatorId: 'rt1:deleg-b-o2', commitment: 'c', signature: 's' });
+            fake.seed('thread', { id: W.T1 + '-x', organizationId: W.O1, membersId: [] });
+            expect(await reset(W.T1 + '-x', W.B)).toEqual({ status: 403, body: { error: 'forbidden' } });
+        });
+
+        test('délégant créateur autorisé ; autre membre, non-membre, autre org, salon d’un membre : refusés', async () => {
+            const b = await lease('conv-b', headers('auth-b'));
+            const created = await call(url('/e2ee/threads'), 'POST', headers('auth-b'), threadBody(b, { commitment: undefined, signature: undefined }));
+            const threadB = (created.body as { id: string }).id;
+            expect((await post(threadB, envelope(threadB, b, { delegationId: DB_ }), headers('auth-b'))).status).toBe(200);
+            expect(await reset(threadB, D)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            expect(await reset(threadB, W.C)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            // Relecture M2 : salon d'une autre org, inconnu ou inaccessible → même réponse (aucun oracle).
+            expect(await reset(threadB, W.C, W.O2)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            expect(await reset('inconnu', W.A)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            expect(await reset(W.T1, W.A)).toEqual({ status: 404, body: { error: 'not_found' } }); // salon d'un membre, accessible
+            const { threadId: threadA } = await posed();
+            expect(await reset(threadA, W.B)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            fake.rows('thread').find((t) => t.id === threadB)!.isPrivate = true;
+            fake.rows('thread').find((t) => t.id === threadB)!.membersId = [W.A];
+            expect(await reset(threadB, W.B)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            fake.rows('thread').find((t) => t.id === threadB)!.membersId = [W.A, W.B];
+            expect((await reset(threadB, W.B)).status).toBe(200);
+            expect(userRecorded.envelopeResets[userRecorded.envelopeResets.length - 1]?.rooms).toEqual([`user:${W.A}`, `user:${W.B}`]);
+        });
     });
 
     test('délégation révoquée entre la création et la pose → refus du contrôle métier', async () => {

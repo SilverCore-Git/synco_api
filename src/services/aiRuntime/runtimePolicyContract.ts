@@ -39,6 +39,15 @@ export interface OrgRuntimePolicy {
 export const RUNTIME_DELEGATION_MIN_DAYS = 1 / 24;
 export const RUNTIME_DELEGATION_MAX_DAYS = 30;
 
+/**
+ * Plancher des délais `awaiting_*` (`confirmationTimeoutSecs`, `keyTimeoutSecs`) : 1 h (00 §6 Q19,
+ * décision PC21 du 2026-11-21, L03d). Une valeur plus basse est RAMENÉE à 1 h, à l'écriture
+ * (normalisation de `aiConfig.runtime`) comme à l'application (maintenance), pour couvrir une valeur
+ * plus basse déjà en base. Le plafond reste le défaut de 7 jours (abaissable seulement).
+ */
+export const RUNTIME_WAIT_TIMEOUT_MIN_SECS = 3_600;
+export const RUNTIME_WAIT_TIMEOUT_KEYS = ['confirmationTimeoutSecs', 'keyTimeoutSecs'] as const;
+
 /** Valeurs par défaut de 09 §2 (D6) et 09 §3 (délais d'attente : 7 jours). */
 export const DEFAULT_ORG_RUNTIME_LIMITS: Readonly<OrgRuntimeLimits> = Object.freeze({
     maxStepsPerTurn: 25,
