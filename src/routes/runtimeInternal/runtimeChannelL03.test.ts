@@ -645,6 +645,44 @@ describe('outils et push (04 §5, 07 §7)', () => {
         expect(recorded.pushes.map((p) => p.type)).toEqual(['AI_AWAITING_CONFIRMATION', 'AI_AWAITING_USER', 'AI_AWAITING_USER']);
     });
 
+    test('relecture I1 : question refusée en 429 puis nouvel essai après 60 s → notifiée', async () => {
+        for (let i = 0; i < 6; i++) {
+            enter('awaiting_confirmation');
+            expect(await push('AI_AWAITING_CONFIRMATION')).toEqual({ sent: true });
+        }
+        enter('awaiting_user');
+        expect(await push('AI_AWAITING_USER')).toEqual({ error: 'rt_rate_limited' });
+        fake.advance(60_000);
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true }); // même entrée d'état, pas perdue
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: false });
+    });
+
+    test('relecture I1 : envoi qui lève puis nouvel essai → notifiée ; un doublon ne consomme pas le plafond', async () => {
+        await server.close();
+        const t = makeTestDeps(fake, { tools });
+        let fail = true;
+        const deps = {
+            ...t.deps,
+            async sendPush(userId: string, type: Parameters<typeof t.deps.sendPush>[1], data: { orgId: string; sessionId: string }) {
+                if (fail) {
+                    fail = false;
+                    throw new Error('fcm');
+                }
+                return t.deps.sendPush(userId, type, data);
+            },
+        };
+        server = await startChannelApp([createRuntimeConversationsRouter(deps)]);
+        enter('awaiting_user');
+        expect((await call(url('/conversations/conv-a/push'), 'POST', R1A, { type: 'AI_AWAITING_USER' })).status).toBe(500);
+        expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        expect(t.recorded.pushes.map((p) => p.type)).toEqual(['AI_AWAITING_USER']);
+        for (let i = 0; i < 10; i++) expect(await push('AI_AWAITING_USER')).toEqual({ sent: false });
+        for (let i = 0; i < 4; i++) {
+            enter('awaiting_user');
+            expect(await push('AI_AWAITING_USER')).toEqual({ sent: true });
+        }
+    });
+
     test('plafond de sécurité : au plus 6 notifications par minute et par conversation', async () => {
         for (let i = 0; i < 6; i++) {
             enter('awaiting_user');

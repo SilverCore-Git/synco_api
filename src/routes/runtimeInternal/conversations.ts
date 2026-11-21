@@ -182,10 +182,22 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
         // ou notification déjà envoyée pour cette entrée → rien à envoyer (`sent: false`).
         const row = await ctx.db.aiChatSession.findUnique({ where: { id: conv.session.id }, select: { status: true, statusChangedAt: true } });
         if (!row || row.status !== PUSH_STATUS[body.data.type]) return void res.status(202).json({ sent: false });
+        // Relecture I1 : plafond par minute AVANT le jeton « une fois », et jeton rendu si l'envoi échoue :
+        // une question refusée en 429 ou dont l'envoi a levé est notifiée au nouvel essai du runtime.
+        const now = ctx.now.getTime();
+        if (!pushLimiter.take(conv.session.id, now)) return sendRuntimeError(res, 'rt_rate_limited');
         const once = `${conv.session.id}:${body.data.type}:${row.statusChangedAt?.getTime() ?? 0}`;
-        if (!pushOnceLimiter.take(once, ctx.now.getTime())) return void res.status(202).json({ sent: false });
-        if (!pushLimiter.take(conv.session.id, ctx.now.getTime())) return sendRuntimeError(res, 'rt_rate_limited');
-        await ctx.deps.sendPush(conv.session.userId, body.data.type, { orgId: conv.session.orgId, sessionId: conv.session.id });
+        if (!pushOnceLimiter.take(once, now)) {
+            pushLimiter.release(conv.session.id); // un doublon ne consomme pas le plafond
+            return void res.status(202).json({ sent: false });
+        }
+        try {
+            await ctx.deps.sendPush(conv.session.userId, body.data.type, { orgId: conv.session.orgId, sessionId: conv.session.id });
+        } catch (error) {
+            pushOnceLimiter.release(once);
+            pushLimiter.release(conv.session.id);
+            throw error;
+        }
         res.status(202).json({ sent: true });
     });
 
