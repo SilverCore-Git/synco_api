@@ -150,7 +150,7 @@ describe('régime runtime et non-régression des anciennes conversations', () =>
             expect(r.status).toBe(409);
             expect(await json(r)).toEqual({ error: 'runtime_owned' });
         }
-        const title = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ title: 'gcm1:BBBB' }) });
+        const title = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ title: `gcm1:${'B'.repeat(40)}` }) });
         expect(title.status).toBe(200);
         const back = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ encryptionScheme: 'gateway-aes-gcm-v1' }) });
         expect(back.status).toBe(400);
