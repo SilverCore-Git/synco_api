@@ -84,7 +84,7 @@ import activityReportsRouter from './routes/activityReports.js';
 import supportRouter from './routes/support.js';
 import { isAiRuntimeChannelApiPath, mountAiRuntimeBeforeAuth, mountAiRuntimeUserRoutes } from './routes/aiRuntimeMounts.js';
 import { attachRuntimeStream } from './services/aiRuntime/runtimeStream.js';
-import { AI_RUNTIME_USER_LIMIT_PER_MIN, isAiRuntimeUserApiPath, isRuntimeChannelPath, runtimeChannelLogPath } from './services/aiRuntime/runtimeHttpPolicy.js';
+import { AI_RUNTIME_USER_LIMIT_PER_MIN, createAiKeySyncLimiters, isAiKeySyncExpressRequest, isAiRuntimeUserApiPath, isRuntimeChannelPath, runtimeChannelLogPath } from './services/aiRuntime/runtimeHttpPolicy.js';
 import { startAiRuntimeMaintenance } from './services/aiRuntime/runtimeMaintenance.js';
 
 import './websocket/ws.js';
@@ -230,7 +230,9 @@ const apiLimiter = rateLimit({
   max: 300, // Limite raisonnable pour une utilisation normale
   // Le CDN a ses propres quotas (cf. middleware/cdnRateLimits.ts) ; le canal interne du Synco AI
   // Runtime aussi (par runtimeId, runtimeChannelGuards) : un runtime légitime dépasserait 300 / 15 min.
-  skip: (req) => req.path.startsWith('/cdn/') || isAiRuntimeChannelApiPath(req.path),
+  // La synchro des clés du mode runtime (P11) est comptée par utilisateur (aiKeySyncLimiters) : derrière
+  // un NAT, tout un bureau partageait sinon ce quota (PC19).
+  skip: (req) => req.path.startsWith('/cdn/') || isAiRuntimeChannelApiPath(req.path) || isAiKeySyncExpressRequest(req),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -239,6 +241,8 @@ const apiLimiter = rateLimit({
 // CDN : échecs d'authentification par IP avant authMiddleware, puis quotas
 // par utilisateur (ouvertures comptées, morceaux seulement plafonnés).
 const cdnAuthFailureLimiter = createCdnAuthFailureLimiter();
+// Synchro des clés du mode runtime (P11) : échecs d'authentification par IP, puis quota par utilisateur.
+const aiKeySyncLimiters = createAiKeySyncLimiters();
 const cdnUserLimiters = createCdnUserLimiters();
 
 // Brute-force du mot de passe courant : la route délègue la vérification à
@@ -292,6 +296,7 @@ const e2eeLimiter = rateLimit({
 });
 
 app.use('/api', apiLimiter);
+app.use('/api', aiKeySyncLimiters.authFailures);
 app.use('/api/users/me/password', passwordLimiter);
 app.use('/api/cdn', cdnAuthFailureLimiter);
 
@@ -342,7 +347,7 @@ app.use('/api/push', pushActionsLimiter, pushActionsRouter);
 
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
-app.use('/api/orgs/:orgId/ai', authMiddleware, orgBanMiddleware, aiLimiter);
+app.use('/api/orgs/:orgId/ai', authMiddleware, orgBanMiddleware, aiLimiter, aiKeySyncLimiters.perUser);
 app.use('/api/orgs', authMiddleware, banMiddleware, aiProxyRouter);
 app.use(express.json({ limit: '1mb' })); 
 
