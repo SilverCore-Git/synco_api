@@ -23,8 +23,8 @@ import { ID_PATTERN } from './conversationValidation.js';
  *   - `commitment` et `signature` remis à null ; `envelopeResetAt` = maintenant,
  *     `envelopeResetBy` = auteur (champs servis aux clients : une enveloppe épinglée qui disparaît ou
  *     change est signalée, jamais acceptée en silence) ;
- *   - socket `thread:key-envelope-reset` `{ orgId, threadId, resetAt, resetBy }` aux mêmes salles que
- *     `thread:created` ;
+ *   - socket `thread:key-envelope-reset` `{ orgId, threadId, resetAt, resetBy }` : membres d'un
+ *     salon privé, `space:<id>` pour un salon d'espace, `org:<id>` sinon ;
  *   - flux du runtime de chaque délégation créatrice : `thread.envelope_reset { threadId, userId,
  *     delegationId }` (`delegationId` = délégation ACTIVE du délégant vers ce runtime, à signer) → le runtime repose par `POST /e2ee/threads/:threadId/key-envelope/repose`
  *     (route S, sans conversation ni bail : conversationE2ee.ts, relecture I2).
@@ -101,8 +101,12 @@ export async function resetRuntimeThreadEnvelope(
 
     console.info('[aiRuntime] enveloppe rt1 réinitialisée', { orgId, threadId, by: userId, keys: count });
 
-    const thread = await ctx.db.thread.findUnique({ where: { id: threadId }, select: { isPrivate: true, membersId: true } });
-    const rooms = thread?.isPrivate ? thread.membersId.map((id) => `user:${id}`) : [`org:${orgId}`];
+    // Salles de newMessageNotif.ts (relecture M3) : membres d'un salon privé, salle de l'espace pour un
+    // salon d'espace, salle de l'org sinon.
+    const thread = await ctx.db.thread.findUnique({ where: { id: threadId }, select: { isPrivate: true, membersId: true, workspaceId: true } });
+    const rooms = thread?.isPrivate
+        ? thread.membersId.map((id) => `user:${id}`)
+        : thread?.workspaceId ? [`space:${thread.workspaceId}`] : [`org:${orgId}`];
     try {
         await ctx.deps.emitThreadEnvelopeReset(rooms, { orgId, threadId, resetAt: resetAt.toISOString(), resetBy: userId });
     } catch (error) {

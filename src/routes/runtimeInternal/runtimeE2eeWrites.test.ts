@@ -576,6 +576,17 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
             expect(userRecorded.notifications).toEqual([]);
         });
 
+        test('relecture M3 : salon d’espace → salle de l’espace ; salon de l’org → salle de l’org', async () => {
+            const { threadId } = await posed();
+            expect((await reset(threadId, W.A)).status).toBe(200);
+            const epoch = await lease();
+            const r = await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { spaceId: W.S1, categoryId: spaceCategory, commitment: undefined, signature: undefined }));
+            const spaceThread = (r.body as { id: string }).id;
+            expect((await post(spaceThread, envelope(spaceThread, epoch))).status).toBe(200);
+            expect((await reset(spaceThread, W.A)).status).toBe(200);
+            expect(userRecorded.envelopeResets.map((e) => e.rooms)).toEqual([[`org:${W.O1}`], [`space:${W.S1}`]]);
+        });
+
         test('mutation : réinitialisation sans enveloppe présente → envelope_not_set, rien marqué', async () => {
             const { threadId } = await createUnsigned();
             expect(await reset(threadId, W.A)).toEqual({ status: 409, body: { error: 'envelope_not_set' } });
