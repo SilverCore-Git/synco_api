@@ -87,7 +87,8 @@ describe('PC19 (L03d) : synchro des clés derrière un NAT', () => {
             req.user = { sub } as Request['user'];
             next();
         }, perUser);
-        app.use((_req: Request, res: Response) => void res.json({ ok: true }));
+        // Refus métier (403) d'un utilisateur authentifié, par exemple non-membre de l'org.
+        app.use((req: Request, res: Response) => void (req.user?.sub === 'refused' ? res.status(403).json({ error: 'forbidden' }) : res.json({ ok: true })));
         const server: Server = await new Promise((resolve) => {
             const s = app.listen(0, () => resolve(s));
         });
@@ -107,6 +108,17 @@ describe('PC19 (L03d) : synchro des clés derrière un NAT', () => {
             expect(await t.hit(path, 'bob')).toBe(429);
             // Hors synchro : le limiteur par utilisateur ne s'applique pas.
             expect(await t.hit('/api/orgs/o1/ai/runtime', 'alice')).toBe(200);
+        } finally {
+            await t.close();
+        }
+    });
+
+    test('relecture M8 : un 403 métier ne consomme pas le compteur d’échecs de l’adresse', async () => {
+        const t = await nat({ authFailuresPerIp: 2, perUser: 100 });
+        try {
+            const path = '/api/orgs/o1/ai/runtime/delegations/current';
+            for (let i = 0; i < 5; i++) expect(await t.hit(path, 'refused')).toBe(403);
+            expect(await t.hit(path, 'alice')).toBe(200);
         } finally {
             await t.close();
         }

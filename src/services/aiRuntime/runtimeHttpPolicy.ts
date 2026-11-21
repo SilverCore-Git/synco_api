@@ -102,7 +102,7 @@ const fullPath = (req: Request): string => (req.originalUrl || req.url).split('?
 export const isAiKeySyncExpressRequest = (req: Request): boolean => isAiKeySyncRequest(req.method, fullPath(req));
 
 export interface AiKeySyncLimits {
-    /** Réponses 401/403 par IP sur ces routes (avant authentification), par fenêtre. */
+    /** Réponses 401 par IP sur ces routes (avant authentification), par fenêtre. */
     authFailuresPerIp: number;
     /** Requêtes par utilisateur authentifié, par fenêtre. */
     perUser: number;
@@ -138,7 +138,9 @@ export function createAiKeySyncLimiters(limits: AiKeySyncLimits = DEFAULT_AI_KEY
             max: limits.authFailuresPerIp,
             skip: (req) => !isAiKeySyncExpressRequest(req),
             skipSuccessfulRequests: true,
-            requestWasSuccessful: (_req, res) => res.statusCode !== 401 && res.statusCode !== 403,
+            // Relecture M8 : seuls les 401 (jeton absent ou invalide) ; un 403 métier (non-membre, org
+            // bannie…) d'un utilisateur authentifié ne consomme pas le quota de toute l'adresse.
+            requestWasSuccessful: (_req, res) => res.statusCode !== 401,
             message: { error: 'Too many requests, please try again later.' },
         }),
         perUser: rateLimit({
