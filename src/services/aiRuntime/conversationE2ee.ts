@@ -515,9 +515,18 @@ export async function reposeRuntimeThreadEnvelope(
     if (!runtime || !verifyRt1Envelope(runtime.cskPublicKey, bytes, body.signature)) return err('invalid_body');
 
     const where = { threadId, creatorId: { in: creators }, envelopeResetAt: { not: null } };
-    const { count } = await ctx.db.threadKey.updateMany({
-        where: { ...where, commitment: null, signature: null },
-        data: { commitment: body.commitment, signature: body.signature, envelopeDelegationId: delegation.id },
+    const count = await ctx.db.$transaction(async (tx) => {
+        const { count: n } = await tx.threadKey.updateMany({
+            where: { ...where, commitment: null, signature: null },
+            data: { commitment: body.commitment, signature: body.signature, envelopeDelegationId: delegation.id },
+        });
+        // Évènement persistant de la nouvelle pose (relecture M4), sans contenu.
+        if (n > 0) {
+            await tx.aiThreadEnvelopeEvent.create({
+                data: { threadId, orgId: rt.orgId, type: 'repose', actor: 'runtime', actorId: rt.runtimeId, delegationId: delegation.id, keys: n },
+            });
+        }
+        return n;
     });
     if (count < keys.length) {
         const after = await ctx.db.threadKey.findMany({ where, select: { commitment: true, signature: true } });

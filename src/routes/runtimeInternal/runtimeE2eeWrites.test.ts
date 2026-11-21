@@ -512,6 +512,11 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
                 [`rt1:${DA}`, signed.commitment, DA], [`rt1:${DA}`, signed.commitment, DA],
             ]);
             expect(await send()).toEqual({ status: 200, body: { threadId, updated: 0 } }); // idempotent
+            // Relecture M4 : évènements persistants, sans contenu.
+            expect(fake.rows('aiThreadEnvelopeEvent').map((e) => [e.threadId, e.orgId, e.type, e.actor, e.actorId, e.delegationId, e.keys])).toEqual([
+                [threadId, W.O1, 'reset', 'user', W.A, null, 2],
+                [threadId, W.O1, 'repose', 'runtime', W.R1, DA, 2],
+            ]);
             expect(await repose(threadId, DA, { n: 10 })).toEqual({ status: 409, body: { error: 'envelope_exists' } });
         });
 
@@ -574,6 +579,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
             expect(await reset(threadId, W.A)).toEqual({ status: 409, body: { error: 'repose_unavailable' } });
             expect(rows(threadId).every((k) => k.commitment !== null && k.envelopeResetAt === null)).toBe(true);
             expect(userRecorded.notifications).toEqual([]);
+            expect(fake.rows('aiThreadEnvelopeEvent')).toEqual([]);
         });
 
         test('relecture M3 : salon d’espace → salle de l’espace ; salon de l’org → salle de l’org', async () => {

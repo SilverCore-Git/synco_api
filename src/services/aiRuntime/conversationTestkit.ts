@@ -58,6 +58,7 @@ const MODELS: Record<string, ModelDef> = {
     },
     aiChatInboxItem: { defaults: () => ({ consumedAt: null }), uniques: [['sessionId', 'id']] },
     aiChatSessionEvent: { defaults: () => ({ fromState: null, toState: null, code: null }), uniques: [['id']], id: nextCuid },
+    aiThreadEnvelopeEvent: { defaults: () => ({ delegationId: null }), uniques: [['id']], id: nextCuid },
     organization: { defaults: () => ({ features: [], activeModules: {} }), uniques: [['id']] },
     orgMember: { defaults: () => ({}), uniques: [['id'], ['organizationId', 'userId']] },
     workSpace: { defaults: () => ({ membersId: [] }), uniques: [['id']] },

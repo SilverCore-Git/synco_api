@@ -30,8 +30,8 @@ import { ID_PATTERN } from './conversationValidation.js';
  *     (route S, sans conversation ni bail : conversationE2ee.ts, relecture I2).
  * Refus préalable (relecture I2) : runtime créateur désappairé, ou aucune délégation active du délégant
  * vers lui → `409 repose_unavailable`, rien n'est modifié.
- * Journal : les deux champs ci-dessus (dernière réinitialisation) et une ligne de journal serveur
- * (identifiants seulement, aucun secret).
+ * Journal : `AiThreadEnvelopeEvent` (`type: 'reset'`, auteur, nombre de clés), écrit dans la même
+ * transaction ; la nouvelle pose y ajoute `type: 'repose'` (relecture M4).
  */
 
 export interface EnvelopeResetResult {
@@ -89,17 +89,22 @@ export async function resetRuntimeThreadEnvelope(
     if (!reposers.length) return err('repose_unavailable');
 
     const resetAt = ctx.now;
-    const { count } = await ctx.db.threadKey.updateMany({
-        where: {
-            threadId,
-            creatorId: { startsWith: RT1_PREFIX },
-            OR: [{ commitment: { not: null } }, { signature: { not: null } }],
-        },
-        data: { commitment: null, signature: null, envelopeDelegationId: null, envelopeResetAt: resetAt, envelopeResetBy: userId },
+    // Écriture et évènement persistant (relecture M4) dans la même transaction.
+    const count = await ctx.db.$transaction(async (tx) => {
+        const { count: n } = await tx.threadKey.updateMany({
+            where: {
+                threadId,
+                creatorId: { startsWith: RT1_PREFIX },
+                OR: [{ commitment: { not: null } }, { signature: { not: null } }],
+            },
+            data: { commitment: null, signature: null, envelopeDelegationId: null, envelopeResetAt: resetAt, envelopeResetBy: userId },
+        });
+        if (n > 0) {
+            await tx.aiThreadEnvelopeEvent.create({ data: { threadId, orgId, type: 'reset', actor: 'user', actorId: userId, keys: n, createdAt: resetAt } });
+        }
+        return n;
     });
     if (count === 0) return err('envelope_not_set'); // course perdue contre une autre réinitialisation
-
-    console.info('[aiRuntime] enveloppe rt1 réinitialisée', { orgId, threadId, by: userId, keys: count });
 
     // Salles de newMessageNotif.ts (relecture M3) : membres d'un salon privé, salle de l'espace pour un
     // salon d'espace, salle de l'org sinon.

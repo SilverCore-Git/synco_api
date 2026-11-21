@@ -1840,6 +1840,30 @@ model AiChatSessionEvent {
   @@map("ai_chat_session_events")
 }
 
+/// Journal des enveloppes rt1 des salons créés par le runtime (00 §6 Q21, relecture L03d M4) : une ligne
+/// par réinitialisation (humain) et par nouvelle pose (runtime). Aucun contenu, aucune clé : identifiants
+/// et compte de ThreadKey seulement. Sans relation (le salon peut être supprimé, le journal reste lisible).
+model AiThreadEnvelopeEvent {
+  id           String   @id @default(cuid())
+  threadId     String
+  orgId        String
+  /// 'reset' | 'repose'
+  type         String
+  /// 'user' (réinitialisation) | 'runtime' (nouvelle pose)
+  actor        String
+  /// userId de l'auteur (reset) ou runtimeId (repose)
+  actorId      String
+  /// délégation signataire (repose) ; null pour un reset
+  delegationId String?
+  /// nombre de ThreadKey modifiées
+  keys         Int
+  createdAt    DateTime @default(now())
+
+  @@index([threadId, createdAt])
+  @@index([orgId, createdAt])
+  @@map("ai_thread_envelope_events")
+}
+
 // ============================================
 // Agenda Models
 // ============================================
