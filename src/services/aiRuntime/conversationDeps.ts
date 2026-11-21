@@ -8,6 +8,7 @@ import type { ToolSpec } from '@/services/ai/toolRegistry.js';
 import type { CreateThreadBody, CreatedThread, ThreadCreator, ThreadTarget } from '@/services/threadCreationService.js';
 import type { ServiceResult } from '@/services/ai/serviceResult.js';
 import type { CreateTransferInput, TransferTicket } from '@/cdn/cdnTransfers.js';
+import type { SpaceMemberKey } from '@/services/spaceMemberKeysService.js';
 
 /**
  * Dépendances des services et routes de L03 (conversations v2, délégations, canal interne).
@@ -61,6 +62,8 @@ export interface ConversationDeps {
     createThread(creator: ThreadCreator, target: ThreadTarget, body: CreateThreadBody): Promise<ServiceResult<CreatedThread>>;
     /** Ouverture d'envoi CDN : MÊME service que `POST /api/cdn/transfers/uploads` (`openCreateTransfer`). */
     openUploadTransfer(userId: string, input: CreateTransferInput): Promise<UploadTransferResult>;
+    /** Clés publiques des membres d'un espace : MÊME service que `GET /api/spaces/:spaceId/members-keys`. */
+    listSpaceMemberKeys(userId: string, spaceId: string): Promise<ServiceResult<SpaceMemberKey[]>>;
 }
 
 const PUSH_TEXT: Record<PushType, { title: string; body: string }> = {
@@ -138,6 +141,9 @@ export const defaultConversationDeps: ConversationDeps = {
     sessionAuthorization: lazySessionAuthorization,
     async createThread(creator, target, body) {
         return (await import('@/services/threadCreationService.js')).createThread(creator, target, body);
+    },
+    async listSpaceMemberKeys(userId, spaceId) {
+        return (await import('@/services/spaceMemberKeysService.js')).listSpaceMemberKeys(userId, spaceId);
     },
     async openUploadTransfer(userId, input) {
         const { openCreateTransfer, TransferError } = await import('@/cdn/cdnTransfers.js');

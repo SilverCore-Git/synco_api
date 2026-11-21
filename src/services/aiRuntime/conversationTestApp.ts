@@ -5,6 +5,7 @@ import type { ToolSpec } from '@/services/ai/toolRegistry.js';
 import type { ConversationDeps, PushType, SessionStatusSocketPayload, UploadTransferResult } from './conversationDeps.js';
 import type { CreateTransferInput } from '@/cdn/cdnTransfers.js';
 import { createThread, type ThreadCreationDeps } from '@/services/threadCreationService.js';
+import { listSpaceMemberKeys } from '@/services/spaceMemberKeysService.js';
 import type { RuntimeStreamEvent } from './runtimeStreamEvents.js';
 import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimePolicy } from './runtimePolicyContract.js';
 import type { FakeDb } from './conversationTestkit.js';
@@ -144,6 +145,8 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         listTools: async () => tools,
         sessionAuthorization: options.sessionAuthorization ?? permissiveSessionAuthorization(fake),
         createThread: (creator, target, body) => createThread(creator, target, body, threadDeps),
+        // Le VRAI service de GET /api/spaces/:spaceId/members-keys, sur la base en mémoire.
+        listSpaceMemberKeys: (userId, spaceId) => listSpaceMemberKeys(userId, spaceId, { db: threadDeps.db, getPermission: threadDeps.getPermission }),
         async openUploadTransfer(userId, input) {
             recorded.uploads.push({ userId, input });
             return options.uploadResult ?? {

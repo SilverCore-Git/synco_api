@@ -111,6 +111,40 @@ export async function readWorkspaceSearchIndex(
     return ok({ indexes });
 }
 
+export interface RuntimeMemberKey {
+    userId: string;
+    publicKey: string | null;
+    publicSignKey: string | null;
+}
+
+/**
+ * Clés publiques des membres d'un ESPACE (00 §6 Q23 b, PC5, L03d), pour sceller la clé d'un salon
+ * d'espace pour tous ses membres. Contrôles du canal, dans l'ordre : espace de l'org de
+ * l'autorisation (`out_of_scope`, inconnu ou autre org : même réponse) ; l'utilisateur de
+ * l'autorisation est membre de l'espace MAINTENANT (`requireSpaceAccess`, `forbidden`) ; puis le MÊME
+ * service que `GET /api/spaces/:spaceId/members-keys`. Seuls les membres encore membres de l'org sont
+ * rendus (un identifiant périmé de `membersId` ne reçoit jamais de clé). Aucune entrée de délégation
+ * n'est exigée : ce sont des clés publiques.
+ */
+export async function listSpaceMemberKeysForRuntime(
+    ctx: ServiceCtx,
+    conv: AuthorizedConversation,
+    spaceId: string,
+): Promise<Result<RuntimeMemberKey[]>> {
+    const { userId, orgId } = conv.session;
+    const space = await ctx.db.workSpace.findUnique({ where: { id: spaceId }, select: { orgId: true } });
+    if (!space || space.orgId !== orgId) return err('out_of_scope');
+    const access = await ctx.deps.requireSpaceAccess(userId, spaceId);
+    if (!access.ok) return err('forbidden');
+    const listed = await ctx.deps.listSpaceMemberKeys(userId, spaceId);
+    if (!listed.ok) return err(channelCodeForStatus(listed.status));
+    const ids = listed.data.map((u) => u.id);
+    const members = ids.length
+        ? new Set((await ctx.db.orgMember.findMany({ where: { organizationId: orgId, userId: { in: ids } }, select: { userId: true } })).map((m) => m.userId))
+        : new Set<string>();
+    return ok(listed.data.filter((u) => members.has(u.id)).map((u) => ({ userId: u.id, publicKey: u.publicKey, publicSignKey: u.publicSignKey })));
+}
+
 /** Clés publiques (RSA, signature) des membres de l'org, pour sceller une nouvelle clé. */
 export async function listMemberKeys(ctx: ServiceCtx, orgId: string) {
     const members = await ctx.db.orgMember.findMany({ where: { organizationId: orgId }, select: { userId: true } });
@@ -151,6 +185,8 @@ const rtSignatureSchema = z.string().refine((v) => decodeB64Exact(v, 64) !== nul
  */
 export const runtimeCreateThreadSchema = createThreadSchema
     .extend({
+        // Facultatif sur le canal (00 §6 Q23 a, L03d) : absent → catégorie par défaut posée par l'API.
+        categoryId: createThreadSchema.shape.categoryId.optional(),
         spaceId: idSchema.optional(),
         leaseEpoch: formatIntSchema,
         commitment: commitmentSchema.optional(),
@@ -194,6 +230,35 @@ export function channelCodeForStatus(status: number): L03ErrorCode {
 }
 
 /**
+ * Catégorie par défaut d'un salon créé par le runtime sans `categoryId` (00 §6 Q23 a, PC5, L03d) :
+ * la PREMIÈRE catégorie que l'utilisateur voit en tête de la cible, dans l'ordre d'affichage de l'app
+ * (`index` croissant, puis `createdAt`, puis `id` pour départager), avec la même visibilité que les
+ * routes de liste HTTP (`GET /api/categories/org/:orgId` : toutes celles de l'accueil de l'org ;
+ * `GET /api/categories/space/:spaceId` : celles de l'espace dont il est membre). Règle simple et
+ * prévisible : le salon apparaît là où l'utilisateur regarde en premier ; aucune catégorie n'est créée
+ * pour lui. Aucune catégorie → `409 no_default_category` (le worker le rapporte au modèle).
+ * Espace : l'accès est vérifié AVANT, pour ne rien apprendre des catégories d'un espace interdit.
+ */
+async function defaultCategoryId(
+    ctx: ServiceCtx,
+    userId: string,
+    target: { kind: 'org'; orgId: string } | { kind: 'space'; spaceId: string },
+): Promise<Result<string>> {
+    if (target.kind === 'space') {
+        const access = await ctx.deps.requireSpaceAccess(userId, target.spaceId);
+        if (!access.ok) return err('forbidden');
+    }
+    const category = await ctx.db.category.findFirst({
+        where: target.kind === 'space'
+            ? { workspaceId: target.spaceId, membersId: { has: userId } }
+            : { organizationId: target.orgId },
+        orderBy: [{ index: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true },
+    });
+    return category ? ok(category.id) : err('no_default_category');
+}
+
+/**
  * Salon créé par le runtime pour l'utilisateur de l'autorisation (04 §4.3, 03 §10) : MÊME service
  * que `POST /api/threads/org/:orgId` / `/space/:spaceId`, donc mêmes permissions
  * (THREAD_CREATE, THREAD_CREATE_PRIVATE, membre de l'espace, destinataires membres de l'org).
@@ -217,7 +282,13 @@ export async function createRuntimeThread(
         if (!space || space.orgId !== orgId) return err('out_of_scope');
     }
     const target = spaceId !== undefined ? { kind: 'space' as const, spaceId } : { kind: 'org' as const, orgId };
-    const created = await ctx.deps.createThread({ userId, keyCreatorId: `rt1:${conv.delegationId}` }, target, fields);
+    let categoryId = fields.categoryId;
+    if (categoryId === undefined) {
+        const fallback = await defaultCategoryId(ctx, userId, target);
+        if (!fallback.ok) return fallback;
+        categoryId = fallback.value;
+    }
+    const created = await ctx.deps.createThread({ userId, keyCreatorId: `rt1:${conv.delegationId}` }, target, { ...fields, categoryId });
     if (!created.ok) return err(channelCodeForStatus(created.status));
     return ok(created.data.thread);
 }

@@ -173,6 +173,91 @@ describe('POST /e2ee/threads — salon créé pour l’utilisateur (03 §10)', (
     });
 });
 
+describe('Q23 a (L03d) : catégorie par défaut quand categoryId est absent', () => {
+    const created = () => fake.rows('thread').filter((t) => t.name === 'Projets');
+    const noCategory = (extra: Record<string, unknown> = {}) => (epoch: number) => {
+        const { categoryId: _c, ...body } = threadBody(epoch, extra);
+        return body;
+    };
+
+    test("salon de l'org : première catégorie de l'accueil (index, puis création, puis id)", async () => {
+        const epoch = await lease();
+        const later = String(fake.seed('category', { organizationId: W.O1, index: 1 }).id);
+        fake.seed('category', { organizationId: W.O1, index: 2 });
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory()(epoch))).status).toBe(201);
+        fake.rows('category').find((c) => c.id === orgCategory)!.index = 5;
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory()(epoch))).status).toBe(201);
+        expect(created().map((t) => t.categoryId)).toEqual([orgCategory, later]);
+        // Un categoryId explicite reste prioritaire et contrôlé par le service HTTP.
+        expect((await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch))).status).toBe(201);
+        expect(created().map((t) => t.categoryId)).toEqual([orgCategory, later, orgCategory]);
+    });
+
+    test("salon d'espace : première catégorie de l'espace VISIBLE par l'utilisateur", async () => {
+        const epoch = await lease();
+        fake.seed('category', { workspaceId: W.S1, index: 0, membersId: [W.B] });
+        const visible = String(fake.seed('category', { workspaceId: W.S1, index: 3, membersId: [W.A] }).id);
+        fake.seed('category', { workspaceId: W.S1, index: 4, membersId: [W.A] });
+        const r = await call(url('/e2ee/threads'), 'POST', A, noCategory({ spaceId: W.S1 })(epoch));
+        expect(r.status).toBe(201);
+        expect(created().map((t) => [t.workspaceId, t.categoryId])).toEqual([[W.S1, visible]]);
+    });
+
+    test('aucune catégorie → 409 no_default_category, rien créé', async () => {
+        const epoch = await lease();
+        fake.setTable('category', fake.rows('category').filter((c) => c.organizationId !== W.O1));
+        expect(await call(url('/e2ee/threads'), 'POST', A, noCategory()(epoch))).toEqual({ status: 409, body: { error: 'no_default_category' } });
+        // Espace dont aucune catégorie n'est visible par l'utilisateur.
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory({ spaceId: W.S1 })(epoch))).body).toEqual({ error: 'no_default_category' });
+        expect(created()).toHaveLength(0);
+    });
+
+    test("espace non visible → forbidden (rien appris de ses catégories) ; autre org ou inconnu → out_of_scope", async () => {
+        fake.seed('category', { workspaceId: W.S1, index: 0, membersId: [W.A, W.B] });
+        const b = await lease('conv-b', headers('auth-b'));
+        expect((await call(url('/e2ee/threads'), 'POST', headers('auth-b'), noCategory({ spaceId: W.S1 })(b))).body).toEqual({ error: 'forbidden' });
+        const epoch = await lease();
+        fake.seed('workSpace', { id: 'space-o2', orgId: W.O2, membersId: [W.A] });
+        fake.seed('category', { workspaceId: 'space-o2', index: 0, membersId: [W.A] });
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory({ spaceId: 'space-o2' })(epoch))).body).toEqual({ error: 'out_of_scope' });
+        expect((await call(url('/e2ee/threads'), 'POST', A, noCategory({ spaceId: 'nope' })(epoch))).body).toEqual({ error: 'out_of_scope' });
+        expect(created()).toHaveLength(0);
+    });
+});
+
+describe('Q23 b (L03d) : GET /e2ee/members/keys?spaceId= — membres d’un espace visible du délégant', () => {
+    const keys = async (q: string, h = A) => call(url(`/e2ee/members/keys${q}`), 'GET', h);
+
+    test("membres de l'espace encore membres de l'org, avec clés RSA et de signature", async () => {
+        fake.rows('workSpace').find((s) => s.id === W.S1)!.membersId = [W.A, W.B, W.C];
+        expect((await keys(`?spaceId=${W.S1}`)).body).toEqual({
+            members: [
+                { userId: W.A, publicKey: `pk-${W.A}`, publicSignKey: `spk-${W.A}` },
+                { userId: W.B, publicKey: `pk-${W.B}`, publicSignKey: `spk-${W.B}` },
+            ],
+        });
+        // Sans spaceId : inchangé (membres de l'org).
+        expect(((await keys('')).body as { members: Array<{ userId: string }> }).members.map((m) => m.userId)).toEqual([W.A, W.B]);
+    });
+
+    test('espace non visible → forbidden ; autre org ou inconnu → out_of_scope ; requête invalide → invalid_body', async () => {
+        expect((await keys(`?spaceId=${W.S1}`, headers('auth-b'))).body).toEqual({ error: 'forbidden' });
+        fake.seed('workSpace', { id: 'space-o2', orgId: W.O2, membersId: [W.A] });
+        expect((await keys('?spaceId=space-o2')).body).toEqual({ error: 'out_of_scope' });
+        expect((await keys('?spaceId=nope')).body).toEqual({ error: 'out_of_scope' });
+        for (const q of ['?spaceId=a%20b', `?spaceId=${W.S1}&x=1`]) expect((await keys(q)).body).toEqual({ error: 'invalid_body' });
+    });
+
+    test('délégation révoquée ou autorisation expirée : refusé avant toute lecture', async () => {
+        const auth = fake.rows('aiSessionAuthorization')[0];
+        auth.expiresAt = new Date(fake.now().getTime() - 1);
+        expect((await keys(`?spaceId=${W.S1}`)).body).toEqual({ error: 'auth_expired' });
+        auth.expiresAt = new Date(fake.now().getTime() + DAY);
+        Object.assign(fake.rows('aiRuntimeDelegation')[0], { status: 'revoked', activeKey: null });
+        expect((await keys(`?spaceId=${W.S1}`)).body).toEqual({ error: 'delegation_revoked' });
+    });
+});
+
 describe('politique D5 et module IA', () => {
     test('create_thread / create_file en deny → tool_denied_by_policy, rien créé ni ouvert', async () => {
         await server.close();

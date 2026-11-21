@@ -8,6 +8,7 @@ import { loadAuthorizedConversation } from '@/services/aiRuntime/conversationLea
 import {
     createRuntimeThread,
     listMemberKeys,
+    listSpaceMemberKeysForRuntime,
     openRuntimeUpload,
     postRuntimeThreadEnvelope,
     readThreadMessages,
@@ -28,6 +29,7 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
  *   GET    /e2ee/threads/:threadId/messages                 S+A  messages chiffrés d'un salon (?before=<messageId>&limit=≤100)
  *   GET    /e2ee/search-index/workspace/:workspaceId        S+A  index chiffrés, sans threadKeys
  *   GET    /e2ee/members/keys                               S+A  clés publiques des membres de l'org
+ *   GET    /e2ee/members/keys?spaceId=<id>                  S+A  … des membres d'un espace visible du délégant (Q23 b, L03d)
  *   POST   /e2ee/threads                                    S+A  créer un salon (outil create_thread, L03b)
  *   POST   /e2ee/threads/:threadId/key-envelope             S+A  poser l'enveloppe rt1 du salon créé (Q11 = B, L03c)
  *   POST   /e2ee/cdn/uploads                                S+A  ouvrir un envoi CDN (outil create_file, L03b)
@@ -43,6 +45,8 @@ const messagesQuerySchema = z.object({
     before: z.string().regex(ID_PATTERN).optional(),
     limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+
+const membersKeysQuerySchema = z.object({ spaceId: z.string().regex(ID_PATTERN).optional() }).strict();
 
 export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversationDeps): Router {
     const router = Router({ mergeParams: true });
@@ -92,7 +96,12 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
         try {
             const a = await authorize(req, res);
             if (!a) return;
-            res.json({ members: await listMemberKeys(a.ctx, a.conv.session.orgId) });
+            const query = membersKeysQuerySchema.safeParse(req.query);
+            if (!query.success) return sendRuntimeError(res, 'invalid_body');
+            if (query.data.spaceId === undefined) return res.json({ members: await listMemberKeys(a.ctx, a.conv.session.orgId) });
+            const r = await listSpaceMemberKeysForRuntime(a.ctx, a.conv, query.data.spaceId);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json({ members: r.value });
         } catch (error) {
             console.error('[runtime] GET /e2ee/members/keys:', errorTag(error));
             res.status(500).json({ error: 'internal' });
