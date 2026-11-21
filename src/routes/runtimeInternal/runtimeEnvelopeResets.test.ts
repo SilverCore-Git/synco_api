@@ -150,6 +150,44 @@ describe('GET /e2ee/threads/envelope-resets', () => {
         expect((await items()).map((i) => i.threadId)).toEqual(['t-a']);
     });
 
+    test('budget de paires examinées : page incomplète + curseur non nul, le parcours finit par servir les éligibles', async () => {
+        const t0 = fake.now().getTime();
+        // 5 paires inéligibles (salon d'une autre org) AVANT une éligible : limit=1 → budget de 4 paires.
+        for (let i = 1; i <= 5; i++) resetThread(`t-x${i}`, DA, { org: W.O2, resetAt: new Date(t0 + i) });
+        resetThread('t-ok', DA, { resetAt: new Date(t0 + 100) });
+        const p1 = (await get('?limit=1')).body as Page;
+        expect(p1.items).toEqual([]);
+        expect(p1.nextCursor).not.toBeNull();
+        const seen: string[] = [];
+        let cursor: string | null = p1.nextCursor;
+        for (let n = 0; cursor && n < 10; n++) {
+            const page = (await get(`?limit=1&cursor=${cursor}`)).body as Page;
+            seen.push(...page.items.map((i) => i.threadId));
+            cursor = page.nextCursor;
+        }
+        expect(seen).toEqual(['t-ok']);
+        expect(cursor).toBeNull();
+    });
+
+    test('curseur forgé : reste dans le périmètre du runtime', async () => {
+        resetThread('t-a', DA);
+        delegation('deleg-c', W.C, W.R2, W.O2);
+        resetThread('t-o2', 'deleg-c', { org: W.O2 });
+        const forge = (c: object) => Buffer.from(JSON.stringify(c)).toString('base64url');
+        expect((await items(`?cursor=${forge({ t: -1e15, th: '', u: '' })}`)).map((i) => i.threadId)).toEqual(['t-a']);
+        expect((await items(`?cursor=${forge({ t: 1e300, th: 'z', u: 'z' })}`))).toEqual([]);
+        expect((await items(`?cursor=${forge({ t: fake.now().getTime(), th: 'inconnu', u: 'x' })}`)).map((i) => i.threadId)).toEqual(['t-a']);
+        expect((await items(`?cursor=${forge({ t: -1e15, th: 't-o2', u: W.C })}`)).map((i) => i.threadId)).toEqual(['t-a']);
+    });
+
+    test('une autre clé réinitialisée du même délégant porte déjà une enveloppe : paire non servie (envelope_exists)', async () => {
+        resetThread('t-a', DA);
+        resetThread('t-b', DA);
+        delegation('deleg-a-old', W.A, W.R1, W.O1, { status: 'superseded', activeKey: null });
+        fake.seed('threadKey', { threadId: 't-a', userId: W.C, encryptedKey: 'k', creatorId: 'rt1:deleg-a-old', commitment: 'c', signature: 's', envelopeResetAt: fake.now() });
+        expect((await items()).map((i) => i.threadId)).toEqual(['t-b']);
+    });
+
     test('refus sans signature du runtime (S) ; segment statique non masqué dans les journaux', async () => {
         resetThread('t-a', DA);
         expect(await get('', {})).toEqual({ status: 401, body: { error: 'rt_sig_missing' } });

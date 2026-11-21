@@ -212,7 +212,7 @@ export async function listPendingEnvelopeResets(
     const owner = new Map(delegations.map((d) => [`${RT1_PREFIX}${d.id}`, d.userId]));
 
     const keys = await ctx.db.threadKey.findMany({
-        where: { creatorId: { in: [...owner.keys()] }, envelopeResetAt: { not: null }, commitment: null, signature: null },
+        where: { envelopeResetAt: { not: null }, creatorId: { in: [...owner.keys()] }, commitment: null, signature: null },
         select: { threadId: true, creatorId: true, envelopeResetAt: true },
     });
 
@@ -232,22 +232,53 @@ export async function listPendingEnvelopeResets(
         .filter((p) => !after || p.resetAt > after.t
             || (p.resetAt === after.t && (p.threadId > after.th || (p.threadId === after.th && p.userId > after.u))));
 
+    // Budget de paires EXAMINÉES par appel (écartées comprises) : le coût d'une page reste borné même si
+    // beaucoup de paires sont inéligibles. Budget épuisé : on rend les items trouvés et un curseur placé
+    // après la dernière paire examinée, pour que le parcours avance (les paires écartées ne se revoient
+    // qu'au prochain parcours complet).
+    const budget = Math.min(4 * limit, 2000);
+    const userCreators = new Map<string, string[]>();
+    for (const [creatorId, userId] of owner) userCreators.set(userId, [...(userCreators.get(userId) ?? []), creatorId]);
+    // Caches par appel.
+    const orgOf = new Map<string, string | null>();
+    const bannedOf = new Map<string, boolean>();
+    const reposerOf = new Map<string, string | null>();
+
     const items: PendingEnvelopeReset[] = [];
     let last: ResetCursor | null = null;
+    let examined = 0;
     let more = false;
-    const threadOk = new Map<string, boolean>();
     for (const p of ordered) {
-        if (items.length === limit) { more = true; break; }
-        if ((await threadOrg(ctx, p.threadId)) !== rt.orgId) continue;
-        const user = await ctx.db.user.findUnique({ where: { id: p.userId }, select: { bannedAt: true } });
-        if (!user || user.bannedAt) continue;
-        const accessKey = `${p.threadId}\u0000${p.userId}`;
-        if (!threadOk.has(accessKey)) threadOk.set(accessKey, (await ctx.deps.requireThreadAccess(p.userId, p.threadId)).ok);
-        if (!threadOk.get(accessKey)) continue;
-        const [reposer] = await activeReposers(ctx, rt.orgId, [{ runtimeId: rt.runtimeId, userId: p.userId }]);
-        if (!reposer) continue;
-        items.push({ threadId: p.threadId, userId: p.userId, delegationId: reposer.activeDelegationId, resetAt: new Date(p.resetAt).toISOString() });
+        if (items.length === limit || examined === budget) { more = true; break; }
+        examined++;
         last = { t: p.resetAt, th: p.threadId, u: p.userId };
+        if (!orgOf.has(p.threadId)) orgOf.set(p.threadId, (await threadOrg(ctx, p.threadId)) ?? null);
+        if (orgOf.get(p.threadId) !== rt.orgId) continue;
+        if (!bannedOf.has(p.userId)) {
+            const user = await ctx.db.user.findUnique({ where: { id: p.userId }, select: { bannedAt: true } });
+            bannedOf.set(p.userId, !user || !!user.bannedAt);
+        }
+        if (bannedOf.get(p.userId)) continue;
+        if (!(await ctx.deps.requireThreadAccess(p.userId, p.threadId)).ok) continue;
+        if (!reposerOf.has(p.userId)) {
+            const [reposer] = await activeReposers(ctx, rt.orgId, [{ runtimeId: rt.runtimeId, userId: p.userId }]);
+            reposerOf.set(p.userId, reposer?.activeDelegationId ?? null);
+        }
+        const delegationId = reposerOf.get(p.userId);
+        if (!delegationId) continue;
+        // Même règle que `reposeRuntimeThreadEnvelope` : une autre clé réinitialisée du même délégant qui
+        // porte déjà une enveloppe donnerait `envelope_exists` à la repose, la paire n'est donc pas servie.
+        const posed = await ctx.db.threadKey.findFirst({
+            where: {
+                threadId: p.threadId,
+                creatorId: { in: userCreators.get(p.userId) ?? [] },
+                envelopeResetAt: { not: null },
+                OR: [{ commitment: { not: null } }, { signature: { not: null } }],
+            },
+            select: { id: true },
+        });
+        if (posed) continue;
+        items.push({ threadId: p.threadId, userId: p.userId, delegationId, resetAt: new Date(p.resetAt).toISOString() });
     }
     return ok({ items, nextCursor: more && last ? encodeCursor(last) : null });
 }
