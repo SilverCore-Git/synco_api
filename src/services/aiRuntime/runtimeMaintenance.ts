@@ -27,7 +27,8 @@ import { DEFAULT_ORG_RUNTIME_LIMITS, RUNTIME_WAIT_TIMEOUT_MIN_SECS, type OrgRunt
  *      `onOrgAiStateChanged`, appelé par les routes qui modifient cet état) ;
  *   1 quater. délégations d'un utilisateur banni de la plateforme → révoquées (`user_banned`,
  *      filet de `onUserBanned`, L03c, 00 §6 Q17) ;
- *   3. éléments de boîte consommés depuis plus de 7 jours supprimés.
+ *   3. éléments de boîte consommés depuis plus de 7 jours supprimés ;
+ *   4. évènements du journal des conversations de plus de 90 jours supprimés (Q20, L03d).
  *
  * SIGNATURE GELÉE : index.ts appelle `startAiRuntimeMaintenance()` une fois au démarrage.
  */
@@ -110,6 +111,20 @@ export async function purgeConsumedInbox(ctx: ServiceCtx): Promise<number> {
     return count;
 }
 
+/**
+ * Rétention du journal d'évènements des conversations (`AiChatSessionEvent`) : 90 jours (00 §6 Q20,
+ * décision PC22, L03d). Le journal ne porte aucun contenu (types, états, codes machine) ; au-delà, il
+ * n'est plus utile au diagnostic. Les évènements sont aussi supprimés avec leur conversation.
+ */
+export const SESSION_EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+
+export async function purgeOldSessionEvents(ctx: ServiceCtx): Promise<number> {
+    const { count } = await ctx.db.aiChatSessionEvent.deleteMany({
+        where: { createdAt: { lt: new Date(ctx.now.getTime() - SESSION_EVENT_RETENTION_MS) } },
+    });
+    return count;
+}
+
 export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultConversationDeps): Promise<void> {
     const ctx = await makeCtx(deps);
     await expireDelegations(ctx);
@@ -119,6 +134,7 @@ export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultCo
     await sweepOrphanAuthorizations(ctx);
     await failTimedOutWaits(ctx);
     await purgeConsumedInbox(ctx);
+    await purgeOldSessionEvents(ctx);
 }
 
 export function startAiRuntimeMaintenance(): NodeJS.Timeout | null {

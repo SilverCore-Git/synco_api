@@ -64,6 +64,15 @@ describe('maintenance du mode runtime', () => {
         expect(fake.rows('aiChatInboxItem').map((i) => i.id)).toEqual(['recent', 'pending']);
     });
 
+    test('Q20 : évènements du journal de plus de 90 jours purgés, les plus récents conservés', async () => {
+        const DAY = 86_400_000;
+        fake.seed('aiChatSessionEvent', { id: 'e-old', sessionId: 's', type: 'status', actor: 'api', createdAt: new Date(fake.now().getTime() - 90 * DAY - 1) });
+        fake.seed('aiChatSessionEvent', { id: 'e-edge', sessionId: 's', type: 'lease_lost', actor: 'runtime', createdAt: new Date(fake.now().getTime() - 90 * DAY) });
+        fake.seed('aiChatSessionEvent', { id: 'e-new', sessionId: 's', type: 'status', actor: 'api', createdAt: fake.now() });
+        await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['e-edge', 'e-new']);
+    });
+
     test('M1 : autorisation active vers une délégation révoquée → conversation repassée en local', async () => {
         fake.seed('aiRuntimeDelegation', {
             id: 'd-rev', userId: W.A, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(),
