@@ -30,7 +30,7 @@ interface Vectors {
     };
     planExecutors: PlanExecutor[];
     planLevels: number[];
-    serverDigests: Array<{ plan: string | null; n: number | null; input: { tool: string; args: Record<string, unknown>; argsRefs?: Record<string, string> }; canonical: string; sha256Hex: string }>;
+    serverDigests: Array<{ name: string; plan: string | null; n: number | null; input: { tool: string; args: Record<string, unknown>; argsRefs?: Record<string, string> }; canonical: string; sha256Hex: string }>;
     executeCases: Array<{
         name: string; plan: string; n: number; serverDigest: string; recordedOutputs: Record<string, { id: string; spaceId?: string }>;
         call: { tool: string; args: Record<string, unknown>; argsRefs?: Record<string, string>; refs?: Record<string, string> };
@@ -139,7 +139,7 @@ describe('niveaux, cascade, échec', () => {
                 else if (a.n === c.failedAt) a.state = 'failed';
                 else a.state = dependents.has(a.n) ? 'skipped' : 'done';
             }
-            expect(Object.fromEntries(actions.map((a) => [String(a.n), a.state]))).toEqual(c.expectStates);
+            expect(Object.fromEntries(actions.map((a) => [String(a.n), a.state] as const))).toEqual(c.expectStates as Record<string, ActionState>);
             expect(finishedStatus(actions)).toBe(c.expectStatus as 'failed');
         });
     }
@@ -182,8 +182,8 @@ describe('exécution parallèle simulée (runCases)', () => {
                 }
             }
             expect(ticks).toEqual(c.expectTicks);
-            expect(Object.fromEntries(actions.map((a) => [String(a.n), a.state]))).toEqual(c.expectStates);
-            const status = c.expectStatus === 'expired' ? 'expired' : finishedStatus(actions);
+            expect(Object.fromEntries(actions.map((a) => [String(a.n), a.state] as const))).toEqual(c.expectStates as Record<string, ActionState>);
+            const status: string | null = c.expectStatus === 'expired' ? 'expired' : finishedStatus(actions);
             expect(status).toBe(c.expectStatus);
         });
     }
