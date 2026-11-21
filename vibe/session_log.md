@@ -1146,3 +1146,5 @@ fd59278 fix(ai): notification de question de l'agent jamais perdue, centre de no
 Schéma à appliquer par `prisma db push` : `ThreadKey.envelopeResetAt`, `envelopeResetBy`, `envelopeDelegationId`,
 modèle `AiThreadEnvelopeEvent`, index `AiChatSessionEvent.createdAt`. M2, M6, M7 et `mentionsOnly` : en attente
 de l'utilisateur (`notificationService.ts` non modifié).
+
+| M2 | Réinitialisation : accès actuel au salon exigé de l'administrateur aussi, vérifié en premier ; salon inconnu, d'une autre org ou inaccessible → même `403 forbidden` (plus de `404` pour un salon inconnu) | voir ci-dessous |

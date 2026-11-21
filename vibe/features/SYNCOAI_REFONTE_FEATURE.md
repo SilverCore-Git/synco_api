@@ -788,13 +788,15 @@ documentées, sans code.
 
 **Réinitialisation** (utilisateur) : `POST /api/orgs/:orgId/ai/runtime/threads/:threadId/key-envelope/reset`,
 corps vide. Autorisés : administrateur de l'org (propriétaire ou `ORG_AI`), ou délégant créateur (une
-ThreadKey `rt1:<sa délégation de CETTE org>`) qui a encore accès au salon.
+ThreadKey `rt1:<sa délégation de CETTE org>`) — **dans les deux cas avec l'accès ACTUEL au salon**
+(relecture M2, décision de l'utilisateur), vérifié en premier : salon inconnu, d'une autre org ou
+inaccessible → la même réponse `403 forbidden` (aucun oracle d'existence ni de nature du salon).
 
 | Réponse | Cas |
 |---|---|
 | `200 { "threadId", "reset": <n>, "envelopeResetAt": "<ISO>" }` | enveloppe retirée |
-| `404 not_found` | salon inconnu, d'une autre org, ou non créé par un runtime |
-| `403 forbidden` | ni admin, ni délégant créateur ayant accès |
+| `403 forbidden` | salon inconnu, d'une autre org, ou sans accès actuel (admin compris) ; ou ni admin, ni délégant créateur |
+| `404 not_found` | salon accessible mais non créé par un runtime |
 | `409 envelope_not_set` | aucune enveloppe posée (rien n'est marqué) ou course perdue |
 | `409 repose_unavailable` | **refus préalable** (relecture I2) : runtime créateur désappairé (statut ≠ `active` ou autre org), ou aucune délégation `active` non expirée du délégant vers lui ; rien n'est modifié |
 
