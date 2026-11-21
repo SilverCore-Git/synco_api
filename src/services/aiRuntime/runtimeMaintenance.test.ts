@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb } from './conversationTestkit.js';
 import { makeTestDeps, type Recorded } from './conversationTestApp.js';
 import { W, seedWorld } from './conversationFixtures.js';
-import { WAIT_TIMEOUT_MS, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
+import { WAIT_TIMEOUT_MS, purgeOldSessionEvents, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
+import { makeCtx } from './conversationResult.js';
 import type { ConversationDeps } from './conversationDeps.js';
 import { readOrgRuntimePolicy } from './runtimePolicy.js';
 
@@ -71,6 +72,17 @@ describe('maintenance du mode runtime', () => {
         fake.seed('aiChatSessionEvent', { id: 'e-new', sessionId: 's', type: 'status', actor: 'api', createdAt: fake.now() });
         await runAiRuntimeMaintenance(deps);
         expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['e-edge', 'e-new']);
+    });
+
+    test('Q20 (relecture M5) : purge bornée par lots, l’arriéré se résorbe en plusieurs passes', async () => {
+        const old = new Date(fake.now().getTime() - 91 * 86_400_000);
+        for (let i = 0; i < 5; i++) fake.seed('aiChatSessionEvent', { id: `old-${i}`, sessionId: 's', type: 'status', actor: 'api', createdAt: old });
+        fake.seed('aiChatSessionEvent', { id: 'keep', sessionId: 's', type: 'status', actor: 'api', createdAt: fake.now() });
+        const ctx = await makeCtx(deps);
+        expect(await purgeOldSessionEvents(ctx, { batchSize: 2, maxBatches: 2 })).toBe(4);
+        expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['old-4', 'keep']);
+        expect(await purgeOldSessionEvents(ctx, { batchSize: 2, maxBatches: 2 })).toBe(1);
+        expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['keep']);
     });
 
     test('M1 : autorisation active vers une délégation révoquée → conversation repassée en local', async () => {

@@ -118,11 +118,33 @@ export async function purgeConsumedInbox(ctx: ServiceCtx): Promise<number> {
  */
 export const SESSION_EVENT_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
-export async function purgeOldSessionEvents(ctx: ServiceCtx): Promise<number> {
-    const { count } = await ctx.db.aiChatSessionEvent.deleteMany({
-        where: { createdAt: { lt: new Date(ctx.now.getTime() - SESSION_EVENT_RETENTION_MS) } },
-    });
-    return count;
+/**
+ * Purge BORNÉE (relecture M5) : au plus `maxBatches` lots de `batchSize` évènements par passe (5 000 /
+ * min par défaut), les plus anciens d'abord, par l'index `createdAt` ; un arriéré se résorbe en
+ * plusieurs passes sans jamais tenir un gros verrou.
+ */
+export const SESSION_EVENT_PURGE_BATCH = 1_000;
+export const SESSION_EVENT_PURGE_MAX_BATCHES = 5;
+
+export async function purgeOldSessionEvents(
+    ctx: ServiceCtx,
+    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES } = {},
+): Promise<number> {
+    const before = new Date(ctx.now.getTime() - SESSION_EVENT_RETENTION_MS);
+    let total = 0;
+    for (let i = 0; i < maxBatches; i++) {
+        const batch = await ctx.db.aiChatSessionEvent.findMany({
+            where: { createdAt: { lt: before } },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            take: batchSize,
+            select: { id: true },
+        });
+        if (!batch.length) break;
+        const { count } = await ctx.db.aiChatSessionEvent.deleteMany({ where: { id: { in: batch.map((e) => e.id) } } });
+        total += count;
+        if (batch.length < batchSize) break;
+    }
+    return total;
 }
 
 export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultConversationDeps): Promise<void> {

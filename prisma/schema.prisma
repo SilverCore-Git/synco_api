@@ -1837,6 +1837,8 @@ model AiChatSessionEvent {
   createdAt DateTime      @default(now())
 
   @@index([sessionId, createdAt])
+  /// Purge de rétention à 90 jours (runtimeMaintenance.ts, relecture L03d M5).
+  @@index([createdAt])
   @@map("ai_chat_session_events")
 }
 
