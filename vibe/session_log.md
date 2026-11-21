@@ -1148,3 +1148,54 @@ modèle `AiThreadEnvelopeEvent`, index `AiChatSessionEvent.createdAt`. M2, M6, M
 de l'utilisateur (`notificationService.ts` non modifié).
 
 | M2 | Réinitialisation : accès actuel au salon exigé de l'administrateur aussi, vérifié en premier ; salon inconnu, d'une autre org ou inaccessible → même `403 forbidden` (plus de `404` pour un salon inconnu) | 02ac171 |
+
+---
+
+## 📅 **2026-11-21 - L03e : limite de 1 000 membres par org (PC30) et rétention d'un an des enveloppes (PC29)**
+
+**Durée** : une session  
+**Priorité** : ⭐⭐⭐⭐  
+**Complexité** : Moyenne  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+PC30 : 1 000 membres maximum par org, vérifiée sans course. PC29 : `AiThreadEnvelopeEvent` conservé un an. Spec : `vibe/features/SYNCOAI_REFONTE_FEATURE.md` §14.7 et §15.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/config/orgLimits.ts` | `ORG_MEMBER_LIMIT = 1000` |
+| `src/services/orgMemberLimit.ts` | décompte des places, `runSerializable` (rejeu P2034), corps du 409 |
+| `src/services/orgInvites.ts` | `acceptOrgInvite`, `createEmailInvite` (transactions Serializable) |
+| `src/services/orgMemberLimit.test.ts`, `src/utils/parsePrismaOrg.limit.test.ts` | tests sans base |
+| `src/services/orgMemberLimit.db.test.ts`, `src/routes/orgs.users.limit.db.test.ts` | tests avec base (ignorés sans `DATABASE_URL`) |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/routes/orgs.users.ts` | trois routes d'invitation/acceptation branchées sur la limite |
+| `src/routes/orgs.ts`, `src/utils/parsePrismaOrg.ts`, `src/types/types.ts` | `config.memberLimit`, `stats.pendingInviteCount` |
+| `src/services/aiRuntime/runtimeMaintenance.ts` (+ test) | `purgeOldThreadEnvelopeEvents` (365 j, par lots) |
+| `vibe/features/SYNCOAI_REFONTE_FEATURE.md` | §14.7 (PC29), §15 (PC30) |
+
+### **Fonctionnalités Implémentées**
+✅ **PC30** : refus `409 { error: 'org_member_limit', limit: 1000 }` ; invitations nominatives en attente comptées, lien réutilisable compté à l'acceptation ; course testée.  
+✅ **PC29** : purge à un an (366 j purgé, 364 j gardé).  
+✅ **Effet de bord** : un déjà-membre qui accepte un lien ne consomme plus d'usage.  
+
+### **Commit**
+
+```bash
+8857e05 feat(ai): rétention d'un an des évènements d'enveloppe de conversation (PC29)
+c7d1650 feat(orgs): limite de 1 000 membres par org, vérifiée en transaction Serializable (PC30)
+a0be18e feat(orgs): limite de membres et invitations en attente exposées par GET /api/orgs/:orgId (PC30)
+```
+
+**Date** : 2026-11-21  
+
+### **Prochaines Étapes**
+1. synco_app : recopier la limite, afficher `memberCount + pendingInviteCount` / `config.memberLimit`, gérer le 409 `org_member_limit`.
+
+---
