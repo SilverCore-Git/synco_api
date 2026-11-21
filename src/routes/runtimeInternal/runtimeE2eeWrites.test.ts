@@ -577,9 +577,8 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         });
 
         test('relecture M3 : salon d’espace → salle de l’espace ; salon de l’org → salle de l’org', async () => {
-            const { threadId } = await posed();
+            const { threadId, epoch } = await posed();
             expect((await reset(threadId, W.A)).status).toBe(200);
-            const epoch = await lease();
             const r = await call(url('/e2ee/threads'), 'POST', A, threadBody(epoch, { spaceId: W.S1, categoryId: spaceCategory, commitment: undefined, signature: undefined }));
             const spaceThread = (r.body as { id: string }).id;
             expect((await post(spaceThread, envelope(spaceThread, epoch))).status).toBe(200);
