@@ -862,7 +862,15 @@ nuls ; salon de l'org du runtime ; délégant non banni et ayant accès au salon
 `active` non expirée du délégant vers ce runtime, runtime actif (même règle que `reposers` de la
 réinitialisation, factorisée dans `activeReposers`) — `delegationId` est celle à signer. Ni clé, ni
 enveloppe, ni contenu. Une enveloppe reposée, ou un salon d'un autre runtime ou d'une autre org,
-disparaît de la liste.
+disparaît de la liste. Une paire dont une autre clé réinitialisée du même délégant porte déjà une
+enveloppe n'est pas servie (la repose donnerait `envelope_exists`).
+
+**Coût par page** : budget de `min(4 × limit, 2000)` paires **examinées** par appel, écartées comprises.
+Budget épuisé : la page rend les items déjà trouvés (éventuellement aucun) et un `nextCursor` placé après
+la dernière paire examinée ; le runtime suit `nextCursor` jusqu'à `null`. Une paire écartée ne se revoit
+qu'au prochain parcours complet. Caches par appel : salon, bannissement et délégation active par
+utilisateur. Index `ThreadKey @@index([envelopeResetAt])` (schéma : `prisma db push` à lancer par
+l'utilisateur, non lancé ici).
 
 **Ce que le runtime doit faire** (le serveur n'est pas de confiance) : à `thread.envelope_reset`,
 vérifier **avant de signer** qu'il a lui-même créé ce salon (registre local des salons créés, comme les
