@@ -5,7 +5,8 @@ import { validateRequest } from '@/middleware/validation.js';
 import { CreateInviteSchema, CreateEmailInviteSchema } from '@/validators/index.js';
 import crypto from 'crypto';
 import { io } from '@/websocket/ws.js';
-import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
+import { isOrgFull, orgMemberLimitBody } from '@/services/orgMemberLimit.js';
+import { acceptOrgInvite, createEmailInvite } from '@/services/orgInvites.js';
 import { publicProfileFields } from '@/utils/userProfile.js';
 import { resolveRoleEffectivePermissions, canActOnMember, getMemberRank } from '@/services/roleService.js';
 import { PERMISSION_KEYS } from '@/config/permissions.config.js';
@@ -188,6 +189,13 @@ router.post('/inviteLink/create', validateRequest(CreateInviteSchema), async (re
       return;
     }
 
+    // Un lien réutilisable ne prend de place qu'à l'acceptation (PC30) ; inutile d'en créer un
+    // tant que l'org est pleine.
+    if (await isOrgFull(prisma, organizationId)) {
+      res.status(409).json(orgMemberLimitBody());
+      return;
+    }
+
     const code = crypto.randomUUID().replace(/-/g, '');
 
     const invite = await prisma.orgInvite.create({
@@ -271,22 +279,18 @@ router.post('/inviteLink/email', validateRequest(CreateEmailInviteSchema), async
     const duplicateIds = pendingInvites
       .filter(inv => inv.email?.toLowerCase() === normalizedEmail)
       .map(inv => inv.id);
-    if (duplicateIds.length > 0) {
-      await prisma.orgInvite.deleteMany({ where: { id: { in: duplicateIds } } });
-    }
-
     const code = crypto.randomUUID().replace(/-/g, '');
 
-    const invite = await prisma.orgInvite.create({
-      data: {
-        code,
-        organizationId,
-        email,
-        maxUses: 1,
-        expiresAt,
-        creatorId: userId,
-      },
+    // Place d'une invitation nominative en attente (PC30) : décompte, suppression des doublons et
+    // création dans la même transaction Serializable.
+    const created = await createEmailInvite(prisma, {
+      organizationId, email, code, creatorId: userId, expiresAt, duplicateIds,
     });
+    if (!created.ok) {
+      res.status(409).json(orgMemberLimitBody());
+      return;
+    }
+    const invite = created.invite;
 
     const { subject, html, text } = buildOrgInviteEmail({
       organizationName: org.name,
@@ -481,63 +485,15 @@ router.post('/inviteLink/accept', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    // Le contrôle ci-dessus (invite.uses >= invite.maxUses) est suivi d'une
-    // incrémentation séparée : deux acceptations concurrentes passent toutes
-    // les deux la lecture avant que l'une ou l'autre n'écrive, et dépassent
-    // maxUses (audit QA17). Le décompte doit être une unique opération
-    // atomique côté base — `updateMany` avec la condition dans le `where`,
-    // revérifiée sous verrou de ligne pour chaque requête concurrente — puis
-    // l'adhésion n'est créée que si ce décompte a réussi, dans la même
-    // transaction pour pouvoir annuler l'un si l'autre échoue.
-    const result = await prisma.$transaction(async (tx) => {
-      const consumed = await tx.orgInvite.updateMany({
-        where: {
-          code,
-          expiresAt: { gt: new Date() },
-          OR: [{ maxUses: null }, { uses: { lt: invite.maxUses ?? 0 } }],
-        },
-        data: { uses: { increment: 1 } },
-      });
-      if (consumed.count === 0) return { ok: false as const, reason: 'exhausted' as const };
-
-      const existingMember = await tx.orgMember.findFirst({
-        where: { organizationId: invite.organizationId, userId: user.id },
-        select: { id: true },
-      });
-      if (existingMember) return { ok: false as const, reason: 'already_member' as const };
-
-      const member = await tx.orgMember.create({
-        data: {
-          organizationId: invite.organizationId,
-          userId: user.id,
-          role: 'MEMBER'
-        },
-        include: {
-          // Cet objet part en broadcast WebSocket à toute la room `org:<id>` :
-          // liste blanche obligatoire, jamais la ligne User complète, qui
-          // porterait encryptedPrivateKey / keyIv / pinSalt en clair
-          // (audit P2, récurrence de C5 sur le canal WebSocket).
-          // `email` est conservé : la room a exactement la même audience que
-          // GET /api/orgs/:orgId, qui le projette déjà pour l'annuaire.
-          user: { select: { ...PUBLIC_USER_SELECT, email: true, updatedAt: true, data: true } }
-        }
-      });
-
-      await tx.thread.updateMany({
-        where: { organizationId: invite.organizationId, workspaceId: null, isPrivate: false },
-        data: { membersId: { push: user.id } }
-      });
-      await tx.category.updateMany({
-        where: { organizationId: invite.organizationId, workspaceId: null },
-        data: { membersId: { push: user.id } }
-      });
-
-      return { ok: true as const, member };
-    });
+    // Décompte d'usage atomique, limite de membres (PC30) et adhésion dans une même transaction
+    // Serializable (audit QA17 : deux acceptations concurrentes ne dépassent ni maxUses ni la limite).
+    const result = await acceptOrgInvite(prisma, { code, invite, userId: user.id });
 
     if (!result.ok) {
       if (result.reason === 'exhausted') {
         res.status(410).json({ error: 'Invite max uses reached' });
+      } else if (result.reason === 'org_member_limit') {
+        res.status(409).json(orgMemberLimitBody());
       } else {
         res.status(409).json({ error: 'Already a member' });
       }
