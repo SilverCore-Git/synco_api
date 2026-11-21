@@ -9,6 +9,7 @@ import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
 import { applyAiConfigUpdate, AiConfigError } from '@/services/ai/orgAiConfig.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
 import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
+import { countPendingNamedInvites } from '@/services/orgMemberLimit.js';
 
 
 const router = Router();
@@ -107,9 +108,12 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
 
     });
 
+    const pendingInviteCount = await countPendingNamedInvites(prisma, orgId);
+
     const finalOrg = { 
         ...org, 
         members: mappedMembers,
+        pendingInviteCount,
         totalStorageUsed,
         workspaceStorageAgg
     };

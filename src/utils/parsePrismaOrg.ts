@@ -1,6 +1,7 @@
 import type { Org, Category, Thread } from "@/types/types.js";
 import parsePrismaWorkSpace from "./parsePrismaWorkSpace.js";
 import parsePrismaThread from "./parsePrismaThread.js";
+import { ORG_MEMBER_LIMIT } from "@/config/orgLimits.js";
 import { publicProfileFields } from "./userProfile.js";
 
 export default function parsePrismaOrg(org: any): Org
@@ -13,11 +14,16 @@ export default function parsePrismaOrg(org: any): Org
     stats: {
       memberCount: org.members.length,
       onlineCount: org.onlineCount,
+      // Invitations nominatives en attente : elles occupent une place (PC30). Servi par GET /:orgId
+      // seulement (0 ailleurs). Places prises = memberCount + pendingInviteCount.
+      pendingInviteCount: Number(org.pendingInviteCount || 0),
       totalStorageUsed: Number(org.totalStorageUsed || 0),
     },
     config: {
       maxUsers: org.maxUsers,
       maxStorage: org.maxStorage?.toString() || '0',
+      // Limite de membres par org (PC30), constante de l'API recopiée dans synco_app.
+      memberLimit: ORG_MEMBER_LIMIT,
     },
     activeModules: typeof org.activeModules === 'string' ? JSON.parse(org.activeModules) : (org.activeModules || {}),
     home: {
