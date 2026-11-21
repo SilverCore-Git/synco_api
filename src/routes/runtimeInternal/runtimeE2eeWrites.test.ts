@@ -592,6 +592,16 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
             expect(userRecorded.envelopeResets.map((e) => e.rooms)).toEqual([[`org:${W.O1}`], [`space:${W.S1}`]]);
         });
 
+        test('relecture M2 : administrateur sans accès au salon privé → même refus qu’un utilisateur quelconque', async () => {
+            const { threadId } = await posed();
+            Object.assign(fake.rows('thread').find((t) => t.id === threadId)!, { isPrivate: true, membersId: [W.B] });
+            // A est propriétaire de l'org (administrateur) mais n'a plus accès au salon.
+            expect(await reset(threadId, W.A)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            expect(await reset(threadId, W.A)).toEqual(await reset('inconnu', W.A));
+            expect(rows(threadId).every((k) => k.commitment !== null && k.envelopeResetAt === null)).toBe(true);
+            expect(userRecorded.notifications).toEqual([]);
+        });
+
         test('mutation : réinitialisation sans enveloppe présente → envelope_not_set, rien marqué', async () => {
             const { threadId } = await createUnsigned();
             expect(await reset(threadId, W.A)).toEqual({ status: 409, body: { error: 'envelope_not_set' } });
@@ -616,9 +626,10 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
             expect((await post(threadB, envelope(threadB, b, { delegationId: DB_ }), headers('auth-b'))).status).toBe(200);
             expect(await reset(threadB, D)).toEqual({ status: 403, body: { error: 'forbidden' } });
             expect(await reset(threadB, W.C)).toEqual({ status: 403, body: { error: 'forbidden' } });
-            expect(await reset(threadB, W.C, W.O2)).toEqual({ status: 404, body: { error: 'not_found' } });
-            expect(await reset(W.T1, W.A)).toEqual({ status: 404, body: { error: 'not_found' } });
-            expect(await reset('inconnu', W.A)).toEqual({ status: 404, body: { error: 'not_found' } });
+            // Relecture M2 : salon d'une autre org, inconnu ou inaccessible → même réponse (aucun oracle).
+            expect(await reset(threadB, W.C, W.O2)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            expect(await reset('inconnu', W.A)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            expect(await reset(W.T1, W.A)).toEqual({ status: 404, body: { error: 'not_found' } }); // salon d'un membre, accessible
             const { threadId: threadA } = await posed();
             expect(await reset(threadA, W.B)).toEqual({ status: 403, body: { error: 'forbidden' } });
             fake.rows('thread').find((t) => t.id === threadB)!.isPrivate = true;

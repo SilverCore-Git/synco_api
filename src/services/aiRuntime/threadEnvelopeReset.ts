@@ -18,7 +18,8 @@ import { ID_PATTERN } from './conversationValidation.js';
  * jamais forger.
  *
  * Qui : un administrateur de l'org (propriétaire ou `ORG_AI`), ou le délégant pour qui le runtime a
- * créé le salon (propriétaire des ThreadKey `rt1:<sa délégation>`), s'il a encore accès au salon.
+ * créé le salon (propriétaire des ThreadKey `rt1:<sa délégation>`) — dans les deux cas avec l'accès
+ * ACTUEL au salon (relecture M2). Salon inconnu, d'une autre org ou inaccessible : `forbidden`.
  * Effets, sur toutes les ThreadKey `rt1:` du salon qui portent une enveloppe :
  *   - `commitment` et `signature` remis à null ; `envelopeResetAt` = maintenant,
  *     `envelopeResetBy` = auteur (champs servis aux clients : une enveloppe épinglée qui disparaît ou
@@ -49,8 +50,11 @@ export async function resetRuntimeThreadEnvelope(
     input: { orgId: string; userId: string; perm: PermissionResult; threadId: string },
 ): Promise<Result<EnvelopeResetResult>> {
     const { orgId, userId, perm, threadId } = input;
-    // Salon inconnu ou d'une autre org : même réponse.
-    if (!ID_PATTERN.test(threadId) || (await threadOrg(ctx, threadId)) !== orgId) return err('not_found');
+    // Relecture M2 (décision de l'utilisateur) : accès ACTUEL au salon exigé de TOUS, administrateur
+    // compris, et vérifié AVANT toute autre information. Salon inconnu, d'une autre org ou sans accès :
+    // une seule réponse (`forbidden`), pour n'ouvrir aucun oracle d'existence ni de nature du salon.
+    if (!ID_PATTERN.test(threadId) || (await threadOrg(ctx, threadId)) !== orgId) return err('forbidden');
+    if (!(await ctx.deps.requireThreadAccess(userId, threadId)).ok) return err('forbidden');
 
     const keys = await ctx.db.threadKey.findMany({
         where: { threadId, creatorId: { startsWith: RT1_PREFIX } },
@@ -64,11 +68,8 @@ export async function resetRuntimeThreadEnvelope(
         select: { id: true, userId: true, runtimeId: true },
     });
 
-    let allowed = isAdmin(perm);
-    if (!allowed && delegations.some((d) => d.userId === userId)) {
-        allowed = (await ctx.deps.requireThreadAccess(userId, threadId)).ok;
-    }
-    if (!allowed) return err('forbidden');
+    // Administrateur de l'org ou délégant créateur (l'accès au salon est déjà vérifié ci-dessus).
+    if (!isAdmin(perm) && !delegations.some((d) => d.userId === userId)) return err('forbidden');
 
     if (!keys.some((k) => k.commitment !== null || k.signature !== null)) return err('envelope_not_set');
 
