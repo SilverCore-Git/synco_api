@@ -394,7 +394,9 @@ export function verifyRt1Envelope(cskJwk: unknown, bytes: string, signatureB64: 
  *   3. salon de l'org de l'autorisation (`out_of_scope`), accessible MAINTENANT à l'utilisateur
  *      (`forbidden`) ;
  *   4. au moins une ThreadKey du salon de `creatorId = rt1:<delegationId de l'autorisation>`
- *      (`forbidden` : salon créé par quelqu'un d'autre, ou par une délégation précédente) ;
+ *      (`forbidden` : salon créé par quelqu'un d'autre, ou par une délégation précédente — sauf
+ *      nouvelle pose après réinitialisation, Q21 : délégation précédente du même utilisateur vers ce
+ *      runtime, ThreadKey réinitialisées ; `creatorId` passe alors à la délégation courante) ;
  *   5. signature vérifiée par la clé `csk` du runtime (`invalid_body`) ;
  *   6. une seule fois : écriture conditionnée (`commitment` et `signature` encore nuls) ; une
  *      enveloppe DIFFÉRENTE déjà posée → `envelope_exists` ; la même → succès idempotent.
@@ -417,7 +419,24 @@ export async function postRuntimeThreadEnvelope(
     if (!access.ok) return err('forbidden');
 
     const creatorId = `rt1:${conv.delegationId}`;
-    const keys = await ctx.db.threadKey.findMany({ where: { threadId, creatorId }, select: { commitment: true, signature: true } });
+    let creators = [creatorId];
+    let keys = await ctx.db.threadKey.findMany({ where: { threadId, creatorId }, select: { commitment: true, signature: true } });
+    if (!keys.length) {
+        // Nouvelle pose après une réinitialisation (00 §6 Q21, L03d) alors que la délégation créatrice
+        // a été remplacée depuis (renouvellement, 03 §7.1) : seulement des ThreadKey RÉINITIALISÉES et
+        // sans enveloppe, créées par une délégation du MÊME utilisateur vers CE runtime dans CETTE org.
+        // L'enveloppe est alors signée pour la délégation courante, qui devient `creatorId`.
+        const reset = await ctx.db.threadKey.findMany({
+            where: { threadId, creatorId: { startsWith: 'rt1:' }, envelopeResetAt: { not: null }, commitment: null, signature: null },
+            select: { creatorId: true, commitment: true, signature: true },
+        });
+        const ids = [...new Set(reset.map((k) => String(k.creatorId).slice(4)))];
+        const owned = ids.length
+            ? await ctx.db.aiRuntimeDelegation.findMany({ where: { id: { in: ids }, userId, runtimeId, orgId }, select: { id: true } })
+            : [];
+        creators = owned.map((d) => `rt1:${d.id}`);
+        keys = reset.filter((k) => creators.includes(String(k.creatorId)));
+    }
     if (!keys.length) return err('forbidden');
     const sameEnvelope = (k: { commitment: string | null; signature: string | null }) =>
         k.commitment === body.commitment && k.signature === body.signature;
@@ -429,8 +448,8 @@ export async function postRuntimeThreadEnvelope(
     if (!runtime || !verifyRt1Envelope(runtime.cskPublicKey, bytes, body.signature)) return err('invalid_body');
 
     const { count } = await ctx.db.threadKey.updateMany({
-        where: { threadId, creatorId, commitment: null, signature: null },
-        data: { commitment: body.commitment, signature: body.signature },
+        where: { threadId, creatorId: { in: creators }, commitment: null, signature: null },
+        data: { commitment: body.commitment, signature: body.signature, creatorId },
     });
     // Course perdue contre une autre pose : relire, l'enveloppe gagnante peut être différente.
     if (count < keys.length) {

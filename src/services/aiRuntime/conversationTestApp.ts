@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type RequestHandler, type Res
 import type { Server } from 'http';
 import type { PermissionResult } from '@/utils/getPermission.js';
 import type { ToolSpec } from '@/services/ai/toolRegistry.js';
-import type { ConversationDeps, PushType, SessionStatusSocketPayload, UploadTransferResult } from './conversationDeps.js';
+import type { ConversationDeps, PushType, SessionStatusSocketPayload, ThreadEnvelopeResetPayload, UploadTransferResult } from './conversationDeps.js';
 import type { CreateTransferInput } from '@/cdn/cdnTransfers.js';
 import { createThread, type ThreadCreationDeps } from '@/services/threadCreationService.js';
 import { listSpaceMemberKeys } from '@/services/spaceMemberKeysService.js';
@@ -30,6 +30,8 @@ export interface Recorded {
     uploads: Array<{ userId: string; input: CreateTransferInput }>;
     /** `thread:created` émis par le VRAI service de création de salon. */
     threadEvents: Array<{ rooms: string[]; orgId: string; threadId: string }>;
+    /** `thread:key-envelope-reset` (Q21, L03d). */
+    envelopeResets: Array<{ rooms: string[]; payload: ThreadEnvelopeResetPayload }>;
 }
 
 export interface TestDepsOptions {
@@ -70,7 +72,7 @@ export function permissiveSessionAuthorization(fake: FakeDb): RequestHandler {
 }
 
 export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { deps: ConversationDeps; recorded: Recorded } {
-    const recorded: Recorded = { notifications: [], statuses: [], pushes: [], uploads: [], threadEvents: [] };
+    const recorded: Recorded = { notifications: [], statuses: [], pushes: [], uploads: [], threadEvents: [], envelopeResets: [] };
     const memberOf = (userId: string, orgId: string) =>
         fake.rows('orgMember').find((m) => m.userId === userId && m.organizationId === orgId);
     const orgOwner = (orgId: string) => fake.rows('organization').find((o) => o.id === orgId)?.ownerId;
@@ -145,6 +147,9 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         listTools: async () => tools,
         sessionAuthorization: options.sessionAuthorization ?? permissiveSessionAuthorization(fake),
         createThread: (creator, target, body) => createThread(creator, target, body, threadDeps),
+        async emitThreadEnvelopeReset(rooms, payload) {
+            recorded.envelopeResets.push({ rooms, payload });
+        },
         // Le VRAI service de GET /api/spaces/:spaceId/members-keys, sur la base en mémoire.
         listSpaceMemberKeys: (userId, spaceId) => listSpaceMemberKeys(userId, spaceId, { db: threadDeps.db, getPermission: threadDeps.getPermission }),
         async openUploadTransfer(userId, input) {

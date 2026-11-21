@@ -9,6 +9,9 @@ import {
 } from '@/services/aiRuntime/runtimeRegistry.js';
 import { defaultAiRuntimeRouteDeps, type AiRuntimeRouteDeps } from '@/services/aiRuntime/runtimeRouteDeps.js';
 import type { RuntimeRecord } from '@/services/aiRuntime/runtimeStore.js';
+import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { errorTag, makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.js';
+import { resetRuntimeThreadEnvelope } from '@/services/aiRuntime/threadEnvelopeReset.js';
 
 /**
  * Registre du runtime de l'org (côté utilisateur, Keycloak).
@@ -26,7 +29,10 @@ import type { RuntimeRecord } from '@/services/aiRuntime/runtimeStore.js';
  *              400 cert_invalid · 403 forbidden · 403 ai_disabled · 409 runtime_exists · 409 runtime_already_paired
  *              409 runtime_id_conflict (runtimeId désappairé revenu avec une autre org ou d'autres clés)
  *   DELETE /   [propriétaire ou ORG_AI]  désappairage, transaction de 01 §9 → { ok, sessions } · 404 runtime_not_found
- *   Toutes : 503 runtime_disabled si AI_TICKET_* absent.
+ *   Ces trois-là : 503 runtime_disabled si AI_TICKET_* absent.
+ *   POST   /threads/:threadId/key-envelope/reset   [propriétaire, ORG_AI ou délégant créateur]
+ *              réinitialise l'enveloppe rt1 d'un salon créé par le runtime (00 §6 Q21, L03d)
+ *              → 200 { threadId, reset, envelopeResetAt } · 403 forbidden · 404 not_found · 409 envelope_not_set
  *
  * Rappel (piège de L02) : le rôle d'admin vient de l'API ; ce contrôle ne suffit pas. Le client
  * vérifie la signature avec la clé épinglée de l'admin, fait le défi de possession et épingle (L10).
@@ -59,8 +65,29 @@ export async function runtimeView(deps: AiRuntimeRouteDeps, runtime: RuntimeReco
     };
 }
 
-export function createAiRuntimeAdminRouter(deps: AiRuntimeRouteDeps = defaultAiRuntimeRouteDeps): Router {
+export function createAiRuntimeAdminRouter(
+    deps: AiRuntimeRouteDeps = defaultAiRuntimeRouteDeps,
+    conversationDeps: ConversationDeps = defaultConversationDeps,
+): Router {
     const router = Router({ mergeParams: true });
+
+    // Q21 (L03d) : réparation d'une enveloppe rt1 fausse (threadEnvelopeReset.ts). Indépendante de
+    // l'état du module runtime : retirer une enveloppe ne donne accès à rien.
+    router.post('/threads/:threadId/key-envelope/reset', async (req: Request, res: Response): Promise<void> => {
+        try {
+            const userId = req.user?.sub;
+            const orgId = String(req.params.orgId);
+            const perm = userId ? await conversationDeps.getPermission(userId, { orgId }) : null;
+            if (!userId || !perm) return sendL03Error(res, 'forbidden');
+            const ctx = await makeCtx(conversationDeps);
+            const r = await resetRuntimeThreadEnvelope(ctx, { orgId, userId, perm, threadId: String(req.params.threadId) });
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            console.error('[AI_RUNTIME] réinitialisation d’enveloppe impossible:', errorTag(error));
+            if (!res.headersSent) res.status(500).json({ error: 'internal' });
+        }
+    });
 
     const context = async (req: Request, res: Response): Promise<{ userId: string; orgId: string; perm: PermissionResult } | null> => {
         if (!deps.isEnabled()) {

@@ -30,6 +30,13 @@ export type PushType =
     | 'AI_AWAITING_USER'
     | 'AI_FAILED';
 
+export interface ThreadEnvelopeResetPayload {
+    orgId: string;
+    threadId: string;
+    resetAt: string;
+    resetBy: string;
+}
+
 export interface SessionStatusSocketPayload {
     orgId: string;
     sessionId: string;
@@ -62,6 +69,8 @@ export interface ConversationDeps {
     createThread(creator: ThreadCreator, target: ThreadTarget, body: CreateThreadBody): Promise<ServiceResult<CreatedThread>>;
     /** Ouverture d'envoi CDN : MÊME service que `POST /api/cdn/transfers/uploads` (`openCreateTransfer`). */
     openUploadTransfer(userId: string, input: CreateTransferInput): Promise<UploadTransferResult>;
+    /** `thread:key-envelope-reset` sur les salles données (mêmes salles que `thread:created`). */
+    emitThreadEnvelopeReset(rooms: string[], payload: ThreadEnvelopeResetPayload): Promise<void>;
     /** Clés publiques des membres d'un espace : MÊME service que `GET /api/spaces/:spaceId/members-keys`. */
     listSpaceMemberKeys(userId: string, spaceId: string): Promise<ServiceResult<SpaceMemberKey[]>>;
 }
@@ -153,6 +162,10 @@ export const defaultConversationDeps: ConversationDeps = {
     sessionAuthorization: lazySessionAuthorization,
     async createThread(creator, target, body) {
         return (await import('@/services/threadCreationService.js')).createThread(creator, target, body);
+    },
+    async emitThreadEnvelopeReset(rooms, payload) {
+        const { io } = await import('@/websocket/ws.js');
+        for (const room of rooms) io.to(room).emit('thread:key-envelope-reset', payload);
     },
     async listSpaceMemberKeys(userId, spaceId) {
         return (await import('@/services/spaceMemberKeysService.js')).listSpaceMemberKeys(userId, spaceId);

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
 import { rt1EnvelopeBytes } from '@/services/aiRuntime/conversationE2ee.js';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
-import { call, makeTestDeps, startChannelApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { call, makeTestDeps, startChannelApp, startUserApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { defaultAiRuntimeRouteDeps } from '@/services/aiRuntime/runtimeRouteDeps.js';
+import { createAiRuntimeAdminRouter } from '../aiRuntimeAdmin.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
 import { createRuntimeDelegationsRouter } from './delegations.js';
 import { createRuntimeConversationsRouter } from './conversations.js';
@@ -441,6 +443,103 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         await server.close();
         await start({ policy: { toolPolicy: { create_thread: 'deny' } } });
         expect((await post(threadId, envelope(threadId, epoch))).body).toEqual({ error: 'tool_denied_by_policy' });
+    });
+
+    // -----------------------------------------------------------------------
+    // Q21 (L03d) : réinitialisation par un humain, puis nouvelle pose par le runtime créateur
+    // -----------------------------------------------------------------------
+    describe('Q21 : réinitialisation de l’enveloppe rt1 et nouvelle pose', () => {
+        const D = 'user-d';
+        let user: TestServer;
+        let userRecorded: Recorded;
+
+        beforeEach(async () => {
+            fake.seed('user', { id: D, publicKey: 'pk-d', publicSignKey: 'spk-d' });
+            fake.seed('orgMember', { organizationId: W.O1, userId: D, role: 'MEMBER' });
+            const t = makeTestDeps(fake);
+            userRecorded = t.recorded;
+            user = await startUserApp([['/api/orgs/:orgId/ai/runtime', createAiRuntimeAdminRouter(defaultAiRuntimeRouteDeps, t.deps)]]);
+        });
+        afterEach(async () => {
+            await user.close();
+        });
+
+        const reset = (threadId: string, as: string, orgId: string = W.O1) =>
+            call(`${user.url}/api/orgs/${orgId}/ai/runtime/threads/${threadId}/key-envelope/reset`, 'POST', { 'x-test-user': as });
+        const resetFields = (threadId: string) => fake.rows('threadKey').filter((k) => k.threadId === threadId).map((k) => [k.creatorId, k.envelopeResetBy ?? null]);
+
+        async function posed(): Promise<{ threadId: string; epoch: number; first: ReturnType<typeof envelope> }> {
+            const { threadId, epoch } = await createUnsigned();
+            const first = envelope(threadId, epoch);
+            expect((await post(threadId, first)).status).toBe(200);
+            return { threadId, epoch, first };
+        }
+
+        test('admin : enveloppe retirée, journalisée, signalée aux clients et au runtime créateur ; nouvelle pose acceptée', async () => {
+            const { threadId, epoch } = await posed();
+            const r = await reset(threadId, W.A);
+            expect(r).toEqual({ status: 200, body: { threadId, reset: 2, envelopeResetAt: fake.now().toISOString() } });
+            expect(keysOf(threadId)).toEqual([[W.A, null, null], [W.B, null, null]]);
+            expect(resetFields(threadId)).toEqual([[`rt1:${DA}`, W.A], [`rt1:${DA}`, W.A]]);
+            expect(fake.rows('threadKey').filter((k) => k.threadId === threadId).every((k) => k.envelopeResetAt instanceof Date)).toBe(true);
+            expect(userRecorded.envelopeResets).toEqual([{ rooms: [`org:${W.O1}`], payload: { orgId: W.O1, threadId, resetAt: fake.now().toISOString(), resetBy: W.A } }]);
+            expect(userRecorded.notifications).toEqual([{ runtimeId: W.R1, event: { type: 'thread.envelope_reset', threadId, userId: W.A, delegationId: DA } }]);
+            // Plus rien à réinitialiser.
+            expect(await reset(threadId, W.A)).toEqual({ status: 409, body: { error: 'envelope_not_set' } });
+            // Le runtime repose une enveloppe correcte (différente) : acceptée, la trace de la réinitialisation reste.
+            const second = envelope(threadId, epoch, { n: 9 });
+            expect(await post(threadId, second)).toEqual({ status: 200, body: { threadId, updated: 2 } });
+            expect(keysOf(threadId)).toEqual([[W.A, second.commitment, second.signature], [W.B, second.commitment, second.signature]]);
+            expect(resetFields(threadId)).toEqual([[`rt1:${DA}`, W.A], [`rt1:${DA}`, W.A]]);
+            // Sans réinitialisation, toujours aucun remplacement.
+            expect(await post(threadId, envelope(threadId, epoch, { n: 10 }))).toEqual({ status: 409, body: { error: 'envelope_exists' } });
+        });
+
+        test('délégant créateur autorisé ; autre membre, non-membre, autre org, salon d’un membre : refusés', async () => {
+            const b = await lease('conv-b', headers('auth-b'));
+            const created = await call(url('/e2ee/threads'), 'POST', headers('auth-b'), threadBody(b, { commitment: undefined, signature: undefined }));
+            const threadB = (created.body as { id: string }).id;
+            expect((await post(threadB, envelope(threadB, b, { delegationId: DB_ }), headers('auth-b'))).status).toBe(200);
+            expect(await reset(threadB, D)).toEqual({ status: 403, body: { error: 'forbidden' } }); // simple membre
+            expect(await reset(threadB, W.C)).toEqual({ status: 403, body: { error: 'forbidden' } }); // hors de l'org
+            expect(await reset(threadB, W.C, W.O2)).toEqual({ status: 404, body: { error: 'not_found' } }); // salon d'une autre org
+            expect(await reset(W.T1, W.A)).toEqual({ status: 404, body: { error: 'not_found' } }); // salon d'un membre
+            expect(await reset('inconnu', W.A)).toEqual({ status: 404, body: { error: 'not_found' } });
+            const { threadId: threadA } = await posed();
+            expect(await reset(threadA, W.B)).toEqual({ status: 403, body: { error: 'forbidden' } }); // délégant d'un autre salon
+            expect(keysOf(threadA).every(([, c]) => c !== null)).toBe(true);
+            // Le délégant qui a perdu l'accès au salon ne peut plus le réinitialiser.
+            fake.rows('thread').find((t) => t.id === threadB)!.isPrivate = true;
+            fake.rows('thread').find((t) => t.id === threadB)!.membersId = [W.A];
+            expect(await reset(threadB, W.B)).toEqual({ status: 403, body: { error: 'forbidden' } });
+            fake.rows('thread').find((t) => t.id === threadB)!.membersId = [W.A, W.B];
+            expect((await reset(threadB, W.B)).status).toBe(200);
+            expect(userRecorded.envelopeResets[userRecorded.envelopeResets.length - 1]?.rooms).toEqual([`user:${W.A}`, `user:${W.B}`]);
+        });
+
+        test('délégation créatrice remplacée depuis : nouvelle pose par la délégation courante du MÊME utilisateur seulement', async () => {
+            const { threadId, epoch } = await posed();
+            // Renouvellement (03 §7.1) : DA remplacée par DA2, l'autorisation suit.
+            Object.assign(fake.rows('aiRuntimeDelegation').find((d) => d.id === DA)!, { status: 'superseded', activeKey: null });
+            fake.seed('aiRuntimeDelegation', {
+                id: 'deleg-a-2', userId: W.A, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
+                wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.A}:${W.R1}`,
+            });
+            fake.rows('aiSessionAuthorization').find((a) => a.id === 'auth-a')!.delegationId = 'deleg-a-2';
+            const renewed = envelope(threadId, epoch, { n: 5, delegationId: 'deleg-a-2' });
+            // Pas encore réinitialisé : la délégation courante n'a rien à poser.
+            expect((await post(threadId, renewed)).body).toEqual({ error: 'forbidden' });
+            expect((await reset(threadId, W.A)).status).toBe(200);
+            // Un autre utilisateur (sa propre autorisation, son propre runtime) ne peut pas s'approprier le salon.
+            const b = await lease('conv-b', headers('auth-b'));
+            expect((await post(threadId, envelope(threadId, b, { n: 6, delegationId: DB_ }), headers('auth-b'))).body).toEqual({ error: 'forbidden' });
+            // Signée pour l'ancienne délégation : refusée (la signature porte la délégation de l'autorisation).
+            expect((await post(threadId, envelope(threadId, epoch, { n: 7, delegationId: DA }))).body).toEqual({ error: 'invalid_body' });
+            expect(await post(threadId, renewed)).toEqual({ status: 200, body: { threadId, updated: 2 } });
+            expect(fake.rows('threadKey').filter((k) => k.threadId === threadId).map((k) => [k.creatorId, k.commitment])).toEqual([
+                ['rt1:deleg-a-2', renewed.commitment], ['rt1:deleg-a-2', renewed.commitment],
+            ]);
+        });
     });
 
     test('délégation révoquée entre la création et la pose → refus du contrôle métier', async () => {

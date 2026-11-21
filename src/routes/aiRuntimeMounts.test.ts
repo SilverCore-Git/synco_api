@@ -50,7 +50,7 @@ const USER_SPEC: Record<keyof AiRuntimeUserRouters, { owner: string; prefix: str
     admin: {
         owner: 'L02:aiRuntimeAdmin',
         prefix: '/api/orgs/o1/ai/runtime',
-        routes: [['get', '/'], ['post', '/'], ['delete', '/']],
+        routes: [['get', '/'], ['post', '/'], ['delete', '/'], ['post', '/threads/:threadId/key-envelope/reset']],
     },
     tickets: {
         owner: 'L02:aiRuntimeTickets',

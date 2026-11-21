@@ -678,6 +678,12 @@ model ThreadKey {
   commitment String? @db.Text
   signature  String? @db.Text
 
+  // Refonte Synco AI (00 §6 Q21, L03d) : dernière réinitialisation de l'enveloppe rt1 d'un salon créé
+  // par le runtime (admin de l'org ou délégant), avant une nouvelle pose par le runtime. Visible des
+  // clients : une enveloppe épinglée qui change n'est jamais acceptée en silence. Null = jamais.
+  envelopeResetAt DateTime?
+  envelopeResetBy String?
+
   // Relations
   thread Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
