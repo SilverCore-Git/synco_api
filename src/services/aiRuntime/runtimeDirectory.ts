@@ -81,7 +81,9 @@ export async function listActiveAuthorizations(
     const base = { runtimeId: rt.runtimeId, orgId: rt.orgId, activeSessionId: { not: null }, revokedAt: null, expiresAt: { gt: ctx.now } };
     let cursor = {};
     if (after) {
-        const c = await ctx.db.aiSessionAuthorization.findFirst({ where: { ...base, id: after }, select: { createdAt: true } });
+        // Relecture M1 : curseur lu sans filtre d'activité (une autorisation révoquée entre deux pages reste
+        // un curseur valide), mais limité au runtime et à l'org appelants.
+        const c = await ctx.db.aiSessionAuthorization.findFirst({ where: { runtimeId: rt.runtimeId, orgId: rt.orgId, id: after }, select: { createdAt: true } });
         if (!c) return null;
         cursor = { OR: [{ createdAt: { gt: c.createdAt } }, { createdAt: c.createdAt, id: { gt: after } }] };
     }

@@ -566,6 +566,9 @@ describe('Q18 / PC17 (L03d) : autorisations actives du runtime et noms d’affic
         const second = await list(R1, '?state=active&limit=1&after=auth-a');
         expect([ids(second), second.next]).toEqual([['auth-b'], 'auth-b']);
         expect(await list(R1, '?state=active&limit=1&after=auth-b')).toEqual({ authorizations: [], next: null });
+        // Relecture M1 : autorisation du curseur révoquée entre deux pages → la page suivante, pas un 400.
+        Object.assign(fake.rows('aiSessionAuthorization').find((a) => a.id === 'auth-a')!, { activeSessionId: null, revokedAt: fake.now() });
+        expect(ids(await list(R1, '?state=active&limit=1&after=auth-a'))).toEqual(['auth-b']);
         for (const q of ['', '?state=all', '?state=active&limit=501', '?state=active&after=auth-a2', '?state=active&after=inconnue', '?state=active&x=1']) {
             expect((await call(url(`/authorizations${q}`), 'GET', R1)).body).toEqual({ error: 'invalid_body' });
         }
