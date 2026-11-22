@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
 import { rt1EnvelopeBytes } from '@/services/aiRuntime/conversationE2ee.js';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
-import { makeTestDeps, type Recorded } from '@/services/aiRuntime/conversationTestApp.js';
+import { allowAutonomy, makeTestDeps, type Recorded } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
 import { inboxDepositLimiter, pushLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import { checkSessionAuthorization, createRuntimeChannelAuth } from '@/services/aiRuntime/runtimeAuth.js';
@@ -76,7 +76,7 @@ beforeEach(async () => {
     fake.rows('aiRuntime').find((r) => r.id === W.R2)!.sigPublicKey = R2_KEY.publicB64u;
     const exp = new Date(fake.now().getTime() + DAY);
     for (const [id, userId, orgId, runtimeId] of [[DA, W.A, W.O1, W.R1], [DB_, W.B, W.O1, W.R1], [DA2, W.A, W.O2, W.R2]] as const) {
-        fake.seed('aiRuntimeDelegation', {
+        fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
             id, userId, orgId, runtimeId, scope: 'org', issuedAt: fake.now(), expiresAt: exp, wrap: `srd1.${id}.x`,
             mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${userId}:${runtimeId}`,
         });
@@ -98,7 +98,7 @@ beforeEach(async () => {
     }
     category = String(fake.seed('category', { organizationId: W.O1 }).id);
 
-    const t = makeTestDeps(fake, { tools });
+    const t = makeTestDeps(fake, { tools, featurePolicy: allowAutonomy });
     const auth = createRuntimeChannelAuth({
         store: fakeDbRuntimeStore(fake, t.deps),
         isEnabled: () => true,

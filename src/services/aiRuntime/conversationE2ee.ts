@@ -6,6 +6,7 @@ import type { TransferTicket } from '@/cdn/cdnTransfers.js';
 import { err, ok, type L03ErrorCode, type Result, type ServiceCtx } from './conversationResult.js';
 import type { AuthorizedConversation } from './conversationLease.js';
 import { checkToolGate } from './conversationTools.js';
+import { checkAutonomy, isAutoDelegation, isAutonomyPermitted } from './autonomy.js';
 import { formatIntSchema, idSchema } from './conversationValidation.js';
 import { decodeB64Exact, parseEcPublicJwk } from './runtimeFormats.js';
 
@@ -274,6 +275,9 @@ export async function createRuntimeThread(
     const { userId, orgId } = conv.session;
     const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
     if (!gate.ok) return gate;
+    // 12 §10.4 : un salon `rt1:` n'existe qu'en mode autonome (délégation `auto`, politique de l'org).
+    const autonomy = await checkAutonomy(ctx, conv.delegationId, orgId, userId);
+    if (!autonomy.ok) return autonomy;
 
     const { spaceId, leaseEpoch: _leaseEpoch, ...fields } = body;
     if (spaceId !== undefined) {
@@ -412,6 +416,8 @@ export async function postRuntimeThreadEnvelope(
     const { userId, orgId } = conv.session;
     const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
     if (!gate.ok) return gate;
+    const autonomy = await checkAutonomy(ctx, conv.delegationId, orgId, userId);
+    if (!autonomy.ok) return autonomy;
 
     if ((await threadOrg(ctx, threadId)) !== orgId) return err('out_of_scope');
     const access = await ctx.deps.requireThreadAccess(userId, threadId);
@@ -485,9 +491,12 @@ export async function reposeRuntimeThreadEnvelope(
     if (body.ctx !== `thread:${threadId}` || body.version !== THREAD_KEY_VERSION) return err('invalid_body');
     const delegation = await ctx.db.aiRuntimeDelegation.findFirst({
         where: { id: body.delegationId, runtimeId: rt.runtimeId, orgId: rt.orgId, status: 'active', expiresAt: { gt: ctx.now } },
-        select: { id: true, userId: true },
+        select: { id: true, userId: true, mandateVersion: true, mode: true },
     });
     if (!delegation) return err('not_found');
+    // 12 §10.4 : la repose exige une délégation `auto` autorisée par la politique de l'org.
+    if (!isAutoDelegation(delegation)) return err('autonomy_required');
+    if (!(await isAutonomyPermitted(ctx, rt.orgId, delegation.userId))) return err('feature_not_allowed');
     if ((await threadOrg(ctx, threadId)) !== rt.orgId) return err('out_of_scope');
     const user = await ctx.db.user.findUnique({ where: { id: delegation.userId }, select: { bannedAt: true } });
     if (!user || user.bannedAt) return err('forbidden');

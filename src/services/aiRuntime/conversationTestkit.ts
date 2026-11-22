@@ -40,7 +40,7 @@ const MODELS: Record<string, ModelDef> = {
         uniques: [['id'], ['activeOrgId']],
     },
     aiRuntimeDelegation: {
-        defaults: () => ({ status: 'active', activeKey: null, revokedAt: null, revokedReason: null, runtimeStatus: null }),
+        defaults: () => ({ status: 'active', activeKey: null, revokedAt: null, revokedReason: null, runtimeStatus: null, mandateVersion: 1, mode: 'plan', ownerRsaSpkiHex: null }),
         uniques: [['id'], ['activeKey']],
     },
     aiRuntimeDelegationEntry: {
@@ -58,6 +58,14 @@ const MODELS: Record<string, ModelDef> = {
     },
     aiChatInboxItem: { defaults: () => ({ consumedAt: null }), uniques: [['sessionId', 'id']] },
     aiChatSessionEvent: { defaults: () => ({ fromState: null, toState: null, code: null }), uniques: [['id']], id: nextCuid },
+    aiActionPlan: {
+        defaults: () => ({
+            serverDigests: {}, devicePhases: 0, agentPhases: 0, agentResults: {}, decidedAt: null,
+            claimDeviceId: null, claimPhase: null, claimExpiresAt: null,
+        }),
+        uniques: [['id']],
+    },
+    aiActionPlanAction: { defaults: () => ({ after: [], accepted: false, state: 'pending', output: null }), uniques: [['planId', 'n']], id: nextCuid },
     aiThreadEnvelopeEvent: { defaults: () => ({ delegationId: null }), uniques: [['id']], id: nextCuid },
     organization: { defaults: () => ({ features: [], activeModules: {} }), uniques: [['id']] },
     orgMember: { defaults: () => ({}), uniques: [['id'], ['organizationId', 'userId']] },
@@ -95,6 +103,9 @@ function isNullType(v: unknown): boolean {
 }
 
 function same(a: unknown, b: unknown): boolean {
+    // `Prisma.DbNull` / `JsonNull` / `AnyNull` filtrent ou valent « nul » (colonnes Json?).
+    if (isNullType(a)) a = null;
+    if (isNullType(b)) b = null;
     if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
     if (a === undefined) a = null;
     if (b === undefined) b = null;
@@ -113,7 +124,7 @@ function matchOperators(value: unknown, ops: Record<string, unknown>): boolean {
         switch (op) {
             case 'equals': if (!same(value, arg)) return false; break;
             case 'not':
-                if (isPlainObject(arg)) { if (matchOperators(value, arg)) return false; }
+                if (isPlainObject(arg) && !isNullType(arg)) { if (matchOperators(value, arg)) return false; }
                 else if (same(value, arg)) return false;
                 break;
             case 'in': if (!(arg as unknown[]).some((a) => same(value, a))) return false; break;

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
 import { rt1EnvelopeBytes } from '@/services/aiRuntime/conversationE2ee.js';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
-import { call, makeTestDeps, startChannelApp, startUserApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { allowAutonomy, call, makeTestDeps, startChannelApp, startUserApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { defaultAiRuntimeRouteDeps } from '@/services/aiRuntime/runtimeRouteDeps.js';
 import { createAiRuntimeAdminRouter } from '../aiRuntimeAdmin.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
@@ -27,7 +27,7 @@ const DB_ = 'deleg-b';
 const DAY = 86_400_000;
 
 async function start(options: TestDepsOptions = {}): Promise<void> {
-    const t = makeTestDeps(fake, options);
+    const t = makeTestDeps(fake, { featurePolicy: allowAutonomy, ...options });
     recorded = t.recorded;
     server = await startChannelApp([
         createRuntimeDelegationsRouter(t.deps),
@@ -41,7 +41,7 @@ beforeEach(async () => {
     seedWorld(fake);
     const exp = new Date(fake.now().getTime() + DAY);
     for (const [id, userId] of [[DA, W.A], [DB_, W.B]] as const) {
-        fake.seed('aiRuntimeDelegation', {
+        fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
             id, userId, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(), expiresAt: exp, wrap: `srd1.${id}.x`,
             mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${userId}:${W.R1}`,
         });
@@ -458,7 +458,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         beforeEach(async () => {
             fake.seed('user', { id: D, publicKey: 'pk-d', publicSignKey: 'spk-d' });
             fake.seed('orgMember', { organizationId: W.O1, userId: D, role: 'MEMBER' });
-            const t = makeTestDeps(fake);
+            const t = makeTestDeps(fake, { featurePolicy: allowAutonomy });
             userRecorded = t.recorded;
             user = await startUserApp([['/api/orgs/:orgId/ai/runtime', createAiRuntimeAdminRouter(defaultAiRuntimeRouteDeps, t.deps)]]);
         });
@@ -484,7 +484,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         }
         function renew(): void {
             Object.assign(fake.rows('aiRuntimeDelegation').find((d) => d.id === DA)!, { status: 'superseded', activeKey: null });
-            fake.seed('aiRuntimeDelegation', {
+            fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
                 id: 'deleg-a-2', userId: W.A, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
                 wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.A}:${W.R1}`,
             });
@@ -543,7 +543,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
             const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
             const jwk = pair.publicKey.export({ format: 'jwk' });
             fake.seed('aiRuntime', { id: R3, orgId: W.O1, status: 'active', cskPublicKey: `{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}` });
-            fake.seed('aiRuntimeDelegation', {
+            fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
                 id: 'deleg-a-r3', userId: W.A, orgId: W.O1, runtimeId: R3, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
                 wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.A}:${R3}`,
             });
@@ -610,7 +610,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         });
 
         test('mutation : la délégation créatrice d’une AUTRE org ne fait pas du délégant un ayant droit', async () => {
-            fake.seed('aiRuntimeDelegation', {
+            fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
                 id: 'deleg-b-o2', userId: W.B, orgId: W.O2, runtimeId: W.R2, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
                 wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.B}:${W.R2}`,
             });

@@ -65,7 +65,9 @@ export type RuntimeChannelErrorCode =
     | 'rev_conflict'
     | 'invalid_body'
     | 'ai_disabled'
-    | 'not_found';
+    | 'not_found'
+    // 12 §10.4 : second verrou d'une délégation `auto` dont la politique d'org ne permet plus le mode autonome
+    | 'feature_not_allowed';
 
 /** Statut HTTP de chaque code (04 §8). */
 export const RUNTIME_CHANNEL_ERROR_STATUS: Readonly<Record<RuntimeChannelErrorCode, number>> = {
@@ -90,6 +92,7 @@ export const RUNTIME_CHANNEL_ERROR_STATUS: Readonly<Record<RuntimeChannelErrorCo
     invalid_body: 400,
     ai_disabled: 403,
     not_found: 404,
+    feature_not_allowed: 403,
 };
 
 /** Corps de toute réponse d'erreur du canal : un code machine, jamais de détail (00 §3.4). */

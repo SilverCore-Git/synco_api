@@ -198,8 +198,17 @@ export function checkEntryKind(entry: RawEntry): DelegationEntryInput | null {
     return { kind, ref: entry.ref, version: entry.version, ciphertext: entry.ciphertext };
 }
 
+/** Mandat v2 (03 §4.1, 12 §12.1) : empreinte SPKI de la clé RSA du propriétaire, 64 caractères hexadécimaux minuscules. */
+export const ownerRsaSpkiHexSchema = z.string().regex(/^[0-9a-f]{64}$/);
+export const DELEGATION_MODES = ['plan', 'auto'] as const;
+export type DelegationMode = (typeof DELEGATION_MODES)[number];
+
 export const delegationDepositSchema = z
     .object({
+        /** `1` si absent. `mode` et `ownerRsaSpkiHex` : obligatoires si `2`, interdits si `1` (refine ci-dessous). */
+        mandateVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+        mode: z.enum(DELEGATION_MODES).optional(),
+        ownerRsaSpkiHex: ownerRsaSpkiHexSchema.optional(),
         delegationId: idSchema,
         runtimeId: idSchema,
         scope: z.literal('org'),
@@ -209,7 +218,14 @@ export const delegationDepositSchema = z
         mandateSignature: mandateSignatureSchema,
         entries: z.array(rawEntrySchema).max(MAX_ENTRIES_PER_DELEGATION),
     })
-    .strict();
+    .strict()
+    .refine(
+        (b) =>
+            b.mandateVersion === 2
+                ? b.mode !== undefined && b.ownerRsaSpkiHex !== undefined
+                : b.mode === undefined && b.ownerRsaSpkiHex === undefined,
+        { message: 'mode et ownerRsaSpkiHex vont avec mandateVersion = 2, et seulement avec lui' },
+    );
 
 export const entriesAddSchema = z
     .object({ entries: z.array(rawEntrySchema).min(1).max(MAX_ENTRIES_PER_REQUEST) })

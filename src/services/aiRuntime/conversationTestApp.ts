@@ -52,6 +52,9 @@ function permission(role: string, isOwner: boolean): PermissionResult {
     return { role, isOwner, canWrite: true, isTargetOwner: false, permissions };
 }
 
+/** Politique d'org qui autorise et active le mode autonome (tests du mode `auto`). */
+export const allowAutonomy = (): FeatureDecision => ({ allowed: true, enabled: true });
+
 export function permissiveSessionAuthorization(fake: FakeDb): RequestHandler {
     return (req, res, next) => {
         const authId = req.header('x-synco-auth');

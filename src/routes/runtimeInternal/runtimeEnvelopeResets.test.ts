@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
-import { call, makeTestDeps, startChannelApp, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { allowAutonomy, call, makeTestDeps, startChannelApp, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, seedWorld } from '@/services/aiRuntime/conversationFixtures.js';
 import { runtimeChannelLogPath } from '@/services/aiRuntime/runtimeHttpPolicy.js';
 import { createRuntimeE2eeRouter } from './e2ee.js';
@@ -23,7 +23,7 @@ const get = async (q = '', headers: Record<string, string> = R1H) => call(url(q)
 const items = async (q = ''): Promise<Item[]> => ((await get(q)).body as Page).items;
 
 function delegation(id: string, userId: string, runtimeId: string, orgId: string, extra: Record<string, unknown> = {}): void {
-    fake.seed('aiRuntimeDelegation', {
+    fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
         id, userId, orgId, runtimeId, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY), wrap: 'srd1.x',
         mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${userId}:${runtimeId}`, ...extra,
     });
@@ -46,7 +46,7 @@ beforeEach(async () => {
     seedWorld(fake);
     delegation(DA, W.A, W.R1, W.O1);
     delegation(DB_, W.B, W.R1, W.O1);
-    const t = makeTestDeps(fake);
+    const t = makeTestDeps(fake, { featurePolicy: allowAutonomy });
     server = await startChannelApp([createRuntimeE2eeRouter(t.deps)]);
 });
 afterEach(async () => {

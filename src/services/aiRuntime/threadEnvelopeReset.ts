@@ -2,6 +2,7 @@ import type { PermissionResult } from '@/utils/getPermission.js';
 import { err, errorTag, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { threadOrg } from './conversationE2ee.js';
 import { ID_PATTERN } from './conversationValidation.js';
+import { isAutoDelegation, isAutonomyPermitted } from './autonomy.js';
 
 /**
  * Réparation d'une enveloppe `rt1` fausse (00 §6 Q21, décision PC23 : « la solution qui fixe le
@@ -54,7 +55,8 @@ export interface EnvelopeReposer {
  * Règle unique de « qui peut reposer » (relecture I2), partagée par la réinitialisation et par la route
  * S des réinitialisations en attente (L03f) : pour chaque délégation créatrice, son runtime doit être
  * encore appairé (actif, même org) et son délégant doit avoir une délégation ACTIVE et non expirée vers
- * lui, dans l'org. `activeDelegationId` est celle à signer. Une paire (runtime, délégant) une seule fois.
+ * lui, dans l'org, et cette délégation doit être `auto` et autorisée par la politique (12 §10.4).
+ * `activeDelegationId` est celle à signer. Une paire (runtime, délégant) une seule fois.
  */
 export async function activeReposers(
     ctx: ServiceCtx,
@@ -67,8 +69,12 @@ export async function activeReposers(
         if (!runtime || runtime.status !== 'active' || runtime.orgId !== orgId) continue;
         const active = await ctx.db.aiRuntimeDelegation.findFirst({
             where: { userId: d.userId, runtimeId: d.runtimeId, orgId, status: 'active', expiresAt: { gt: ctx.now } },
-            select: { id: true },
+            select: { id: true, mandateVersion: true, mode: true },
         });
+        // 12 §10.4 : seules les délégations `auto` autorisées par la politique reposent une enveloppe `rt1`
+        // (un client n'accepte plus une enveloppe `rt1` sous un mandat `plan`).
+        if (active && !isAutoDelegation(active)) continue;
+        if (active && !(await isAutonomyPermitted(ctx, orgId, d.userId))) continue;
         if (active && !reposers.some((r) => r.runtimeId === d.runtimeId && r.userId === d.userId)) {
             reposers.push({ runtimeId: d.runtimeId, userId: d.userId, activeDelegationId: active.id });
         }

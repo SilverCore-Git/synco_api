@@ -112,6 +112,9 @@ export interface DelegationView {
     status: string;
     runtimeStatus: string | null;
     entryCount: number;
+    /** Mandat v2 (03 §4.1) ; une délégation existante vaut `1` / `plan`. */
+    mandateVersion: number;
+    mode: string;
 }
 
 const toSecs = (d: Date): number => Math.floor(d.getTime() / 1000);
@@ -126,6 +129,13 @@ export async function depositDelegation(
     const eligible = await checkRuntimeEligibility(ctx, userId, orgId);
     if (!eligible.ok) return eligible;
     if (eligible.value.runtimeId !== body.runtimeId) return err('runtime_unavailable');
+    // Mode autonome (12 §11.3, §12.1) : « autorisé ET activé » par la politique de l'org, sinon refus.
+    const mandateVersion = body.mandateVersion ?? 1;
+    const mode = body.mode ?? 'plan';
+    if (mode === 'auto') {
+        const decision = await ctx.deps.isFeatureAllowed(orgId, userId, 'autonomous_mode');
+        if (!decision.allowed || !decision.enabled) return err('feature_not_allowed');
+    }
 
     const nowSecs = toSecs(ctx.now);
     const maxSecs = Math.floor(eligible.value.maxDelegationDays * 86_400);
@@ -166,6 +176,9 @@ export async function depositDelegation(
                     wrapHash: wrapHashOf(body.wrap),
                     status: 'active',
                     activeKey,
+                    mandateVersion,
+                    mode,
+                    ownerRsaSpkiHex: body.ownerRsaSpkiHex ?? null,
                 },
             });
             if (checked.value.length) {
@@ -201,6 +214,8 @@ export async function depositDelegation(
         status: 'active',
         runtimeStatus: null,
         entryCount: checked.value.length,
+        mandateVersion,
+        mode,
     });
 }
 
@@ -211,7 +226,7 @@ export async function findActiveDelegation(ctx: ServiceCtx, userId: string, orgI
         orderBy: { createdAt: 'desc' },
         select: {
             id: true, runtimeId: true, scope: true, issuedAt: true, expiresAt: true,
-            status: true, runtimeStatus: true,
+            status: true, runtimeStatus: true, mandateVersion: true, mode: true,
         },
     });
 }
@@ -229,6 +244,8 @@ export async function getCurrentDelegation(ctx: ServiceCtx, userId: string, orgI
         status: d.status,
         runtimeStatus: d.runtimeStatus,
         entryCount,
+        mandateVersion: d.mandateVersion,
+        mode: d.mode,
     };
 }
 
@@ -596,7 +613,7 @@ export async function getMandate(ctx: ServiceCtx, orgId: string, delegationId: s
         where: { id: delegationId, orgId },
         select: {
             id: true, userId: true, orgId: true, runtimeId: true, scope: true, issuedAt: true, expiresAt: true,
-            wrapHash: true, mandateSignature: true,
+            wrapHash: true, mandateSignature: true, mandateVersion: true, mode: true, ownerRsaSpkiHex: true,
         },
     });
     if (!d) return null;
@@ -611,6 +628,10 @@ export async function getMandate(ctx: ServiceCtx, orgId: string, delegationId: s
         exp: toSecs(d.expiresAt),
         wrapHash: d.wrapHash,
         signature: d.mandateSignature,
+        // Mandat v2 (03 §4.1) : `plan` et `null` pour une délégation v1.
+        version: d.mandateVersion,
+        mode: d.mandateVersion === 2 ? d.mode : 'plan',
+        ownerRsaSpkiHex: d.mandateVersion === 2 ? d.ownerRsaSpkiHex : null,
         certificate: runtime?.certificate ?? null,
     };
 }

@@ -61,6 +61,9 @@ export interface DelegationRow {
     userId: string;
     status: string;
     expiresAt: Date;
+    /** Mandat v2 (03 §4.1) : absent ou `1` = `plan` (échec fermé). */
+    mandateVersion?: number;
+    mode?: string;
 }
 
 export interface SessionRow {
@@ -205,7 +208,7 @@ export const prismaRuntimeStore: RuntimeStore = {
     async findDelegation(delegationId) {
         return (await db()).aiRuntimeDelegation.findUnique({
             where: { id: delegationId },
-            select: { id: true, runtimeId: true, orgId: true, userId: true, status: true, expiresAt: true },
+            select: { id: true, runtimeId: true, orgId: true, userId: true, status: true, expiresAt: true, mandateVersion: true, mode: true },
         });
     },
 

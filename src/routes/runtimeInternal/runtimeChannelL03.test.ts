@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
-import { call, makeTestDeps, startChannelApp, type Recorded, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { allowAutonomy, call, makeTestDeps, startChannelApp, type Recorded, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
 import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import type { ToolSpec } from '@/services/ai/toolRegistry.js';
@@ -61,7 +61,7 @@ beforeEach(async () => {
     executed.length = 0;
     const exp = new Date(fake.now().getTime() + DAY);
     const deleg = (id: string, userId: string, orgId: string, runtimeId: string) =>
-        fake.seed('aiRuntimeDelegation', {
+        fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
             id, userId, orgId, runtimeId, scope: 'org', issuedAt: fake.now(), expiresAt: exp, wrap: `srd1.${id}.x`,
             mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${userId}:${runtimeId}`,
         });
@@ -78,7 +78,7 @@ beforeEach(async () => {
     seedRuntimeConversation('conv-a2', W.A, W.O2, W.R2, DA2, 'auth-a2');
     fake.seed('encryptedSearchIndex', { workspaceId: W.S1, type: 't', resourceId: 'r', encryptedBlob: 'blob', iv: 'iv' });
 
-    const t = makeTestDeps(fake, { tools, policy: { toolPolicy: { delete_everything: 'deny' } } });
+    const t = makeTestDeps(fake, { tools, featurePolicy: allowAutonomy, policy: { toolPolicy: { delete_everything: 'deny' } } });
     recorded = t.recorded;
     server = await startChannelApp([
         createRuntimeDelegationsRouter(t.deps),
@@ -203,7 +203,7 @@ describe("A : même runtimeId rattaché à une autre org — rien n'est servi ho
     beforeEach(() => {
         // Reliquat d'un désappairage/réappairage : délégation active, entrées, conversation et
         // autorisation de l'org O2 rattachées à R1 (qui est aujourd'hui le runtime de O1).
-        fake.seed('aiRuntimeDelegation', {
+        fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
             id: 'deleg-x', userId: W.C, orgId: W.O2, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(),
             expiresAt: new Date(fake.now().getTime() + DAY), wrap: 'srd1.x.y', mandateSignature: 'sig', wrapHash: 'h',
             status: 'active', activeKey: `${W.C}:${W.R1}`,
@@ -662,7 +662,7 @@ describe('outils et push (04 §5, 07 §7)', () => {
 
     test('relecture I1 : envoi qui lève puis nouvel essai → notifiée ; un doublon ne consomme pas le plafond', async () => {
         await server.close();
-        const t = makeTestDeps(fake, { tools });
+        const t = makeTestDeps(fake, { tools, featurePolicy: allowAutonomy });
         let fail = true;
         const deps = {
             ...t.deps,
