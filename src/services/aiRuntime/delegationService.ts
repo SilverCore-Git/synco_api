@@ -501,12 +501,13 @@ async function closeAuthorizationsOf(
         where: { delegationId, revokedAt: null, activeSessionId: { not: null } },
         select: { sessionId: true },
     });
-    // `keepPaused` : les conversations en pause du retrait du mode autonome gardent leur autorisation.
+    // `keepPaused` (12 §11.4, « autres états inchangés ») : après un retrait `autonomy_withdrawn`, seules les conversations
+    // `queued` / `running` (jamais mises en pause) et celles finies (`failed`, dont `key_timeout`, `cancelled`) perdent leur autorisation.
     const paused = options.keepPaused
         ? new Set(
               (
                   await ctx.db.aiChatSession.findMany({
-                      where: { id: { in: auths.map((a) => a.sessionId) }, regime: 'runtime', status: 'awaiting_key', awaitingKey: { startsWith: 'delegation:' } },
+                      where: { id: { in: auths.map((a) => a.sessionId) }, regime: 'runtime', status: { notIn: ['queued', 'running', 'failed', 'cancelled'] } },
                       select: { id: true },
                   })
               ).map((s) => s.id),
@@ -543,9 +544,10 @@ export async function sweepOrphanAuthorizations(ctx: ServiceCtx): Promise<number
         select: { id: true },
     });
     const liveIds = new Set(live.map((d) => d.id));
-    // Exception (PC45, 12 §11.4) : autorisation d'une conversation EN PAUSE par le retrait du mode autonome
-    // (délégation révoquée `autonomy_withdrawn`, conversation `awaiting_key` `delegation:<runtimeId>`) : conservée
-    // jusqu'au dépôt suivant ou à `key_timeout`. Une autre autorisation de cette délégation reste close.
+    // Exception (PC45, 12 §11.4) : délégation révoquée `autonomy_withdrawn` : les conversations en pause
+    // (`awaiting_key` `delegation:<runtimeId>`) et celles dans un autre état (`awaiting_confirmation`, `idle`…) gardent
+    // leur autorisation jusqu'au dépôt suivant ou à `key_timeout` ; `queued` / `running` (jamais en pause) et les
+    // conversations finies restent closes.
     const withdrawn = await ctx.db.aiRuntimeDelegation.findMany({
         where: { id: { in: ids }, status: 'revoked', revokedReason: AUTONOMY_WITHDRAWN },
         select: { id: true },

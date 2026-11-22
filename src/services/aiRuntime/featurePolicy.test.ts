@@ -272,13 +272,22 @@ describe('conversations en pause : exemption du balayage, reprise au dépôt (PC
         await setMode(ctx, W.O1, 'autonomous_mode', 'none', W.A);
     }
 
-    test('sweepOrphanAuthorizations garde l autorisation d une conversation en pause, ferme les autres de la même délégation', async () => {
+    test('sweepOrphanAuthorizations garde l autorisation des conversations en pause ET de celles dans un autre état (12 §11.4)', async () => {
         await paused();
         await sweepOrphanAuthorizations(ctx);
         expect(fake.rows('aiSessionAuthorization').find((a) => a.id === 'auth-s-b')).toMatchObject({ activeSessionId: 's-b', revokedAt: null });
         expect(session('s-b')).toMatchObject({ regime: 'runtime', status: 'awaiting_key' });
-        // s-b3 n'était pas en pause : sortie du régime runtime comme pour toute autorisation orpheline
-        expect(session('s-b3').regime).toBe('client');
+        // s-b3 (awaiting_confirmation) : « autres états inchangés », autorisation et régime gardés
+        expect(fake.rows('aiSessionAuthorization').find((a) => a.id === 'auth-s-b3')).toMatchObject({ activeSessionId: 's-b3', revokedAt: null });
+        expect(session('s-b3')).toMatchObject({ regime: 'runtime', status: 'awaiting_confirmation' });
+    });
+
+    test('une conversation encore queued / running d une délégation retirée perd son autorisation (jamais mise en pause)', async () => {
+        await paused();
+        conversation('s-late', W.B, 'd-b', 'running');
+        await sweepOrphanAuthorizations(ctx);
+        expect(fake.rows('aiSessionAuthorization').find((a) => a.id === 'auth-s-late')).toMatchObject({ activeSessionId: null });
+        expect(fake.rows('aiSessionAuthorization').find((a) => a.id === 'auth-s-b3')).toMatchObject({ activeSessionId: 's-b3' });
     });
 
     test('au-delà de keyTimeoutSecs : failed key_timeout, puis l autorisation n est plus exemptée', async () => {
