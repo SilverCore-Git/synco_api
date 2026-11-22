@@ -19,12 +19,35 @@ export const PLAN_BODY_LIMIT_BYTES = 1024 * 1024;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
-/** Date du plan : secondes Unix (entier) ou ISO 8601, comme le plan clair (12 §3.2) ou le reste du canal. */
-const timeSchema = z.union([z.number().int().min(0).max(4_102_444_800), z.string().min(10).max(40)]);
+/**
+ * ISO 8601 strict : date et heure complètes avec fuseau (`Z` ou `±hh:mm`), fraction de seconde facultative. Aucun format
+ * que `Date.parse` tolère par ailleurs (« 2026 », « Nov 3 », sans fuseau, heure locale) : un plan ne dépend jamais du
+ * fuseau du serveur ni d'une heuristique d'interprétation.
+ */
+const ISO_8601 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function parseIso(value: string): Date | null {
+    const m = ISO_8601.exec(value);
+    if (!m) return null;
+    const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+    if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) return null;
+    // Jour du mois : jamais de report (30 février).
+    if (day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return null;
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Date du plan : secondes Unix (entier) ou ISO 8601 strict (12 §3.2). */
+const timeSchema = z.union([
+    z.number().int().min(0).max(4_102_444_800),
+    z.string().max(40).refine((v) => parseIso(v) !== null),
+]);
 
 export function parsePlanTime(value: number | string): Date | null {
-    const d = typeof value === 'number' ? new Date(value * 1000) : new Date(value);
-    return Number.isNaN(d.getTime()) ? null : d;
+    if (typeof value === 'number') {
+        return Number.isSafeInteger(value) && value >= 0 && value <= 4_102_444_800 ? new Date(value * 1000) : null;
+    }
+    return parseIso(value);
 }
 
 export const planMetaSchema = z

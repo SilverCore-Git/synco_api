@@ -214,6 +214,15 @@ describe('POST …/plans : transcript et plan dans une transaction (12 §12.2)',
         ['expiresAt au-delà du délai de l’org + 300 s', { plan: { expiresAt: T0 + 604_800 + 301 } }],
         ['createdAt ≥ expiresAt', { plan: { createdAt: T0 + 7200 } }],
         ['champ inconnu', { extra: { foo: 1 } }],
+        // Dates : ISO 8601 strict ou secondes Unix seulement (revue L03g, point 9) ; Date.parse permissif refusé.
+        ['date au format libre', { plan: { expiresAt: 'Nov 20 2026 10:00:00 GMT' } }],
+        ['date RFC 2822', { plan: { expiresAt: 'Fri, 20 Nov 2026 10:00:00 GMT' } }],
+        ['date ISO sans fuseau', { plan: { expiresAt: '2026-11-20T10:00:00' } }],
+        ['date ISO sans heure', { plan: { expiresAt: '2026-11-20' } }],
+        ['jour inexistant (30 février)', { plan: { createdAt: '2026-02-30T10:00:00Z' } }],
+        ['heure 24', { plan: { createdAt: '2026-11-17T24:00:00Z' } }],
+        ['secondes Unix en chaîne', { plan: { expiresAt: String(T0 + 3600) } }],
+        ['secondes Unix décimales', { plan: { expiresAt: T0 + 3600.5 } }],
     ])('400 invalid_body : %s', async (_name, o) => {
         const body = createBody(o as Parameters<typeof createBody>[0]);
         expect((await create(body)).body).toEqual({ error: 'invalid_body' });
