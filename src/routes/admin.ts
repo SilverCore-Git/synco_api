@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { deleteOrganizationWithPolicies } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import { prisma } from '@/lib/prisma.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
@@ -812,7 +813,7 @@ router.delete('/organizations/:id', async (req: Request, res: Response): Promise
     try {
         const id = String(req.params.id);
         // Prisma cascade delete will remove associated spaces, members, files, etc.
-        await prisma.organization.delete({ where: { id } });
+        await deleteOrganizationWithPolicies(id);
         res.json({ success: true });
     } catch (error) {
         console.error(`[ADMIN] Erreur lors de la suppression de l'organisation ${req.params.id}:`, error);

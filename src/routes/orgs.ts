@@ -8,6 +8,7 @@ import { getAdminClient } from '@/lib/keycloak.js';
 import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
 import { applyAiConfigUpdate, AiConfigError } from '@/services/ai/orgAiConfig.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
+import { deleteOrganizationWithPolicies } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { countPendingNamedInvites } from '@/services/orgMemberLimit.js';
 
@@ -460,9 +461,7 @@ router.delete('/:orgId', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    await prisma.organization.delete({
-      where: { id: orgId },
-    });
+    await deleteOrganizationWithPolicies(orgId);
 
     res.status(204).send();
 

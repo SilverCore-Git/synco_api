@@ -129,6 +129,18 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
     prisma.agendaFeedToken.deleteMany({ where: { userId, organizationId: orgId } }),
   ]);
 
+  // Politiques d'org des fonctionnalités IA (L03h, 07 §10) : ses lignes de liste et son opt-in partent avec lui. Hors de la
+  // transaction ci-dessus : l'expulsion ne doit pas échouer sur ce nettoyage (ses délégations sont révoquées plus bas,
+  // et sans appartenance à l'org une ligne de liste ne donne aucun droit).
+  try {
+    await prisma.$transaction([
+      prisma.aiFeaturePolicyMember.deleteMany({ where: { orgId, userId } }),
+      prisma.aiFeatureOptIn.deleteMany({ where: { orgId, userId } }),
+    ]);
+  } catch (error) {
+    console.error('[membershipRevocation] politiques IA du membre non supprimées:', errorTag(error));
+  }
+
   invalidateUserPermissions(userId);
 
   // Le canal temps réel doit cesser immédiatement : sans ça, le socket
