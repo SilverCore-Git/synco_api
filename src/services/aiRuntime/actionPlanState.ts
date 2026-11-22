@@ -192,6 +192,31 @@ export async function recordPlanEvent(db: Pick<PlanDb, 'aiChatSessionEvent'>, se
     await db.aiChatSessionEvent.create({ data: { sessionId, type, actor, code } });
 }
 
+/**
+ * Arrêt d'un plan en cours (PC55, PC70) : plus aucune nouvelle action (`pending` → `skipped`), les `executing` vont à leur
+ * terme, claim libéré, liens objet purgés, dépôt `stop:<planId>` dans la boîte (le runtime en tire le bilan). `false` si le plan
+ * n'était plus `accepted`/`executing` (déjà arrêté ou clos par une transition concurrente) : rien n'est écrit.
+ */
+export async function stopRunningPlan(
+    db: Pick<Db, 'aiActionPlan' | 'aiActionPlanAction' | 'aiChatSessionEvent' | 'aiChatInboxItem'>,
+    sessionId: string,
+    planId: string,
+): Promise<boolean> {
+    const upd = await db.aiActionPlan.updateMany({
+        where: { id: planId, status: { in: [...RUNNING_PLAN_STATUSES] } },
+        data: { status: 'stopped', claimDeviceId: null, claimPhase: null, claimExpiresAt: null },
+    });
+    if (upd.count !== 1) return false;
+    await db.aiActionPlanAction.updateMany({ where: { planId, state: 'pending' }, data: { state: 'skipped' } });
+    await purgePlanOutputs(db, planId);
+    await db.aiChatInboxItem.createMany({
+        data: [{ id: `stop:${planId}`, sessionId, kind: 'plan_decision', payload: JSON.stringify({ planId, decision: 'stop' }), source: 'api' }],
+        skipDuplicates: true,
+    });
+    await recordPlanEvent(db, sessionId, 'plan_status', 'api', 'stopped');
+    return true;
+}
+
 /** `pending` → `skipped` pour les dépendantes transitives de `roots` (PC54), quel que soit leur exécutant. */
 export async function skipDependents(db: Pick<PlanDb, 'aiActionPlanAction'>, planId: string, roots: readonly number[]): Promise<number[]> {
     if (!roots.length) return [];

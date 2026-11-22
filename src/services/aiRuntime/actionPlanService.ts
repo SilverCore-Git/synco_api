@@ -8,7 +8,6 @@ import {
     deviceBusy,
     isRunningPlan,
     loadActions,
-    purgePlanOutputs,
     recordPlanEvent,
     releaseExpiredClaim,
     settlePlan,
@@ -18,6 +17,7 @@ import {
     type PlanRow,
     type PlanView,
     readServerDigests,
+    stopRunningPlan,
 } from './actionPlanState.js';
 import {
     parsePlanTime,
@@ -443,19 +443,7 @@ export async function stopPlan(ctx: ServiceCtx, scope: UserScope, planId: string
 
     try {
         const queued = await ctx.db.$transaction(async (tx) => {
-            const upd = await tx.aiActionPlan.updateMany({
-                where: { id: plan.id, status: { in: ['accepted', 'executing'] } },
-                data: { status: 'stopped', claimDeviceId: null, claimPhase: null, claimExpiresAt: null },
-            });
-            if (upd.count !== 1) throw new AbortTx('plan_not_executing');
-            await tx.aiActionPlanAction.updateMany({ where: { planId: plan.id, state: 'pending' }, data: { state: 'skipped' } });
-            await purgePlanOutputs(tx, plan.id);
-            const payload: DecisionPayload = { planId: plan.id, decision: 'stop' };
-            await tx.aiChatInboxItem.createMany({
-                data: [{ id: `stop:${plan.id}`, sessionId: scope.sessionId, kind: 'plan_decision', payload: JSON.stringify(payload), source: 'api' }],
-                skipDuplicates: true,
-            });
-            await recordPlanEvent(tx, scope.sessionId, 'plan_status', 'api', 'stopped');
+            if (!(await stopRunningPlan(tx, scope.sessionId, plan.id))) throw new AbortTx('plan_not_executing');
             return queueSession(tx, scope.sessionId, ctx.now);
         });
         if (queued) await afterQueued(ctx, sessionRef(scope, session.value));

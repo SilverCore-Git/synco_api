@@ -618,6 +618,49 @@ describe('arrêt du plan (12 §8.6)', () => {
         expect(fake.rows('aiActionPlanAction').every((a) => a.output === null)).toBe(true);
     });
 
+    describe('cancel de la conversation = stop du plan (PC70)', () => {
+        const cancel = (id = 'c1') => post('/inbox', { t: 'cancel', id });
+
+        test('plan stopped, rien de nouveau ne démarre, l’action executing va à son terme, bilan demandé (queued + réveil), conversation non annulée', async () => {
+            const r = await cancel();
+            expect(r.status).toBe(201);
+            expect(r.body).toMatchObject({ id: 'cancel:c1', status: 'queued' });
+            expect(planRow()).toMatchObject({ status: 'stopped', claimDeviceId: null });
+            expect(states()).toEqual(['executing', 'skipped', 'skipped']);
+            expect(session().status).toBe('queued');
+            expect(wakes()).toHaveLength(1);
+            expect(JSON.parse(String(fake.rows('aiChatInboxItem').find((i) => i.id === `stop:${PLAN}`)!.payload))).toEqual({ planId: PLAN, decision: 'stop' });
+            expect(events('plan_status').map((e) => e.code)).toContain('stopped');
+            expect((await progress(DEV1, 2, 'executing')).body).toEqual({ error: 'plan_not_executing' });
+            expect((await progress(DEV1, 1, 'done')).status).toBe(200);
+            expect(states()[0]).toBe('done');
+        });
+
+        test('rejeu du même cancel : idempotent, la conversation reste queued (non annulée)', async () => {
+            await cancel();
+            const r = await cancel();
+            expect(r.status).toBe(200);
+            expect(r.body).toMatchObject({ id: 'cancel:c1', status: 'queued' });
+            expect(session().status).toBe('queued');
+            expect(wakes()).toHaveLength(1);
+            expect(fake.rows('aiChatInboxItem').filter((i) => i.id === `stop:${PLAN}`)).toHaveLength(1);
+        });
+
+        test('les messages ne sont plus retenus après l’arrêt : le suivant remet la conversation en route', async () => {
+            await cancel();
+            session().status = 'idle';
+            const r = await post('/inbox', { t: 'message', id: 'm2', content: gcm1('m2'), createdAt: '2026-11-18T10:00:00.000Z' });
+            expect(r.body).toMatchObject({ status: 'queued' });
+            expect(wakes()).toHaveLength(2);
+        });
+
+        test('sans plan en cours : le cancel suit la règle ordinaire (conversation cancelled)', async () => {
+            planRow().status = 'done';
+            expect((await cancel()).body).toMatchObject({ status: 'cancelled' });
+            expect(planRow().status).toBe('done');
+        });
+    });
+
     test('rejeu : 200 ; plan proposé ou autre état terminal : plan_not_executing', async () => {
         await post(`/plans/${PLAN}/stop`, {});
         expect((await post(`/plans/${PLAN}/stop`, {})).status).toBe(200);

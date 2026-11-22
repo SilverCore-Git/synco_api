@@ -16,7 +16,7 @@ import {
 import { checkSwitchToRuntime, inboxTransition, pushForStatus, wakeReason } from './conversationState.js';
 import { AbortTx, err, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { z } from 'zod';
-import { hasRunningPlan, rejectProposedPlanOnMessage } from './actionPlanState.js';
+import { hasRunningPlan, rejectProposedPlanOnMessage, stopRunningPlan } from './actionPlanState.js';
 
 /**
  * Cycle de vie d'une conversation côté API : bascule local ↔ runtime (03 §6.4, 04 §5, 08 §3),
@@ -404,6 +404,13 @@ export async function depositInboxItem(
 ): Promise<Result<InboxDepositResult>> {
     const id = inboxItemId(frame);
     const existing = await ctx.db.aiChatInboxItem.findFirst({ where: { sessionId: session.id, id }, select: { id: true } });
+    // PC70 : `cancel` pendant un plan accepté vaut `stop` du plan (le plan s'arrête, les actions déjà `executing` vont à
+    // leur terme, le runtime fait le bilan) ; la conversation n'est PAS annulée. Le `cancel` est gardé consommé : il sert
+    // seulement de marque d'idempotence, le worker ne le rejoue pas.
+    if (frame.t === 'cancel' && !existing) {
+        const stopped = await cancelAsPlanStop(ctx, session, frame);
+        if (stopped) return ok({ id, status: stopped.status, duplicate: false });
+    }
     if (!existing) {
         const pending = await ctx.db.aiChatInboxItem.count({ where: { sessionId: session.id, consumedAt: null } });
         if (pending >= MAX_UNCONSUMED_INBOX) return err('inbox_full');
@@ -465,6 +472,45 @@ export async function depositInboxItem(
         }
     }
     return ok({ id, status, duplicate: !!existing });
+}
+
+/**
+ * PC70 : si la conversation a un plan `accepted`/`executing`, l'arrête (même effet que `POST …/stop`) dans la transaction
+ * qui dépose le `cancel` consommé, puis repasse la conversation `awaiting_confirmation` → `queued` (bilan) et réveille le
+ * runtime. `null` s'il n'y a aucun plan en cours : le `cancel` suit alors la règle ordinaire.
+ */
+async function cancelAsPlanStop(
+    ctx: ServiceCtx,
+    session: { id: string; userId: string; orgId: string },
+    frame: InboxFrame,
+): Promise<{ status: string } | null> {
+    const itemId = inboxItemId(frame);
+    const plan = await ctx.db.aiActionPlan.findFirst({ where: { sessionId: session.id, status: { in: ['accepted', 'executing'] } }, select: { id: true } });
+    if (!plan) return null;
+    const result = await ctx.db.$transaction(async (tx) => {
+        if (!(await stopRunningPlan(tx, session.id, plan.id))) return null;
+        await tx.aiChatInboxItem.createMany({
+            data: [{ id: itemId, sessionId: session.id, kind: 'cancel', payload: JSON.stringify(inboxPayload(frame)), source: 'api', consumedAt: ctx.now }],
+            skipDuplicates: true,
+        });
+        const moved = await tx.aiChatSession.updateMany({
+            where: { id: session.id, regime: 'runtime', status: 'awaiting_confirmation' },
+            data: { status: 'queued', statusChangedAt: ctx.now, lastErrorCode: null, awaitingKey: null },
+        });
+        return { queued: moved.count === 1 };
+    });
+    const current = await ctx.db.aiChatSession.findUnique({ where: { id: session.id }, select: { status: true, runtimeId: true } });
+    if (result?.queued) {
+        await recordStatusChange(ctx, {
+            sessionId: session.id, userId: session.userId, orgId: session.orgId,
+            from: 'awaiting_confirmation', to: 'queued', actor: 'api', code: null, regime: 'runtime',
+        });
+        const auth = await findActiveAuthorization(ctx, session.id);
+        if (auth && current?.runtimeId) {
+            await ctx.deps.notifyRuntime(current.runtimeId, { type: 'conversation.wake', sessionId: session.id, authId: auth.id, reason: 'decision' });
+        }
+    }
+    return result === null ? null : { status: current?.status ?? 'queued' };
 }
 
 /** Push d'une transition écrite par l'API elle-même (délais dépassés, 08 §2). */
