@@ -188,6 +188,19 @@ describe('POST …/plans : transcript et plan dans une transaction (12 §12.2)',
         expect((await create(createBody({ plan: { createdAt: iso(0), expiresAt: iso(3_600_000) } }))).status).toBe(201);
     });
 
+    test('planId pris dans une autre conversation ou une autre org : refus générique, jamais plan_exists (pas d’oracle, revue L03g, point 12)', async () => {
+        seedPlan([{ executor: 'device' }], { id: PLAN, sessionId: 'conv-b', userId: W.B, orgId: W.O2, status: 'proposed' });
+        const before = fake.rows('aiActionPlan').length;
+        const r = await create();
+        expect(r.body).toEqual({ error: 'invalid_body' });
+        expect(JSON.stringify(r.body)).not.toContain('plan_exists');
+        expect(fake.rows('aiActionPlan')).toHaveLength(before);
+        expect(session()).toMatchObject({ status: 'running', rev: 1 });
+        // Même organisation, autre conversation : pas plus d'indication.
+        fake.rows('aiActionPlan')[0].orgId = W.O1;
+        expect((await create()).body).toEqual({ error: 'invalid_body' });
+    });
+
     test('plan_exists : même planId, ou un plan encore vivant dans la conversation', async () => {
         seedPlan([{ executor: 'device' }], { id: 'other', status: 'proposed' });
         expect((await create()).body).toEqual({ error: 'plan_exists' });

@@ -135,6 +135,10 @@ const sessionRef = (scope: UserScope, session: { runtimeId: string | null }): Se
 // Création par le runtime (POST …/plans)
 // ---------------------------------------------------------------------------
 
+async function inScope(ctx: ServiceCtx, planId: string, sessionId: string, orgId: string): Promise<boolean> {
+    return !!(await ctx.db.aiActionPlan.findFirst({ where: { id: planId, sessionId, orgId }, select: { id: true } }));
+}
+
 /**
  * Transcript écrit ET ligne `AiActionPlan` + une ligne par action créées dans UNE transaction ; statut
  * `awaiting_confirmation`, plan `proposed`. Contrôles de forme en temps linéaire (PC61, `checkPlanShape`) ;
@@ -158,7 +162,9 @@ export async function createPlan(
     if (expiresAt.getTime() <= now || expiresAt.getTime() > now + (confirmationTimeoutSecs + 300) * 1000) return err('invalid_body');
 
     const sessionId = conv.session.id;
-    if (await ctx.db.aiActionPlan.findUnique({ where: { id: plan.planId }, select: { id: true } })) return err('plan_exists');
+    // `plan_exists` ne sort que pour un plan de CETTE conversation et de cette org : un identifiant pris ailleurs ne doit pas
+    // servir d'oracle (il aboutit plus bas à un refus générique `invalid_body`).
+    if (await inScope(ctx, plan.planId, sessionId, conv.session.orgId)) return err('plan_exists');
     // Un seul `pendingToolCall` par conversation : un plan encore vivant interdit d'en proposer un autre.
     if (await ctx.db.aiActionPlan.findFirst({ where: { sessionId, status: { in: [...LIVE_PLAN_STATUSES] } }, select: { id: true } })) {
         return err('plan_exists');
@@ -210,7 +216,7 @@ export async function createPlan(
         return ok({ rev, planId: plan.planId });
     } catch (e) {
         if (e instanceof AbortTx) return err(await classifyConflict(ctx, runtimeId, sessionId, body.leaseEpoch));
-        if (isUniqueViolation(e)) return err('plan_exists');
+        if (isUniqueViolation(e)) return err((await inScope(ctx, plan.planId, sessionId, conv.session.orgId)) ? 'plan_exists' : 'invalid_body');
         throw e;
     }
 }
