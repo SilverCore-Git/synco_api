@@ -60,6 +60,8 @@ export const DATA_CATALOG = [
         legalBasis: 'legitimate_interest', legalReviewed: false,
         retention: {
             kind: 'lifetime', lifetimeOf: 'ban', orgOverridable: false,
+            // « puis 1 an » : proposition de C2, non décidée (absente de PC68).
+            variants: [{ when: 'après la levée du bannissement', days: 365, decision: 'PENDING_LEGAL' }],
             summary: 'Pendant le bannissement, puis 1 an [À VALIDER PAR UN JURISTE]',
         },
         earlyDeletion: ['levée du bannissement : motif effacé'],
@@ -706,7 +708,8 @@ export const DATA_CATALOG = [
         legalBasis: 'legal_obligation', legalReviewed: false,
         retention: {
             kind: 'fixed', days: 365, decision: 'PC68', orgOverridable: false,
-            variants: [{ when: "consultation d'une fiche personne", days: 1095 }],
+            // PC68 ne couvre que le journal admin d'un an : les 3 ans des consultations de fiches restent à valider.
+            variants: [{ when: "consultation d'une fiche personne", days: 1095, decision: 'PENDING_LEGAL' }],
             summary: '1 an ; 3 ans pour les consultations de fiches [À VALIDER PAR UN JURISTE]',
         },
         earlyDeletion: [],

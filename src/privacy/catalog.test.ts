@@ -23,16 +23,28 @@ const schemaFields = new Map(
 );
 
 /**
- * LISTE D'ATTENTE. Modèles annoncés par un lot parallèle et pas encore dans le schéma de cette
- * branche : ils figurent dans `plannedModels` de l'entrée indiquée.
+ * LISTE D'ATTENTE. Tout modèle de `plannedModels` doit y figurer, avec son entrée et le lot qui le
+ * crée : ils ne sont pas encore dans le schéma de cette branche.
  *
  * Consigne au merge : quand le modèle arrive dans `prisma/schema.prisma`, le test « aucun modèle
  * prévu n'existe déjà » échoue. Déplacer alors le nom de `plannedModels` vers `models` dans
  * `catalog.ts`, ajouter l'ancre de la durée (`retention.anchor`), puis retirer la ligne ci-dessous.
  */
-const AWAITING_PARALLEL_LOTS: Readonly<Record<string, string>> = {
-    AiActionPlan: 'ai.actionPlans', // L03g (C1)
-    AiActionPlanAction: 'ai.actionPlans', // L03g (C1)
+const AWAITING_PARALLEL_LOTS: Readonly<Record<string, { readonly entry: string; readonly lot: string }>> = {
+    AiActionPlan: { entry: 'ai.actionPlans', lot: 'L03g (C1)' },
+    AiActionPlanAction: { entry: 'ai.actionPlans', lot: 'L03g (C1)' },
+    AiFeaturePolicyEvent: { entry: 'ai.policyEvents', lot: 'L00f (PC48)' },
+    AiFeaturePolicy: { entry: 'ai.policies', lot: 'C1' },
+    AiFeaturePolicyMember: { entry: 'ai.policies', lot: 'C1' },
+    AiFeatureOptIn: { entry: 'ai.policies', lot: 'C1' },
+    PrivacyGrant: { entry: 'staff.grants', lot: 'R3/R4 (PC67)' },
+    PrivacyRequest: { entry: 'privacy.requests', lot: 'R4' },
+    PrivacyAdminLog: { entry: 'privacy.adminLog', lot: 'R3' },
+    PrivacyExport: { entry: 'privacy.exports', lot: 'R4' },
+    DeletedSubject: { entry: 'privacy.tombstones', lot: 'R2' },
+    PrivacyRetentionOverride: { entry: 'privacy.settings', lot: 'R1' },
+    PrivacyJobRun: { entry: 'privacy.settings', lot: 'R1' },
+    PrivacySizeSnapshot: { entry: 'privacy.settings', lot: 'R3' },
 };
 
 function anchorsOf(entry: DataType): RetentionAnchor[] {
@@ -99,11 +111,18 @@ describe('catalogue : exhaustivité (DMMF)', () => {
         expect(arrived, 'voir la consigne de AWAITING_PARALLEL_LOTS dans ce fichier').toEqual([]);
     });
 
-    test("liste d'attente : les modèles de L03g sont prévus dans la bonne entrée", () => {
-        for (const [model, entryId] of Object.entries(AWAITING_PARALLEL_LOTS)) {
+    test("liste d'attente : chaque modèle attendu est prévu dans la bonne entrée", () => {
+        for (const [model, { entry: entryId }] of Object.entries(AWAITING_PARALLEL_LOTS)) {
             const entry = entries.find((candidate) => candidate.id === entryId);
             expect(entry?.plannedModels ?? [], `${model} attendu dans ${entryId}`).toContain(model);
         }
+    });
+
+    test("liste d'attente : aucun modèle prévu hors de la liste", () => {
+        const unlisted = entries.flatMap((entry) =>
+            (entry.plannedModels ?? []).filter((model) => AWAITING_PARALLEL_LOTS[model]?.entry !== entry.id).map((model) => `${entry.id} → ${model}`),
+        );
+        expect(unlisted, "ajouter le modèle à AWAITING_PARALLEL_LOTS, avec son entrée et son lot").toEqual([]);
     });
 
     test('un modèle prévu ne figure que dans une entrée', () => {
@@ -188,7 +207,26 @@ describe('catalogue : durées', () => {
         }
     });
 
-    test('durées décidées figées (PC22, PC29, PC48, PC64, PC65, PC68)', () => {
+    test('bornes et réglage par org figés', () => {
+        const bounds = Object.fromEntries(
+            entries
+                .filter((entry) => entry.retention.minDays !== undefined || entry.retention.maxDays !== undefined || entry.retention.orgOverridable)
+                .map((entry) => [entry.id, [entry.retention.minDays, entry.retention.maxDays, entry.retention.orgOverridable]]),
+        );
+        expect(bounds).toEqual({
+            'content.messages': [30, undefined, false],
+            'content.dm': [30, undefined, false],
+            'content.files': [30, undefined, false],
+            'content.tasks': [30, undefined, false],
+            'content.taskEvents': [90, 1825, false],
+            'calendar.events': [30, undefined, false],
+            notifications: [35, 365, false],
+            'ai.sessions': [30, undefined, false],
+            'ai.actionPlans': [7, 365, true],
+        });
+    });
+
+    test('durées décidées figées (PC22, PC29, PC48, PC64, PC65, PC68, PENDING_LEGAL)', () => {
         const frozen = Object.fromEntries(
             entries
                 .filter((entry) => entry.retention.decision !== undefined || entry.retention.variants?.some((variant) => variant.decision !== undefined))
@@ -203,6 +241,7 @@ describe('catalogue : durées', () => {
         );
         expect(frozen).toEqual({
             'account.profile': { decision: undefined, days: undefined, variants: [['PC64', 1095]] },
+            'account.ban': { decision: undefined, days: undefined, variants: [['PENDING_LEGAL', 365]] },
             'content.messages': { decision: 'PC65', days: undefined, variants: [] },
             'content.dm': { decision: 'PC65', days: undefined, variants: [] },
             'content.files': { decision: 'PC65', days: undefined, variants: [] },
@@ -218,7 +257,7 @@ describe('catalogue : durées', () => {
             'ai.policyEvents': { decision: 'PC48', days: 365, variants: [] },
             'support.tickets': { decision: 'PC68', days: 365, variants: [] },
             'privacy.requests': { decision: 'PC68', days: 1095, variants: [] },
-            'privacy.adminLog': { decision: 'PC68', days: 365, variants: [[undefined, 1095]] },
+            'privacy.adminLog': { decision: 'PC68', days: 365, variants: [['PENDING_LEGAL', 1095]] },
             'ext.appLogs': { decision: 'PC68', days: 14, variants: [] },
             'ext.proxyLogs': { decision: 'PC68', days: 14, variants: [] },
             'ext.backups': { decision: 'PC68', days: 30, variants: [] },
