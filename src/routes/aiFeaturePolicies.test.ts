@@ -160,9 +160,9 @@ describe('membres', () => {
         expect(await call(url('/autonomous_mode/members'), 'POST', as(W.A), { userIds: ids })).toEqual({ status: 200, body: { added: 100 } });
     });
 
-    test('POST 400 : la liste n\'existe qu\'en mode list', async () => {
+    test('POST 409 policy_not_list : la liste n\'existe qu\'en mode list', async () => {
         policyRow('autonomous_mode', 'all');
-        expect((await call(url('/autonomous_mode/members'), 'POST', as(W.A), { userIds: [W.B] })).status).toBe(400);
+        expect(await call(url('/autonomous_mode/members'), 'POST', as(W.A), { userIds: [W.B] })).toEqual({ status: 409, body: { error: 'policy_not_list' } });
     });
 
     test('POST /remove : retire, idempotent, revoked = délégations auto retirées', async () => {

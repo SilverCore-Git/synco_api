@@ -391,7 +391,7 @@ describe('liste de membres', () => {
 
     test('ajout idempotent ; mode autre que list refusé ; plafond de 1 000 (PC30)', async () => {
         policyRow('autonomous_mode', 'all');
-        expect(await addMembers(ctx, W.O1, 'autonomous_mode', [W.B], W.A)).toEqual({ ok: false, code: 'invalid_body' });
+        expect(await addMembers(ctx, W.O1, 'autonomous_mode', [W.B], W.A)).toEqual({ ok: false, code: 'policy_not_list' });
         fake.rows('aiFeaturePolicy')[0].mode = 'list';
         expect(await addMembers(ctx, W.O1, 'autonomous_mode', [W.B, W.B], W.A)).toEqual({ ok: true, value: { added: 1 } });
         expect(await addMembers(ctx, W.O1, 'autonomous_mode', [W.B], W.A)).toEqual({ ok: true, value: { added: 0 } });

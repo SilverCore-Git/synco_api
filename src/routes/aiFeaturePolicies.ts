@@ -26,7 +26,7 @@ import type { PermissionResult } from '@/utils/getPermission.js';
  *   GET    /                                  [admin]  { policies: [{ feature, mode, memberCount, enabledCount, updatedAt, updatedBy }] }
  *   PUT    /:feature                          [admin]  { mode } → { feature, mode, revoked }        400 · 403 · 404 · 409 feature_reserved
  *   GET    /:feature/members                  [admin]  ?after=&limit=1..100&q= → { members: [{ userId, addedAt, enabled }], next }
- *   POST   /:feature/members                  [admin]  { userIds: [1..100] } (membres de l'org) → { added }
+ *   POST   /:feature/members                  [admin]  { userIds: [1..100] } (membres de l'org) → { added }  409 policy_not_list (mode ≠ list)
  *   POST   /:feature/members/remove           [admin]  { userIds: [1..100] } → { removed, revoked }
  *   GET    /:feature/events                   [admin]  ?before=&limit=1..100 → { events, next }
  *   GET    /me                                [membre] { features: [{ feature, allowed, enabled, warningVersion }] }

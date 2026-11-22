@@ -302,7 +302,7 @@ export async function addMembers(
             const members = await tx.orgMember.findMany({ where: { organizationId: orgId, userId: { in: ids } }, select: { userId: true } });
             if (members.length !== ids.length) throw new AbortTx('invalid_body');
             const eff = await readEffectivePolicy(tx, orgId, feature);
-            if (eff.mode !== 'list') throw new AbortTx('invalid_body'); // une liste n'existe qu'en mode `list`
+            if (eff.mode !== 'list') throw new AbortTx('policy_not_list'); // une liste n'existe qu'en mode `list`
             await ensureRow(tx, orgId, feature, eff, actorId);
             const freshOf = async (): Promise<string[]> => {
                 const already = new Set(
