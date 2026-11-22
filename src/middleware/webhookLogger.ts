@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { prisma } from '@/lib/prisma.js';
+import { webhookSenderMeta } from '../privacy/earlyDeletion.js';
 
 // Utilitaire pour obtenir l'IP comme string
 function getClientIp(req: Request): string {
@@ -280,8 +281,8 @@ export async function logWebhookMessage(
         isEncrypted: payload.encrypted === true,
         senderName: payload.username,
         senderAvatar: payload.avatar_url,
-        senderIp: options.senderIp,
-        userAgent: options.userAgent,
+        // PC50 : un message déjà traité n'a plus besoin de l'IP ni du user-agent (effacés dès le traitement).
+        ...webhookSenderMeta(status, options),
         status,
         errorMessage: options.errorMessage
       }

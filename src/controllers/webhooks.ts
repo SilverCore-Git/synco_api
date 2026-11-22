@@ -28,6 +28,7 @@ import crypto from 'crypto';
 import { webhookPayloadSchema, sanitizeWebhookEmbeds } from '@/middleware/webhookValidation.js';
 import { ZodError } from 'zod';
 import { missingWebhookPermissions } from '@/utils/webhookPermissions.js';
+import { PROCESSED_WEBHOOK_CLEARED } from '../privacy/earlyDeletion.js';
 
 // ============================================
 // Configuration
@@ -1106,7 +1107,9 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
       where: { id: webhookMessage.id },
       data: {
         status: 'processed',
-        processedAt: new Date()
+        processedAt: new Date(),
+        // PC50 : l'IP et le user-agent ne servent qu'à l'anti-abus pendant le traitement ; effacés dès qu'il est fini.
+        ...PROCESSED_WEBHOOK_CLEARED
       }
     });
     

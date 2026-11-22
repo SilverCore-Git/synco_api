@@ -6,6 +6,7 @@ import { buildNotificationEmail, type NotificationEmailDetail, type Notification
 import { prisma } from '../lib/prisma.js';
 import { signPushTicket } from '../utils/pushTicket.js';
 import type { Notification } from '@prisma/client';
+import { markReadData } from '../privacy/earlyDeletion.js';
 
 /**
  * Types e-mailés en mode « mentions » (le défaut) : on est explicitement
@@ -440,7 +441,7 @@ export async function markNotificationAsRead(
         id: notificationId,
         userId
       },
-      data: { isRead: true }
+      data: markReadData()
     });
     return true;
   } catch (error) {
@@ -458,7 +459,7 @@ export async function markAllNotificationsAsRead(userId: string): Promise<number
       userId,
       isRead: false
     },
-    data: { isRead: true }
+    data: markReadData()
   });
   return result.count;
 }

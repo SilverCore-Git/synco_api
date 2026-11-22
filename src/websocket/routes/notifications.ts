@@ -2,6 +2,7 @@ import { Server, Socket } from 'socket.io';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { sendPushNotification } from '../../services/notificationService.js';
+import { markReadData } from '../../privacy/earlyDeletion.js';
 
 // Schéma de validation
 const SendNotificationSchema = z.object({
@@ -143,7 +144,7 @@ export default (io: Server, socket: Socket) => {
             id: notificationId,
             userId
           },
-          data: { isRead: true }
+          data: markReadData()
         });
 
         callback({
@@ -202,7 +203,7 @@ export default (io: Server, socket: Socket) => {
             userId,
             isRead: false
           },
-          data: { isRead: true }
+          data: markReadData()
         });
 
         callback({
@@ -262,7 +263,7 @@ export default (io: Server, socket: Socket) => {
         if (toMark.length > 0) {
           await prisma.notification.updateMany({
             where: { id: { in: toMark } },
-            data: { isRead: true }
+            data: markReadData()
           });
         }
 
@@ -303,7 +304,7 @@ export default (io: Server, socket: Socket) => {
         if (toMark.length > 0) {
           await prisma.notification.updateMany({
             where: { id: { in: toMark } },
-            data: { isRead: true }
+            data: markReadData()
           });
         }
 
@@ -346,7 +347,7 @@ export default (io: Server, socket: Socket) => {
         if (toMark.length > 0) {
           await prisma.notification.updateMany({
             where: { id: { in: toMark } },
-            data: { isRead: true }
+            data: markReadData()
           });
         }
 
