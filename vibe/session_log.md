@@ -1290,3 +1290,41 @@ a0be18e feat(orgs): limite de membres et invitations en attente exposées par GE
 1. synco_app : recopier la limite, afficher `memberCount + pendingInviteCount` / `config.memberLimit`, gérer le 409 `org_member_limit`.
 
 ---
+
+---
+## 📅 **2026-11-22 - R0 : catalogue unique des données personnelles (RGPD)**
+
+**Durée** : Session complète  
+**Priorité** : ⭐⭐⭐⭐ (Haute)  
+**Complexité** : Moyenne  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+Lot R0 de la conception C2 (PC49, PC50, PC63 à PC68) : `src/privacy/catalog.ts`, seule source des durées, purges, tableau de bord admin et page RGPD publique.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/privacy/catalogTypes.ts`, `src/privacy/processors.ts` | format du catalogue, registre des sous-traitants |
+| `src/privacy/catalog.ts` | 74 types (58 en base, 16 hors base), 76 modèles Prisma |
+| `src/privacy/catalog.test.ts` | exhaustivité DMMF, cohérence des durées, décisions figées, liste d'attente L03g |
+| `src/privacy/publicPage.ts` (+ test), `scripts/privacy-page.ts` | `bun run privacy:page [--draft] [--out f.md \| --update page.md]` : refuse (code 1) toute marque interne hors `--draft` ; durée « prévue » tant que la purge ne tourne pas |
+| `src/privacy/catalogExport.ts`, `src/routes/adminPrivacy.ts` (+ test) | `GET /api/admin/privacy/catalog[?format=register]` |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `src/index.ts` | montage `/api/admin/privacy` avant `/api/admin` (auth, ban, admin) |
+| `package.json` | script `privacy:page` |
+
+### **Fonctionnalités Implémentées**
+✅ **Catalogue** : finalité, base légale proposée (`legalReviewed: false`, [À VALIDER PAR UN JURISTE]), durée, suppression anticipée (PC50), purge, sous-traitants, trous connus (R1, R2, R7).  
+✅ **Test d'exhaustivité** : un modèle retiré du catalogue fait échouer `bun test`.  
+✅ **Page publique** et **route catalog** (droit admin, agrégats).  
+
+### **Prochaines Étapes**
+1. Au merge de L03g : déplacer `AiActionPlan`, `AiActionPlanAction` de `plannedModels` vers `models` (ai.actionPlans), avec l'ancre ; retirer la liste d'attente du test.
+2. R1 : `Notification.readAt` (ancre provisoire `updatedAt`), purges des évènements PC50 ajoutés (gaps R1).
+3. `PrivacyGrant` (PC67) ; notes et gaps exposés au seul référent données, `subjectScope`/`orgScope`/`exportSelect` : lots R2 à R4. Fichier de configuration du registre (responsable, DPO, transferts).

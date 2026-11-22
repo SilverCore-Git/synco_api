@@ -69,6 +69,7 @@ import tasksRouter from './routes/tasks.js';
 import statsRouter from './routes/stats.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
+import adminPrivacyRouter from './routes/adminPrivacy.js';
 import aiSessionsRouter from './routes/aiSessions.js';
 import aiSessionKeyRouter from './routes/aiSessionKey.js';
 import aiChatRouter from './routes/aiChat.js';
@@ -414,6 +415,8 @@ app.use('/api/support', supportRouter);
 app.use('/api/system', systemRouter);
 
 // Routes Admin
+// RGPD (C2 §6, PC63) : avant /api/admin, même chaîne de droits.
+app.use('/api/admin/privacy', authMiddleware, banMiddleware, adminMiddleware, adminPrivacyRouter);
 app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
 
 // Error handling
