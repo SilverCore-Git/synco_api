@@ -13,6 +13,7 @@ import {
 } from './runtimeAuthContract.js';
 import { isAiRuntimeEnabled } from './runtimeConfig.js';
 import { isRuntimeAllowedForUser, readOrgRuntimePolicy } from './runtimePolicy.js';
+import { prismaAutonomyCheck, prismaRuntimeModeCheck, type RuntimeModeCheck } from './featurePolicy.js';
 import {
     isWithinClockWindow,
     parseSignatureHeaders,
@@ -59,6 +60,11 @@ export interface RuntimeChannelAuthDeps {
      * absent, REFUSE (défaut `none`, PC39) : aucune délégation `auto` n'est utilisable avant lui.
      */
     isAutonomyPermitted?: (orgId: string, userId: string) => Promise<boolean>;
+    /**
+     * Mode runtime autorisé pour l'utilisateur (politique `runtime_mode`, 12 §11.2). Absent : lecture de
+     * `aiConfig.runtime` seule (`isRuntimeAllowedForUser`), comme avant L03h.
+     */
+    isRuntimeModeAllowed?: RuntimeModeCheck;
 }
 
 /** Résultat des étapes 1 à 3 (sans le corps). */
@@ -373,7 +379,7 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
  * le flux et pour les tests.
  */
 export async function checkSessionAuthorization(
-    deps: Pick<RuntimeChannelAuthDeps, 'store' | 'now' | 'isAutonomyPermitted'>,
+    deps: Pick<RuntimeChannelAuthDeps, 'store' | 'now' | 'isAutonomyPermitted' | 'isRuntimeModeAllowed'>,
     runtime: Pick<RuntimeRequestContext, 'runtimeId' | 'orgId'>,
     authId: string,
     routeSessionId: string | undefined,
@@ -406,7 +412,11 @@ export async function checkSessionAuthorization(
         deps.store.findOrgAiState(auth.orgId),
         deps.store.isUserBanned(auth.userId),
     ]);
-    if (!perm || userBanned || !org || org.banned || !isRuntimeAllowedForUser(readOrgRuntimePolicy(org.aiConfig), auth.userId)) return fail('auth_invalid');
+    if (!perm || userBanned || !org || org.banned) return fail('auth_invalid');
+    const modeAllowed = deps.isRuntimeModeAllowed
+        ? await deps.isRuntimeModeAllowed(auth.orgId, auth.userId, org.aiConfig)
+        : isRuntimeAllowedForUser(readOrgRuntimePolicy(org.aiConfig), auth.userId);
+    if (!modeAllowed) return fail('auth_invalid');
     // 4 bis. Délégation `auto` (mandat v2) : la politique de l'org doit encore autoriser ET activer le mode autonome (12 §10.4).
     if (delegation.mandateVersion === 2 && delegation.mode === 'auto') {
         if (!deps.isAutonomyPermitted || !(await deps.isAutonomyPermitted(auth.orgId, auth.userId))) return fail('feature_not_allowed');
@@ -431,7 +441,8 @@ export async function checkSessionAuthorization(
     };
 }
 
-const defaultAuth = createRuntimeChannelAuth();
+// Production : politiques d'org lues en base (L03h, 12 §11.2). Les tests construisent leur propre instance.
+const defaultAuth = createRuntimeChannelAuth({ isAutonomyPermitted: prismaAutonomyCheck, isRuntimeModeAllowed: prismaRuntimeModeCheck });
 
 /** Authentification par défaut (Prisma + AI_TICKET_*), partagée avec le flux WebSocket. */
 export const defaultRuntimeChannelAuth: RuntimeChannelAuth = defaultAuth;

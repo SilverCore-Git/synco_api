@@ -9,6 +9,7 @@ import { listSpaceMemberKeys } from '@/services/spaceMemberKeysService.js';
 import type { RuntimeStreamEvent } from './runtimeStreamEvents.js';
 import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimePolicy } from './runtimePolicyContract.js';
 import type { FakeDb } from './conversationTestkit.js';
+import { isFeatureAllowed } from './featurePolicy.js';
 
 /**
  * Applications Express de test pour L03 (sans base, sans L02). Pas un fichier de test.
@@ -25,7 +26,7 @@ import type { FakeDb } from './conversationTestkit.js';
 export interface Recorded {
     notifications: Array<{ runtimeId: string; event: RuntimeStreamEvent }>;
     statuses: Array<{ userId: string; payload: SessionStatusSocketPayload }>;
-    pushes: Array<{ userId: string; type: PushType; data: { orgId: string; sessionId: string } }>;
+    pushes: Array<{ userId: string; type: PushType; data: { orgId: string; sessionId?: string } }>;
     /** Appels au service d'envoi CDN (remplacé : il exige la base et la configuration du CDN). */
     uploads: Array<{ userId: string; input: CreateTransferInput }>;
     /** `thread:created` émis par le VRAI service de création de salon. */
@@ -42,6 +43,8 @@ export interface TestDepsOptions {
     uploadResult?: UploadTransferResult;
     /** Politique d'org du mode autonome (défaut : refus, comme `defaultConversationDeps` avant L03h). */
     featurePolicy?: (orgId: string, userId: string, feature: PolicyFeature) => FeatureDecision;
+    /** Politiques lues dans la base en mémoire par la VRAIE `isFeatureAllowed` (L03h), à la place de `featurePolicy`. */
+    realFeaturePolicy?: boolean;
 }
 
 function permission(role: string, isOwner: boolean): PermissionResult {
@@ -153,6 +156,7 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         sessionAuthorization: options.sessionAuthorization ?? permissiveSessionAuthorization(fake),
         createThread: (creator, target, body) => createThread(creator, target, body, threadDeps),
         async isFeatureAllowed(orgId, userId, feature) {
+            if (options.realFeaturePolicy) return isFeatureAllowed(fake.asDb(), orgId, userId, feature, fake.now());
             return options.featurePolicy?.(orgId, userId, feature) ?? { allowed: false, enabled: false };
         },
         async emitThreadEnvelopeReset(rooms, payload) {

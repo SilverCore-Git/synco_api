@@ -4,6 +4,7 @@ import {
     INBOX_RETENTION_MS,
     SESSION_EVENT_RETENTION_MS,
     THREAD_ENVELOPE_EVENT_RETENTION_MS,
+    FEATURE_POLICY_EVENT_RETENTION_MS,
 } from '../services/aiRuntime/runtimeMaintenance.js';
 import { DATA_CATALOG } from './catalog.js';
 import type { DataType, RetentionAnchor } from './catalogTypes.js';
@@ -299,6 +300,7 @@ describe('catalogue : durées', () => {
         expect(INBOX_RETENTION_MS).toBe((days('ai.inbox') ?? -1) * DAY_MS);
         expect(SESSION_EVENT_RETENTION_MS).toBe((days('ai.sessionEvents') ?? -1) * DAY_MS);
         expect(THREAD_ENVELOPE_EVENT_RETENTION_MS).toBe((days('ai.envelopeEvents') ?? -1) * DAY_MS);
+        expect(FEATURE_POLICY_EVENT_RETENTION_MS).toBe((days('ai.policyEvents') ?? -1) * DAY_MS);
     });
 
     test('rien n\'est présenté comme relu par un juriste', () => {

@@ -113,7 +113,9 @@ export function createAiRuntimeAdminRouter(
             res.json({
                 runtime: runtime ? await runtimeView(deps, runtime) : null,
                 policy,
-                allowedForMe: !!org?.aiEnabled && isRuntimeAllowedForUser(policy, ctx.userId),
+                allowedForMe: !!org?.aiEnabled && (deps.isRuntimeModeAllowed
+                    ? await deps.isRuntimeModeAllowed(ctx.orgId, ctx.userId, org.aiConfig)
+                    : isRuntimeAllowedForUser(policy, ctx.userId)),
             });
         } catch (e) {
             console.error('[AI_RUNTIME] lecture du registre impossible', e instanceof Error ? e.name : 'erreur');

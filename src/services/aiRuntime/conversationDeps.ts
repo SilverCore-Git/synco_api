@@ -28,7 +28,8 @@ export type PushType =
     | 'AI_AWAITING_CONFIRMATION'
     | 'AI_AWAITING_KEY'
     | 'AI_AWAITING_USER'
-    | 'AI_FAILED';
+    | 'AI_FAILED'
+    | 'AI_AUTONOMY_WITHDRAWN';
 
 export interface ThreadEnvelopeResetPayload {
     orgId: string;
@@ -48,8 +49,9 @@ export interface SessionStatusSocketPayload {
 /** Ouverture d'un envoi CDN : ticket, ou statut HTTP de l'erreur métier (`TransferError`). */
 export type UploadTransferResult = { ok: true; ticket: TransferTicket } | { ok: false; status: number };
 
-/** Fonctionnalités dont l'API décide pour L03g (liste fermée complète : 12 §11.1, L03h). */
-export type PolicyFeature = 'autonomous_mode';
+/** Liste fermée des fonctionnalités à politique d'org (12 §11.1, L03h). */
+export type { PolicyFeature } from './featurePolicyContract.js';
+import type { PolicyFeature } from './featurePolicyContract.js';
 
 /** `isFeatureAllowed` (12 §11.2) : « autorisé et activé » = les deux. */
 export interface FeatureDecision {
@@ -69,7 +71,7 @@ export interface ConversationDeps {
     /** `ai:session-status` sur la room de l'utilisateur. */
     emitSessionStatus(userId: string, payload: SessionStatusSocketPayload): Promise<void>;
     /** Notification push sans contenu (07 §7). */
-    sendPush(userId: string, type: PushType, data: { orgId: string; sessionId: string }): Promise<void>;
+    sendPush(userId: string, type: PushType, data: { orgId: string; sessionId?: string }): Promise<void>;
     getToolSpec(name: string): Promise<ToolSpec | undefined>;
     listTools(): Promise<ToolSpec[]>;
     /** Second verrou de L02 (04 §3.2) pour les routes S+A. */
@@ -81,9 +83,9 @@ export interface ConversationDeps {
     /** `thread:key-envelope-reset` sur les salles données (mêmes salles que `thread:created`). */
     emitThreadEnvelopeReset(rooms: string[], payload: ThreadEnvelopeResetPayload): Promise<void>;
     /**
-     * Politique d'org d'une fonctionnalité (12 §11.2). Point de branchement de L03h (qui apporte les
-     * modèles de politique) : tant qu'il n'est pas livré, la valeur par défaut REFUSE (défaut `none`,
-     * PC39, administrateurs compris), si bien qu'aucune délégation `auto` n'est déposable ni utilisable.
+     * Politique d'org d'une fonctionnalité (12 §11.2) : `featurePolicy.ts` (L03h). Sans ligne en base,
+     * `autonomous_mode` vaut `none` (PC39, administrateurs compris) : aucune délégation `auto` n'est
+     * déposable ni utilisable tant qu'une politique ne l'autorise pas.
      */
     isFeatureAllowed(orgId: string, userId: string, feature: PolicyFeature): Promise<FeatureDecision>;
     /** Clés publiques des membres d'un espace : MÊME service que `GET /api/spaces/:spaceId/members-keys`. */
@@ -96,6 +98,7 @@ const PUSH_TEXT: Record<PushType, { title: string; body: string }> = {
     AI_AWAITING_KEY: { title: 'Synco AI', body: 'Ouvrez Synco pour donner accès à de nouveaux salons à Synco AI.' },
     AI_AWAITING_USER: { title: 'Synco AI', body: 'Synco AI attend votre réponse.' },
     AI_FAILED: { title: 'Synco AI', body: "Synco AI n'a pas pu terminer." },
+    AI_AUTONOMY_WITHDRAWN: { title: 'Synco AI', body: 'Votre organisation a désactivé le mode autonome.' },
 };
 
 export function pushText(type: PushType): { title: string; body: string } {
@@ -156,7 +159,7 @@ export const defaultConversationDeps: ConversationDeps = {
             type,
             title: text.title,
             body: text.body,
-            data: { ...data, type, route: `/${data.orgId}/ai?session=${data.sessionId}` },
+            data: { ...data, type, route: data.sessionId ? `/${data.orgId}/ai?session=${data.sessionId}` : `/${data.orgId}/ai` },
         });
         // Comme les autres notifications (agendaService, tasksService…) : sans cet évènement, le centre de
         // notifications d'un client ouvert (useNotification.ts, 'notification:push') ne se met à jour
@@ -185,8 +188,9 @@ export const defaultConversationDeps: ConversationDeps = {
     async listSpaceMemberKeys(userId, spaceId) {
         return (await import('@/services/spaceMemberKeysService.js')).listSpaceMemberKeys(userId, spaceId);
     },
-    async isFeatureAllowed() {
-        return { allowed: false, enabled: false };
+    async isFeatureAllowed(orgId, userId, feature) {
+        const { isFeatureAllowed } = await import('./featurePolicy.js');
+        return isFeatureAllowed((await import('@/lib/prisma.js')).prisma, orgId, userId, feature, new Date());
     },
     async openUploadTransfer(userId, input) {
         const { openCreateTransfer, TransferError } = await import('@/cdn/cdnTransfers.js');

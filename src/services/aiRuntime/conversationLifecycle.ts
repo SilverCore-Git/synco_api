@@ -16,6 +16,7 @@ import {
 import { checkSwitchToRuntime, inboxTransition, pushForStatus, wakeReason } from './conversationState.js';
 import { AbortTx, err, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { z } from 'zod';
+import { isRuntimeModeAllowed } from './featurePolicy.js';
 import { hasRunningPlan, rejectProposedPlanOnMessage, stopLivePlans, stopRunningPlan } from './actionPlanState.js';
 
 /**
@@ -203,8 +204,8 @@ export async function checkRuntimeEligibility(
     const perm = await ctx.deps.getPermission(userId, { orgId });
     if (!perm) return err('forbidden');
     const policy = await ctx.deps.readPolicy(modules.aiConfig);
-    const allowed = policy.allowedMembers === 'all' || policy.allowedMembers.includes(userId);
-    if (!policy.enabled || !allowed) return err('delegation_not_allowed');
+    // Liste des membres : politique `runtime_mode` (ligne en base, sinon `aiConfig.runtime`, 12 §11.5).
+    if (!(await isRuntimeModeAllowed(ctx.db, orgId, userId, policy))) return err('delegation_not_allowed');
     const runtime = await ctx.db.aiRuntime.findFirst({
         where: { orgId, activeOrgId: orgId, status: 'active' },
         select: { id: true },
