@@ -1328,3 +1328,42 @@ Lot R0 de la conception C2 (PC49, PC50, PC63 à PC68) : `src/privacy/catalog.ts`
 1. Au merge de L03g : déplacer `AiActionPlan`, `AiActionPlanAction` de `plannedModels` vers `models` (ai.actionPlans), avec l'ancre ; retirer la liste d'attente du test.
 2. R1 : `Notification.readAt` (ancre provisoire `updatedAt`), purges des évènements PC50 ajoutés (gaps R1).
 3. `PrivacyGrant` (PC67) ; notes et gaps exposés au seul référent données, `subjectScope`/`orgScope`/`exportSelect` : lots R2 à R4. Fichier de configuration du registre (responsable, DPO, transferts).
+
+
+---
+
+## 📅 **2026-11-22 - L03g : corrections de la revue de sécurité**
+
+**Durée** : 2 sessions (la première interrompue)  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Moyenne  
+**Statut** : ✅ **TERMINÉ** (`prisma db push` à faire par l'utilisateur)
+
+### **Objectif**
+Corriger les constats de la revue Opus du lot L03g (plans d'action) : décisions PC69 et PC70, verrous, filtres d'org, sorties CDN, dates, oracle d'existence.
+
+### **Corrections**
+
+| Commit | Correction |
+|--------|-----------|
+| `757ca76` | resynchronisation avec `feature/syncoai-refonte`, catalogue RGPD des plans, vecteurs |
+| `509f66e` | PC69 : la décision porte les empreintes recalculées par l'app, `409 plan_digest_mismatch` ; `serverDigests` dans la `PlanView` |
+| `50c55fc` | `create_file` (envoi CDN du runtime) soumis au verrou des plans et à `checkAutonomy` |
+| `09e6959` | PC70 : `cancel` de la conversation pendant un plan accepté vaut `stop` du plan |
+| `8f53d76` | sortie du régime runtime : plans non terminaux `stopped` ; le verrou filtre par autorisation et runtime signataire |
+| `d2c063f`, `a002f5c`, `766dad8` | mineurs 5, 6, 11 : `X-Synco-Plan` filtré par org et conversation, statut du plan dans l'`updateMany` du lien objet, clé de `refs` déjà dans `args` refusée |
+| `74cfff7` | point 7 : sortie d'un envoi CDN enregistrée à la finalisation (l'ouverture réserve `pendingUploadId`, nouveau champ de `AiActionPlanAction`, effacé à la clôture) |
+| `aa8effa` | point 8 : actions d'appareil `executing` d'un plan `stopped` → `unknown_outcome` par la maintenance (délai des actions d'agent, 10 min) ; le testkit gère le filtre `plan` dans `find*` |
+| `1dd251b` | point 9 : dates des plans en ISO 8601 strict (regex, fuseau obligatoire, pas de jour inexistant) ou secondes Unix |
+| `3ffd84c` | point 12 : `plan_exists` limité à la conversation et à l'org ; un `planId` pris ailleurs donne `invalid_body` |
+
+### **Fichiers Modifiés (derniers points)**
+`prisma/schema.prisma` (champ `pendingUploadId`), `src/cdn/cdnTransfers.ts`, `src/cdn/cdnTransferRoutes.ts`, `actionPlan{Exec,State,Header,Maintenance,Schemas,Service}.ts`, `conversationTestkit.ts`, tests `aiRuntimePlans.test.ts` et `actionPlanMaintenance.test.ts`.
+
+### **Vérifications**
+- type-check : 3 erreurs (préexistantes) ; `bun test` sans base : 19 échecs, tous `DATABASE_URL is not defined` (tests qui exigent la base).
+- Tables des plans absentes de la base : testées sur FakeDb.
+
+### **Prochaines Étapes**
+1. `prisma db push` (tables des plans et `pendingUploadId`) par l'utilisateur ; test de bout en bout de l'envoi CDN avec `X-Synco-Plan` à faire avec la base (finalisation par le CDN).
+2. Limite connue : la clé primaire de `AiActionPlan` est globale ; un `planId` pris dans une autre org est refusé de façon générique mais reste distinguable d'un succès (identifiants aléatoires, risque faible).
