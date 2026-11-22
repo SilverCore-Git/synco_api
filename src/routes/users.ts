@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
+import { deleteUserPolicyRowsSafely } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
@@ -1088,6 +1089,9 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
     } catch (dbError) {
       console.error(`[users/me] Compte Keycloak ${userId} supprimé mais échec du nettoyage local:`, dbError);
     }
+
+    // Lignes des politiques IA (07 §10), sans @relation : RGPD. TODO(L03h-db-push) : à mettre dans la transaction.
+    await deleteUserPolicyRowsSafely(userId);
 
     await prisma.adminGrant.deleteMany({ where: { userId } }).catch(() => {});
 

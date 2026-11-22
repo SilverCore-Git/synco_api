@@ -583,7 +583,7 @@ export const DATA_CATALOG = [
         personal: 'pseudonymous', protection: ['clear'],
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'setting', orgOverridable: false, summary: 'Tant que le réglage existe' },
-        earlyDeletion: ['retrait du droit : activation personnelle supprimée (C1 §5.3)', "départ de l'organisation : lignes du membre supprimées", "organisation supprimée"],
+        earlyDeletion: ['retrait du droit : activation personnelle supprimée (C1 §5.3)', "départ de l'organisation : lignes du membre supprimées", 'suppression du compte : lignes de la personne supprimées', "organisation supprimée"],
         purgeStatus: 'on_event', processors: [], export: 'metadata',
     },
     {
