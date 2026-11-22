@@ -1367,3 +1367,45 @@ Corriger les constats de la revue Opus du lot L03g (plans d'action) : décisions
 ### **Prochaines Étapes**
 1. `prisma db push` (tables des plans et `pendingUploadId`) par l'utilisateur ; test de bout en bout de l'envoi CDN avec `X-Synco-Plan` à faire avec la base (finalisation par le CDN).
 2. Limite connue : la clé primaire de `AiActionPlan` est globale ; un `planId` pris dans une autre org est refusé de façon générique mais reste distinguable d'un succès (identifiants aléatoires, risque faible).
+
+
+---
+
+## 📅 **2026-11-22 - L03h : API des politiques d'org des fonctionnalités IA**
+
+**Durée** : 1 session  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Haute  
+**Statut** : ✅ **TERMINÉ** (`prisma db push` à faire par l'utilisateur)
+
+### **Objectif**
+Remplacer le point de branchement `isFeatureAllowed` de L03g (refus par défaut) par la vraie politique d'org (synco_ai_runtime/docs/plan/12 §11, §12.3, 07 §10), avec retrait du mode autonome atomique (PC40, PC45).
+
+### **Fichiers Créés**
+
+| Fichier | Rôle |
+|---------|------|
+| `src/services/aiRuntime/featurePolicyContract.ts` | liste fermée (3 actives, 4 réservées), modes, version d'avertissement, plafond 1 000 |
+| `src/services/aiRuntime/featurePolicy.ts` | `isFeatureAllowed`, politique en vigueur (ligne, défaut, repli `aiConfig.runtime`), `isRuntimeModeAllowed`, contrôles branchés sur la base |
+| `src/services/aiRuntime/featurePolicyWithdrawal.ts` | retrait §11.4 par requêtes d'ensemble, à appeler dans la transaction ; effets externes après validation |
+| `src/services/aiRuntime/featurePolicyService.ts` | lectures (liste, membres paginés, journal, `/me`) et écritures (mode, membres, opt-in) |
+| `src/services/aiRuntime/featurePolicyCleanup.ts` | suppression d'une org avec ses lignes de politique |
+| `src/routes/aiFeaturePolicies.ts` | les 9 routes de 12 §12.3 sous `/api/orgs/:orgId/ai/feature-policies` |
+| `*.test.ts` | `featurePolicy.test.ts` (30 tests), `aiFeaturePolicies.test.ts` (36 tests) |
+
+### **Fichiers Modifiés**
+`prisma/schema.prisma` (4 modèles, `AI_AUTONOMY_WITHDRAWN`), `src/privacy/catalog.ts` (+ test), `conversationDeps.ts` (vraie `isFeatureAllowed`, push `AI_AUTONOMY_WITHDRAWN`), `conversationLifecycle.ts` (éligibilité runtime), `runtimeAuth.ts` (second verrou : `isAutonomyPermitted` et `isRuntimeModeAllowed` branchés en production), `delegationService.ts` (`enforceOrgRuntimePolicy` lit la ligne, exemption de `sweepOrphanAuthorizations`, `wakeAwaitingDelegation`), `runtimeMaintenance.ts` (purge du journal à 1 an), `runtimeHttpPolicy.ts`, `aiRuntimeMounts.ts`, `aiRuntimeTickets.ts`, `aiRuntimeAdmin.ts`, `membershipRevocation.ts`, `orgs.ts`, `admin.ts`.
+
+### **Points notables**
+- Avant L03h, la production n'avait aucun branchement `isAutonomyPermitted` au second verrou (toute délégation `auto` était refusée) : il est maintenant branché sur la base.
+- Retrait : opt-in supprimés, délégations `auto` révoquées `autonomy_withdrawn`, entrées effacées, conversations `queued` / `running` en `awaiting_key` (`delegation:<runtimeId>`), journal, tout dans UNE transaction ; `delegation.revoked`, sockets et notifications `AI_AUTONOMY_WITHDRAWN` partent après la validation.
+- Recherche `q` : les noms sont chiffrés en base, le filtre se fait en mémoire sur la liste (bornée à 1 000), jamais sur l'org entière.
+- Au départ d'un membre, le nettoyage de ses lignes est hors de la transaction d'expulsion (ne doit pas la faire échouer).
+
+### **Vérifications**
+- type-check : 3 erreurs (préexistantes). `bun test` sans base : 19 échecs, tous `DATABASE_URL is not defined` ; avec base : 0 échec.
+- Nouvelles tables absentes de la base : testées sur FakeDb.
+
+### **Prochaines Étapes**
+1. `prisma db push` (4 tables, valeur d'enum `AI_AUTONOMY_WITHDRAWN`) par l'utilisateur ; test de bout en bout avec la base.
+2. L11 : carte `runtime_mode` de l'écran admin (le `PUT` de la config IA conserve `members` / `memberIds` sans effet une fois la ligne créée).
