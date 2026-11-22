@@ -1,5 +1,4 @@
 import type { Db } from './conversationDeps.js';
-import { errorTag } from './conversationResult.js';
 
 /**
  * Suppression d'une organisation avec ses politiques des fonctionnalités IA (07 §10 : ces modèles n'ont aucun
@@ -28,20 +27,4 @@ export async function deleteUserPolicyRows(
     const where = orgId ? { orgId, userId } : { userId };
     await db.aiFeaturePolicyMember.deleteMany({ where });
     await db.aiFeatureOptIn.deleteMany({ where });
-}
-
-/**
- * Version tolérante pour la suppression d'un compte : n'échoue jamais (le compte est déjà supprimé chez Keycloak).
- * TODO(L03h-db-push) : l'orchestrateur met `deleteUserPolicyRows` dans la transaction de suppression après
- * `prisma db push` ; le try/catch hors transaction n'existe que parce que les tables ne sont pas encore en base.
- */
-export async function deleteUserPolicyRowsSafely(userId: string, db?: Pick<Db, 'aiFeaturePolicyMember' | 'aiFeatureOptIn'>): Promise<boolean> {
-    try {
-        const target = db ?? (await import('@/lib/prisma.js')).prisma;
-        await deleteUserPolicyRows(target, userId);
-        return true;
-    } catch (error) {
-        console.error('[aiRuntime] politiques IA du compte non supprimées:', errorTag(error));
-        return false;
-    }
 }

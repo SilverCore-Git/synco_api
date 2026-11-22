@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { deleteOrganizationWithPolicies, deleteUserPolicyRowsSafely } from '@/services/aiRuntime/featurePolicyCleanup.js';
+import { deleteOrganizationWithPolicies, deleteUserPolicyRows } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import { prisma } from '@/lib/prisma.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
@@ -401,11 +401,12 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
             console.error('[ADMIN] Nettoyage des notifications SAV:', err));
 
         // Delete from DB
-        await prisma.user.delete({ where: { id: userId } });
+        // Les lignes des politiques IA (07 §10, sans @relation : RGPD) partent dans la même transaction que le compte.
+        await prisma.$transaction(async (tx) => {
+            await tx.user.delete({ where: { id: userId } });
+            await deleteUserPolicyRows(tx, userId);
+        });
         void revokeUserTickets(userId);
-
-        // Lignes des politiques IA (07 §10), sans @relation : RGPD. TODO(L03h-db-push) : à mettre dans la transaction.
-        await deleteUserPolicyRowsSafely(userId);
 
         // Remove any admin/moderator grant they held — le compte étant
         // supprimé, onDelete: Cascade a déjà retiré ses SupportStaffKeyShare

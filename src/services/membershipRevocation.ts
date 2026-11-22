@@ -1,5 +1,4 @@
 import { prisma } from '@/lib/prisma.js';
-import { deleteUserPolicyRows } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { io } from '@/websocket/ws.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
@@ -128,17 +127,10 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
       data: { status: 'REVOKED', respondedAt: new Date() },
     }),
     prisma.agendaFeedToken.deleteMany({ where: { userId, organizationId: orgId } }),
+    // Politiques d'org des fonctionnalités IA (L03h, 07 §10, sans @relation) : ses lignes de liste et son opt-in.
+    prisma.aiFeaturePolicyMember.deleteMany({ where: { orgId, userId } }),
+    prisma.aiFeatureOptIn.deleteMany({ where: { orgId, userId } }),
   ]);
-
-  // Politiques d'org des fonctionnalités IA (L03h, 07 §10) : ses lignes de liste et son opt-in partent avec lui. Hors de la
-  // transaction ci-dessus : l'expulsion ne doit pas échouer sur ce nettoyage (ses délégations sont révoquées plus bas,
-  // et sans appartenance à l'org une ligne de liste ne donne aucun droit).
-  // TODO(L03h-db-push) : à mettre dans la transaction ci-dessus une fois les tables en base.
-  try {
-    await deleteUserPolicyRows(prisma, userId, orgId);
-  } catch (error) {
-    console.error('[membershipRevocation] politiques IA du membre non supprimées:', errorTag(error));
-  }
 
   invalidateUserPermissions(userId);
 
