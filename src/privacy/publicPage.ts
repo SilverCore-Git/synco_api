@@ -96,6 +96,17 @@ export function renderProcessorsSection(catalog: readonly DataType[] = DATA_CATA
 
 export class PageMarkerError extends Error {}
 
+/** Marques internes : « [À VÉRIFIER …] », « [À VALIDER PAR UN JURISTE] », « [À VALIDER : …] ». */
+const INTERNAL_MARK = /\[À (?:VÉRIFIER|VALIDER)[^\]]*\]/g;
+
+/**
+ * Marques internes restant dans un texte destiné au public, sans doublon, dans l'ordre d'apparition.
+ * Un texte publié n'en contient aucune : seul un brouillon (`--draft`) les garde visibles.
+ */
+export function findInternalMarks(text: string): string[] {
+    return [...new Set(text.match(INTERNAL_MARK) ?? [])];
+}
+
 /**
  * Remplace le contenu d'un bloc généré (entre la ligne qui commence par `startPrefix` et la ligne
  * `BLOCK_END` suivante). La ligne d'ouverture est gardée telle quelle.

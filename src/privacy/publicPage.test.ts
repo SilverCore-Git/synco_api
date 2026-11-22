@@ -1,9 +1,13 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DATA_CATALOG } from './catalog.js';
 import {
     applyToPage,
     BLOCK_END,
     DATA_BLOCK_START,
+    findInternalMarks,
     PageMarkerError,
     PROCESSORS_BLOCK_START,
     publicDataTypes,
@@ -97,5 +101,33 @@ describe('page RGPD publique (privacy:page)', () => {
     test('sortie autonome réutilisable comme page', () => {
         const standalone = renderStandalone();
         expect(applyToPage(standalone)).toBe(standalone);
+    });
+
+    test('marques internes repérées, sans doublon', () => {
+        expect(findInternalMarks('a [À VÉRIFIER : x] b [À VALIDER PAR UN JURISTE] c [À VALIDER PAR UN JURISTE] [DATE]')).toEqual([
+            '[À VÉRIFIER : x]',
+            '[À VALIDER PAR UN JURISTE]',
+        ]);
+        expect(findInternalMarks('| Notifications | Vous prévenir |')).toEqual([]);
+    });
+
+    test('privacy:page refuse un texte publié qui garde une marque ; --draft les garde visibles', () => {
+        const script = new URL('../../scripts/privacy-page.ts', import.meta.url).pathname;
+        const dir = mkdtempSync(join(tmpdir(), 'privacy-page-'));
+        try {
+            const out = join(dir, 'page.md');
+            const refused = Bun.spawnSync([process.execPath, script, '--out', out]);
+            expect(refused.exitCode).toBe(1);
+            const stderr = refused.stderr.toString();
+            expect(stderr).toContain('[À VALIDER PAR UN JURISTE]');
+            expect(stderr).toContain('[À VÉRIFIER');
+            expect(() => readFileSync(out)).toThrow();
+
+            const draft = Bun.spawnSync([process.execPath, script, '--draft', '--out', out]);
+            expect(draft.exitCode).toBe(0);
+            expect(readFileSync(out, 'utf8')).toBe(renderStandalone());
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 });
