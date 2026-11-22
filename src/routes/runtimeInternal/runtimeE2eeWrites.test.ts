@@ -27,7 +27,7 @@ const DB_ = 'deleg-b';
 const DAY = 86_400_000;
 
 async function start(options: TestDepsOptions = {}): Promise<void> {
-    const t = makeTestDeps(fake, { featurePolicy: allowAutonomy, ...options });
+    const t = makeTestDeps(fake, { featurePolicy: allowAutonomy, policy: { toolPolicy: { create_thread: 'auto' } }, ...options });
     recorded = t.recorded;
     server = await startChannelApp([
         createRuntimeDelegationsRouter(t.deps),
@@ -458,7 +458,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         beforeEach(async () => {
             fake.seed('user', { id: D, publicKey: 'pk-d', publicSignKey: 'spk-d' });
             fake.seed('orgMember', { organizationId: W.O1, userId: D, role: 'MEMBER' });
-            const t = makeTestDeps(fake, { featurePolicy: allowAutonomy });
+            const t = makeTestDeps(fake, { featurePolicy: allowAutonomy, policy: { toolPolicy: { create_thread: 'auto' } } });
             userRecorded = t.recorded;
             user = await startUserApp([['/api/orgs/:orgId/ai/runtime', createAiRuntimeAdminRouter(defaultAiRuntimeRouteDeps, t.deps)]]);
         });

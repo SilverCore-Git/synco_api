@@ -107,9 +107,13 @@ beforeEach(async () => {
         ipFailuresPerMinute: 10_000,
         runtimeRatePerSec: 10_000,
         runtimeBurst: 10_000,
+        isAutonomyPermitted: async () => true,
     });
     // Routes de L03 avec le VRAI second verrou ; politique lue dans la base comme le second verrou.
-    deps = { ...t.deps, sessionAuthorization: auth.requireSessionAuthorization, readPolicy: async (c) => readOrgRuntimePolicy(c) };
+    deps = { ...t.deps, sessionAuthorization: auth.requireSessionAuthorization, readPolicy: async (c) => {
+        const p = readOrgRuntimePolicy(c);
+        return { ...p, toolPolicy: { ...p.toolPolicy, create_thread: 'auto' } };
+    } };
     recorded = t.recorded;
     server = await startProductionLikeChannel(createRuntimeInternalRouter({
         runtime: createRuntimeChannelRouter(undefined, auth.requireSessionAuthorization),
@@ -283,7 +287,7 @@ describe('second verrou seul, sur la même base (défaut d’intégration corrig
     // contrôle métier de L03 compare à la milliseconde : une autorisation ou une délégation expirée
     // depuis moins d'une seconde passait le second verrou (seul L03 la bloquait).
     const check = () => checkSessionAuthorization(
-        { store: fakeDbRuntimeStore(fake, deps), now: () => Math.floor(fake.now().getTime() / 1000) },
+        { store: fakeDbRuntimeStore(fake, deps), now: () => Math.floor(fake.now().getTime() / 1000), isAutonomyPermitted: async () => true },
         { runtimeId: W.R1, orgId: W.O1 }, 'auth-a', undefined,
     );
 

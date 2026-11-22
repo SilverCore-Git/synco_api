@@ -16,6 +16,7 @@ import { AbortTx, err, ok, type Result, type ServiceCtx } from './conversationRe
 import { findActiveAuthorization, recordStatusChange } from './conversationLifecycle.js';
 import { inboxTransition, wakeReason } from './conversationState.js';
 import type { InboxKind } from './conversationValidation.js';
+import { hasRunningPlan, rejectProposedPlanOnMessage } from './actionPlanState.js';
 
 const INBOX_KINDS = ['message', 'confirm', 'answer', 'upload', 'cancel'] as const;
 
@@ -190,14 +191,14 @@ const workerStatusSchema = z.enum(WORKER_WRITABLE_STATUSES);
  */
 export const WORKER_EVENT_TYPES = ['tool_unknown_outcome', 'lease_lost'] as const;
 export const MAX_WORKER_EVENTS = 20;
-const workerEventsSchema = z
+export const workerEventsSchema = z
     .array(
         z.object({ type: z.enum(WORKER_EVENT_TYPES), code: z.string().regex(/^[a-z0-9_]{1,64}$/).optional() }).strict(),
     )
     .max(MAX_WORKER_EVENTS);
-type WorkerEvent = z.infer<typeof workerEventsSchema>[number];
+export type WorkerEvent = z.infer<typeof workerEventsSchema>[number];
 
-const workerEventRows = (sessionId: string, events: readonly WorkerEvent[] | undefined) =>
+export const workerEventRows = (sessionId: string, events: readonly WorkerEvent[] | undefined) =>
     (events ?? []).map((e) => ({ sessionId, type: e.type, actor: 'runtime', code: e.code ?? null }));
 
 export const transcriptSchema = z
@@ -235,7 +236,7 @@ function checkAwaitingKey(status: string, awaitingKey: string | undefined): bool
 }
 
 /** Après une écriture du worker : distingue bail perdu et révision périmée. */
-async function classifyConflict(ctx: ServiceCtx, runtimeId: string, sessionId: string, leaseEpoch: number) {
+export async function classifyConflict(ctx: ServiceCtx, runtimeId: string, sessionId: string, leaseEpoch: number) {
     const s = await ctx.db.aiChatSession.findUnique({
         where: { id: sessionId },
         select: { leaseHolder: true, leaseEpoch: true, leaseExpiresAt: true, regime: true },
@@ -260,7 +261,7 @@ interface StatusEffect {
  * `awaiting_confirmation`, `answer`/`upload` après `awaiting_user`, `cancel` après une attente.
  * Le premier élément (ordre de dépôt) qui produit une transition l'emporte ; réveil si `queued`.
  */
-async function afterWorkerWrite(ctx: ServiceCtx, runtimeId: string, effect: StatusEffect): Promise<void> {
+export async function afterWorkerWrite(ctx: ServiceCtx, runtimeId: string, effect: StatusEffect): Promise<void> {
     if (effect.from !== effect.to) {
         await recordStatusChange(ctx, {
             sessionId: effect.session.id, userId: effect.session.userId, orgId: effect.session.orgId,
@@ -274,8 +275,11 @@ async function afterWorkerWrite(ctx: ServiceCtx, runtimeId: string, effect: Stat
     });
     let target: string | null = null;
     let kind: InboxKind | null = null;
+    // PC55 : un message arrivé pendant un plan accepté ne change pas l'état (traité après la clôture du plan).
+    const planRunning = pending.some((i) => i.kind === 'message') && (await hasRunningPlan(ctx.db, effect.session.id));
     for (const item of pending) {
         if (!(INBOX_KINDS as readonly string[]).includes(item.kind)) continue;
+        if (item.kind === 'message' && planRunning) continue;
         target = inboxTransition(effect.to, item.kind as InboxKind);
         if (target) {
             kind = item.kind as InboxKind;
@@ -288,6 +292,7 @@ async function afterWorkerWrite(ctx: ServiceCtx, runtimeId: string, effect: Stat
         data: { status: target, statusChangedAt: ctx.now, awaitingKey: null, ...(target === 'queued' ? { lastErrorCode: null } : {}) },
     });
     if (moved.count !== 1) return;
+    if (kind === 'message' && effect.to === 'awaiting_confirmation') await rejectProposedPlanOnMessage(ctx.db, effect.session.id);
     await recordStatusChange(ctx, {
         sessionId: effect.session.id, userId: effect.session.userId, orgId: effect.session.orgId,
         from: effect.to, to: target, actor: 'api', code: null, regime: 'runtime',

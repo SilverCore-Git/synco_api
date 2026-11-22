@@ -36,6 +36,8 @@ export const RUNTIME_NONCE_CACHE_MAX = 100_000;
 /** Plafonds de corps (04 §1, 09 §4). */
 export const RUNTIME_BODY_LIMIT_BYTES = 256 * 1024;
 export const RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES = 8 * 1024 * 1024;
+/** `POST …/plans` (12 §12.2, PC61) : le plan chiffré en `pendingToolCall` peut atteindre ~350 Kio en base64. */
+export const RUNTIME_PLAN_BODY_LIMIT_BYTES = 1024 * 1024;
 
 /** Préfixe de montage du canal interne dans index.ts. */
 export const RUNTIME_CHANNEL_PREFIX = '/api/runtime/v1';

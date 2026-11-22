@@ -2,7 +2,9 @@ import { Router, type Request, type Response } from 'express';
 import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.js';
-import { depositInboxItem, switchToLocal, switchToRuntime, switchToRuntimeSchema } from '@/services/aiRuntime/conversationLifecycle.js';
+import { registerPlanRoutes } from './aiRuntimePlans.js';
+import { depositInbox } from '@/services/aiRuntime/actionPlanService.js';
+import { switchToLocal, switchToRuntime, switchToRuntimeSchema } from '@/services/aiRuntime/conversationLifecycle.js';
 import { ID_PATTERN, inboxFrameSchema } from '@/services/aiRuntime/conversationValidation.js';
 import { inboxDepositLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 
@@ -16,7 +18,8 @@ import { inboxDepositLimiter } from '@/services/aiRuntime/conversationRateLimit.
  *   GET    /key                 → { encryptedKey, version, creatorId, commitment, signature } (CK scellée, 03 §6.2)
  *   POST   /switch-to-runtime   → 200 { sessionId, regime, status, rev, runtimeId, authId, encryptionScheme, expiresAt }
  *   POST   /switch-to-local     → 200 { sessionId, regime: 'client', status: 'idle' }
- *   POST   /inbox               → 201 (nouveau) | 200 (doublon) { id, status } — trame de 05 §6.2 ({ t, … })
+ *   POST   /inbox               → 201 (nouveau) | 200 (doublon) { id, status } — trame de 05 §6.2 ({ t, … }), `plan_result` compris
+ *   /plans/…                    → plans d'action (aiRuntimePlans.ts, 12 §12.1)
  *
  * Erreurs `{ error: <code> }` : not_found 404, invalid_body 400, already_runtime 409,
  * not_runtime 409, session_busy 409, encryption_scheme_conflict 409, rev_conflict 409,
@@ -95,13 +98,16 @@ export function createAiRuntimeSessionsRouter(deps: ConversationDeps = defaultCo
             if (!session) return sendL03Error(res, 'not_found');
             if (session.regime !== 'runtime') return sendL03Error(res, 'not_runtime');
             if (!inboxDepositLimiter.take(`api:${sessionId}`, ctx.now.getTime())) return sendL03Error(res, 'rate_limited');
-            const r = await depositInboxItem(ctx, session, frame.data, 'api');
+            const r = await depositInbox(ctx, session, frame.data, 'api');
             if (!r.ok) return sendL03Error(res, r.code);
             res.status(r.value.duplicate ? 200 : 201).json({ id: r.value.id, status: r.value.status });
         } catch (error) {
             fail(res, 'POST /inbox', error);
         }
     });
+
+    // Plans d'action (12 §12.1) : GET plan, decision, claim, progress, stop.
+    registerPlanRoutes(router, deps);
 
     return router;
 }

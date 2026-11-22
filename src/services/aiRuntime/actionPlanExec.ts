@@ -1,0 +1,181 @@
+import { Prisma } from '@prisma/client';
+import { checkServerCall, indexByN, isReady, type ActionState } from './actionPlanGraph.js';
+import {
+    PLAN_SELECT,
+    isRunningPlan,
+    loadActions,
+    readOutput,
+    recordPlanEvent,
+    settlePlan,
+    skipDependents,
+    transitionAction,
+    type PlanRow,
+    type RecordedOutput,
+} from './actionPlanState.js';
+import type { PlanRef } from './actionPlanSchemas.js';
+import { AbortTx, err, errorTag, ok, type Result, type ServiceCtx } from './conversationResult.js';
+import { ID_PATTERN } from './conversationValidation.js';
+
+/**
+ * Exécution des actions d'agent et enregistrement des sorties (synco_ai_runtime/docs/plan/12 §8.4, §8.5).
+ *
+ * VERROU `action_not_accepted` (PC38, PC47) : un appel du runtime à `POST …/tools/:name/execute` (outil dont la
+ * politique effective est `ask`) ou à `POST /e2ee/threads` (quand celle de `create_thread` est `ask`) doit porter
+ * `plan: { planId, n }`. Contrôles, dans l'ordre de la spec :
+ *   1. plan de CETTE conversation et de l'utilisateur de l'autorisation, sinon 403 `action_not_accepted` ;
+ *   2. statut `accepted`/`executing` avec décision écrite par la route utilisateur (`decidedAt`) : sinon
+ *      `action_not_accepted` (jamais décidé) ou 409 `plan_not_executing` (clos, arrêté, expiré, `expiresAt` passé) ;
+ *   3. action `n` acceptée (sinon 403), `pending` (sinon 409 `action_state_conflict`), d'exécutant `agent` et
+ *      prête (sinon 409 `plan_phase_mismatch`) ;
+ *   4. `server.call` : condensat de l'appel REÇU = `serverDigests[n]`, `refs` = sorties ENREGISTRÉES PAR L'API ;
+ *   5. `thread.create` : aucun condensat (il n'existe que pour `server.call`) ; l'action doit seulement être
+ *      acceptée et prête (risque accepté PC57 : `refs` non recontrôlées).
+ */
+
+export type ActionKind = 'server_call' | 'thread_create';
+
+export interface ServerCallInput {
+    tool: string;
+    args: Record<string, unknown>;
+    argsRefs?: Record<string, string>;
+    refs?: Record<string, string>;
+}
+
+export interface LockedAction {
+    plan: PlanRow;
+    n: number;
+    /** `args` ∪ `refs` pour un `server.call` ; vide pour `thread.create`. */
+    effectiveArgs: Record<string, unknown>;
+}
+
+const OUTPUT_ID = (v: unknown): v is string => typeof v === 'string' && ID_PATTERN.test(v);
+
+/**
+ * Vérifie le verrou (sans rien écrire) puis fait entrer l'action en `executing` (`updateMany` conditionné à
+ * `pending` : une seconde tentative reçoit `action_state_conflict`). `scope` vient de l'autorisation.
+ */
+export async function beginAgentAction(
+    ctx: ServiceCtx,
+    scope: { sessionId: string; userId: string; orgId: string },
+    ref: PlanRef,
+    kind: ActionKind,
+    call?: ServerCallInput,
+): Promise<Result<LockedAction>> {
+    // 1. Plan de cette conversation, de cet utilisateur, de cette org.
+    const plan = await ctx.db.aiActionPlan.findFirst({
+        where: { id: ref.planId, sessionId: scope.sessionId, userId: scope.userId, orgId: scope.orgId },
+        select: PLAN_SELECT,
+    });
+    if (!plan) return err('action_not_accepted');
+    // 2. Décision écrite par la route utilisateur, plan en cours, échéance non dépassée.
+    if (plan.status === 'proposed' || plan.status === 'rejected' || plan.decidedAt === null) return err('action_not_accepted');
+    if (!isRunningPlan(plan.status) || plan.expiresAt.getTime() <= ctx.now.getTime()) return err('plan_not_executing');
+
+    const actions = await loadActions(ctx.db, plan.id);
+    const action = actions.find((a) => a.n === ref.n);
+    // 3. Acceptée, pending, d'exécutant agent, prête.
+    if (!action || !action.accepted) return err('action_not_accepted');
+    if (action.state !== 'pending') return err('action_state_conflict');
+    if (action.executor !== 'agent' || !isReady(action, indexByN(actions))) return err('plan_phase_mismatch');
+
+    const digests = typeof plan.serverDigests === 'object' && plan.serverDigests !== null ? (plan.serverDigests as Record<string, unknown>) : {};
+    const digest = typeof digests[String(ref.n)] === 'string' ? (digests[String(ref.n)] as string) : undefined;
+    let effectiveArgs: Record<string, unknown> = {};
+    if (kind === 'server_call') {
+        if (!call) return err('action_not_accepted');
+        // 4. Condensat de l'appel reçu, puis chaque `ref` contre la sortie enregistrée par l'API.
+        const checked = checkServerCall({
+            expectedDigest: digest,
+            after: action.after,
+            states: new Map(actions.map((a) => [a.n, a.state])),
+            outputs: new Map(actions.map((a) => [a.n, readOutput(a.output)])),
+            call,
+        });
+        if (!checked.ok) return err('action_not_accepted');
+        effectiveArgs = checked.effectiveArgs;
+    } else if (digest !== undefined) {
+        // 5. Une action qui porte un condensat est un `server.call` : elle ne se joue pas par la création de salon.
+        return err('action_not_accepted');
+    }
+
+    try {
+        await ctx.db.$transaction(async (tx) => {
+            if (!(await transitionAction(tx, plan.id, ref.n, 'pending', 'executing'))) throw new AbortTx('action_state_conflict');
+            await tx.aiActionPlan.updateMany({ where: { id: plan.id, status: 'accepted' }, data: { status: 'executing' } });
+        });
+    } catch (e) {
+        if (e instanceof AbortTx) return err(e.code);
+        throw e;
+    }
+    return ok({ plan, n: ref.n, effectiveArgs });
+}
+
+/**
+ * Clôt une action d'agent : `executing` → `done` / `failed` / `unknown_outcome`, sortie enregistrée (identifiant seulement,
+ * `data.id` d'un `server.call` ou `id` + `spaceId` du salon créé), dépendantes `skipped` en cas d'échec (PC54), statut du
+ * plan recalculé dans la même transaction, journal `plan_action` sans identifiant d'objet (12 §10.5).
+ */
+export async function finishAgentAction(
+    ctx: ServiceCtx,
+    locked: Pick<LockedAction, 'plan' | 'n'>,
+    outcome: { state: Extract<ActionState, 'done' | 'failed' | 'unknown_outcome'>; output?: RecordedOutput | null },
+): Promise<void> {
+    const { plan, n } = locked;
+    await ctx.db.$transaction(async (tx) => {
+        const output = outcome.state === 'done' ? sanitizeOutput(outcome.output) : null;
+        if (!(await transitionAction(tx, plan.id, n, 'executing', outcome.state, { output }))) return;
+        if (outcome.state !== 'done') await skipDependents(tx, plan.id, [n]);
+        await recordPlanEvent(tx, plan.sessionId, 'plan_action', 'runtime', `${plan.id}.${n}`);
+        await settlePlan(tx, plan.id, ctx.now);
+    });
+}
+
+/** Identifiants seulement (ID_PATTERN) : jamais de valeur libre dans le lien objet ↔ action (PC56). */
+function sanitizeOutput(output: RecordedOutput | null | undefined): RecordedOutput | null {
+    if (!output) return null;
+    const out: RecordedOutput = {};
+    if (OUTPUT_ID(output.id)) out.id = output.id;
+    if (OUTPUT_ID(output.spaceId)) out.spaceId = output.spaceId;
+    return out.id === undefined && out.spaceId === undefined ? null : out;
+}
+
+// ---------------------------------------------------------------------------
+// Sortie d'une action d'appareil (en-tête X-Synco-Plan, 12 §8.5)
+// ---------------------------------------------------------------------------
+
+/**
+ * Appelée par les routes normales de création (catégorie, salon, dossier, fichier texte) avec l'en-tête
+ * `X-Synco-Plan: <planId>/<n>`, APRÈS la création de l'objet. Enregistre `{ id, spaceId }` quand l'action `n` est
+ * `executing`, d'exécutant `device`, dans un plan de CET utilisateur sous claim valide ; une seule fois
+ * (`updateMany` conditionné à une sortie vide). Une seconde création sous le même en-tête aboutit normalement mais
+ * n'est pas enregistrée : journal `plan_duplicate_create` (`<planId>.<n>`), SANS identifiant d'objet.
+ *
+ * N'altère jamais la réponse de la route : aucun refus, aucun droit changé ; toute erreur est journalisée et avalée.
+ */
+export async function recordDevicePlanOutput(
+    ctx: ServiceCtx,
+    userId: string,
+    ref: PlanRef,
+    output: RecordedOutput,
+): Promise<void> {
+    try {
+        const plan = await ctx.db.aiActionPlan.findFirst({ where: { id: ref.planId, userId }, select: PLAN_SELECT });
+        if (!plan || !isRunningPlan(plan.status)) return;
+        const claimValid = plan.claimDeviceId !== null && plan.claimExpiresAt !== null && plan.claimExpiresAt.getTime() > ctx.now.getTime();
+        if (!claimValid) return;
+        const action = await ctx.db.aiActionPlanAction.findFirst({
+            where: { planId: plan.id, n: ref.n },
+            select: { executor: true, state: true, output: true },
+        });
+        if (!action || action.executor !== 'device' || action.state !== 'executing') return;
+        const clean = sanitizeOutput(output);
+        if (!clean) return;
+        const { count } = await ctx.db.aiActionPlanAction.updateMany({
+            where: { planId: plan.id, n: ref.n, state: 'executing', executor: 'device', output: { equals: Prisma.DbNull } },
+            data: { output: clean as Prisma.InputJsonValue },
+        });
+        if (count === 0) await recordPlanEvent(ctx.db, plan.sessionId, 'plan_duplicate_create', 'api', `${plan.id}.${ref.n}`);
+    } catch (error) {
+        console.error('[aiRuntime] sortie du plan non enregistrée:', errorTag(error));
+    }
+}

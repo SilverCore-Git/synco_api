@@ -1,0 +1,112 @@
+import { z } from 'zod';
+import { PLAN_MAX_ACTIONS } from './actionPlanGraph.js';
+import {
+    encryptedMessagesSchema,
+    formatIntSchema,
+    gcm1Schema,
+    idSchema,
+    PROPOSE_ACTIONS_TOOL,
+} from './conversationValidation.js';
+import { workerEventsSchema } from './conversationLease.js';
+
+/**
+ * Formats d'entrée des plans d'action (synco_ai_runtime/docs/plan/12 §9, §12.1, §12.2). Strict : aucun champ
+ * inconnu, aucune valeur échappée ; une valeur hors contrainte est refusée (`400 invalid_body`).
+ */
+
+/** Corps de `POST …/plans` ≤ 1 Mio (PC61) : le plan chiffré en `pendingToolCall` peut atteindre ~350 Kio en base64. */
+export const PLAN_BODY_LIMIT_BYTES = 1024 * 1024;
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/** Date du plan : secondes Unix (entier) ou ISO 8601, comme le plan clair (12 §3.2) ou le reste du canal. */
+const timeSchema = z.union([z.number().int().min(0).max(4_102_444_800), z.string().min(10).max(40)]);
+
+export function parsePlanTime(value: number | string): Date | null {
+    const d = typeof value === 'number' ? new Date(value * 1000) : new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export const planMetaSchema = z
+    .object({
+        planId: idSchema,
+        toolCallId: idSchema,
+        actionCount: z.number().int(),
+        createdAt: timeSchema,
+        expiresAt: timeSchema,
+        actions: z
+            .array(
+                z
+                    .object({
+                        n: z.number().int(),
+                        executor: z.enum(['device', 'agent']),
+                        after: z.array(z.number().int()).max(PLAN_MAX_ACTIONS),
+                    })
+                    .strict(),
+            )
+            .max(PLAN_MAX_ACTIONS),
+        serverDigests: z.array(z.object({ n: z.number().int(), sha256Hex: z.string().regex(SHA256_HEX) }).strict()).max(PLAN_MAX_ACTIONS),
+    })
+    .strict();
+
+/** `pendingToolCall` de `propose_actions` (12 §3.4) : `args` = plan chiffré (AAD `sessionId:planId:plan`), `planId` en clair. */
+export const proposePendingToolCallSchema = z
+    .object({
+        id: idSchema,
+        name: z.literal(PROPOSE_ACTIONS_TOOL),
+        args: gcm1Schema,
+        category: z.enum(['server', 'client']),
+        mutating: z.boolean(),
+        interactive: z.boolean(),
+        planId: idSchema,
+    })
+    .strict();
+
+export const createPlanSchema = z
+    .object({
+        leaseEpoch: formatIntSchema,
+        baseRev: z.number().int().min(0),
+        messages: encryptedMessagesSchema,
+        title: gcm1Schema.refine((v) => v.length <= 1024).optional(),
+        pendingToolCall: proposePendingToolCallSchema,
+        consumedInbox: z.array(z.string().min(1).max(200)).max(200),
+        events: workerEventsSchema.optional(),
+        plan: planMetaSchema,
+    })
+    .strict();
+export type CreatePlanBody = z.infer<typeof createPlanSchema>;
+
+export const agentResultSchema = z
+    .object({ leaseEpoch: formatIntSchema, baseRev: z.number().int().min(0), phase: z.number().int().min(1).max(100_000), value: gcm1Schema })
+    .strict();
+export type AgentResultBody = z.infer<typeof agentResultSchema>;
+
+/** Décision (12 §12.1) : `accepted` non vide, entiers de 1 à 100 ; la plage exacte (`≤ actionCount`) est vérifiée avec le plan. */
+export const decisionSchema = z.discriminatedUnion('decision', [
+    z.object({ decision: z.literal('accept'), accepted: z.array(z.number().int().min(1).max(PLAN_MAX_ACTIONS)).min(1).max(PLAN_MAX_ACTIONS) }).strict(),
+    z.object({ decision: z.literal('reject'), reason: z.literal('plan_invalid').optional() }).strict(),
+]);
+export type DecisionBody = z.infer<typeof decisionSchema>;
+
+export const claimSchema = z.object({ deviceId: idSchema, phase: z.number().int().min(1).max(100_000) }).strict();
+export const progressSchema = z
+    .object({ deviceId: idSchema, n: z.number().int().min(1), state: z.enum(['executing', 'done', 'failed']) })
+    .strict();
+export const stopSchema = z.object({}).strict();
+
+/** `plan` d'un appel d'exécution du runtime (12 §8.4). */
+export const planRefSchema = z.object({ planId: idSchema, n: z.number().int().min(1).max(PLAN_MAX_ACTIONS) }).strict();
+export type PlanRef = z.infer<typeof planRefSchema>;
+
+/** `argsRefs` / `refs` : champ → valeur chaîne (taille bornée), jamais d'autre type. */
+export const refsMapSchema = z.record(z.string().min(1).max(64), z.string().min(1).max(256)).refine((m) => Object.keys(m).length <= 32);
+
+/** En-tête `X-Synco-Plan: <planId>/<n>` (12 §8.5). */
+export const PLAN_HEADER = 'x-synco-plan';
+const PLAN_HEADER_PATTERN = /^([A-Za-z0-9_-]{1,64})\/([1-9][0-9]{0,2})$/;
+export function parsePlanHeader(value: string | undefined): PlanRef | null {
+    const m = value === undefined ? null : PLAN_HEADER_PATTERN.exec(value);
+    if (!m) return null;
+    const n = Number(m[2]);
+    return n >= 1 && n <= PLAN_MAX_ACTIONS ? { planId: m[1], n } : null;
+}

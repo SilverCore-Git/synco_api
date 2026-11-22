@@ -21,7 +21,9 @@ import {
     releaseBodySchema,
     type AuthorizedConversation,
 } from '@/services/aiRuntime/conversationLease.js';
-import { depositInboxItem } from '@/services/aiRuntime/conversationLifecycle.js';
+import { agentResult, createPlan, depositInbox, getPlanViewForRuntime } from '@/services/aiRuntime/actionPlanService.js';
+import { agentResultSchema, createPlanSchema, planRefSchema, refsMapSchema } from '@/services/aiRuntime/actionPlanSchemas.js';
+import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
 import { inboxFrameSchema } from '@/services/aiRuntime/conversationValidation.js';
 import { buildToolManifest, executeServerTool } from '@/services/aiRuntime/conversationTools.js';
 import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
@@ -44,7 +46,10 @@ import { PUSH_STATUS } from '@/services/aiRuntime/conversationState.js';
  *   GET    /conversations/:sessionId/inbox                  S+A  éléments non consommés (?after=)
  *   POST   /conversations/:sessionId/inbox                  S+A  dépôt durable idempotent (05 §6)
  *   GET    /conversations/:sessionId/tools                  S+A  manifeste des outils
- *   POST   /conversations/:sessionId/tools/:name/execute    S+A  outil server (04 §5)
+ *   POST   /conversations/:sessionId/tools/:name/execute    S+A  outil server (04 §5) ; `plan: { planId, n }` : verrou des plans (12 §8.4)
+ *   POST   /conversations/:sessionId/plans                  S+A  transcript + plan d'action, une transaction (12 §12.2, corps ≤ 1 Mio)
+ *   GET    /conversations/:sessionId/plans/:planId          S+A  PlanView
+ *   POST   /conversations/:sessionId/plans/:planId/agent-result  S+A  résultat de phase d'agent (12 §8.3)
  *   POST   /conversations/:sessionId/push                   S+A  notification sans contenu, une par entrée d'état (≤ 6 / min)
  *
  * Journaux : jamais de corps, de valeur gcm1:, d'argument ni de résultat d'outil (04 §7).
@@ -148,7 +153,7 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
         const frame = inboxFrameSchema.safeParse(getRuntimeContext(req).body);
         if (!frame.success) return sendRuntimeError(res, 'invalid_body');
         if (!inboxDepositLimiter.take(`ws:${conv.session.id}`, ctx.now.getTime())) return sendRuntimeError(res, 'rt_rate_limited');
-        const r = await depositInboxItem(ctx, conv.session, frame.data, 'ws');
+        const r = await depositInbox(ctx, conv.session, frame.data, 'ws');
         if (!r.ok) return sendL03Error(res, r.code);
         res.status(r.value.duplicate ? 200 : 201).json({ id: r.value.id, status: r.value.status });
     });
@@ -160,7 +165,14 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
     sa('/conversations/:sessionId/tools/:name/execute', 'post', async (req, res, ctx, conv) => {
         // `leaseEpoch` obligatoire (extension L03 de 04 §5) : seul le worker du bail courant exécute.
         const body = z
-            .object({ leaseEpoch: z.number().int().min(0), args: z.unknown().optional() })
+            .object({
+                leaseEpoch: z.number().int().min(0),
+                args: z.unknown().optional(),
+                // Plans d'action (12 §8.4) : `args` NON résolus, `argsRefs` du plan, `refs` résolues par le worker.
+                argsRefs: refsMapSchema.optional(),
+                refs: refsMapSchema.optional(),
+                plan: planRefSchema.optional(),
+            })
             .strict()
             .safeParse(getRuntimeContext(req).body);
         if (!body.success) return sendRuntimeError(res, 'invalid_body');
@@ -169,7 +181,33 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
             sessionId: conv.session.id,
             runtimeId: getRuntimeContext(req).runtimeId,
             leaseEpoch: body.data.leaseEpoch,
-        });
+        }, { plan: body.data.plan, argsRefs: body.data.argsRefs, refs: body.data.refs });
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.json(r.value);
+    });
+
+    // Plans d'action (12 §12.2) : création (corps ≤ 1 Mio, runtimeBodyLimit), lecture, résultat de phase d'agent.
+    sa('/conversations/:sessionId/plans', 'post', async (req, res, ctx, conv) => {
+        const body = createPlanSchema.safeParse(getRuntimeContext(req).body);
+        if (!body.success) return sendRuntimeError(res, 'invalid_body');
+        const r = await createPlan(ctx, getRuntimeContext(req).runtimeId, conv, body.data);
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.status(201).json(r.value);
+    });
+
+    sa('/conversations/:sessionId/plans/:planId', 'get', async (req, res, ctx, conv) => {
+        const planId = String(req.params.planId);
+        if (!ID_PATTERN.test(planId)) return sendRuntimeError(res, 'not_found');
+        const r = await getPlanViewForRuntime(ctx, conv, planId);
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.json(r.value);
+    });
+
+    sa('/conversations/:sessionId/plans/:planId/agent-result', 'post', async (req, res, ctx, conv) => {
+        const planId = String(req.params.planId);
+        const body = agentResultSchema.safeParse(getRuntimeContext(req).body);
+        if (!ID_PATTERN.test(planId) || !body.success) return sendRuntimeError(res, 'invalid_body');
+        const r = await agentResult(ctx, getRuntimeContext(req).runtimeId, conv, planId, body.data);
         if (!r.ok) return sendL03Error(res, r.code);
         res.json(r.value);
     });

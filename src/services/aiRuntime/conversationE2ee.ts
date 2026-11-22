@@ -5,7 +5,9 @@ import type { Thread } from '@/types/types.js';
 import type { TransferTicket } from '@/cdn/cdnTransfers.js';
 import { err, ok, type L03ErrorCode, type Result, type ServiceCtx } from './conversationResult.js';
 import type { AuthorizedConversation } from './conversationLease.js';
-import { checkToolGate } from './conversationTools.js';
+import { checkToolGate, effectiveToolPolicy } from './conversationTools.js';
+import { beginAgentAction, finishAgentAction } from './actionPlanExec.js';
+import { planRefSchema } from './actionPlanSchemas.js';
 import { checkAutonomy, isAutoDelegation, isAutonomyPermitted } from './autonomy.js';
 import { formatIntSchema, idSchema } from './conversationValidation.js';
 import { decodeB64Exact, parseEcPublicJwk } from './runtimeFormats.js';
@@ -190,6 +192,8 @@ export const runtimeCreateThreadSchema = createThreadSchema
         categoryId: createThreadSchema.shape.categoryId.optional(),
         spaceId: idSchema.optional(),
         leaseEpoch: formatIntSchema,
+        /** Verrou des plans d'action (12 §8.4) : obligatoire quand la politique effective de `create_thread` est `ask`. */
+        plan: planRefSchema.optional(),
         commitment: commitmentSchema.optional(),
         signature: rtSignatureSchema.optional(),
     })
@@ -279,7 +283,10 @@ export async function createRuntimeThread(
     const autonomy = await checkAutonomy(ctx, conv.delegationId, orgId, userId);
     if (!autonomy.ok) return autonomy;
 
-    const { spaceId, leaseEpoch: _leaseEpoch, ...fields } = body;
+    const { spaceId, leaseEpoch: _leaseEpoch, plan: planRef, ...fields } = body;
+    // 12 §8.4 : politique effective de `create_thread` à `ask` → l'appel porte `plan: { planId, n }`.
+    const needsPlan = effectiveToolPolicy(gate.value.toolPolicy, RUNTIME_THREAD_TOOL, await ctx.deps.getToolSpec(RUNTIME_THREAD_TOOL)) === 'ask';
+    if (needsPlan && !planRef) return err('action_not_accepted');
     if (spaceId !== undefined) {
         // Espace d'une autre org, ou inexistant : même réponse (sans confirmer son existence).
         const space = await ctx.db.workSpace.findUnique({ where: { id: spaceId }, select: { orgId: true } });
@@ -292,9 +299,25 @@ export async function createRuntimeThread(
         if (!fallback.ok) return fallback;
         categoryId = fallback.value;
     }
-    const created = await ctx.deps.createThread({ userId, keyCreatorId: `rt1:${conv.delegationId}` }, target, { ...fields, categoryId });
-    if (!created.ok) return err(channelCodeForStatus(created.status));
-    return ok(created.data.thread);
+    // Le verrou et l'entrée de l'action en `executing` juste avant l'écriture : un refus de portée n'use pas l'action.
+    const locked = planRef ? await beginAgentAction(ctx, { sessionId: conv.session.id, userId, orgId }, planRef, 'thread_create') : null;
+    if (locked && !locked.ok) return locked;
+    let created: Awaited<ReturnType<ServiceCtx['deps']['createThread']>>;
+    try {
+        created = await ctx.deps.createThread({ userId, keyCreatorId: `rt1:${conv.delegationId}` }, target, { ...fields, categoryId });
+    } catch (error) {
+        if (locked) await finishAgentAction(ctx, locked.value, { state: 'unknown_outcome' });
+        throw error;
+    }
+    if (!created.ok) {
+        if (locked) await finishAgentAction(ctx, locked.value, { state: 'failed' });
+        return err(channelCodeForStatus(created.status));
+    }
+    const thread = created.data.thread;
+    if (locked) {
+        await finishAgentAction(ctx, locked.value, { state: 'done', output: { id: thread.id, ...(spaceId !== undefined ? { spaceId } : {}) } });
+    }
+    return ok(thread);
 }
 
 /**

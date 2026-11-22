@@ -61,7 +61,7 @@ export function fakeDbRuntimeStore(fake: FakeDb, deps: Pick<ConversationDeps, 'g
         async findDelegation(delegationId) {
             const d = find('aiRuntimeDelegation', (x) => x.id === delegationId);
             return d
-                ? { id: str(d.id), runtimeId: str(d.runtimeId), orgId: str(d.orgId), userId: str(d.userId), status: str(d.status), expiresAt: date(d.expiresAt) }
+                ? { id: str(d.id), runtimeId: str(d.runtimeId), orgId: str(d.orgId), userId: str(d.userId), status: str(d.status), expiresAt: date(d.expiresAt), mandateVersion: Number(d.mandateVersion ?? 1), mode: str(d.mode ?? 'plan') }
                 : null;
         },
         async findSession(sessionId) {

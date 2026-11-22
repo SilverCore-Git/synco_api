@@ -9,7 +9,10 @@ import {
     sweepPolicyViolations,
 } from './delegationService.js';
 import { pushApiTransition, recordStatusChange } from './conversationLifecycle.js';
-import { DEFAULT_ORG_RUNTIME_LIMITS, RUNTIME_WAIT_TIMEOUT_MIN_SECS, type OrgRuntimeLimits } from './runtimePolicyContract.js';
+import { DEFAULT_ORG_RUNTIME_LIMITS } from './runtimePolicyContract.js';
+import { orgWaitLimits } from './orgWaitLimits.js';
+import { expireActionPlans, interruptActionPlans, purgeClosedPlanLinks } from './actionPlanMaintenance.js';
+import { hasRunningPlan } from './actionPlanState.js';
 
 /**
  * Tâche périodique du mode runtime (synco_ai_runtime/docs/plan/07 §9, 08 §2, 09 §3), sur le modèle de
@@ -29,7 +32,10 @@ import { DEFAULT_ORG_RUNTIME_LIMITS, RUNTIME_WAIT_TIMEOUT_MIN_SECS, type OrgRunt
  *      filet de `onUserBanned`, L03c, 00 §6 Q17) ;
  *   3. éléments de boîte consommés depuis plus de 7 jours supprimés ;
  *   4. évènements du journal des conversations de plus de 90 jours supprimés (Q20, L03d) ;
- *   5. évènements `AiThreadEnvelopeEvent` de plus d'un an supprimés (PC29, L03e).
+ *   5. évènements `AiThreadEnvelopeEvent` de plus d'un an supprimés (PC29, L03e) ;
+ *   7. plans d'action expirés (`expireActionPlans`, PC62), claims expirés et appels d'agent interrompus
+ *      (`interruptActionPlans`), rattrapage du lien objet ↔ action des plans clos (`purgeClosedPlanLinks`, PC56) :
+ *      actionPlanMaintenance.ts.
  *
  * SIGNATURE GELÉE : index.ts appelle `startAiRuntimeMaintenance()` une fois au démarrage.
  */
@@ -48,28 +54,6 @@ const TIMEOUTS: Array<{ statuses: string[]; code: string; limit: 'confirmationTi
     { statuses: ['awaiting_key'], code: 'key_timeout', limit: 'keyTimeoutSecs' },
 ];
 const WAIT_STATUSES = TIMEOUTS.flatMap((t) => t.statuses);
-
-/**
- * Délais d'attente de l'org (09 §3) : `aiConfig.runtime.limits` normalisé par `readPolicy`
- * (entier ≥ 1, jamais au-delà du défaut de 7 jours). Politique illisible : défaut, jamais plus long.
- */
-async function orgWaitLimits(ctx: ServiceCtx, orgId: string): Promise<Pick<OrgRuntimeLimits, 'confirmationTimeoutSecs' | 'keyTimeoutSecs'>> {
-    try {
-        const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { activeModules: true } });
-        const modules = (org?.activeModules ?? {}) as Record<string, unknown>;
-        const { limits } = await ctx.deps.readPolicy(modules.aiConfig);
-        // Bornes réappliquées ici (Q19, L03d) : jamais sous 1 h ni au-delà de 7 jours, quelle que soit la
-        // valeur lue (ancienne valeur en base, lecteur de politique remplacé).
-        const clamp = (v: number, max: number) => Math.max(RUNTIME_WAIT_TIMEOUT_MIN_SECS, Math.min(v, max));
-        return {
-            confirmationTimeoutSecs: clamp(limits.confirmationTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.confirmationTimeoutSecs),
-            keyTimeoutSecs: clamp(limits.keyTimeoutSecs, DEFAULT_ORG_RUNTIME_LIMITS.keyTimeoutSecs),
-        };
-    } catch (error) {
-        console.error('[aiRuntimeMaintenance] délais de l’org illisibles, défaut appliqué:', errorTag(error));
-        return DEFAULT_ORG_RUNTIME_LIMITS;
-    }
-}
 
 export async function failTimedOutWaits(ctx: ServiceCtx): Promise<number> {
     const waiting = await ctx.db.aiChatSession.findMany({
@@ -91,6 +75,9 @@ async function failOrgWaits(ctx: ServiceCtx, orgId: string, statuses: string[], 
     });
     let failed = 0;
     for (const s of sessions) {
+        // Conversation qui attend l'appareil pour un plan ACCEPTÉ : son attente est bornée par `expiresAt` du plan
+        // (`expireActionPlans`, 12 §7.1, PC55), pas par `confirmationTimeoutSecs`.
+        if (s.status === 'awaiting_confirmation' && (await hasRunningPlan(ctx.db, s.id))) continue;
         const moved = await ctx.db.aiChatSession.updateMany({
             where: { id: s.id, regime: 'runtime', status: s.status, statusChangedAt: { lt: limit } },
             data: { status: 'failed', lastErrorCode: code, awaitingKey: null, statusChangedAt: ctx.now },
@@ -183,9 +170,12 @@ export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultCo
     await sweepBannedUserDelegations(ctx);
     await sweepOrphanAuthorizations(ctx);
     await failTimedOutWaits(ctx);
+    await expireActionPlans(ctx);
+    await interruptActionPlans(ctx);
     await purgeConsumedInbox(ctx);
     await purgeOldSessionEvents(ctx);
     await purgeOldThreadEnvelopeEvents(ctx);
+    await purgeClosedPlanLinks(ctx);
 }
 
 export function startAiRuntimeMaintenance(): NodeJS.Timeout | null {

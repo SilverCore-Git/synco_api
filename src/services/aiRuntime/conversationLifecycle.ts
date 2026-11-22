@@ -16,6 +16,7 @@ import {
 import { checkSwitchToRuntime, inboxTransition, pushForStatus, wakeReason } from './conversationState.js';
 import { AbortTx, err, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { z } from 'zod';
+import { hasRunningPlan, rejectProposedPlanOnMessage } from './actionPlanState.js';
 
 /**
  * Cycle de vie d'une conversation côté API : bascule local ↔ runtime (03 §6.4, 04 §5, 08 §3),
@@ -414,6 +415,8 @@ export async function depositInboxItem(
 
     let status = '';
     let runtimeId: string | null = null;
+    // PC55 : un message arrivé pendant un plan accepté est déposé sans changer l'état ni réveiller le runtime.
+    const heldByPlan = frame.t === 'message' && (await hasRunningPlan(ctx.db, session.id));
     for (let attempt = 0; attempt < 3; attempt++) {
         const current = await ctx.db.aiChatSession.findUnique({
             where: { id: session.id },
@@ -423,13 +426,18 @@ export async function depositInboxItem(
         status = current.status;
         runtimeId = current.runtimeId;
         if (existing) break;
-        const target = inboxTransition(current.status, frame.t);
+        let target = inboxTransition(current.status, frame.t);
+        // PC55 : après l'acceptation d'un plan, un message n'arrête pas le plan et ne change pas l'état ;
+        // il sera traité après la clôture de `propose_actions`.
+        if (heldByPlan) target = null;
         if (!target) break;
         const moved = await ctx.db.aiChatSession.updateMany({
             where: { id: session.id, regime: 'runtime', status: current.status },
             data: { status: target, statusChangedAt: ctx.now, lastErrorCode: null, awaitingKey: null },
         });
         if (moved.count === 1) {
+            // Message reçu AVANT la décision : il remplace le plan (`rejected`, 12 §7.1).
+            if (frame.t === 'message' && current.status === 'awaiting_confirmation') await rejectProposedPlanOnMessage(ctx.db, session.id);
             await recordStatusChange(ctx, {
                 sessionId: session.id,
                 userId: session.userId,
@@ -445,7 +453,7 @@ export async function depositInboxItem(
         }
     }
 
-    if (source === 'api' && !existing && runtimeId && status !== 'cancelled') {
+    if (source === 'api' && !existing && runtimeId && status !== 'cancelled' && !heldByPlan) {
         const auth = await findActiveAuthorization(ctx, session.id);
         if (auth) {
             await ctx.deps.notifyRuntime(runtimeId, {

@@ -118,6 +118,9 @@ export const encryptedStoredMessageSchema = z
     })
     .strict();
 
+/** Outil interne du plan d'action (12 §2). */
+export const PROPOSE_ACTIONS_TOOL = 'propose_actions';
+
 export const encryptedPendingToolCallSchema = z
     .object({
         id: idSchema,
@@ -126,8 +129,11 @@ export const encryptedPendingToolCallSchema = z
         category: z.enum(['server', 'client']),
         mutating: z.boolean(),
         interactive: z.boolean(),
+        /** `propose_actions` seulement (12 §3.4) : identifiant du plan, en clair ; `args` est alors le plan chiffré. */
+        planId: idSchema.optional(),
     })
-    .strict();
+    .strict()
+    .refine((c) => c.planId === undefined || c.name === PROPOSE_ACTIONS_TOOL, { message: 'planId réservé à propose_actions' });
 
 /** 09 §4 : historique sérialisé ≤ 8 Mio. */
 export const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
@@ -241,6 +247,10 @@ export const inboxFrameSchema = z.discriminatedUnion('t', [
     z.object({ t: z.literal('answer'), toolCallId: idSchema, value: gcm1Schema }).strict(),
     z.object({ t: z.literal('upload'), toolCallId: idSchema, ref: z.string().min(1).max(512) }).strict(),
     z.object({ t: z.literal('cancel'), id: idSchema }).strict(),
+    // Résultat d'une phase d'appareil (12 §9) : `id` = `plan:<planId>:<phase>`. `plan_decision` n'existe PAS ici :
+    // déposé par l'API seule (routes de décision et d'arrêt), refusé `400 invalid_body` sur tout dépôt externe.
+    z.object({ t: z.literal('plan_result'), id: z.string().max(140), planId: idSchema, phase: z.number().int().min(1).max(100_000), value: gcm1Schema }).strict()
+        .refine((f) => f.id === `plan:${f.planId}:${f.phase}`, { message: 'id = plan:<planId>:<phase>' }),
 ]);
 export type InboxFrame = z.infer<typeof inboxFrameSchema>;
 export type InboxKind = InboxFrame['t'];
@@ -258,6 +268,8 @@ export function inboxItemId(frame: InboxFrame): string {
             return `upload:${frame.toolCallId}`;
         case 'cancel':
             return `cancel:${frame.id}`;
+        case 'plan_result':
+            return frame.id;
     }
 }
 

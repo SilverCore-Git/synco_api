@@ -4,6 +4,7 @@ import { ipKeyGenerator } from 'express-rate-limit';
 import { LRUCache } from 'lru-cache';
 import {
     RUNTIME_BODY_LIMIT_BYTES,
+    RUNTIME_PLAN_BODY_LIMIT_BYTES,
     RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES,
     sendRuntimeError,
     type RuntimeChannelErrorCode,
@@ -91,10 +92,14 @@ export interface RuntimeChannelAuth {
 const AUTH_FAILURE_CODES: ReadonlySet<RuntimeChannelErrorCode> = new Set(['rt_sig_missing', 'rt_clock_skew', 'rt_unknown', 'rt_revoked', 'rt_sig_invalid', 'rt_replay', 'invalid_body']);
 
 const TRANSCRIPT_PATH = /^\/api\/runtime\/v1\/conversations\/[^/?]+\/transcript(?:\?|$)/;
+const PLAN_CREATE_PATH = /^\/api\/runtime\/v1\/conversations\/[^/?]+\/plans(?:\?|$)/;
 
-/** Plafond de corps de la route (04 §1) : 8 Mio pour PUT …/transcript, 256 Kio ailleurs. */
+/** Plafond de corps de la route (04 §1) : 8 Mio pour PUT …/transcript, 1 Mio pour POST …/plans (PC61), 256 Kio ailleurs. */
 export function runtimeBodyLimit(method: string, path: string): number {
-    return method.toUpperCase() === 'PUT' && TRANSCRIPT_PATH.test(path) ? RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES : RUNTIME_BODY_LIMIT_BYTES;
+    const m = method.toUpperCase();
+    if (m === 'PUT' && TRANSCRIPT_PATH.test(path)) return RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES;
+    if (m === 'POST' && PLAN_CREATE_PATH.test(path)) return RUNTIME_PLAN_BODY_LIMIT_BYTES;
+    return RUNTIME_BODY_LIMIT_BYTES;
 }
 
 /** Lit le corps brut, borné en taille et en durée. null si trop gros ou trop lent (lecture abandonnée). */
