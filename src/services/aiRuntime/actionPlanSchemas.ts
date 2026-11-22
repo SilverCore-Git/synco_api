@@ -99,8 +99,35 @@ export const createPlanSchema = z
     .strict();
 export type CreatePlanBody = z.infer<typeof createPlanSchema>;
 
+/** Codes d'abandon (12 §8.3, PC74) : liste fermée, partagée avec les résultats de phase (§9). */
+export const ABANDON_CODES = ['rate_limited', 'refs_inconsistent', 'action_not_accepted', 'autonomy_required', 'key_unavailable'] as const;
+export type AbandonCode = (typeof ABANDON_CODES)[number];
+export const isAbandonCode = (v: unknown): v is AbandonCode => typeof v === 'string' && (ABANDON_CODES as readonly string[]).includes(v);
+
+/** États qu'un abandon peut donner : jamais `done`, jamais une acceptation (PC74). */
+export const ABANDON_STATES = ['failed', 'unknown_outcome'] as const;
+export type AbandonState = (typeof ABANDON_STATES)[number];
+
+const abandonSchema = z
+    .object({ n: z.number().int().min(1).max(PLAN_MAX_ACTIONS), state: z.enum(ABANDON_STATES), code: z.enum(ABANDON_CODES) })
+    .strict();
+
+/**
+ * Résultat de phase d'agent (12 §12.2) : `value` obligatoire sauf si les abandons rendent le plan terminal (vérifié avec
+ * le plan) ; `abandoned` : `n` distincts (la plage `≤ actionCount` est vérifiée avec le plan).
+ */
 export const agentResultSchema = z
-    .object({ leaseEpoch: formatIntSchema, baseRev: z.number().int().min(0), phase: z.number().int().min(1).max(100_000), value: gcm1Schema })
+    .object({
+        leaseEpoch: formatIntSchema,
+        baseRev: z.number().int().min(0),
+        phase: z.number().int().min(1).max(100_000),
+        value: gcm1Schema.optional(),
+        abandoned: z
+            .array(abandonSchema)
+            .max(PLAN_MAX_ACTIONS)
+            .refine((list) => new Set(list.map((a) => a.n)).size === list.length)
+            .optional(),
+    })
     .strict();
 export type AgentResultBody = z.infer<typeof agentResultSchema>;
 

@@ -831,6 +831,146 @@ describe('plan_agent_result : un par phase d’agent qui ne finit pas le plan (1
     });
 });
 
+describe('abandons d’actions d’agent dans agent-result (12 §8.7, PC74)', () => {
+    const agentResult = (phase: number, body: Record<string, unknown> = {}) =>
+        call(C(`/conversations/${SES}/plans/${PLAN}/agent-result`), 'POST', H, { leaseEpoch: 1, baseRev: 1, phase, value: gcm1(`a${phase}`), ...body });
+    const abandon = (n: number, state = 'failed', code = 'rate_limited') => ({ n, state, code });
+
+    test('action d’agent pending : passe failed, ses dépendantes transitives skipped (appareil comme agent), l’indépendante continue', async () => {
+        // 1 (agent) ← 2 (appareil) ← 3 (agent) ; 4 (appareil) indépendante ; 5 (agent) déjà done
+        seedPlan([
+            { executor: 'agent' }, { executor: 'device', after: [1] }, { executor: 'agent', after: [2] }, { executor: 'device' }, { executor: 'agent', state: 'done' },
+        ], { status: 'executing' });
+        const r = await agentResult(1, { abandoned: [abandon(1)] });
+        expect(r).toEqual({ status: 200, body: { rev: 2, status: 'awaiting_confirmation' } });
+        expect(states()).toEqual(['failed', 'skipped', 'skipped', 'pending', 'done']);
+        expect(planRow()).toMatchObject({ status: 'executing', agentPhases: 1 });
+        expect(session()).toMatchObject({ status: 'awaiting_confirmation', rev: 2 });
+        expect(recorded.pushes.map((p) => p.type)).toEqual(['AI_AWAITING_CONFIRMATION']);
+    });
+
+    test('unknown_outcome est accepté comme état d’abandon', async () => {
+        seedPlan([{ executor: 'agent' }, { executor: 'device' }], { status: 'executing' });
+        expect((await agentResult(1, { abandoned: [abandon(1, 'unknown_outcome', 'key_unavailable')] })).status).toBe(200);
+        expect(states()).toEqual(['unknown_outcome', 'pending']);
+    });
+
+    test('une action d’appareil ne peut pas être abandonnée : ignorée, sans erreur', async () => {
+        seedPlan([{ executor: 'device' }, { executor: 'agent', state: 'done' }], { status: 'executing' });
+        const r = await agentResult(1, { abandoned: [abandon(1)] });
+        expect(r.status).toBe(200);
+        expect(states()).toEqual(['pending', 'done']);
+    });
+
+    test('seule une action acceptée et pending change : executing, finale, skipped et non acceptée sont ignorées', async () => {
+        seedPlan([
+            { executor: 'agent', state: 'done' }, { executor: 'agent', state: 'failed' }, { executor: 'agent', state: 'skipped' },
+            { executor: 'agent', accepted: false, state: 'pending' }, { executor: 'device' },
+        ], { status: 'executing' });
+        expect((await agentResult(1, { abandoned: [abandon(1), abandon(2, 'unknown_outcome'), abandon(3), abandon(4)] })).status).toBe(200);
+        expect(states()).toEqual(['done', 'failed', 'skipped', 'pending', 'pending']);
+        // `executing` : l’action reste occupée, donc agent-result est refusé (pas de réveil perdu) et rien ne change.
+        seedPlan([{ executor: 'agent', state: 'executing' }, { executor: 'device' }], { id: 'plan-x', status: 'executing' });
+        const r = await call(C(`/conversations/${SES}/plans/plan-x/agent-result`), 'POST', H, { leaseEpoch: 1, baseRev: 1, phase: 1, value: gcm1('a'), abandoned: [abandon(1)] });
+        expect(r.body).toEqual({ error: 'plan_phase_mismatch' });
+        expect(states('plan-x')).toEqual(['executing', 'pending']);
+    });
+
+    test('un abandon vers done (ou toute autre valeur) est impossible : 400, rien ne change', async () => {
+        seedPlan([{ executor: 'agent' }, { executor: 'device' }], { status: 'executing' });
+        for (const state of ['done', 'skipped', 'pending', 'executing']) {
+            expect((await agentResult(1, { abandoned: [abandon(1, state)] })).body).toEqual({ error: 'invalid_body' });
+        }
+        expect(states()).toEqual(['pending', 'pending']);
+        expect(session().status).toBe('running');
+    });
+
+    test('code hors liste, n en double, n hors du plan, champ en trop : 400', async () => {
+        seedPlan([{ executor: 'agent' }, { executor: 'device' }], { status: 'executing' });
+        for (const abandoned of [
+            [abandon(1, 'failed', 'plan_aborted')], [abandon(1, 'failed', 'rate_limit')], [{ n: 1, state: 'failed' }],
+            [abandon(1), abandon(1, 'unknown_outcome')], [abandon(3)], [abandon(0)], [{ ...abandon(1), extra: 1 }],
+        ]) {
+            expect((await agentResult(1, { abandoned })).body).toEqual({ error: 'invalid_body' });
+        }
+        expect(states()).toEqual(['pending', 'pending']);
+        expect(planRow().agentPhases).toBe(0);
+    });
+
+    test('les cinq codes de la liste fermée sont acceptés', async () => {
+        for (const code of ['rate_limited', 'refs_inconsistent', 'action_not_accepted', 'autonomy_required', 'key_unavailable']) {
+            const id = `plan-${code}`;
+            seedPlan([{ executor: 'agent' }, { executor: 'device' }], { id, status: 'executing' });
+            session().status = 'running';
+            const r = await call(C(`/conversations/${SES}/plans/${id}/agent-result`), 'POST', H, { leaseEpoch: 1, baseRev: session().rev, phase: 1, value: gcm1('a'), abandoned: [abandon(1, 'failed', code)] });
+            expect(r.status).toBe(200);
+            expect(states(id)).toEqual(['failed', 'pending']);
+        }
+    });
+
+    test('rejeu idempotent : le même abandon rejoué (autre phase) ne change rien et ne fait pas d’erreur', async () => {
+        seedPlan([{ executor: 'agent' }, { executor: 'device', after: [1] }, { executor: 'device' }], { status: 'executing' });
+        expect((await agentResult(1, { abandoned: [abandon(1)] })).status).toBe(200);
+        expect(states()).toEqual(['failed', 'skipped', 'pending']);
+        session().status = 'running';
+        const again = await agentResult(2, { abandoned: [abandon(1, 'unknown_outcome', 'key_unavailable')], baseRev: 2 });
+        expect(again.status).toBe(200);
+        // L’état n’est pas réécrit : toujours `failed`, jamais `unknown_outcome`.
+        expect(states()).toEqual(['failed', 'skipped', 'pending']);
+    });
+
+    test('value absente alors que le plan n’est pas terminal : 400 et les abandons sont annulés', async () => {
+        seedPlan([{ executor: 'agent' }, { executor: 'device' }], { status: 'executing' });
+        const r = await call(C(`/conversations/${SES}/plans/${PLAN}/agent-result`), 'POST', H, { leaseEpoch: 1, baseRev: 1, phase: 1, abandoned: [abandon(1)] });
+        expect(r.body).toEqual({ error: 'invalid_body' });
+        expect(states()).toEqual(['pending', 'pending']);
+        expect(planRow().agentPhases).toBe(0);
+    });
+
+    test('plan terminal après les abandons : value facultative, 200 { status }, conversation toujours running', async () => {
+        seedPlan([{ executor: 'agent', state: 'done' }, { executor: 'agent', after: [1] }, { executor: 'agent', after: [2] }], { status: 'executing' });
+        const r = await call(C(`/conversations/${SES}/plans/${PLAN}/agent-result`), 'POST', H, { leaseEpoch: 1, baseRev: 1, phase: 1, abandoned: [abandon(2)] });
+        expect(r).toEqual({ status: 200, body: { status: 'failed' } });
+        expect(states()).toEqual(['done', 'failed', 'skipped']);
+        expect(planRow()).toMatchObject({ status: 'failed', agentPhases: 0 });
+        expect(session()).toMatchObject({ status: 'running', rev: 1 });
+        expect(recorded.pushes).toHaveLength(0);
+    });
+
+    test('plan terminal après les abandons avec une valeur : elle est rangée', async () => {
+        seedPlan([{ executor: 'agent' }], { status: 'executing' });
+        const r = await agentResult(1, { abandoned: [abandon(1, 'unknown_outcome', 'key_unavailable')] });
+        expect(r).toEqual({ status: 200, body: { status: 'interrupted' } });
+        expect(planRow()).toMatchObject({ status: 'interrupted', agentPhases: 1 });
+        expect(planRow().agentResults).toEqual({ '1': gcm1('a1') });
+        expect(session()).toMatchObject({ status: 'running', rev: 1 });
+    });
+
+    test('plan terminal : bail ou révision fausse → refus, abandons annulés', async () => {
+        seedPlan([{ executor: 'agent' }], { status: 'executing' });
+        expect((await call(C(`/conversations/${SES}/plans/${PLAN}/agent-result`), 'POST', H, { leaseEpoch: 9, baseRev: 1, phase: 1, abandoned: [abandon(1)] })).body).toEqual({ error: 'lease_conflict' });
+        expect((await call(C(`/conversations/${SES}/plans/${PLAN}/agent-result`), 'POST', H, { leaseEpoch: 1, baseRev: 9, phase: 1, abandoned: [abandon(1)] })).body).toEqual({ error: 'rev_conflict' });
+        expect(states()).toEqual(['pending']);
+        expect(planRow().status).toBe('executing');
+    });
+
+    test('action d’agent encore prête après les abandons → plan_phase_mismatch, abandons annulés', async () => {
+        seedPlan([{ executor: 'agent' }, { executor: 'agent' }, { executor: 'device' }], { status: 'executing' });
+        expect((await agentResult(1, { abandoned: [abandon(1)] })).body).toEqual({ error: 'plan_phase_mismatch' });
+        expect(states()).toEqual(['pending', 'pending', 'pending']);
+    });
+
+    test('plan d’une autre conversation ou d’une autre org : 404, aucune action touchée', async () => {
+        seedPlan([{ executor: 'agent' }, { executor: 'device' }], { id: 'plan-b', sessionId: 'conv-b', userId: W.B, status: 'executing' });
+        seedPlan([{ executor: 'agent' }, { executor: 'device' }], { id: 'plan-o2', orgId: W.O2, status: 'executing' });
+        for (const id of ['plan-b', 'plan-o2']) {
+            const r = await call(C(`/conversations/${SES}/plans/${id}/agent-result`), 'POST', H, { leaseEpoch: 1, baseRev: 1, phase: 1, value: gcm1('a'), abandoned: [abandon(1)] });
+            expect(r.body).toEqual({ error: 'not_found' });
+            expect(states(id)).toEqual(['pending', 'pending']);
+        }
+    });
+});
+
 // ---------------------------------------------------------------------------
 // Verrou action_not_accepted (PC38, PC47)
 // ---------------------------------------------------------------------------
