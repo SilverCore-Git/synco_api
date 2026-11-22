@@ -309,7 +309,7 @@ export const DATA_CATALOG = [
         personal: 'pseudonymous', protection: ['clear'],
         legalBasis: 'legitimate_interest', legalReviewed: false,
         retention: {
-            kind: 'fixed', days: 730, minDays: 90, maxDays: 1825, decision: 'PC68', orgOverridable: true,
+            kind: 'fixed', days: 730, minDays: 90, maxDays: 1825, decision: 'PC68', orgOverridable: false,
             anchor: { model: 'TaskEvent', field: 'createdAt' },
             summary: '2 ans',
         },
@@ -477,7 +477,7 @@ export const DATA_CATALOG = [
         personal: 'direct', protection: ['server_encrypted'],
         legalBasis: 'contract', legalReviewed: false,
         retention: {
-            kind: 'fixed', days: 35, minDays: 35, maxDays: 365, decision: 'PC68', orgOverridable: true,
+            kind: 'fixed', days: 35, minDays: 35, maxDays: 365, decision: 'PC68', orgOverridable: false,
             anchor: { model: 'Notification', field: 'updatedAt', when: 'lue' },
             variants: [{ when: 'non lue', days: 180, anchor: { model: 'Notification', field: 'createdAt' }, decision: 'PC68' }],
             summary: 'Lues : 35 jours · non lues : 180 jours',

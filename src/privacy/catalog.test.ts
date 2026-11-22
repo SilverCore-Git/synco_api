@@ -142,6 +142,14 @@ describe('catalogue : durées', () => {
         }
     });
 
+    test("une durée décidée (decision renseignée) n'est jamais réglable par org (C2 §4)", () => {
+        const overridableDecided = entries
+            .filter((entry) => entry.retention.decision !== undefined && entry.retention.orgOverridable)
+            .map((entry) => entry.id);
+        expect(overridableDecided).toEqual([]);
+        expect(entries.find((entry) => entry.id === 'notifications')?.retention.orgOverridable).toBe(false);
+    });
+
     test("une durée « decided » porte sa décision et n'est jamais réglable", () => {
         for (const { id, retention } of entries.filter((entry) => entry.retention.kind === 'decided')) {
             expect(retention.decision, id).toBeDefined();

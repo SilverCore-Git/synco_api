@@ -83,8 +83,10 @@ export interface RetentionVariant {
 
 export interface RetentionRule {
     /**
-     * - `fixed` : durée en jours, réglable dans [minDays, maxDays] si `orgOverridable` ; une
-     *   `decision` (PC68) y fixe la valeur par défaut ratifiée, figée par le test ;
+     * - `fixed` : durée en jours, réglable dans [minDays, maxDays] si `orgOverridable` ;
+     * - une `decision` (PC68 et autres) fige la durée : `orgOverridable` vaut alors `false`
+     *   (C2 §4), quel que soit `kind`. `minDays`/`maxDays` restent les bornes d'une éventuelle
+     *   décision future, sans effet tant que la durée est décidée ;
      * - `decided` : durée figée par une décision (`decision`), jamais réglable ;
      * - `lifetime` : la donnée vit tant que `lifetimeOf` existe.
      */
