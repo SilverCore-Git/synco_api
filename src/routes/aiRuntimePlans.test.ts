@@ -139,6 +139,11 @@ interface View {
     agentResults: Array<{ phase: number; value: string }>;
 }
 
+/** Corps d'une acceptation : l'app recalcule les empreintes des actions `server.call` acceptées (PC69). */
+const acc = (accepted: number[], id = PLAN) => {
+    const stored = planRow(id).serverDigests as Record<string, string>;
+    return { decision: 'accept', accepted, serverDigests: accepted.filter((n) => stored[String(n)] !== undefined).map((n) => ({ n, sha256Hex: stored[String(n)] })) };
+};
 const post = (p: string, body: unknown, headers: Record<string, string> = asA) => call(U(p), 'POST', headers, body);
 const view = async (id = PLAN): Promise<View> => (await call(U(`/plans/${id}`), 'GET', asA)).body as View;
 
@@ -280,7 +285,7 @@ describe('décision (12 §12.1, PC37, PC38)', () => {
     beforeEach(proposeMixed);
 
     test('accept partiel : cascade (décocher 1 retire 3 et 4), actions décochées skipped, plan accepted, boîte', async () => {
-        const r = await post(`/plans/${PLAN}/decision`, { decision: 'accept', accepted: [2, 3, 4] });
+        const r = await post(`/plans/${PLAN}/decision`, acc([2, 3, 4]));
         expect(r.status).toBe(200);
         expect(planRow()).toMatchObject({ status: 'accepted' });
         expect(planRow().decidedAt).not.toBeNull();
@@ -296,7 +301,7 @@ describe('décision (12 §12.1, PC37, PC38)', () => {
     });
 
     test('accept avec une action d’agent prête : conversation queued et runtime réveillé ; l’action d’agent n’est PAS prête tant que 1 n’est pas done', async () => {
-        await post(`/plans/${PLAN}/decision`, { decision: 'accept', accepted: [1, 2, 3, 4] });
+        await post(`/plans/${PLAN}/decision`, acc([1, 2, 3, 4]));
         // 3 dépend de 1 (appareil) : aucune action d'agent prête, la conversation reste en attente.
         expect(session().status).toBe('awaiting_confirmation');
         expect((await view()).actions.map((a) => a.ready)).toEqual([true, true, false, false]);
@@ -304,7 +309,7 @@ describe('décision (12 §12.1, PC37, PC38)', () => {
 
     test('agent prêt dès la décision (aucune dépendance) : queued + conversation.wake « decision »', async () => {
         fake.rows('aiActionPlanAction').find((a) => a.n === 3)!.after = [];
-        await post(`/plans/${PLAN}/decision`, { decision: 'accept', accepted: [1, 2, 3, 4] });
+        await post(`/plans/${PLAN}/decision`, acc([1, 2, 3, 4]));
         expect(session().status).toBe('queued');
         expect(wakes()).toEqual([{ runtimeId: W.R1, event: expect.objectContaining({ type: 'conversation.wake', sessionId: SES, reason: 'decision' }) }]);
     });
@@ -319,36 +324,73 @@ describe('décision (12 §12.1, PC37, PC38)', () => {
     });
 
     test('même décision rejouée : 200 sans nouvel effet ; décision différente ou plan expiré : plan_not_pending', async () => {
-        await post(`/plans/${PLAN}/decision`, { decision: 'accept', accepted: [2] });
+        await post(`/plans/${PLAN}/decision`, acc([2]));
         const items = fake.rows('aiChatInboxItem').length;
-        expect((await post(`/plans/${PLAN}/decision`, { decision: 'accept', accepted: [2] })).status).toBe(200);
+        expect((await post(`/plans/${PLAN}/decision`, acc([2]))).status).toBe(200);
         expect(fake.rows('aiChatInboxItem')).toHaveLength(items);
-        expect((await post(`/plans/${PLAN}/decision`, { decision: 'accept', accepted: [1, 2] })).body).toEqual({ error: 'plan_not_pending' });
+        expect((await post(`/plans/${PLAN}/decision`, acc([1, 2]))).body).toEqual({ error: 'plan_not_pending' });
         expect((await post(`/plans/${PLAN}/decision`, { decision: 'reject' })).body).toEqual({ error: 'plan_not_pending' });
+    });
+
+    describe('PC69 : empreintes recalculées par l\'app', () => {
+        const dec = (body: unknown) => post(`/plans/${PLAN}/decision`, body);
+        const good = serverCallDigest({ tool: 'create_task', args: { title: 'T' } });
+        const other = serverCallDigest({ tool: 'create_task', args: { title: 'Autre tâche' } });
+
+        test('PlanView expose serverDigests', async () => {
+            expect(((await view()) as unknown as { serverDigests: Record<string, string> }).serverDigests).toEqual({ '3': good });
+        });
+        test('empreinte d’une autre action que celle du plan : plan_digest_mismatch dès la décision, rien n’est écrit', async () => {
+            const r = await dec({ decision: 'accept', accepted: [1, 2, 3, 4], serverDigests: [{ n: 3, sha256Hex: other }] });
+            expect(r).toEqual({ status: 409, body: { error: 'plan_digest_mismatch' } });
+            expect(planRow().status).toBe('proposed');
+            expect(states()).toEqual(['pending', 'pending', 'pending', 'pending']);
+            expect(fake.rows('aiChatInboxItem').some((i) => i.id === `decision:${PLAN}`)).toBe(false);
+            expect(session().status).toBe('awaiting_confirmation');
+        });
+        test('le runtime a déposé l’empreinte d’une autre action : l’app recalcule la bonne, la décision est refusée', async () => {
+            planRow().serverDigests = { '3': other };
+            expect((await dec({ decision: 'accept', accepted: [1, 2, 3, 4], serverDigests: [{ n: 3, sha256Hex: good }] })).body).toEqual({ error: 'plan_digest_mismatch' });
+            expect(planRow().status).toBe('proposed');
+        });
+        test('empreinte manquante pour une action server.call acceptée, empreinte en double ou pour une action sans condensat : refusé', async () => {
+            expect((await dec({ decision: 'accept', accepted: [1, 2, 3, 4], serverDigests: [] })).body).toEqual({ error: 'plan_digest_mismatch' });
+            expect((await dec({ decision: 'accept', accepted: [1, 2, 3, 4], serverDigests: [{ n: 3, sha256Hex: good }, { n: 3, sha256Hex: good }] })).body).toEqual({ error: 'plan_digest_mismatch' });
+            expect((await dec({ decision: 'accept', accepted: [1, 2, 3, 4], serverDigests: [{ n: 3, sha256Hex: good }, { n: 1, sha256Hex: good }] })).body).toEqual({ error: 'plan_digest_mismatch' });
+            expect(planRow().status).toBe('proposed');
+        });
+        test('action server.call décochée : pas d’empreinte exigée ; acceptation avec la bonne empreinte : 200', async () => {
+            expect((await dec({ decision: 'accept', accepted: [2], serverDigests: [] })).status).toBe(200);
+        });
+        test('reject : aucune empreinte', async () => {
+            expect((await dec({ decision: 'reject', serverDigests: [] })).body).toEqual({ error: 'invalid_body' });
+            expect((await dec({ decision: 'reject' })).status).toBe(200);
+        });
     });
 
     test('plan proposé mais expiré : plan_not_pending', async () => {
         fake.advance(3_601_000);
-        expect((await post(`/plans/${PLAN}/decision`, { decision: 'accept', accepted: [1] })).body).toEqual({ error: 'plan_not_pending' });
+        expect((await post(`/plans/${PLAN}/decision`, acc([1]))).body).toEqual({ error: 'plan_not_pending' });
         expect(planRow().status).toBe('proposed');
     });
 
     test.each([
-        ['accepted vide', { decision: 'accept', accepted: [] }],
-        ['hors plage', { decision: 'accept', accepted: [1, 5] }],
-        ['zéro', { decision: 'accept', accepted: [0] }],
-        ['doublon', { decision: 'accept', accepted: [1, 1] }],
+        ['accepted vide', { decision: 'accept', accepted: [], serverDigests: [] }],
+        ['hors plage', { decision: 'accept', accepted: [1, 5], serverDigests: [] }],
+        ['zéro', { decision: 'accept', accepted: [0], serverDigests: [] }],
+        ['doublon', { decision: 'accept', accepted: [1, 1], serverDigests: [] }],
         ['décision inconnue', { decision: 'maybe' }],
         ['reject avec accepted', { decision: 'reject', accepted: [1] }],
-        ['accept sans accepted', { decision: 'accept' }],
-        ['seulement des actions qui dépendent d’une décochée', { decision: 'accept', accepted: [4] }],
+        ['accept sans accepted', { decision: 'accept', serverDigests: [] }],
+        ['accept sans serverDigests', { decision: 'accept', accepted: [1] }],
+        ['seulement des actions qui dépendent d’une décochée', { decision: 'accept', accepted: [4], serverDigests: [] }],
     ])('400 invalid_body : %s', async (_n, body) => {
         expect((await post(`/plans/${PLAN}/decision`, body)).body).toEqual({ error: 'invalid_body' });
         expect(planRow().status).toBe('proposed');
     });
 
     test('filtres : autre utilisateur, autre conversation, autre org, plan inconnu → 404 ; conversation locale → not_runtime', async () => {
-        const body = { decision: 'accept', accepted: [1] };
+        const body = acc([1]);
         expect((await post(`/plans/${PLAN}/decision`, body, { 'x-test-user': W.B })).body).toEqual({ error: 'not_found' });
         expect((await call(`${users.url}/api/orgs/${W.O1}/ai/sessions/conv-b/plans/${PLAN}/decision`, 'POST', { 'x-test-user': W.B }, body)).body).toEqual({ error: 'not_found' });
         expect((await call(`${users.url}/api/orgs/${W.O2}/ai/sessions/${SES}/plans/${PLAN}/decision`, 'POST', asA, body)).body).toEqual({ error: 'not_found' });
@@ -394,7 +436,7 @@ describe('message de l’utilisateur pendant un plan (PC55)', () => {
 
     test('après l’acceptation : le message est déposé mais ne change ni le plan ni l’état', async () => {
         await proposeMixed();
-        await post(`/plans/${PLAN}/decision`, { decision: 'accept', accepted: [1, 2, 3, 4] });
+        await post(`/plans/${PLAN}/decision`, acc([1, 2, 3, 4]));
         expect(session().status).toBe('awaiting_confirmation');
         const r = await post('/inbox', message('m2'));
         expect(r.status).toBe(201);

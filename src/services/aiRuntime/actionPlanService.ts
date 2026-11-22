@@ -17,6 +17,7 @@ import {
     LIVE_PLAN_STATUSES,
     type PlanRow,
     type PlanView,
+    readServerDigests,
 } from './actionPlanState.js';
 import {
     parsePlanTime,
@@ -239,6 +240,19 @@ async function storedDecision(ctx: ServiceCtx, sessionId: string, itemId: string
     }
 }
 
+/**
+ * PC69 : une empreinte par action `server.call` acceptée (après cascade), identique à `serverDigests[n]`. Une
+ * empreinte en trop (autre action, action décochée mais présente au plan), en double ou différente refuse.
+ */
+function digestsMatch(stored: Readonly<Record<string, string>>, accepted: readonly number[], given: ReadonlyArray<{ n: number; sha256Hex: string }>): boolean {
+    const seen = new Set<number>();
+    for (const d of given) {
+        if (seen.has(d.n) || stored[String(d.n)] !== d.sha256Hex) return false;
+        seen.add(d.n);
+    }
+    return accepted.every((n) => stored[String(n)] === undefined || seen.has(n));
+}
+
 export async function decidePlan(ctx: ServiceCtx, scope: UserScope, planId: string, body: DecisionBody): Promise<Result<PlanView>> {
     const session = await userSession(ctx, scope);
     if (!session.ok) return session;
@@ -257,6 +271,9 @@ export async function decidePlan(ctx: ServiceCtx, scope: UserScope, planId: stri
         accepted = actions.filter((a) => !dropped.has(a.n)).map((a) => a.n);
         skipped = actions.filter((a) => dropped.has(a.n)).map((a) => a.n);
         if (!accepted.length) return err('invalid_body');
+        // PC69 : l'app a recalculé chaque empreinte depuis le plan DÉCHIFFRÉ ; un runtime qui a déposé l'empreinte
+        // d'une autre action que celle du plan est bloqué ici, avant toute exécution.
+        if (!digestsMatch(readServerDigests(plan.serverDigests), accepted, body.serverDigests)) return err('plan_digest_mismatch');
     }
 
     // Même décision rejouée : 200, rien n'est rejoué.

@@ -81,9 +81,19 @@ export const agentResultSchema = z
     .strict();
 export type AgentResultBody = z.infer<typeof agentResultSchema>;
 
-/** Décision (12 §12.1) : `accepted` non vide, entiers de 1 à 100 ; la plage exacte (`≤ actionCount`) est vérifiée avec le plan. */
+/**
+ * Décision (12 §12.1) : `accepted` non vide, entiers de 1 à 100 ; la plage exacte (`≤ actionCount`) est vérifiée avec le plan.
+ * PC69 : `serverDigests` porte, pour chaque action `server.call` acceptée, l'empreinte recalculée par l'app depuis le plan
+ * DÉCHIFFRÉ (`JCS({tool,args,argsRefs})`) ; l'API la compare à celle que le runtime a déposée à la création.
+ */
 export const decisionSchema = z.discriminatedUnion('decision', [
-    z.object({ decision: z.literal('accept'), accepted: z.array(z.number().int().min(1).max(PLAN_MAX_ACTIONS)).min(1).max(PLAN_MAX_ACTIONS) }).strict(),
+    z
+        .object({
+            decision: z.literal('accept'),
+            accepted: z.array(z.number().int().min(1).max(PLAN_MAX_ACTIONS)).min(1).max(PLAN_MAX_ACTIONS),
+            serverDigests: z.array(z.object({ n: z.number().int().min(1).max(PLAN_MAX_ACTIONS), sha256Hex: z.string().regex(SHA256_HEX) }).strict()).max(PLAN_MAX_ACTIONS),
+        })
+        .strict(),
     z.object({ decision: z.literal('reject'), reason: z.literal('plan_invalid').optional() }).strict(),
 ]);
 export type DecisionBody = z.infer<typeof decisionSchema>;

@@ -48,6 +48,8 @@ export type L03ErrorCode =
     | 'autonomy_required'
     | 'feature_not_allowed'
     | 'action_not_accepted'
+    // PC69 : empreinte de la décision (recalculée par l'app) ≠ serverDigests déposé par le runtime
+    | 'plan_digest_mismatch'
     | 'plan_exists'
     | 'plan_not_pending'
     | 'plan_claimed'
@@ -92,6 +94,7 @@ export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     autonomy_required: 403,
     feature_not_allowed: 403,
     action_not_accepted: 403,
+    plan_digest_mismatch: 409,
     plan_exists: 409,
     plan_not_pending: 409,
     plan_claimed: 409,

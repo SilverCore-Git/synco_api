@@ -106,6 +106,8 @@ export interface PlanView {
     toolCallId: string;
     status: string;
     actionCount: number;
+    /** PC69 : `{ "<n>": "<hex>" }` des actions `server.call`, pour que l'app les compare à ce qu'elle recalcule. */
+    serverDigests: Record<string, string>;
     createdAt: string;
     expiresAt: string;
     decidedAt: string | null;
@@ -122,6 +124,14 @@ export interface PlanView {
         output: RecordedOutput | null;
     }>;
     agentResults: Array<{ phase: number; value: string }>;
+}
+
+/** `serverDigests` stocké (JSON libre) → `{ n: hex }` ; toute entrée mal formée est ignorée. */
+export function readServerDigests(raw: unknown): Record<string, string> {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (typeof v === 'string' && /^[1-9][0-9]*$/.test(k)) out[k] = v;
+    return out;
 }
 
 function readAgentResults(raw: unknown): Array<{ phase: number; value: string }> {
@@ -142,6 +152,7 @@ export function buildPlanView(plan: PlanRow, actions: readonly ActionRow[], now:
         toolCallId: plan.toolCallId,
         status: plan.status,
         actionCount: plan.actionCount,
+        serverDigests: readServerDigests(plan.serverDigests),
         createdAt: plan.createdAt.toISOString(),
         expiresAt: plan.expiresAt.toISOString(),
         decidedAt: plan.decidedAt ? plan.decidedAt.toISOString() : null,
