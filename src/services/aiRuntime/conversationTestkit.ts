@@ -40,7 +40,7 @@ const MODELS: Record<string, ModelDef> = {
         uniques: [['id'], ['activeOrgId']],
     },
     aiRuntimeDelegation: {
-        defaults: () => ({ status: 'active', activeKey: null, revokedAt: null, revokedReason: null, runtimeStatus: null }),
+        defaults: () => ({ status: 'active', activeKey: null, revokedAt: null, revokedReason: null, runtimeStatus: null, mandateVersion: 1, mode: 'plan', ownerRsaSpkiHex: null }),
         uniques: [['id'], ['activeKey']],
     },
     aiRuntimeDelegationEntry: {
@@ -58,6 +58,14 @@ const MODELS: Record<string, ModelDef> = {
     },
     aiChatInboxItem: { defaults: () => ({ consumedAt: null }), uniques: [['sessionId', 'id']] },
     aiChatSessionEvent: { defaults: () => ({ fromState: null, toState: null, code: null }), uniques: [['id']], id: nextCuid },
+    aiActionPlan: {
+        defaults: () => ({
+            serverDigests: {}, devicePhases: 0, agentPhases: 0, agentResults: {}, decidedAt: null,
+            claimDeviceId: null, claimPhase: null, claimExpiresAt: null,
+        }),
+        uniques: [['id']],
+    },
+    aiActionPlanAction: { defaults: () => ({ after: [], accepted: false, state: 'pending', output: null }), uniques: [['planId', 'n']], id: nextCuid },
     aiThreadEnvelopeEvent: { defaults: () => ({ delegationId: null }), uniques: [['id']], id: nextCuid },
     organization: { defaults: () => ({ features: [], activeModules: {} }), uniques: [['id']] },
     orgMember: { defaults: () => ({}), uniques: [['id'], ['organizationId', 'userId']] },
@@ -95,6 +103,9 @@ function isNullType(v: unknown): boolean {
 }
 
 function same(a: unknown, b: unknown): boolean {
+    // `Prisma.DbNull` / `JsonNull` / `AnyNull` filtrent ou valent « nul » (colonnes Json?).
+    if (isNullType(a)) a = null;
+    if (isNullType(b)) b = null;
     if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
     if (a === undefined) a = null;
     if (b === undefined) b = null;
@@ -113,7 +124,7 @@ function matchOperators(value: unknown, ops: Record<string, unknown>): boolean {
         switch (op) {
             case 'equals': if (!same(value, arg)) return false; break;
             case 'not':
-                if (isPlainObject(arg)) { if (matchOperators(value, arg)) return false; }
+                if (isPlainObject(arg) && !isNullType(arg)) { if (matchOperators(value, arg)) return false; }
                 else if (same(value, arg)) return false;
                 break;
             case 'in': if (!(arg as unknown[]).some((a) => same(value, a))) return false; break;
@@ -248,13 +259,24 @@ class FakeDelegate {
         return r;
     }
 
+    /** Lignes qui satisfont `where`, y compris le filtre de relation `plan: { … }` d'une ligne d'action (statut du plan parent). */
+    private matching(where: Record<string, unknown> | undefined): Row[] {
+        const { plan: planWhere, ...own } = where ?? {};
+        return this.rows.filter(
+            (r) => matchWhere(r, own)
+                && (planWhere === undefined
+                    || (this.model === 'aiActionPlanAction' && isPlainObject(planWhere)
+                        && this.db.table('aiActionPlan').some((p) => p.id === r.planId && matchWhere(p, planWhere)))),
+        );
+    }
+
     async findFirst(args: FindArgs = {}): Promise<Row | null> {
-        const rows = sortRows(this.rows.filter((r) => matchWhere(r, args.where)), args.orderBy);
+        const rows = sortRows(this.matching(args.where), args.orderBy);
         return rows[0] ? pick(rows[0], args.select) : null;
     }
 
     async findMany(args: FindArgs = {}): Promise<Row[]> {
-        let rows = sortRows(this.rows.filter((r) => matchWhere(r, args.where)), args.orderBy);
+        let rows = sortRows(this.matching(args.where), args.orderBy);
         if (args.skip) rows = rows.slice(args.skip);
         if (args.take !== undefined) rows = rows.slice(0, args.take);
         return rows.map((r) => pick(r, args.select));
@@ -321,7 +343,13 @@ class FakeDelegate {
     async updateMany(args: { where?: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }> {
         // Évaluation et écriture dans la même étape synchrone (pas d'await entre les deux).
         const table = this.rows;
-        const targets = table.map((r, i) => [r, i] as const).filter(([r]) => matchWhere(r, args.where));
+        // Seul filtre de relation pris en charge : `plan: { … }` d'une ligne d'action (condition sur le statut du plan parent).
+        const { plan: planWhere, ...own } = args.where ?? {};
+        const matchesPlan = (r: Row): boolean =>
+            planWhere === undefined
+            || (this.model === 'aiActionPlanAction' && isPlainObject(planWhere)
+                && this.db.table('aiActionPlan').some((p) => p.id === r.planId && matchWhere(p, planWhere)));
+        const targets = table.map((r, i) => [r, i] as const).filter(([r]) => matchWhere(r, own) && matchesPlan(r));
         const updated = targets.map(([r, i]) => [this.applyData(r, args.data), i, r] as const);
         for (const [next, , prev] of updated) this.checkUnique(next, prev);
         for (const [next, i] of updated) table[i] = next;

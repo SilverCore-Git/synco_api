@@ -5,7 +5,10 @@ import type { Thread } from '@/types/types.js';
 import type { TransferTicket } from '@/cdn/cdnTransfers.js';
 import { err, ok, type L03ErrorCode, type Result, type ServiceCtx } from './conversationResult.js';
 import type { AuthorizedConversation } from './conversationLease.js';
-import { checkToolGate } from './conversationTools.js';
+import { checkToolGate, effectiveToolPolicy } from './conversationTools.js';
+import { beginAgentAction, finishAgentAction } from './actionPlanExec.js';
+import { planRefSchema } from './actionPlanSchemas.js';
+import { checkAutonomy, isAutoDelegation, isAutonomyPermitted } from './autonomy.js';
 import { formatIntSchema, idSchema } from './conversationValidation.js';
 import { decodeB64Exact, parseEcPublicJwk } from './runtimeFormats.js';
 
@@ -189,6 +192,8 @@ export const runtimeCreateThreadSchema = createThreadSchema
         categoryId: createThreadSchema.shape.categoryId.optional(),
         spaceId: idSchema.optional(),
         leaseEpoch: formatIntSchema,
+        /** Verrou des plans d'action (12 §8.4) : obligatoire quand la politique effective de `create_thread` est `ask`. */
+        plan: planRefSchema.optional(),
         commitment: commitmentSchema.optional(),
         signature: rtSignatureSchema.optional(),
     })
@@ -206,6 +211,8 @@ export const runtimeUploadSchema = z
     .object({
         leaseEpoch: formatIntSchema,
         orgId: idSchema.optional(),
+        /** Verrou des plans d'action (12 §8.4) : obligatoire en mode plan, et en mode autonome quand la politique de `create_file` est `ask`. */
+        plan: planRefSchema.optional(),
         workspaceId: idSchema,
         folderId: idSchema.optional(),
         fileName: z.string().min(1).max(255),
@@ -272,10 +279,16 @@ export async function createRuntimeThread(
     body: RuntimeCreateThreadBody,
 ): Promise<Result<Thread>> {
     const { userId, orgId } = conv.session;
-    const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
+    const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, authId: conv.authId, runtimeId, leaseEpoch: body.leaseEpoch });
     if (!gate.ok) return gate;
+    // 12 §10.4 : un salon `rt1:` n'existe qu'en mode autonome (délégation `auto`, politique de l'org).
+    const autonomy = await checkAutonomy(ctx, conv.delegationId, orgId, userId);
+    if (!autonomy.ok) return autonomy;
 
-    const { spaceId, leaseEpoch: _leaseEpoch, ...fields } = body;
+    const { spaceId, leaseEpoch: _leaseEpoch, plan: planRef, ...fields } = body;
+    // 12 §8.4 : politique effective de `create_thread` à `ask` → l'appel porte `plan: { planId, n }`.
+    const needsPlan = effectiveToolPolicy(gate.value.toolPolicy, RUNTIME_THREAD_TOOL, await ctx.deps.getToolSpec(RUNTIME_THREAD_TOOL)) === 'ask';
+    if (needsPlan && !planRef) return err('action_not_accepted');
     if (spaceId !== undefined) {
         // Espace d'une autre org, ou inexistant : même réponse (sans confirmer son existence).
         const space = await ctx.db.workSpace.findUnique({ where: { id: spaceId }, select: { orgId: true } });
@@ -288,9 +301,25 @@ export async function createRuntimeThread(
         if (!fallback.ok) return fallback;
         categoryId = fallback.value;
     }
-    const created = await ctx.deps.createThread({ userId, keyCreatorId: `rt1:${conv.delegationId}` }, target, { ...fields, categoryId });
-    if (!created.ok) return err(channelCodeForStatus(created.status));
-    return ok(created.data.thread);
+    // Le verrou et l'entrée de l'action en `executing` juste avant l'écriture : un refus de portée n'use pas l'action.
+    const locked = planRef ? await beginAgentAction(ctx, { sessionId: conv.session.id, userId, orgId, authId: conv.authId, runtimeId }, planRef, 'thread_create') : null;
+    if (locked && !locked.ok) return locked;
+    let created: Awaited<ReturnType<ServiceCtx['deps']['createThread']>>;
+    try {
+        created = await ctx.deps.createThread({ userId, keyCreatorId: `rt1:${conv.delegationId}` }, target, { ...fields, categoryId });
+    } catch (error) {
+        if (locked) await finishAgentAction(ctx, locked.value, { state: 'unknown_outcome' });
+        throw error;
+    }
+    if (!created.ok) {
+        if (locked) await finishAgentAction(ctx, locked.value, { state: 'failed' });
+        return err(channelCodeForStatus(created.status));
+    }
+    const thread = created.data.thread;
+    if (locked) {
+        await finishAgentAction(ctx, locked.value, { state: 'done', output: { id: thread.id, ...(spaceId !== undefined ? { spaceId } : {}) } });
+    }
+    return ok(thread);
 }
 
 /**
@@ -307,8 +336,15 @@ export async function openRuntimeUpload(
 ): Promise<Result<TransferTicket>> {
     const { userId, orgId } = conv.session;
     if (body.orgId !== undefined && body.orgId !== orgId) return err('out_of_scope');
-    const gate = await checkToolGate(ctx, orgId, RUNTIME_UPLOAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
+    const gate = await checkToolGate(ctx, orgId, RUNTIME_UPLOAD_TOOL, { sessionId: conv.session.id, authId: conv.authId, runtimeId, leaseEpoch: body.leaseEpoch });
     if (!gate.ok) return gate;
+    // Verrou (12 §8.4, §10.4). Mode autonome : délégation `auto` et politique de l'org permises (`checkAutonomy`),
+    // et le plan reste exigé quand la politique effective est `ask`. Mode plan : toujours un plan avec une action acceptée.
+    const autonomy = await checkAutonomy(ctx, conv.delegationId, orgId, userId);
+    if (!autonomy.ok && autonomy.code !== 'autonomy_required') return autonomy;
+    const needsPlan = !autonomy.ok
+        || effectiveToolPolicy(gate.value.toolPolicy, RUNTIME_UPLOAD_TOOL, await ctx.deps.getToolSpec(RUNTIME_UPLOAD_TOOL)) === 'ask';
+    if (needsPlan && !body.plan) return err('action_not_accepted');
 
     const space = await ctx.db.workSpace.findUnique({ where: { id: body.workspaceId }, select: { orgId: true } });
     if (!space || space.orgId !== orgId) return err('out_of_scope');
@@ -322,9 +358,22 @@ export async function openRuntimeUpload(
     });
     if (!key) return err('key_not_delegated');
 
-    const { leaseEpoch: _leaseEpoch, orgId: _orgId, ...content } = body;
-    const opened = await ctx.deps.openUploadTransfer(userId, { ...content, orgId });
-    if (!opened.ok) return err(channelCodeForStatus(opened.status));
+    // L'entrée de l'action en `executing` juste avant l'ouverture : un refus de portée n'use pas l'action.
+    const locked = body.plan ? await beginAgentAction(ctx, { sessionId: conv.session.id, userId, orgId, authId: conv.authId, runtimeId }, body.plan, 'file_create') : null;
+    if (locked && !locked.ok) return locked;
+    const { leaseEpoch: _leaseEpoch, orgId: _orgId, plan: _plan, ...content } = body;
+    let opened: Awaited<ReturnType<ServiceCtx['deps']['openUploadTransfer']>>;
+    try {
+        opened = await ctx.deps.openUploadTransfer(userId, { ...content, orgId });
+    } catch (error) {
+        if (locked) await finishAgentAction(ctx, locked.value, { state: 'unknown_outcome' });
+        throw error;
+    }
+    if (!opened.ok) {
+        if (locked) await finishAgentAction(ctx, locked.value, { state: 'failed' });
+        return err(channelCodeForStatus(opened.status));
+    }
+    if (locked) await finishAgentAction(ctx, locked.value, { state: 'done' });
     return ok(opened.ticket);
 }
 
@@ -410,8 +459,10 @@ export async function postRuntimeThreadEnvelope(
 ): Promise<Result<{ threadId: string; updated: number }>> {
     if (body.ctx !== `thread:${threadId}` || body.version !== THREAD_KEY_VERSION) return err('invalid_body');
     const { userId, orgId } = conv.session;
-    const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
+    const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, authId: conv.authId, runtimeId, leaseEpoch: body.leaseEpoch });
     if (!gate.ok) return gate;
+    const autonomy = await checkAutonomy(ctx, conv.delegationId, orgId, userId);
+    if (!autonomy.ok) return autonomy;
 
     if ((await threadOrg(ctx, threadId)) !== orgId) return err('out_of_scope');
     const access = await ctx.deps.requireThreadAccess(userId, threadId);
@@ -485,9 +536,12 @@ export async function reposeRuntimeThreadEnvelope(
     if (body.ctx !== `thread:${threadId}` || body.version !== THREAD_KEY_VERSION) return err('invalid_body');
     const delegation = await ctx.db.aiRuntimeDelegation.findFirst({
         where: { id: body.delegationId, runtimeId: rt.runtimeId, orgId: rt.orgId, status: 'active', expiresAt: { gt: ctx.now } },
-        select: { id: true, userId: true },
+        select: { id: true, userId: true, mandateVersion: true, mode: true },
     });
     if (!delegation) return err('not_found');
+    // 12 §10.4 : la repose exige une délégation `auto` autorisée par la politique de l'org.
+    if (!isAutoDelegation(delegation)) return err('autonomy_required');
+    if (!(await isAutonomyPermitted(ctx, rt.orgId, delegation.userId))) return err('feature_not_allowed');
     if ((await threadOrg(ctx, threadId)) !== rt.orgId) return err('out_of_scope');
     const user = await ctx.db.user.findUnique({ where: { id: delegation.userId }, select: { bannedAt: true } });
     if (!user || user.bannedAt) return err('forbidden');

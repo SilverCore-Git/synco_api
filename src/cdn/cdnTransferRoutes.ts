@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import express from 'express';
 import { z } from 'zod';
+import { reservePlanUploadFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 import { cancelTransfer, openCreateTransfer, openReplaceTransfer, renewTransfer, TransferError } from './cdnTransfers.js';
 
 /**
@@ -70,7 +71,10 @@ router.post('/uploads', json, async (req: Request, res: Response): Promise<void>
         return;
     }
     try {
-        res.status(201).json(await openCreateTransfer(req.user!.sub, parsed.data));
+        const ticket = await openCreateTransfer(req.user!.sub, parsed.data);
+        // Plan d'action (12 §8.5) : `fileId` réservé sur l'action si X-Synco-Plan est présent ; la sortie n'est enregistrée qu'à la finalisation de l'envoi.
+        await reservePlanUploadFromRequest(req, { id: ticket.fileId, spaceId: parsed.data.workspaceId }, parsed.data.orgId);
+        res.status(201).json(ticket);
     } catch (error) {
         sendError(res, error, 'ouverture');
     }

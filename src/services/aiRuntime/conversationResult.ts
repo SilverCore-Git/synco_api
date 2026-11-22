@@ -43,7 +43,22 @@ export type L03ErrorCode =
     // réinitialisation d'une enveloppe rt1 : aucune enveloppe posée (00 §6 Q21, L03d)
     | 'envelope_not_set'
     // réinitialisation refusée : aucune nouvelle pose possible (runtime désappairé, aucune délégation active)
-    | 'repose_unavailable';
+    | 'repose_unavailable'
+    // plans d'action et mode autonome (12 §14, L03g)
+    | 'autonomy_required'
+    | 'feature_not_allowed'
+    | 'action_not_accepted'
+    // PC69 : empreinte de la décision (recalculée par l'app) ≠ serverDigests déposé par le runtime
+    | 'plan_digest_mismatch'
+    | 'plan_exists'
+    | 'plan_not_pending'
+    | 'plan_claimed'
+    | 'plan_not_claimable'
+    | 'plan_claim_lost'
+    | 'plan_not_executing'
+    | 'plan_phase_mismatch'
+    | 'action_state_conflict'
+    | 'action_output_missing';
 
 export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     delegation_invalid: 400,
@@ -76,6 +91,19 @@ export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     no_default_category: 409,
     envelope_not_set: 409,
     repose_unavailable: 409,
+    autonomy_required: 403,
+    feature_not_allowed: 403,
+    action_not_accepted: 403,
+    plan_digest_mismatch: 409,
+    plan_exists: 409,
+    plan_not_pending: 409,
+    plan_claimed: 409,
+    plan_not_claimable: 409,
+    plan_claim_lost: 409,
+    plan_not_executing: 409,
+    plan_phase_mismatch: 409,
+    action_state_conflict: 409,
+    action_output_missing: 409,
 };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: L03ErrorCode };

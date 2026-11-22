@@ -302,6 +302,24 @@ describe('second verrou (04 §3.2)', () => {
         expect((await send({ method: 'POST', path: '/api/runtime/v1/tickets/llm', authId: AUTH })).body).toEqual({ error: 'auth_revoked' });
     });
 
+    test('délégation `auto` (mandat v2) : politique du mode autonome refusée ou absente → feature_not_allowed (12 §10.4)', async () => {
+        const del = store.delegations.get(DELEG)!;
+        del.mandateVersion = 2;
+        del.mode = 'auto';
+        const check = (isAutonomyPermitted?: (o: string, u: string) => Promise<boolean>) =>
+            checkSessionAuthorization({ store, now: () => clock, isAutonomyPermitted }, { runtimeId: RT, orgId: ORG }, AUTH, undefined);
+        // Sans branchement de politique (avant L03h) : refus.
+        expect(await check()).toEqual({ ok: false, code: 'feature_not_allowed' });
+        expect(await check(async () => false)).toEqual({ ok: false, code: 'feature_not_allowed' });
+        expect((await check(async (o, u) => o === ORG && u === USER)).ok).toBe(true);
+        // Mandat v1, ou v2 en mode plan : la politique n'est pas consultée.
+        del.mandateVersion = 1;
+        expect((await check()).ok).toBe(true);
+        del.mandateVersion = 2;
+        del.mode = 'plan';
+        expect((await check()).ok).toBe(true);
+    });
+
     test('checkSessionAuthorization : le runtime d\'une autre org n\'utilise pas l\'autorisation', async () => {
         const r = await checkSessionAuthorization({ store, now: () => clock }, { runtimeId: RT, orgId: ORG2 }, AUTH, undefined);
         expect(r).toEqual({ ok: false, code: 'auth_invalid' });

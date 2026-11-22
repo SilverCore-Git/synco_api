@@ -585,16 +585,17 @@ export const DATA_CATALOG = [
     {
         id: 'ai.actionPlans', ref: 44, theme: 'ai',
         label: "Plans d'action proposés par l'IA (sans leur contenu)", purpose: 'Confirmer et suivre les actions de l\'IA',
-        models: [], plannedModels: ['AiActionPlan', 'AiActionPlanAction'],
+        models: ['AiActionPlan', 'AiActionPlanAction'],
         personal: 'pseudonymous', protection: ['clear'],
         legalBasis: 'contract', legalReviewed: false,
         retention: {
             kind: 'fixed', days: 30, minDays: 7, maxDays: 365, orgOverridable: true,
+            anchor: { model: 'AiActionPlan', field: 'updatedAt', when: 'plan terminé' },
             summary: '30 jours après la fin du plan',
         },
         earlyDeletion: ['suppression de la conversation', "fin du plan : lien vers les objets créés effacé (PC56)"],
-        purgeJob: 'ai.actionPlans', purgeStatus: 'planned', processors: [], export: 'metadata',
-        notes: ['Modèles ajoutés par L03g : à basculer de plannedModels vers models au merge, avec l\'ancre'],
+        purgeJob: 'ai.actionPlans', purgeStatus: 'missing', processors: [], export: 'metadata',
+        gaps: [{ text: 'Purge des plans après 30 jours : non faite (seul le lien vers les objets créés part, PC56)', lot: 'R1' }],
     },
     {
         id: 'ai.runtimes', ref: 45, theme: 'ai',

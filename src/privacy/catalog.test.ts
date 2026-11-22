@@ -31,8 +31,6 @@ const schemaFields = new Map(
  * `catalog.ts`, ajouter l'ancre de la durée (`retention.anchor`), puis retirer la ligne ci-dessous.
  */
 const AWAITING_PARALLEL_LOTS: Readonly<Record<string, { readonly entry: string; readonly lot: string }>> = {
-    AiActionPlan: { entry: 'ai.actionPlans', lot: 'L03g (C1)' },
-    AiActionPlanAction: { entry: 'ai.actionPlans', lot: 'L03g (C1)' },
     AiFeaturePolicyEvent: { entry: 'ai.policyEvents', lot: 'L00f (PC48)' },
     AiFeaturePolicy: { entry: 'ai.policies', lot: 'C1' },
     AiFeaturePolicyMember: { entry: 'ai.policies', lot: 'C1' },

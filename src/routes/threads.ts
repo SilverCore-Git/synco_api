@@ -9,6 +9,7 @@ import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { io } from '@/websocket/ws.js';
 import { fileManager } from '@/cdn/FileManager.js';
 import { createThread } from '@/services/threadCreationService.js';
+import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 
 const router = Router();
 
@@ -128,6 +129,8 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
         res.status(result.status).json({ error: result.error });
         return;
       }
+      // Plan d'action (12 §8.5) : sans effet sur les droits, enregistre la sortie si l'en-tête X-Synco-Plan est présent.
+      await recordPlanOutputFromRequest(req, { id: result.data.thread.id }, String(req.params.orgId));
       res.status(201).json(result.data.thread);
 
     } 
@@ -150,6 +153,7 @@ router.post('/space/:spaceId', validateRequest(validators.createThreadSchema), a
         res.status(result.status).json({ error: result.error });
         return;
       }
+      await recordPlanOutputFromRequest(req, { id: result.data.thread.id, spaceId: String(req.params.spaceId) });
       res.status(201).json(result.data.thread);
 
     } 

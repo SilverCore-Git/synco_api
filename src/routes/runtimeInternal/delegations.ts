@@ -64,7 +64,10 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
             const rows = await ctx.db.aiRuntimeDelegation.findMany({
                 where: { runtimeId: rt.runtimeId, orgId: rt.orgId, status: 'active', expiresAt: { gt: ctx.now } },
                 orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-                select: { id: true, userId: true, scope: true, issuedAt: true, expiresAt: true, wrap: true, mandateSignature: true },
+                select: {
+                    id: true, userId: true, scope: true, issuedAt: true, expiresAt: true, wrap: true, mandateSignature: true,
+                    mandateVersion: true, mode: true, ownerRsaSpkiHex: true,
+                },
             });
             // PC17 (L03d) : nom d'affichage du délégant pour le dashboard du runtime, jamais l'e-mail.
             const names = await displayNamesFor(ctx, rows.map((d) => d.userId));
@@ -76,6 +79,10 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
                 exp: toSecs(d.expiresAt),
                 wrap: d.wrap,
                 mandateSignature: d.mandateSignature,
+                // Mandat v2 (03 §4.1) : le runtime se fie au mode du mandat VÉRIFIÉ, jamais à ce champ seul.
+                mandateVersion: d.mandateVersion,
+                mode: d.mandateVersion === 2 ? d.mode : 'plan',
+                ownerRsaSpkiHex: d.mandateVersion === 2 ? d.ownerRsaSpkiHex : null,
                 displayName: names.get(d.userId) ?? null,
             })));
         } catch (error) {

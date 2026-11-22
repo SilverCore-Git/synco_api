@@ -1603,6 +1603,8 @@ model AiChatSession {
   authorizations AiSessionAuthorization[]
   inbox          AiChatInboxItem[]
   events         AiChatSessionEvent[]
+  /// Plans d'action proposés dans cette conversation (L03g, 12 §13)
+  actionPlans    AiActionPlan[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1724,6 +1726,14 @@ model AiRuntimeDelegation {
   revokedReason String?
   /// 'ok' | 'unusable' (04 §4.1, sans cause)
   runtimeStatus String?
+
+  /// Mandat v2 (03 §4.1, L03g) : 1 | 2 ; une ligne existante vaut 1
+  mandateVersion  Int     @default(1)
+  /// 'plan' | 'auto', recopié du dépôt (signé dans le mandat v2). Sert au second verrou et aux
+  /// conditions `auto` de l'API (12 §10.4), jamais à la place du mandat côté runtime.
+  mode            String  @default("plan")
+  /// hex(SHA-256(SPKI)) de la clé RSA du propriétaire ; null en v1
+  ownerRsaSpkiHex String?
 
   entries        AiRuntimeDelegationEntry[]
   authorizations AiSessionAuthorization[]
@@ -1866,6 +1876,77 @@ model AiThreadEnvelopeEvent {
   @@index([threadId, createdAt])
   @@index([orgId, createdAt])
   @@map("ai_thread_envelope_events")
+}
+
+// ============================================
+// Plans d'action de Synco AI (L03g ; synco_ai_runtime/docs/plan/07 §10, 12 §13)
+// Aucun contenu en clair : ni nom, ni argument, ni résumé. Catalogue RGPD : voir 07 §11 (R0).
+// ============================================
+
+model AiActionPlan {
+  /// planId : UUID v4 tiré par le worker
+  id             String        @id
+  sessionId      String
+  session        AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// propriétaire de la conversation
+  userId         String
+  orgId          String
+  /// appel propose_actions
+  toolCallId     String
+  /// autorisation et runtime sous lesquels le plan a été proposé : une action acceptée ne s'exécute que sous eux
+  /// (une nouvelle autorisation, après un retour en local, ne reprend jamais un ancien plan)
+  authId         String
+  runtimeId      String
+  /// 'proposed' | 'accepted' | 'executing' | 'done' | 'failed' | 'interrupted' | 'rejected' | 'stopped' | 'expired'
+  status         String
+  /// 1 à 100 (PC61)
+  actionCount    Int
+  /// { "<n>": "<hex SHA-256>" } de JCS({tool, args, argsRefs}) pour les seules actions server.call (PC47)
+  serverDigests  Json
+  /// phases d'appareil closes (plan_result:<k>), 12 §8.1
+  devicePhases   Int           @default(0)
+  /// phases d'agent closes (plan_agent_result:<k>)
+  agentPhases    Int           @default(0)
+  /// { "<k>": "gcm1:…" } : plan_agent_result:<k>, chiffré sous CK, jamais lu par l'API
+  agentResults   Json
+  createdAt      DateTime
+  expiresAt      DateTime
+  decidedAt      DateTime?
+  claimDeviceId  String?
+  /// numéro de la phase d'appareil réclamée
+  claimPhase     Int?
+  claimExpiresAt DateTime?
+  updatedAt      DateTime      @updatedAt
+  actions        AiActionPlanAction[]
+
+  @@index([sessionId, createdAt])
+  @@index([status, expiresAt])
+  @@index([status, claimExpiresAt])
+  @@map("ai_action_plans")
+}
+
+/// Une ligne par action (PC58 : transitions concurrentes sans perte).
+model AiActionPlanAction {
+  planId    String
+  plan      AiActionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  /// 1 à 100 (PC61)
+  n         Int
+  /// 'device' | 'agent'
+  executor  String
+  /// dépendances (= needs), 12 §8.1 ; 2 000 entrées au plus pour tout le plan (PC61)
+  after     Int[]
+  accepted  Boolean      @default(false)
+  /// 'pending' | 'executing' | 'done' | 'failed' | 'skipped' | 'unknown_outcome'
+  state     String       @default("pending")
+  /// { "id": "…", "spaceId"?: "…" } : lien objet créé <- action (12 §8.5) ; null à la clôture du plan (PC56)
+  output    Json?
+  /// Identifiant du fichier d'un envoi CDN ouvert sous cette action (12 §8.5) ; la sortie n'est écrite qu'à la finalisation. Effacé à la clôture.
+  pendingUploadId String?
+  updatedAt DateTime     @updatedAt
+
+  @@id([planId, n])
+  @@index([planId, state])
+  @@map("ai_action_plan_actions")
 }
 
 // ============================================

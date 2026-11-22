@@ -4,6 +4,7 @@ import { ipKeyGenerator } from 'express-rate-limit';
 import { LRUCache } from 'lru-cache';
 import {
     RUNTIME_BODY_LIMIT_BYTES,
+    RUNTIME_PLAN_BODY_LIMIT_BYTES,
     RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES,
     sendRuntimeError,
     type RuntimeChannelErrorCode,
@@ -53,6 +54,11 @@ export interface RuntimeChannelAuthDeps {
     maxConcurrentBodyReadsPerIp: number;
     /** Durée maximale de lecture d'un corps (au-delà : 400 invalid_body, connexion fermée). */
     bodyReadTimeoutMs: number;
+    /**
+     * Politique d'org du mode autonome (12 §11.2, second verrou 12 §10.4) : « autorisé ET activé ». Branchement de L03h ;
+     * absent, REFUSE (défaut `none`, PC39) : aucune délégation `auto` n'est utilisable avant lui.
+     */
+    isAutonomyPermitted?: (orgId: string, userId: string) => Promise<boolean>;
 }
 
 /** Résultat des étapes 1 à 3 (sans le corps). */
@@ -86,10 +92,14 @@ export interface RuntimeChannelAuth {
 const AUTH_FAILURE_CODES: ReadonlySet<RuntimeChannelErrorCode> = new Set(['rt_sig_missing', 'rt_clock_skew', 'rt_unknown', 'rt_revoked', 'rt_sig_invalid', 'rt_replay', 'invalid_body']);
 
 const TRANSCRIPT_PATH = /^\/api\/runtime\/v1\/conversations\/[^/?]+\/transcript(?:\?|$)/;
+const PLAN_CREATE_PATH = /^\/api\/runtime\/v1\/conversations\/[^/?]+\/plans(?:\?|$)/;
 
-/** Plafond de corps de la route (04 §1) : 8 Mio pour PUT …/transcript, 256 Kio ailleurs. */
+/** Plafond de corps de la route (04 §1) : 8 Mio pour PUT …/transcript, 1 Mio pour POST …/plans (PC61), 256 Kio ailleurs. */
 export function runtimeBodyLimit(method: string, path: string): number {
-    return method.toUpperCase() === 'PUT' && TRANSCRIPT_PATH.test(path) ? RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES : RUNTIME_BODY_LIMIT_BYTES;
+    const m = method.toUpperCase();
+    if (m === 'PUT' && TRANSCRIPT_PATH.test(path)) return RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES;
+    if (m === 'POST' && PLAN_CREATE_PATH.test(path)) return RUNTIME_PLAN_BODY_LIMIT_BYTES;
+    return RUNTIME_BODY_LIMIT_BYTES;
 }
 
 /** Lit le corps brut, borné en taille et en durée. null si trop gros ou trop lent (lecture abandonnée). */
@@ -363,7 +373,7 @@ export function createRuntimeChannelAuth(overrides: Partial<RuntimeChannelAuthDe
  * le flux et pour les tests.
  */
 export async function checkSessionAuthorization(
-    deps: Pick<RuntimeChannelAuthDeps, 'store' | 'now'>,
+    deps: Pick<RuntimeChannelAuthDeps, 'store' | 'now' | 'isAutonomyPermitted'>,
     runtime: Pick<RuntimeRequestContext, 'runtimeId' | 'orgId'>,
     authId: string,
     routeSessionId: string | undefined,
@@ -397,6 +407,10 @@ export async function checkSessionAuthorization(
         deps.store.isUserBanned(auth.userId),
     ]);
     if (!perm || userBanned || !org || org.banned || !isRuntimeAllowedForUser(readOrgRuntimePolicy(org.aiConfig), auth.userId)) return fail('auth_invalid');
+    // 4 bis. Délégation `auto` (mandat v2) : la politique de l'org doit encore autoriser ET activer le mode autonome (12 §10.4).
+    if (delegation.mandateVersion === 2 && delegation.mode === 'auto') {
+        if (!deps.isAutonomyPermitted || !(await deps.isAutonomyPermitted(auth.orgId, auth.userId))) return fail('feature_not_allowed');
+    }
     // 5. Conversation : propriétaire, org, régime runtime sur CE runtime ; :sessionId de la route.
     if (routeSessionId !== undefined && routeSessionId !== auth.sessionId) return fail('out_of_scope');
     const session = await deps.store.findSession(auth.sessionId);

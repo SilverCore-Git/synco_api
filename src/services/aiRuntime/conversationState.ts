@@ -59,6 +59,9 @@ export function inboxTransition(status: string, kind: InboxKind): string | null 
             return status === 'awaiting_user' ? 'queued' : null;
         case 'cancel':
             return ['queued', 'awaiting_confirmation', 'awaiting_user', 'awaiting_key'].includes(status) ? 'cancelled' : null;
+        case 'plan_result':
+            // Transition décidée par actionPlanService (dépend du graphe : action d'agent prête, plan fini).
+            return null;
     }
 }
 

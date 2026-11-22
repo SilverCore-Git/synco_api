@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
 import { rt1EnvelopeBytes } from '@/services/aiRuntime/conversationE2ee.js';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
-import { call, makeTestDeps, startChannelApp, startUserApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
+import { allowAutonomy, call, makeTestDeps, startChannelApp, startUserApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { defaultAiRuntimeRouteDeps } from '@/services/aiRuntime/runtimeRouteDeps.js';
 import { createAiRuntimeAdminRouter } from '../aiRuntimeAdmin.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
@@ -27,7 +27,7 @@ const DB_ = 'deleg-b';
 const DAY = 86_400_000;
 
 async function start(options: TestDepsOptions = {}): Promise<void> {
-    const t = makeTestDeps(fake, options);
+    const t = makeTestDeps(fake, { featurePolicy: allowAutonomy, policy: { toolPolicy: { create_thread: 'auto', create_file: 'auto' } }, ...options });
     recorded = t.recorded;
     server = await startChannelApp([
         createRuntimeDelegationsRouter(t.deps),
@@ -41,7 +41,7 @@ beforeEach(async () => {
     seedWorld(fake);
     const exp = new Date(fake.now().getTime() + DAY);
     for (const [id, userId] of [[DA, W.A], [DB_, W.B]] as const) {
-        fake.seed('aiRuntimeDelegation', {
+        fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
             id, userId, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(), expiresAt: exp, wrap: `srd1.${id}.x`,
             mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${userId}:${W.R1}`,
         });
@@ -319,6 +319,59 @@ describe('POST /e2ee/cdn/uploads — envoi CDN pour l’utilisateur (outil creat
         expect(recorded.uploads).toHaveLength(0);
     });
 
+    describe('verrou des plans et du mode autonome (revue L03g)', () => {
+        const seedAcceptedPlan = (o: { accepted?: boolean; executor?: string } = {}) => {
+            fake.seed('aiActionPlan', {
+                id: 'plan-1', sessionId: 'conv-a', userId: W.A, orgId: W.O1, toolCallId: 'call_7', authId: 'auth-a', runtimeId: W.R1, status: 'accepted', actionCount: 1, serverDigests: {},
+                devicePhases: 0, agentPhases: 0, createdAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY), decidedAt: fake.now(),
+            });
+            fake.seed('aiActionPlanAction', { planId: 'plan-1', n: 1, executor: o.executor ?? 'agent', after: [], accepted: o.accepted ?? true, state: 'pending', output: null });
+        };
+        const plan = { planId: 'plan-1', n: 1 };
+
+        test('mode autonome, politique create_file à ask : plan exigé ; avec une action acceptée, l\'envoi s\'ouvre et l\'action passe done', async () => {
+            await server.close();
+            await start({ policy: { toolPolicy: { create_thread: 'auto' } } });
+            const epoch = await lease();
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'action_not_accepted' });
+            expect(recorded.uploads).toHaveLength(0);
+            seedAcceptedPlan({ accepted: false });
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).body).toEqual({ error: 'action_not_accepted' });
+            expect(recorded.uploads).toHaveLength(0);
+            fake.rows('aiActionPlanAction')[0].accepted = true;
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).status).toBe(201);
+            expect(recorded.uploads).toHaveLength(1);
+            expect(fake.rows('aiActionPlanAction')[0].state).toBe('done');
+        });
+
+        test('mode plan (délégation non autonome) : plan exigé même si la politique est auto', async () => {
+            Object.assign(fake.rows('aiRuntimeDelegation')[0], { mandateVersion: 1, mode: 'plan' });
+            const epoch = await lease();
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'action_not_accepted' });
+            expect(recorded.uploads).toHaveLength(0);
+            seedAcceptedPlan();
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).status).toBe(201);
+        });
+
+        test('plan d\'une autre conversation ou action d\'appareil : refusé, rien n\'est ouvert', async () => {
+            Object.assign(fake.rows('aiRuntimeDelegation')[0], { mandateVersion: 1, mode: 'plan' });
+            const epoch = await lease();
+            seedAcceptedPlan({ executor: 'device' });
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).body).toEqual({ error: 'plan_phase_mismatch' });
+            fake.rows('aiActionPlan')[0].sessionId = 'conv-b';
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).body).toEqual({ error: 'action_not_accepted' });
+            expect(recorded.uploads).toHaveLength(0);
+        });
+
+        test('mode autonome non permis par la politique de l\'org : feature_not_allowed', async () => {
+            await server.close();
+            await start({ featurePolicy: () => ({ allowed: false, enabled: false }) });
+            const epoch = await lease();
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'feature_not_allowed' });
+            expect(recorded.uploads).toHaveLength(0);
+        });
+    });
+
     test('bail exigé ; refus métier du service (UPLOAD, quota…) → forbidden sans message', async () => {
         expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(0))).body).toEqual({ error: 'lease_conflict' });
         await server.close();
@@ -458,7 +511,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         beforeEach(async () => {
             fake.seed('user', { id: D, publicKey: 'pk-d', publicSignKey: 'spk-d' });
             fake.seed('orgMember', { organizationId: W.O1, userId: D, role: 'MEMBER' });
-            const t = makeTestDeps(fake);
+            const t = makeTestDeps(fake, { featurePolicy: allowAutonomy, policy: { toolPolicy: { create_thread: 'auto' } } });
             userRecorded = t.recorded;
             user = await startUserApp([['/api/orgs/:orgId/ai/runtime', createAiRuntimeAdminRouter(defaultAiRuntimeRouteDeps, t.deps)]]);
         });
@@ -484,7 +537,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         }
         function renew(): void {
             Object.assign(fake.rows('aiRuntimeDelegation').find((d) => d.id === DA)!, { status: 'superseded', activeKey: null });
-            fake.seed('aiRuntimeDelegation', {
+            fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
                 id: 'deleg-a-2', userId: W.A, orgId: W.O1, runtimeId: W.R1, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
                 wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.A}:${W.R1}`,
             });
@@ -543,7 +596,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
             const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
             const jwk = pair.publicKey.export({ format: 'jwk' });
             fake.seed('aiRuntime', { id: R3, orgId: W.O1, status: 'active', cskPublicKey: `{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}` });
-            fake.seed('aiRuntimeDelegation', {
+            fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
                 id: 'deleg-a-r3', userId: W.A, orgId: W.O1, runtimeId: R3, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
                 wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.A}:${R3}`,
             });
@@ -610,7 +663,7 @@ describe('POST /e2ee/threads/:threadId/key-envelope — enveloppe rt1 du salon c
         });
 
         test('mutation : la délégation créatrice d’une AUTRE org ne fait pas du délégant un ayant droit', async () => {
-            fake.seed('aiRuntimeDelegation', {
+            fake.seed('aiRuntimeDelegation', { mandateVersion: 2, mode: 'auto',
                 id: 'deleg-b-o2', userId: W.B, orgId: W.O2, runtimeId: W.R2, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
                 wrap: 'srd1.x', mandateSignature: 'sig', wrapHash: 'h', status: 'active', activeKey: `${W.B}:${W.R2}`,
             });

@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type RequestHandler, type Res
 import type { Server } from 'http';
 import type { PermissionResult } from '@/utils/getPermission.js';
 import type { ToolSpec } from '@/services/ai/toolRegistry.js';
-import type { ConversationDeps, PushType, SessionStatusSocketPayload, ThreadEnvelopeResetPayload, UploadTransferResult } from './conversationDeps.js';
+import type { ConversationDeps, FeatureDecision, PolicyFeature, PushType, SessionStatusSocketPayload, ThreadEnvelopeResetPayload, UploadTransferResult } from './conversationDeps.js';
 import type { CreateTransferInput } from '@/cdn/cdnTransfers.js';
 import { createThread, type ThreadCreationDeps } from '@/services/threadCreationService.js';
 import { listSpaceMemberKeys } from '@/services/spaceMemberKeysService.js';
@@ -40,6 +40,8 @@ export interface TestDepsOptions {
     sessionAuthorization?: RequestHandler;
     /** Réponse du service d'envoi CDN remplacé (défaut : un ticket factice). */
     uploadResult?: UploadTransferResult;
+    /** Politique d'org du mode autonome (défaut : refus, comme `defaultConversationDeps` avant L03h). */
+    featurePolicy?: (orgId: string, userId: string, feature: PolicyFeature) => FeatureDecision;
 }
 
 function permission(role: string, isOwner: boolean): PermissionResult {
@@ -49,6 +51,9 @@ function permission(role: string, isOwner: boolean): PermissionResult {
     } as unknown as PermissionResult['permissions'];
     return { role, isOwner, canWrite: true, isTargetOwner: false, permissions };
 }
+
+/** Politique d'org qui autorise et active le mode autonome (tests du mode `auto`). */
+export const allowAutonomy = (): FeatureDecision => ({ allowed: true, enabled: true });
 
 export function permissiveSessionAuthorization(fake: FakeDb): RequestHandler {
     return (req, res, next) => {
@@ -147,6 +152,9 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         listTools: async () => tools,
         sessionAuthorization: options.sessionAuthorization ?? permissiveSessionAuthorization(fake),
         createThread: (creator, target, body) => createThread(creator, target, body, threadDeps),
+        async isFeatureAllowed(orgId, userId, feature) {
+            return options.featurePolicy?.(orgId, userId, feature) ?? { allowed: false, enabled: false };
+        },
         async emitThreadEnvelopeReset(rooms, payload) {
             recorded.envelopeResets.push({ rooms, payload });
         },

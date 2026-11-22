@@ -36,6 +36,8 @@ export const RUNTIME_NONCE_CACHE_MAX = 100_000;
 /** Plafonds de corps (04 §1, 09 §4). */
 export const RUNTIME_BODY_LIMIT_BYTES = 256 * 1024;
 export const RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES = 8 * 1024 * 1024;
+/** `POST …/plans` (12 §12.2, PC61) : le plan chiffré en `pendingToolCall` peut atteindre ~350 Kio en base64. */
+export const RUNTIME_PLAN_BODY_LIMIT_BYTES = 1024 * 1024;
 
 /** Préfixe de montage du canal interne dans index.ts. */
 export const RUNTIME_CHANNEL_PREFIX = '/api/runtime/v1';
@@ -65,7 +67,9 @@ export type RuntimeChannelErrorCode =
     | 'rev_conflict'
     | 'invalid_body'
     | 'ai_disabled'
-    | 'not_found';
+    | 'not_found'
+    // 12 §10.4 : second verrou d'une délégation `auto` dont la politique d'org ne permet plus le mode autonome
+    | 'feature_not_allowed';
 
 /** Statut HTTP de chaque code (04 §8). */
 export const RUNTIME_CHANNEL_ERROR_STATUS: Readonly<Record<RuntimeChannelErrorCode, number>> = {
@@ -90,6 +94,7 @@ export const RUNTIME_CHANNEL_ERROR_STATUS: Readonly<Record<RuntimeChannelErrorCo
     invalid_body: 400,
     ai_disabled: 403,
     not_found: 404,
+    feature_not_allowed: 403,
 };
 
 /** Corps de toute réponse d'erreur du canal : un code machine, jamais de détail (00 §3.4). */

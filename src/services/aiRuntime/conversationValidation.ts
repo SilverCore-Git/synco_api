@@ -118,6 +118,9 @@ export const encryptedStoredMessageSchema = z
     })
     .strict();
 
+/** Outil interne du plan d'action (12 §2). */
+export const PROPOSE_ACTIONS_TOOL = 'propose_actions';
+
 export const encryptedPendingToolCallSchema = z
     .object({
         id: idSchema,
@@ -126,8 +129,11 @@ export const encryptedPendingToolCallSchema = z
         category: z.enum(['server', 'client']),
         mutating: z.boolean(),
         interactive: z.boolean(),
+        /** `propose_actions` seulement (12 §3.4) : identifiant du plan, en clair ; `args` est alors le plan chiffré. */
+        planId: idSchema.optional(),
     })
-    .strict();
+    .strict()
+    .refine((c) => c.planId === undefined || c.name === PROPOSE_ACTIONS_TOOL, { message: 'planId réservé à propose_actions' });
 
 /** 09 §4 : historique sérialisé ≤ 8 Mio. */
 export const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
@@ -198,8 +204,17 @@ export function checkEntryKind(entry: RawEntry): DelegationEntryInput | null {
     return { kind, ref: entry.ref, version: entry.version, ciphertext: entry.ciphertext };
 }
 
+/** Mandat v2 (03 §4.1, 12 §12.1) : empreinte SPKI de la clé RSA du propriétaire, 64 caractères hexadécimaux minuscules. */
+export const ownerRsaSpkiHexSchema = z.string().regex(/^[0-9a-f]{64}$/);
+export const DELEGATION_MODES = ['plan', 'auto'] as const;
+export type DelegationMode = (typeof DELEGATION_MODES)[number];
+
 export const delegationDepositSchema = z
     .object({
+        /** `1` si absent. `mode` et `ownerRsaSpkiHex` : obligatoires si `2`, interdits si `1` (refine ci-dessous). */
+        mandateVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+        mode: z.enum(DELEGATION_MODES).optional(),
+        ownerRsaSpkiHex: ownerRsaSpkiHexSchema.optional(),
         delegationId: idSchema,
         runtimeId: idSchema,
         scope: z.literal('org'),
@@ -209,7 +224,14 @@ export const delegationDepositSchema = z
         mandateSignature: mandateSignatureSchema,
         entries: z.array(rawEntrySchema).max(MAX_ENTRIES_PER_DELEGATION),
     })
-    .strict();
+    .strict()
+    .refine(
+        (b) =>
+            b.mandateVersion === 2
+                ? b.mode !== undefined && b.ownerRsaSpkiHex !== undefined
+                : b.mode === undefined && b.ownerRsaSpkiHex === undefined,
+        { message: 'mode et ownerRsaSpkiHex vont avec mandateVersion = 2, et seulement avec lui' },
+    );
 
 export const entriesAddSchema = z
     .object({ entries: z.array(rawEntrySchema).min(1).max(MAX_ENTRIES_PER_REQUEST) })
@@ -225,6 +247,10 @@ export const inboxFrameSchema = z.discriminatedUnion('t', [
     z.object({ t: z.literal('answer'), toolCallId: idSchema, value: gcm1Schema }).strict(),
     z.object({ t: z.literal('upload'), toolCallId: idSchema, ref: z.string().min(1).max(512) }).strict(),
     z.object({ t: z.literal('cancel'), id: idSchema }).strict(),
+    // Résultat d'une phase d'appareil (12 §9) : `id` = `plan:<planId>:<phase>`. `plan_decision` n'existe PAS ici :
+    // déposé par l'API seule (routes de décision et d'arrêt), refusé `400 invalid_body` sur tout dépôt externe.
+    z.object({ t: z.literal('plan_result'), id: z.string().max(140), planId: idSchema, phase: z.number().int().min(1).max(100_000), value: gcm1Schema }).strict()
+        .refine((f) => f.id === `plan:${f.planId}:${f.phase}`, { message: 'id = plan:<planId>:<phase>' }),
 ]);
 export type InboxFrame = z.infer<typeof inboxFrameSchema>;
 export type InboxKind = InboxFrame['t'];
@@ -242,6 +268,8 @@ export function inboxItemId(frame: InboxFrame): string {
             return `upload:${frame.toolCallId}`;
         case 'cancel':
             return `cancel:${frame.id}`;
+        case 'plan_result':
+            return frame.id;
     }
 }
 
