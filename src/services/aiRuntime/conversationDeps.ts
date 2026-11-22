@@ -3,6 +3,7 @@ import type { RequestHandler } from 'express';
 import type { PermissionResult } from '@/utils/getPermission.js';
 import type { AccessResult } from '@/utils/access.js';
 import type { RuntimeStreamEvent } from './runtimeStreamEvents.js';
+import type { PolicyReadDb } from './featurePolicy.js';
 import type { OrgRuntimePolicy } from './runtimePolicyContract.js';
 import type { ToolSpec } from '@/services/ai/toolRegistry.js';
 import type { CreateThreadBody, CreatedThread, ThreadCreator, ThreadTarget } from '@/services/threadCreationService.js';
@@ -87,7 +88,7 @@ export interface ConversationDeps {
      * `autonomous_mode` vaut `none` (PC39, administrateurs compris) : aucune délégation `auto` n'est
      * déposable ni utilisable tant qu'une politique ne l'autorise pas.
      */
-    isFeatureAllowed(orgId: string, userId: string, feature: PolicyFeature): Promise<FeatureDecision>;
+    isFeatureAllowed(orgId: string, userId: string, feature: PolicyFeature, db?: PolicyReadDb): Promise<FeatureDecision>;
     /** Clés publiques des membres d'un espace : MÊME service que `GET /api/spaces/:spaceId/members-keys`. */
     listSpaceMemberKeys(userId: string, spaceId: string): Promise<ServiceResult<SpaceMemberKey[]>>;
 }
@@ -188,9 +189,9 @@ export const defaultConversationDeps: ConversationDeps = {
     async listSpaceMemberKeys(userId, spaceId) {
         return (await import('@/services/spaceMemberKeysService.js')).listSpaceMemberKeys(userId, spaceId);
     },
-    async isFeatureAllowed(orgId, userId, feature) {
+    async isFeatureAllowed(orgId, userId, feature, db) {
         const { isFeatureAllowed } = await import('./featurePolicy.js');
-        return isFeatureAllowed((await import('@/lib/prisma.js')).prisma, orgId, userId, feature, new Date());
+        return isFeatureAllowed(db ?? (await import('@/lib/prisma.js')).prisma, orgId, userId, feature, new Date());
     },
     async openUploadTransfer(userId, input) {
         const { openCreateTransfer, TransferError } = await import('@/cdn/cdnTransfers.js');

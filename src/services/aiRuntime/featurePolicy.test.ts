@@ -7,7 +7,7 @@ import type { ConversationDeps } from './conversationDeps.js';
 import { isFeatureAllowed, isRuntimeModeAllowed } from './featurePolicy.js';
 import { AUTONOMY_WARNING_VERSION } from './featurePolicyContract.js';
 import { addMembers, listMembers, myFeatures, optIn, optOut, removeMembers, setMode } from './featurePolicyService.js';
-import { enforceOrgRuntimePolicy, sweepOrphanAuthorizations, depositDelegation, type DelegationDeposit } from './delegationService.js';
+import { enforceOrgRuntimePolicy, sweepOrphanAuthorizations, sweepPolicyViolations, depositDelegation, type DelegationDeposit } from './delegationService.js';
 import { FEATURE_POLICY_EVENT_RETENTION_MS, failTimedOutWaits, purgeOldFeaturePolicyEvents } from './runtimeMaintenance.js';
 import { depositBody } from './conversationFixtures.js';
 import { readOrgRuntimePolicy } from './runtimePolicy.js';
@@ -313,6 +313,36 @@ describe('conversations en pause : exemption du balayage, reprise au dépôt (PC
         expect(await depositDelegation(ctx, W.B, W.O1, auto)).toEqual({ ok: false, code: 'feature_not_allowed' });
         optInRow(W.B);
         expect((await depositDelegation(ctx, W.B, W.O1, auto)).ok).toBe(true);
+    });
+});
+
+describe('dépôt auto : relecture dans la transaction, filet de maintenance (12 §11.4)', () => {
+    const autoBody = () => deposit('d-auto', { mandateVersion: 2, mode: 'auto', ownerRsaSpkiHex: 'ab'.repeat(32) });
+
+    test('un retrait validé entre le contrôle et la transaction du dépôt : refus, aucune délégation auto créée', async () => {
+        org(W.O1).activeModules = aiConfig({ enabled: true, members: 'all' });
+        policyRow('autonomous_mode', 'all');
+        optInRow(W.B);
+        // Le contrôle hors transaction passe ; juste avant la transaction, l'opt-in est retiré par une écriture concurrente.
+        fake.beforeTransaction = (db) => db.setTable('aiFeatureOptIn', []);
+        expect(await depositDelegation(ctx, W.B, W.O1, autoBody())).toEqual({ ok: false, code: 'feature_not_allowed' });
+        expect(fake.rows('aiRuntimeDelegation')).toHaveLength(0);
+    });
+
+    test('sweepPolicyViolations révoque la délégation auto dont l autonomie n est plus permise (autonomy_withdrawn), pas les autres', async () => {
+        org(W.O1).activeModules = aiConfig({ enabled: true, members: 'all' });
+        policyRow('autonomous_mode', 'all');
+        optInRow(W.B); // permise
+        delegate('d-b', W.B);
+        delegate('d-d', U.D); // pas d'opt-in : plus permise
+        delegate('d-e', U.E, 'plan'); // mode plan : hors sujet
+        conversation('s-d', U.D, 'd-d', 'running');
+        expect(await sweepPolicyViolations(await makeCtx(deps))).toBe(1);
+        expect(statusOf('d-d')).toMatchObject({ status: 'revoked', revokedReason: 'autonomy_withdrawn' });
+        expect(statusOf('d-b')).toMatchObject({ status: 'active' });
+        expect(statusOf('d-e')).toMatchObject({ status: 'active' });
+        expect(session('s-d')).toMatchObject({ status: 'awaiting_key', awaitingKey: `delegation:${W.R1}` });
+        expect(recorded.notifications.map((n) => n.event)).toContainEqual({ type: 'delegation.revoked', userId: U.D, delegationId: 'd-d', reason: 'autonomy_withdrawn' });
     });
 });
 

@@ -155,8 +155,8 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         listTools: async () => tools,
         sessionAuthorization: options.sessionAuthorization ?? permissiveSessionAuthorization(fake),
         createThread: (creator, target, body) => createThread(creator, target, body, threadDeps),
-        async isFeatureAllowed(orgId, userId, feature) {
-            if (options.realFeaturePolicy) return isFeatureAllowed(fake.asDb(), orgId, userId, feature, fake.now());
+        async isFeatureAllowed(orgId, userId, feature, db) {
+            if (options.realFeaturePolicy) return isFeatureAllowed(db ?? fake.asDb(), orgId, userId, feature, fake.now());
             return options.featurePolicy?.(orgId, userId, feature) ?? { allowed: false, enabled: false };
         },
         async emitThreadEnvelopeReset(rooms, payload) {
