@@ -1409,3 +1409,20 @@ Remplacer le point de branchement `isFeatureAllowed` de L03g (refus par défaut)
 ### **Prochaines Étapes**
 1. `prisma db push` (4 tables, valeur d'enum `AI_AUTONOMY_WITHDRAWN`) par l'utilisateur ; test de bout en bout avec la base.
 2. L11 : carte `runtime_mode` de l'écran admin (le `PUT` de la config IA conserve `members` / `memberIds` sans effet une fois la ligne créée).
+
+---
+
+## 📅 **2026-11-22 - L03h : corrections de la revue de sécurité**
+
+**Statut** : ✅ **TERMINÉ** (`prisma db push` à faire : le champ `removedCount` s'ajoute aux 4 tables et à l'enum)
+
+### **Corrections (un commit chacune, avec test sur FakeDb)**
+1. Suppression de compte (`users.ts`, `admin.ts`) : `AiFeaturePolicyMember` et `AiFeatureOptIn` de la personne supprimés (`deleteUserPolicyRows`), catalogue RGPD mis à jour. `TODO(L03h-db-push)` : `users.ts`, `admin.ts`, `membershipRevocation.ts` (expulsion), `featurePolicyCleanup.ts` : à mettre dans la transaction après `db push`.
+2. Dépôt d'une délégation `auto` : autorisation et opt-in relus dans la transaction (`deps.isFeatureAllowed(…, tx)`) ; `sweepPolicyViolations` retire (`autonomy_withdrawn`) les délégations `auto` dont l'autonomie n'est plus permise.
+3. Retrait à l'échelle de l'org : `deleteMany` / `updateMany` sur `{ orgId, … }`, plus de `in` non borné (lots de 100 pour les requêtes aval).
+4. `sweepOrphanAuthorizations` : une délégation `autonomy_withdrawn` garde l'autorisation des conversations hors `queued` / `running` ; `failed` et `cancelled` restent closes (nécessaire à `key_timeout`).
+5. `addMembers` : appartenance et plafond de 1 000 dans la transaction (verrou de ligne sur la politique) ; repli `config` borné de la même façon dans `readEffectivePolicy`, `isRuntimeModeAllowed` et `enforceOrgRuntimePolicy`.
+6. `warningVersion` comparé en `===` ; `POST members` hors `list` : `409 policy_not_list` (code ajouté à `L03ErrorCode`, aucun document de codes côté API : à reporter dans la spec 12 §14) ; `mode_changed` porte `removedCount`.
+
+### **Limite**
+La FakeDb n'a ni verrou de ligne ni isolation : le verrou du plafond (point 5) n'est pas testable en concurrence, seulement à la main avec la vraie base.
