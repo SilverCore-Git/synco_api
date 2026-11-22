@@ -91,6 +91,13 @@ describe('verrou des refs (executeCases, 12 §8.4)', () => {
 
     const base = { expectedDigest: V.serverDigests[0].sha256Hex, after: [1] as number[] };
     const call = { tool: 'create_task', args: { title: 'Valider le budget' }, argsRefs: { description: '$1.id' }, refs: { description: 'x1' } };
+    test('clé de refs déjà présente dans args : refusé (le plan ne peut pas être écrasé)', () => {
+        const outputs = new Map([[1, { id: 'x1' }]]);
+        const states = new Map<number, ActionState>([[1, 'done']]);
+        const withArg = { ...call, args: { title: 'Valider le budget', description: 'autre' } };
+        const expectedDigest = serverCallDigest({ tool: withArg.tool, args: withArg.args, argsRefs: withArg.argsRefs });
+        expect(checkServerCall({ expectedDigest, after: [1], states, outputs, call: withArg })).toEqual({ ok: false });
+    });
     test('action visée non done : refusé même si la sortie est enregistrée', () => {
         const outputs = new Map([[1, { id: 'x1' }]]);
         expect(checkServerCall({ ...base, states: new Map<number, ActionState>([[1, 'executing']]), outputs, call })).toEqual({ ok: false });

@@ -218,6 +218,8 @@ export function checkServerCall(input: {
     const fields = Object.keys(argsRefs);
     const refKeys = Object.keys(refs);
     if (fields.length !== refKeys.length || !fields.every((f) => Object.prototype.hasOwnProperty.call(refs, f))) return { ok: false };
+    // Une clé de `refs` déjà présente dans `args` : la valeur de l'appel écraserait celle du plan.
+    if (fields.some((f) => Object.prototype.hasOwnProperty.call(call.args, f))) return { ok: false };
     for (const f of fields) {
         const match = ARGS_REF.exec(argsRefs[f] ?? '');
         if (!match) return { ok: false };
