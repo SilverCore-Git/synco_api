@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import type { ToolSpec } from '@/services/ai/toolRegistry.js';
 import { FakeDb, type Row } from '@/services/aiRuntime/conversationTestkit.js';
@@ -10,7 +12,7 @@ import { recordDevicePlanOutput, recordDevicePlanUpload, reserveDevicePlanUpload
 import { PLAN_BODY_LIMIT_BYTES } from '@/services/aiRuntime/actionPlanSchemas.js';
 import { RUNTIME_PLAN_BODY_LIMIT_BYTES, runtimeBodyLimit } from '@/services/aiRuntime/runtimeAuth.js';
 import { isAiRuntimeUserApiPath, runtimeChannelLogPath } from '@/services/aiRuntime/runtimeHttpPolicy.js';
-import { purgePlanOutputs } from '@/services/aiRuntime/actionPlanState.js';
+import { abandonAgentActions, purgePlanOutputs, settlePlan } from '@/services/aiRuntime/actionPlanState.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import { createAiRuntimeSessionsRouter } from './aiRuntimeSessions.js';
 import { createRuntimeConversationsRouter } from './runtimeInternal/conversations.js';
@@ -1348,4 +1350,48 @@ describe('en-tête X-Synco-Plan : sortie d’une action d’appareil (12 §8.5)'
         const broken = { ...ctx, db: new Proxy(ctx.db, { get: () => { throw new Error('base indisponible'); } }) };
         await recordDevicePlanOutput(broken, W.A, { planId: PLAN, n: 1 }, { id: ID1 });
     });
+});
+
+// ---------------------------------------------------------------------------
+// Vecteurs abandonCases (synco_ai_runtime/docs/plan/vectors/action-plan.json, PC74), rejoués sur la machine à états
+// ---------------------------------------------------------------------------
+
+interface AbandonCase {
+    name: string; plan: string; accepted: number[]; done: number[]; replay?: boolean;
+    abandoned: Array<{ n: number; state: 'failed' | 'unknown_outcome'; code: string }>;
+    expectStates: Record<string, string>; expectStatus: string;
+}
+const ABANDON_VECTORS = JSON.parse(readFileSync(join(import.meta.dir, '../../tests/vectors/action-plan/action-plan.json'), 'utf8')) as {
+    mixedPlan: { plan: { actions: Array<{ n: number; after?: number[] }> }; executors: Array<'device' | 'agent'> };
+    abandonCases: AbandonCase[];
+};
+
+describe('abandonCases (vecteurs PC74)', () => {
+    test('le fichier contient des cas', () => {
+        expect(ABANDON_VECTORS.abandonCases.length).toBeGreaterThanOrEqual(8);
+    });
+    for (const c of ABANDON_VECTORS.abandonCases) {
+        test(c.name, async () => {
+            const { actions } = ABANDON_VECTORS.mixedPlan.plan;
+            const seeded = actions.map((a, i): SeedAction => ({
+                executor: ABANDON_VECTORS.mixedPlan.executors[i], after: a.after ?? [], accepted: c.accepted.includes(a.n),
+                state: c.done.includes(a.n) ? 'done' : c.accepted.includes(a.n) ? 'pending' : 'skipped',
+            }));
+            seedPlan(seeded, { status: c.done.length ? 'executing' : 'accepted' });
+            const ctx = await makeCtx(deps);
+            const apply = async () => {
+                await abandonAgentActions(ctx.db, PLAN, c.abandoned);
+                return settlePlan(ctx.db, PLAN, fake.now());
+            };
+            const first = await apply();
+            expect(Object.fromEntries(actions.map((a) => [String(a.n), String(actionRow(a.n).state)]))).toEqual(c.expectStates);
+            expect(first.status).toBe(c.expectStatus);
+            if (c.replay) {
+                // Rejeu après coupure : aucun changement, même statut.
+                const again = await apply();
+                expect(Object.fromEntries(actions.map((a) => [String(a.n), String(actionRow(a.n).state)]))).toEqual(c.expectStates);
+                expect(again.status).toBe(c.expectStatus);
+            }
+        });
+    }
 });
