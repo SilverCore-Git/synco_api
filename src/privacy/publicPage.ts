@@ -1,5 +1,5 @@
 import { DATA_CATALOG, THEMES } from './catalog.js';
-import type { DataTheme, DataType, LegalBasis, Processor } from './catalogTypes.js';
+import type { DataTheme, DataType, LegalBasis, Processor, PurgeStatus } from './catalogTypes.js';
 import { PROCESSORS } from './processors.js';
 
 /**
@@ -39,6 +39,21 @@ export function legalBasisText(entry: Pick<DataType, 'legalBasis' | 'legalReview
     return entry.legalReviewed ? label : `${label} ${TO_VALIDATE}`;
 }
 
+/**
+ * États où la suppression automatique n'existe pas encore (ou ne tourne pas) : la durée n'est
+ * qu'une CIBLE, jamais présentée comme acquise (PC50 : transparence, on ne cache pas le type).
+ */
+const PENDING_PURGE: ReadonlySet<PurgeStatus> = new Set<PurgeStatus>(['missing', 'not_scheduled', 'planned']);
+
+export const PENDING_PURGE_MENTION = 'suppression automatique en cours de mise en place';
+
+/** Phrase de durée publiée : un fait si la purge tourne, une durée prévue sinon. */
+export function retentionText(entry: Pick<DataType, 'purgeStatus' | 'retention'>): string {
+    const { summary } = entry.retention;
+    if (!PENDING_PURGE.has(entry.purgeStatus)) return summary;
+    return `Durée prévue : ${summary.charAt(0).toLowerCase()}${summary.slice(1)} (${PENDING_PURGE_MENTION})`;
+}
+
 /** Types montrés au public : tous ceux qui contiennent une donnée personnelle. */
 export function publicDataTypes(catalog: readonly DataType[] = DATA_CATALOG): DataType[] {
     return catalog.filter((entry) => entry.personal !== 'none');
@@ -57,7 +72,7 @@ export function renderDataSection(catalog: readonly DataType[] = DATA_CATALOG): 
                 '',
                 row(['Donnée', 'Pourquoi', 'Base légale', 'Combien de temps']),
                 '|---|---|---|---|',
-                ...inTheme.map((entry) => row([entry.label, entry.purpose, legalBasisText(entry), entry.retention.summary])),
+                ...inTheme.map((entry) => row([entry.label, entry.purpose, legalBasisText(entry), retentionText(entry)])),
             ].join('\n'),
         );
     }

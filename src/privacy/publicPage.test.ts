@@ -7,10 +7,12 @@ import {
     PageMarkerError,
     PROCESSORS_BLOCK_START,
     publicDataTypes,
+    PENDING_PURGE_MENTION,
     publicProcessors,
     renderDataSection,
     renderProcessorsSection,
     renderStandalone,
+    retentionText,
     TO_VALIDATE,
 } from './publicPage.js';
 
@@ -21,8 +23,29 @@ describe('page RGPD publique (privacy:page)', () => {
         expect(rows.length).toBe(publicDataTypes().length);
         expect(publicDataTypes().length).toBe(DATA_CATALOG.filter((entry) => entry.personal !== 'none').length);
         expect(section).toContain('| Notifications | Vous prévenir |');
-        expect(section).toContain('Lues : 35 jours · non lues : 180 jours');
+        expect(section).toContain('Durée prévue : lues : 35 jours · non lues : 180 jours (suppression automatique en cours de mise en place)');
         expect(section).not.toContain("Limites du compte");
+    });
+
+    test('une purge non active ne produit jamais une durée présentée comme acquise', () => {
+        const rows = renderDataSection().split('\n');
+        for (const entry of publicDataTypes()) {
+            const pending = entry.purgeStatus === 'missing' || entry.purgeStatus === 'not_scheduled' || entry.purgeStatus === 'planned';
+            const line = rows.find((candidate) => candidate.startsWith(`| ${entry.label} |`));
+            expect(line, entry.id).toBeDefined();
+            const duration = line?.split(' | ')[3] ?? '';
+            if (pending) {
+                expect(duration.startsWith('Durée prévue : '), entry.id).toBe(true);
+                expect(duration, entry.id).toContain(PENDING_PURGE_MENTION);
+            } else {
+                expect(duration, entry.id).not.toContain(PENDING_PURGE_MENTION);
+            }
+        }
+        const [first] = DATA_CATALOG;
+        for (const purgeStatus of ['missing', 'not_scheduled', 'planned'] as const) {
+            expect(retentionText({ ...first, purgeStatus })).toContain(PENDING_PURGE_MENTION);
+        }
+        expect(retentionText({ ...first, purgeStatus: 'running' })).toBe(first.retention.summary);
     });
 
     test('toute base légale non relue porte la marque du juriste', () => {
