@@ -130,7 +130,7 @@ router.post('/org/:orgId', validateRequest(validators.createThreadSchema), async
         return;
       }
       // Plan d'action (12 §8.5) : sans effet sur les droits, enregistre la sortie si l'en-tête X-Synco-Plan est présent.
-      await recordPlanOutputFromRequest(req, { id: result.data.thread.id });
+      await recordPlanOutputFromRequest(req, { id: result.data.thread.id }, String(req.params.orgId));
       res.status(201).json(result.data.thread);
 
     } 

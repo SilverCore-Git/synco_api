@@ -151,6 +151,10 @@ function sanitizeOutput(output: RecordedOutput | null | undefined): RecordedOutp
  * (`updateMany` conditionné à une sortie vide). Une seconde création sous le même en-tête aboutit normalement mais
  * n'est pas enregistrée : journal `plan_duplicate_create` (`<planId>.<n>`), SANS identifiant d'objet.
  *
+ * L'objet doit être de l'org du plan (`orgId` donnée par la route, sinon celle de l'espace de `output.spaceId`) et la
+ * conversation du plan encore en régime runtime, de cet utilisateur et de cette org : un en-tête ne rattache jamais un
+ * objet d'une autre org à un plan.
+ *
  * N'altère jamais la réponse de la route : aucun refus, aucun droit changé ; toute erreur est journalisée et avalée.
  */
 export async function recordDevicePlanOutput(
@@ -158,10 +162,15 @@ export async function recordDevicePlanOutput(
     userId: string,
     ref: PlanRef,
     output: RecordedOutput,
+    orgId?: string,
 ): Promise<void> {
     try {
-        const plan = await ctx.db.aiActionPlan.findFirst({ where: { id: ref.planId, userId }, select: PLAN_SELECT });
+        const objectOrgId = orgId ?? (output.spaceId ? (await ctx.db.workSpace.findUnique({ where: { id: output.spaceId }, select: { orgId: true } }))?.orgId : undefined);
+        if (!objectOrgId) return;
+        const plan = await ctx.db.aiActionPlan.findFirst({ where: { id: ref.planId, userId, orgId: objectOrgId }, select: PLAN_SELECT });
         if (!plan || !isRunningPlan(plan.status)) return;
+        const session = await ctx.db.aiChatSession.findFirst({ where: { id: plan.sessionId, userId, orgId: objectOrgId, regime: 'runtime' }, select: { id: true } });
+        if (!session) return;
         const claimValid = plan.claimDeviceId !== null && plan.claimExpiresAt !== null && plan.claimExpiresAt.getTime() > ctx.now.getTime();
         if (!claimValid) return;
         const action = await ctx.db.aiActionPlanAction.findFirst({

@@ -10,13 +10,13 @@ import type { RecordedOutput } from './actionPlanState.js';
  * l'en-tête (ou malformé), aucune lecture n'est faite. L'en-tête n'a AUCUN effet sur les droits : aucun refus nouveau,
  * la réponse de la route n'est jamais modifiée ni retardée par une erreur (journalisée sans contenu).
  */
-export async function recordPlanOutputFromRequest(req: Request, output: RecordedOutput): Promise<void> {
+export async function recordPlanOutputFromRequest(req: Request, output: RecordedOutput, orgId?: string): Promise<void> {
     const ref = parsePlanHeader(req.header(PLAN_HEADER));
     if (!ref || !req.user) return;
     try {
         const ctx = await makeCtx(defaultConversationDeps);
         const { recordDevicePlanOutput } = await import('./actionPlanExec.js');
-        await recordDevicePlanOutput(ctx, req.user.sub, ref, output);
+        await recordDevicePlanOutput(ctx, req.user.sub, ref, output, orgId);
     } catch (error) {
         console.error('[aiRuntime] en-tête X-Synco-Plan ignoré:', errorTag(error));
     }

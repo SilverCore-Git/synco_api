@@ -133,7 +133,7 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
       const response: Category = parsePrismaCategory(category);
 
       // Plan d'action (12 §8.5) : sans effet sur les droits, enregistre la sortie si l'en-tête X-Synco-Plan est présent.
-      await recordPlanOutputFromRequest(req, { id: category.id });
+      await recordPlanOutputFromRequest(req, { id: category.id }, orgId);
       res.status(201).json(response);
 
     } 

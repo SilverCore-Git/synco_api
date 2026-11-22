@@ -1069,8 +1069,8 @@ describe('verrou serveur des actions ask (12 §8.4)', () => {
 // ---------------------------------------------------------------------------
 
 describe('en-tête X-Synco-Plan : sortie d’une action d’appareil (12 §8.5)', () => {
-    const record = async (ref: { planId: string; n: number }, userId: string = W.A, output: Record<string, string> = { id: ID1, spaceId: SPACE }) =>
-        recordDevicePlanOutput(await makeCtx(deps), userId, ref, output);
+    const record = async (ref: { planId: string; n: number }, userId: string = W.A, output: Record<string, string> = { id: ID1, spaceId: SPACE }, orgId: string | null = W.O1) =>
+        recordDevicePlanOutput(await makeCtx(deps), userId, ref, output, orgId ?? undefined);
 
     beforeEach(async () => {
         seedPlan([{ executor: 'device' }, { executor: 'agent' }]);
@@ -1109,6 +1109,23 @@ describe('en-tête X-Synco-Plan : sortie d’une action d’appareil (12 §8.5)'
         await record({ planId: PLAN, n: 1 });
         expect(actionRow(1).output).toBeNull();
         await record({ planId: 'inconnu', n: 1 });
+    });
+
+    test('objet d’une autre org, org inconnue, ou conversation qui a quitté le régime runtime : rien n’est enregistré (revue L03g)', async () => {
+        await record({ planId: PLAN, n: 1 }, W.A, { id: ID1 }, W.O2);
+        expect(actionRow(1).output).toBeNull();
+        await record({ planId: PLAN, n: 1 }, W.A, { id: ID1 }, null);
+        expect(actionRow(1).output).toBeNull();
+        // Sans org donnée : l'org vient de l'espace de l'objet (un espace d'une autre org ne rattache rien au plan).
+        fake.seed('workSpace', { id: 'space-o2', orgId: W.O2, membersId: [W.A] });
+        await record({ planId: PLAN, n: 1 }, W.A, { id: ID1, spaceId: 'space-o2' }, null);
+        expect(actionRow(1).output).toBeNull();
+        session().regime = 'client';
+        await record({ planId: PLAN, n: 1 });
+        expect(actionRow(1).output).toBeNull();
+        session().regime = 'runtime';
+        await record({ planId: PLAN, n: 1 }, W.A, { id: ID1, spaceId: W.S1 }, null);
+        expect(actionRow(1).output).toEqual({ id: ID1, spaceId: W.S1 });
     });
 
     test('jamais de levée : erreur de base avalée', async () => {
