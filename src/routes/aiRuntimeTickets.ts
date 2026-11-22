@@ -72,7 +72,10 @@ export function createAiRuntimeTicketsRouter(deps: AiRuntimeRouteDeps = defaultA
         try {
             const ctx = await memberContext(req, res);
             if (!ctx) return;
-            if (!isRuntimeAllowedForUser(readOrgRuntimePolicy(ctx.org.aiConfig), ctx.userId)) {
+            const modeAllowed = deps.isRuntimeModeAllowed
+                ? await deps.isRuntimeModeAllowed(ctx.orgId, ctx.userId, ctx.org.aiConfig)
+                : isRuntimeAllowedForUser(readOrgRuntimePolicy(ctx.org.aiConfig), ctx.userId);
+            if (!modeAllowed) {
                 res.status(403).json({ error: 'runtime_not_allowed' });
                 return;
             }

@@ -8,9 +8,12 @@ import {
     type DelegationEntryInput,
     type RawEntry,
 } from './conversationValidation.js';
+import { EMPTY_WITHDRAWAL, runWithdrawalEffects, withdrawAutonomy, type WithdrawalEffects } from './featurePolicyWithdrawal.js';
 import { AbortTx, err, errorTag, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { checkRuntimeEligibility, exitRuntimeRegime, recordStatusChange, type ExitReason } from './conversationLifecycle.js';
 import { z } from 'zod';
+import { boundedConfigMembers } from './featurePolicy.js';
+import { AUTONOMY_WITHDRAWN } from './featurePolicyContract.js';
 import type { delegationDepositSchema } from './conversationValidation.js';
 
 /**
@@ -154,6 +157,12 @@ export async function depositDelegation(
             // le reliquat de course est rattrapé par la maintenance (sweepOrphanDelegations).
             const stillMember = await tx.orgMember.findFirst({ where: { organizationId: orgId, userId }, select: { id: true } });
             if (!stillMember) throw new AbortTx('forbidden');
+            // Mode autonome : l'autorisation et l'opt-in sont relus DANS la transaction (course avec un retrait,
+            // 12 §11.4) ; un retrait validé entre le contrôle ci-dessus et ici ne laisse pas de délégation `auto`.
+            if (mode === 'auto') {
+                const again = await ctx.deps.isFeatureAllowed(orgId, userId, 'autonomous_mode', tx);
+                if (!again.allowed || !again.enabled) throw new AbortTx('feature_not_allowed');
+            }
             const previous = await tx.aiRuntimeDelegation.findMany({
                 where: { activeKey },
                 select: { id: true },
@@ -205,6 +214,7 @@ export async function depositDelegation(
 
     await ctx.deps.notifyRuntime(body.runtimeId, { type: 'delegation.updated', userId, delegationId: body.delegationId });
     await wakeAwaitingKey(ctx, userId, body.runtimeId, body.delegationId, checked.value);
+    await wakeAwaitingDelegation(ctx, userId, body.runtimeId, body.delegationId);
     return ok({
         delegationId: body.delegationId,
         runtimeId: body.runtimeId,
@@ -355,6 +365,34 @@ export async function wakeAwaitingKey(
 }
 
 /**
+ * Reprise après un retrait du mode autonome (PC40, PC45 ; 12 §11.4) : au dépôt d'une nouvelle délégation, les
+ * conversations de l'utilisateur en pause (`awaiting_key`, `awaitingKey = "delegation:<runtimeId>"`) repassent `queued`
+ * (leurs autorisations ont déjà suivi la nouvelle délégation, dépôt) et le runtime est réveillé (`reason: keys`).
+ */
+export async function wakeAwaitingDelegation(ctx: ServiceCtx, userId: string, runtimeId: string, delegationId: string): Promise<void> {
+    const key = `delegation:${runtimeId}`;
+    const waiting = await ctx.db.aiChatSession.findMany({
+        where: { userId, runtimeId, regime: 'runtime', status: 'awaiting_key', awaitingKey: key },
+        select: { id: true, orgId: true },
+    });
+    for (const s of waiting) {
+        const moved = await ctx.db.aiChatSession.updateMany({
+            where: { id: s.id, status: 'awaiting_key', awaitingKey: key },
+            data: { status: 'queued', awaitingKey: null, statusChangedAt: ctx.now },
+        });
+        if (moved.count !== 1) continue;
+        await recordStatusChange(ctx, {
+            sessionId: s.id, userId, orgId: s.orgId, from: 'awaiting_key', to: 'queued', actor: 'api', code: null, regime: 'runtime',
+        });
+        const auth = await ctx.db.aiSessionAuthorization.findFirst({
+            where: { activeSessionId: s.id, revokedAt: null, delegationId },
+            select: { id: true },
+        });
+        if (auth) await ctx.deps.notifyRuntime(runtimeId, { type: 'conversation.wake', sessionId: s.id, authId: auth.id, reason: 'keys' });
+    }
+}
+
+/**
  * Révocations décidées par l'org sans geste explicite sur la délégation (L03b, relecture M2) :
  * `org_banned` (bannissement), `ai_disabled` (module IA coupé), `runtime_disabled` (mode runtime
  * désactivé), `member_not_allowed` (membre retiré de la liste des membres autorisés).
@@ -362,6 +400,8 @@ export async function wakeAwaitingKey(
 export type PolicyRevokeReason = 'org_banned' | 'ai_disabled' | 'runtime_disabled' | 'member_not_allowed';
 
 export type RevokeReason = 'user_revoked' | 'admin_revoked' | 'member_left' | 'runtime_unpaired' | 'expired' | 'user_banned' | PolicyRevokeReason;
+// `autonomy_withdrawn` n'est pas dans `RevokeReason` : le retrait du mode autonome (featurePolicyWithdrawal.ts) révoque dans la transaction
+// de l'écriture qui le provoque et garde les conversations en pause (12 §11.4), il n'emprunte pas `revokeDelegations`.
 
 const EXIT_REASON: Record<RevokeReason, ExitReason> = {
     user_revoked: 'delegation_revoked',
@@ -456,12 +496,26 @@ async function closeAuthorizationsOf(
     delegationId: string,
     reason: ExitReason,
     actor: 'user' | 'api',
+    options: { keepPaused?: boolean } = {},
 ): Promise<void> {
     const auths = await ctx.db.aiSessionAuthorization.findMany({
         where: { delegationId, revokedAt: null, activeSessionId: { not: null } },
         select: { sessionId: true },
     });
+    // `keepPaused` (12 §11.4, « autres états inchangés ») : après un retrait `autonomy_withdrawn`, seules les conversations
+    // `queued` / `running` (jamais mises en pause) et celles finies (`failed`, dont `key_timeout`, `cancelled`) perdent leur autorisation.
+    const paused = options.keepPaused
+        ? new Set(
+              (
+                  await ctx.db.aiChatSession.findMany({
+                      where: { id: { in: auths.map((a) => a.sessionId) }, regime: 'runtime', status: { notIn: ['queued', 'running', 'failed', 'cancelled'] } },
+                      select: { id: true },
+                  })
+              ).map((s) => s.id),
+          )
+        : new Set<string>();
     for (const a of auths) {
+        if (paused.has(a.sessionId)) continue;
         try {
             await exitRuntimeRegime(ctx, a.sessionId, reason, actor);
         } catch (error) {
@@ -470,7 +524,7 @@ async function closeAuthorizationsOf(
     }
     // Filet : toute autorisation encore rattachée à cette délégation est close.
     await ctx.db.aiSessionAuthorization.updateMany({
-        where: { delegationId, revokedAt: null },
+        where: { delegationId, revokedAt: null, ...(paused.size ? { sessionId: { notIn: [...paused] } } : {}) },
         data: { activeSessionId: null, revokedAt: ctx.now, revokedReason: reason },
     });
 }
@@ -491,10 +545,24 @@ export async function sweepOrphanAuthorizations(ctx: ServiceCtx): Promise<number
         select: { id: true },
     });
     const liveIds = new Set(live.map((d) => d.id));
+    // Exception (PC45, 12 §11.4) : délégation révoquée `autonomy_withdrawn` : les conversations en pause
+    // (`awaiting_key` `delegation:<runtimeId>`) et celles dans un autre état (`awaiting_confirmation`, `idle`…) gardent
+    // leur autorisation jusqu'au dépôt suivant ou à `key_timeout` ; `queued` / `running` (jamais en pause) et les
+    // conversations finies restent closes.
+    const withdrawn = await ctx.db.aiRuntimeDelegation.findMany({
+        where: { id: { in: ids }, status: 'revoked', revokedReason: AUTONOMY_WITHDRAWN },
+        select: { id: true },
+    });
+    const withdrawnIds = new Set(withdrawn.map((d) => d.id));
     let closed = 0;
     for (const id of ids) {
         if (liveIds.has(id)) continue;
         try {
+            if (withdrawnIds.has(id)) {
+                await closeAuthorizationsOf(ctx, id, 'delegation_revoked', 'api', { keepPaused: true });
+                closed++;
+                continue;
+            }
             await closeAuthorizationsOf(ctx, id, 'delegation_revoked', 'api');
             closed++;
         } catch (error) {
@@ -548,12 +616,62 @@ export async function enforceOrgRuntimePolicy(ctx: ServiceCtx, orgId: string): P
     if (policy && !policy.enabled) orgWide = 'runtime_disabled';
     if (orgWide) return { reason: orgWide, revoked: await revokeDelegations(ctx, { orgId }, orgWide) };
 
-    const allowed = policy?.allowedMembers ?? 'all';
-    if (allowed === 'all') return { reason: null, revoked: [] };
-    const removed = [...new Set(active.map((d) => d.userId))].filter((userId) => !allowed.includes(userId));
+    // Liste des membres : politique `runtime_mode` en base si elle existe, sinon `aiConfig.runtime` (12 §11.2, §11.5).
+    const holders = [...new Set(active.map((d) => d.userId))];
+    const policyRow = await ctx.db.aiFeaturePolicy.findFirst({ where: { orgId, feature: 'runtime_mode' }, select: { mode: true } });
+    let removed: string[];
+    if (!policyRow) {
+        const allowed = policy?.allowedMembers ?? 'all';
+        if (allowed === 'all') return { reason: null, revoked: [] };
+        const bounded = boundedConfigMembers(allowed); // même liste que `isRuntimeModeAllowed`
+        removed = holders.filter((userId) => !bounded.includes(userId));
+    } else if (policyRow.mode === 'all') {
+        return { reason: null, revoked: [] };
+    } else if (policyRow.mode === 'list') {
+        const listed = await ctx.db.aiFeaturePolicyMember.findMany({
+            where: { orgId, feature: 'runtime_mode', userId: { in: holders } },
+            select: { userId: true },
+        });
+        const ok = new Set(listed.map((m) => m.userId));
+        removed = holders.filter((userId) => !ok.has(userId));
+    } else {
+        removed = holders; // `none` (ou valeur inconnue : refus)
+    }
     const revoked: string[] = [];
     for (const userId of removed) revoked.push(...(await revokeDelegations(ctx, { orgId, userId }, 'member_not_allowed')));
     return { reason: revoked.length ? 'member_not_allowed' : null, revoked };
+}
+
+const AUTONOMY_SWEEP_USERS_PER_ORG = 1000;
+const AUTONOMY_SWEEP_CHUNK = 100;
+
+/**
+ * Filet du §11.4 : toute délégation `auto` active dont l'autonomie n'est plus « autorisée et activée » est retirée
+ * comme au retrait normal (`autonomy_withdrawn`, conversations en pause), dans une transaction par lot de 100 personnes.
+ * Renvoie le nombre de délégations révoquées.
+ */
+export async function enforceAutonomyPolicy(ctx: ServiceCtx, orgId: string): Promise<number> {
+    const autos = await ctx.db.aiRuntimeDelegation.findMany({
+        where: { orgId, status: 'active', mandateVersion: 2, mode: 'auto' },
+        select: { userId: true },
+        take: AUTONOMY_SWEEP_USERS_PER_ORG,
+    });
+    const denied: string[] = [];
+    for (const userId of new Set(autos.map((d) => d.userId))) {
+        const decision = await ctx.deps.isFeatureAllowed(orgId, userId, 'autonomous_mode');
+        if (!decision.allowed || !decision.enabled) denied.push(userId);
+    }
+    let revoked = 0;
+    for (let i = 0; i < denied.length; i += AUTONOMY_SWEEP_CHUNK) {
+        const userIds = denied.slice(i, i + AUTONOMY_SWEEP_CHUNK);
+        let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
+        await ctx.db.$transaction(async (tx) => {
+            effects = await withdrawAutonomy(tx, ctx.now, orgId, 'system', { userIds, removeOptIns: false });
+        }, { timeout: 20_000, maxWait: 5_000 });
+        await runWithdrawalEffects(ctx, orgId, effects);
+        revoked += effects.delegations.length;
+    }
+    return revoked;
 }
 
 /** Maintenance (M2) : `enforceOrgRuntimePolicy` pour chaque org qui a des délégations actives. */
@@ -563,6 +681,7 @@ export async function sweepPolicyViolations(ctx: ServiceCtx): Promise<number> {
     for (const orgId of new Set(active.map((d) => d.orgId))) {
         try {
             revoked += (await enforceOrgRuntimePolicy(ctx, orgId)).revoked.length;
+            revoked += await enforceAutonomyPolicy(ctx, orgId);
         } catch (error) {
             console.error('[aiRuntime] politique runtime non appliquée:', errorTag(error));
         }

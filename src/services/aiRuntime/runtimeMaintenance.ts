@@ -33,6 +33,7 @@ import { hasRunningPlan } from './actionPlanState.js';
  *   3. éléments de boîte consommés depuis plus de 7 jours supprimés ;
  *   4. évènements du journal des conversations de plus de 90 jours supprimés (Q20, L03d) ;
  *   5. évènements `AiThreadEnvelopeEvent` de plus d'un an supprimés (PC29, L03e) ;
+ *   6. journal des politiques d'org (`AiFeaturePolicyEvent`) de plus d'un an supprimé, 1 000 lignes par passe (PC48, L03h) ;
  *   7. plans d'action expirés (`expireActionPlans`, PC62), claims expirés et appels d'agent interrompus
  *      (`interruptActionPlans`), rattrapage du lien objet ↔ action des plans clos (`purgeClosedPlanLinks`, PC56) :
  *      actionPlanMaintenance.ts.
@@ -162,6 +163,27 @@ export async function purgeOldThreadEnvelopeEvents(
     return total;
 }
 
+/**
+ * Rétention du journal des politiques d'org (`AiFeaturePolicyEvent`) : UN AN (PC48, RGPD ; 07 §9, passe 9), puis purge
+ * bornée : au plus 1 000 lignes par passe (`deleteMany` sur les identifiants lus, les plus anciens d'abord, par l'index
+ * `createdAt`), même principe que `AiThreadEnvelopeEvent` (PC29) ; un arriéré se résorbe en plusieurs passes.
+ */
+export const FEATURE_POLICY_EVENT_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+export const FEATURE_POLICY_EVENT_PURGE_BATCH = 1_000;
+
+export async function purgeOldFeaturePolicyEvents(ctx: ServiceCtx, { batchSize = FEATURE_POLICY_EVENT_PURGE_BATCH } = {}): Promise<number> {
+    const before = new Date(ctx.now.getTime() - FEATURE_POLICY_EVENT_RETENTION_MS);
+    const batch = await ctx.db.aiFeaturePolicyEvent.findMany({
+        where: { createdAt: { lt: before } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: batchSize,
+        select: { id: true },
+    });
+    if (!batch.length) return 0;
+    const { count } = await ctx.db.aiFeaturePolicyEvent.deleteMany({ where: { id: { in: batch.map((e) => e.id) } } });
+    return count;
+}
+
 export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultConversationDeps): Promise<void> {
     const ctx = await makeCtx(deps);
     await expireDelegations(ctx);
@@ -172,6 +194,7 @@ export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultCo
     await failTimedOutWaits(ctx);
     await expireActionPlans(ctx);
     await interruptActionPlans(ctx);
+    await purgeOldFeaturePolicyEvents(ctx);
     await purgeConsumedInbox(ctx);
     await purgeOldSessionEvents(ctx);
     await purgeOldThreadEnvelopeEvents(ctx);

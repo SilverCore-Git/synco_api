@@ -1237,6 +1237,8 @@ enum NotificationType {
   AI_AWAITING_KEY
   AI_AWAITING_USER
   AI_FAILED
+  // Retrait du mode autonome par l'org (12 §11.4, L03h) : corps générique, data = { orgId }
+  AI_AUTONOMY_WITHDRAWN
 }
 
 model NotificationToken {
@@ -1947,6 +1949,75 @@ model AiActionPlanAction {
   @@id([planId, n])
   @@index([planId, state])
   @@map("ai_action_plan_actions")
+}
+
+// ============================================
+// Politiques d'org des fonctionnalités IA (L03h ; synco_ai_runtime/docs/plan/07 §10, 12 §11)
+// Aucun @relation vers Organization ni User (clés composées, comme les modèles de L03g) : les lignes d'un
+// membre sont supprimées à son départ (revokeOrgMembership), celles d'une org avec elle (routes de suppression).
+// Catalogue RGPD : src/privacy/catalog.ts (ai.policies, ai.policyEvents). `prisma db push` requis.
+// ============================================
+
+/// Une ligne par (org, fonctionnalité) ; absente = défaut (12 §11.1).
+model AiFeaturePolicy {
+  orgId     String
+  /// liste fermée (12 §11.1)
+  feature   String
+  /// 'all' | 'none' | 'list'
+  mode      String
+  updatedAt DateTime @updatedAt
+  updatedBy String
+
+  @@id([orgId, feature])
+  @@map("ai_feature_policies")
+}
+
+/// Membres autorisés quand mode = 'list' (au plus 1 000 par politique, PC30).
+model AiFeaturePolicyMember {
+  orgId   String
+  feature String
+  userId  String
+  addedAt DateTime @default(now())
+
+  @@id([orgId, feature, userId])
+  @@index([orgId, userId])
+  @@map("ai_feature_policy_members")
+}
+
+/// Activation par l'utilisateur lui-même (v1 : autonomous_mode).
+model AiFeatureOptIn {
+  orgId          String
+  userId         String
+  feature        String
+  enabledAt      DateTime
+  warningVersion Int
+
+  @@id([orgId, userId, feature])
+  @@index([orgId, feature])
+  @@map("ai_feature_opt_ins")
+}
+
+/// Journal (PC39) ; conservé 1 an, purge bornée (PC48, RGPD ; 07 §9 passe 9).
+model AiFeaturePolicyEvent {
+  id        String   @id @default(cuid())
+  orgId     String
+  feature   String
+  /// 'mode_changed' | 'member_added' | 'member_removed' | 'opt_in' | 'opt_out' | 'revoked'
+  type      String
+  /// administrateur ou utilisateur
+  actorId   String
+  /// personne concernée
+  userId    String?
+  fromMode  String?
+  toMode    String?
+  /// 'mode_changed' qui quitte `list` : nombre de membres retirés de la liste vidée
+  removedCount Int?
+  createdAt DateTime @default(now())
+
+  @@index([orgId, feature, createdAt])
+  /// Purge à 1 an (PC48)
+  @@index([createdAt])
+  @@map("ai_feature_policy_events")
 }
 
 // ============================================

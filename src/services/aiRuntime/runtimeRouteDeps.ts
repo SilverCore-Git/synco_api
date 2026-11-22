@@ -1,4 +1,5 @@
 import { normalizeAiConfig } from '../ai/orgAiConfig.js';
+import { prismaRuntimeModeCheck, type RuntimeModeCheck } from './featurePolicy.js';
 import { isAiRuntimeEnabled, isRuntimeDevHttpUrlAllowed } from './runtimeConfig.js';
 import { socketRuntimeEvents } from './runtimeEvents.js';
 import type { RegistryEffects } from './runtimeRegistry.js';
@@ -45,6 +46,8 @@ export interface AiRuntimeRouteDeps extends RegistryEffects {
     issueGatewayTicket: (input: { sub: string; org: string; gw: string; rt?: string }) => SignedAiTicket;
     /** URL `http://localhost|127.0.0.1:<port>` admise au dépôt du certificat (développement, Q12). Absent = non. */
     allowDevHttpRuntimeUrl?: () => boolean;
+    /** Mode runtime autorisé pour l'utilisateur (politique `runtime_mode`, 12 §11.2). Absent : `aiConfig.runtime` seul. */
+    isRuntimeModeAllowed?: RuntimeModeCheck;
 }
 
 export const defaultAiRuntimeRouteDeps: AiRuntimeRouteDeps = {
@@ -60,6 +63,7 @@ export const defaultAiRuntimeRouteDeps: AiRuntimeRouteDeps = {
     issueRuntimeTicket: (input) => issueRuntimeTicket(input),
     issueGatewayTicket: (input) => issueGatewayTicket(input),
     allowDevHttpRuntimeUrl: () => isRuntimeDevHttpUrlAllowed(),
+    isRuntimeModeAllowed: prismaRuntimeModeCheck,
 };
 
 /**

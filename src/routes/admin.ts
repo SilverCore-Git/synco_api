@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { deleteOrganizationWithPolicies, deleteUserPolicyRowsSafely } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import { prisma } from '@/lib/prisma.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
@@ -402,6 +403,9 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
         // Delete from DB
         await prisma.user.delete({ where: { id: userId } });
         void revokeUserTickets(userId);
+
+        // Lignes des politiques IA (07 §10), sans @relation : RGPD. TODO(L03h-db-push) : à mettre dans la transaction.
+        await deleteUserPolicyRowsSafely(userId);
 
         // Remove any admin/moderator grant they held — le compte étant
         // supprimé, onDelete: Cascade a déjà retiré ses SupportStaffKeyShare
@@ -812,7 +816,7 @@ router.delete('/organizations/:id', async (req: Request, res: Response): Promise
     try {
         const id = String(req.params.id);
         // Prisma cascade delete will remove associated spaces, members, files, etc.
-        await prisma.organization.delete({ where: { id } });
+        await deleteOrganizationWithPolicies(id);
         res.json({ success: true });
     } catch (error) {
         console.error(`[ADMIN] Erreur lors de la suppression de l'organisation ${req.params.id}:`, error);
