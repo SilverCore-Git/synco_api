@@ -1,4 +1,6 @@
-import { prisma } from '../lib/prisma.js';
+import type { prisma as PrismaClientInstance } from '../lib/prisma.js';
+
+type AuditDb = Pick<typeof PrismaClientInstance, 'webhookAuditLog'>;
 
 /**
  * Purge les entrées de WebhookAuditLog plus anciennes que `retentionDays`.
@@ -8,13 +10,29 @@ import { prisma } from '../lib/prisma.js';
  * sur la table, croissance de l'espace disque, journal dilué au point de
  * devenir inexploitable pour un usage forensique.
  *
- * À invoquer via une tâche planifiée (cron applicatif ou tâche PostgreSQL) ;
- * ce fichier n'en déclenche aucune lui-même.
+ * Lancée par le moteur de purge (`src/privacy/purgeEngine.ts`, tâche `webhook.audit`, lot R1) ;
+ * ce fichier n'en déclenche aucune lui-même. Signature inchangée ; la purge est BORNÉE : au plus
+ * `maxBatches` lots de `batchSize` lignes (les plus anciennes d'abord), le reste à la passe suivante.
  */
-export async function purgeOldWebhookAuditLogs(retentionDays = 90): Promise<number> {
-  const cutoff = new Date(Date.now() - retentionDays * 86_400_000);
-  const { count } = await prisma.webhookAuditLog.deleteMany({
-    where: { timestamp: { lt: cutoff } },
-  });
-  return count;
+export async function purgeOldWebhookAuditLogs(
+  retentionDays = 90,
+  { batchSize = 1_000, maxBatches = 5, db: given, now = Date.now() }: { batchSize?: number; maxBatches?: number; db?: AuditDb; now?: number } = {},
+): Promise<number> {
+  // Import paresseux : un test qui fournit sa base n'a pas besoin de DATABASE_URL.
+  const db = given ?? (await import('../lib/prisma.js')).prisma;
+  const cutoff = new Date(now - retentionDays * 86_400_000);
+  let total = 0;
+  for (let i = 0; i < maxBatches; i++) {
+    const batch = await db.webhookAuditLog.findMany({
+      where: { timestamp: { lt: cutoff } },
+      orderBy: [{ timestamp: 'asc' }, { id: 'asc' }],
+      take: batchSize,
+      select: { id: true },
+    });
+    if (!batch.length) break;
+    const { count } = await db.webhookAuditLog.deleteMany({ where: { id: { in: batch.map((row) => row.id) } } });
+    total += count;
+    if (batch.length < batchSize) break;
+  }
+  return total;
 }

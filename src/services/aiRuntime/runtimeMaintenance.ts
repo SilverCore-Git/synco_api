@@ -93,11 +93,26 @@ async function failOrgWaits(ctx: ServiceCtx, orgId: string, statuses: string[], 
     return failed;
 }
 
-export async function purgeConsumedInbox(ctx: ServiceCtx): Promise<number> {
-    const { count } = await ctx.db.aiChatInboxItem.deleteMany({
-        where: { consumedAt: { lt: new Date(ctx.now.getTime() - INBOX_RETENTION_MS) } },
-    });
-    return count;
+export async function purgeConsumedInbox(
+    ctx: ServiceCtx,
+    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES } = {},
+): Promise<number> {
+    const before = new Date(ctx.now.getTime() - INBOX_RETENTION_MS);
+    let total = 0;
+    // Purge BORNÉE (R1) : la clé est (sessionId, id), la suppression vise donc les paires lues.
+    for (let i = 0; i < maxBatches; i++) {
+        const batch = await ctx.db.aiChatInboxItem.findMany({
+            where: { consumedAt: { lt: before } },
+            orderBy: [{ consumedAt: 'asc' }, { sessionId: 'asc' }, { id: 'asc' }],
+            take: batchSize,
+            select: { sessionId: true, id: true },
+        });
+        if (!batch.length) break;
+        const { count } = await ctx.db.aiChatInboxItem.deleteMany({ where: { OR: batch.map(({ sessionId, id }) => ({ sessionId, id })) } });
+        total += count;
+        if (batch.length < batchSize) break;
+    }
+    return total;
 }
 
 /**
