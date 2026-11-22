@@ -256,6 +256,28 @@ export async function skipDependents(db: Pick<PlanDb, 'aiActionPlanAction'>, pla
     return dependents;
 }
 
+/**
+ * Abandons d'actions d'agent (12 §8.7, PC74) : seules les actions d'exécutant `agent`, acceptées et `pending` passent à
+ * l'état donné (`failed` ou `unknown_outcome`), jamais à `done`. Tout autre `n` (`executing`, final, `skipped`,
+ * d'appareil, non accepté) est ignoré sans erreur : le rejeu est idempotent. La cascade PC54 suit. Rend les `n` changés.
+ */
+export async function abandonAgentActions(
+    db: Pick<PlanDb, 'aiActionPlanAction'>,
+    planId: string,
+    abandoned: ReadonlyArray<{ n: number; state: 'failed' | 'unknown_outcome' }>,
+): Promise<number[]> {
+    const changed: number[] = [];
+    for (const { n, state } of [...abandoned].sort((a, b) => a.n - b.n)) {
+        const { count } = await db.aiActionPlanAction.updateMany({
+            where: { planId, n, executor: 'agent', accepted: true, state: 'pending' },
+            data: { state },
+        });
+        if (count === 1) changed.push(n);
+    }
+    await skipDependents(db, planId, changed);
+    return changed;
+}
+
 /** Une transition d'action : `updateMany` conditionné à l'état lu. `true` si elle a eu lieu. */
 export async function transitionAction(
     db: Pick<PlanDb, 'aiActionPlanAction'>,

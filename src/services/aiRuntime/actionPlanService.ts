@@ -6,6 +6,7 @@ import {
     agentBusy,
     buildPlanView,
     deviceBusy,
+    abandonAgentActions,
     isRunningPlan,
     loadActions,
     recordPlanEvent,
@@ -471,7 +472,7 @@ export async function agentResult(
     conv: AuthorizedConversation,
     planId: string,
     body: AgentResultBody,
-): Promise<Result<{ rev: number; status: string }>> {
+): Promise<Result<{ rev: number; status: string } | { status: string }>> {
     const scope: UserScope = { userId: conv.session.userId, orgId: conv.session.orgId, sessionId: conv.session.id };
     const plan = await findPlan(ctx, scope, planId);
     if (!plan) return err('not_found');
@@ -482,28 +483,52 @@ export async function agentResult(
     const fresh = await findPlan(ctx, scope, planId);
     if (!fresh) return err('not_found');
     if (!isRunningPlan(fresh.status)) return err('plan_not_executing');
-    const actions = await loadActions(ctx.db, plan.id);
-    if (body.phase !== fresh.agentPhases + 1 || agentBusy(actions) && isOpen(fresh, ctx.now)) return err('plan_phase_mismatch');
+    if (body.phase !== fresh.agentPhases + 1) return err('plan_phase_mismatch');
+    const abandoned = body.abandoned ?? [];
+    // Un `n` hors du plan est une forme invalide (12 §12.2), pas un abandon ignoré.
+    if (abandoned.some((a) => a.n > fresh.actionCount)) return err('invalid_body');
 
     const sessionId = conv.session.id;
     const before = conv.session.status;
+    const leaseWhere = {
+        id: sessionId, regime: 'runtime', runtimeId, leaseHolder: runtimeId, leaseEpoch: body.leaseEpoch,
+        leaseExpiresAt: { gt: ctx.now }, rev: body.baseRev, status: 'running',
+    };
     try {
-        const rev = await ctx.db.$transaction(async (tx) => {
-            const claimedPhase = await tx.aiActionPlan.updateMany({
-                where: { id: plan.id, status: { in: ['accepted', 'executing'] }, agentPhases: body.phase - 1 },
-                data: { agentPhases: body.phase, agentResults: { ...readResults(fresh.agentResults), [String(body.phase)]: body.value } },
-            });
-            if (claimedPhase.count !== 1) throw new AbortTx('plan_phase_mismatch');
+        const done = await ctx.db.$transaction(async (tx) => {
+            // 1. Abandons (PC74) : AVANT le contrôle des actions d'agent occupées, cascade PC54, règlement du plan.
+            if (abandoned.length) {
+                const changed = await abandonAgentActions(tx, plan.id, abandoned);
+                if (changed.length) await settlePlan(tx, plan.id, ctx.now);
+            }
+            const settled = await tx.aiActionPlan.findUnique({ where: { id: plan.id }, select: { status: true } });
+            const finalStatus = settled?.status ?? 'missing';
+            const terminal = !isRunningPlan(finalStatus);
+            const rows = await loadActions(tx, plan.id);
+            // 2. Une action d'agent prête ou en cours APRÈS les abandons : le worker relit et continue.
+            if (!terminal && agentBusy(rows) && isOpen(fresh, ctx.now)) throw new AbortTx('plan_phase_mismatch');
+            if (!terminal && body.value === undefined) throw new AbortTx('invalid_body');
+
+            if (body.value !== undefined) {
+                const claimedPhase = await tx.aiActionPlan.updateMany({
+                    where: { id: plan.id, status: { in: terminal ? [finalStatus] : ['accepted', 'executing'] }, agentPhases: body.phase - 1 },
+                    data: { agentPhases: body.phase, agentResults: { ...readResults(fresh.agentResults), [String(body.phase)]: body.value } },
+                });
+                if (claimedPhase.count !== 1) throw new AbortTx('plan_phase_mismatch');
+            }
+            if (terminal) {
+                // Plan devenu terminal : la conversation reste `running` (le worker ferme `propose_actions`) ; le bail est vérifié.
+                if ((await tx.aiChatSession.count({ where: leaseWhere })) !== 1) throw new AbortTx('lease_conflict');
+                return { status: finalStatus };
+            }
             const w = await tx.aiChatSession.updateMany({
-                where: {
-                    id: sessionId, regime: 'runtime', runtimeId, leaseHolder: runtimeId, leaseEpoch: body.leaseEpoch,
-                    leaseExpiresAt: { gt: ctx.now }, rev: body.baseRev, status: 'running',
-                },
+                where: leaseWhere,
                 data: { status: 'awaiting_confirmation', rev: { increment: 1 }, lastErrorCode: null, awaitingKey: null, statusChangedAt: ctx.now },
             });
             if (w.count !== 1) throw new AbortTx('lease_conflict');
-            return body.baseRev + 1;
+            return { rev: body.baseRev + 1 };
         });
+        if (!('rev' in done)) return ok({ status: done.status });
         await recordStatusChange(ctx, {
             sessionId, userId: conv.session.userId, orgId: conv.session.orgId,
             from: before, to: 'awaiting_confirmation', actor: 'runtime', code: null, regime: 'runtime',
@@ -515,10 +540,10 @@ export async function agentResult(
         if (unclaimed && readyActions(after, 'device').length > 0) {
             await pushApiTransition(ctx, { id: sessionId, userId: conv.session.userId, orgId: conv.session.orgId }, 'awaiting_confirmation', null);
         }
-        return ok({ rev, status: 'awaiting_confirmation' });
+        return ok({ rev: done.rev, status: 'awaiting_confirmation' });
     } catch (e) {
         if (e instanceof AbortTx) {
-            if (e.code === 'plan_phase_mismatch') return err('plan_phase_mismatch');
+            if (e.code === 'plan_phase_mismatch' || e.code === 'invalid_body') return err(e.code);
             return err(await classifyConflict(ctx, runtimeId, sessionId, body.leaseEpoch));
         }
         throw e;

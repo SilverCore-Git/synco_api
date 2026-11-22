@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { FakeDb } from './conversationTestkit.js';
-import { deleteUserPolicyRows, deleteUserPolicyRowsSafely } from './featurePolicyCleanup.js';
-import type { Db } from './conversationDeps.js';
+import { deleteUserPolicyRows } from './featurePolicyCleanup.js';
 
 // Suppression de compte et expulsion : lignes de politique de la personne (RGPD, 07 §10), sur la base en mémoire.
 
@@ -29,16 +28,5 @@ describe('deleteUserPolicyRows', () => {
         await deleteUserPolicyRows(fake.asDb(), 'u1', 'o1');
         expect(fake.rows('aiFeaturePolicyMember').map((r) => [r.orgId, r.userId])).toEqual([['o1', 'u2'], ['o2', 'u1'], ['o2', 'u2']]);
         expect(fake.rows('aiFeatureOptIn')).toHaveLength(3);
-    });
-
-    test('la version tolérante ne lève jamais (tables absentes) et le dit', async () => {
-        const broken = {
-            aiFeaturePolicyMember: { deleteMany: async () => { throw new Error('relation does not exist'); } },
-            aiFeatureOptIn: { deleteMany: async () => ({ count: 0 }) },
-        } as unknown as Pick<Db, 'aiFeaturePolicyMember' | 'aiFeatureOptIn'>;
-        expect(await deleteUserPolicyRowsSafely('u1', broken)).toBe(false);
-        const fake = world();
-        expect(await deleteUserPolicyRowsSafely('u1', fake.asDb())).toBe(true);
-        expect(fake.rows('aiFeatureOptIn')).toHaveLength(2);
     });
 });

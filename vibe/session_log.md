@@ -1426,3 +1426,22 @@ Remplacer le point de branchement `isFeatureAllowed` de L03g (refus par défaut)
 
 ### **Limite**
 La FakeDb n'a ni verrou de ligne ni isolation : le verrou du plafond (point 5) n'est pas testable en concurrence, seulement à la main avec la vraie base.
+
+
+---
+
+## 📅 **2026-11-22 - L03i : abandons d'actions d'agent (PC74), nettoyages des politiques en transaction**
+
+**Statut** : ✅ **TERMINÉ**
+
+### **Fait**
+1. Les trois `TODO(L03h-db-push)` (expulsion, suppression de compte par l'utilisateur et par l'admin) passent dans la transaction, sans `try/catch` : `membershipRevocation.ts` ajoute les deux `deleteMany` au tableau de la transaction ; `users.ts` et `admin.ts` suppriment le compte et les lignes (`deleteUserPolicyRows(tx, …)`) dans une transaction interactive. `deleteUserPolicyRowsSafely` est supprimée. Test avec base : `membershipRevocation.db.test.ts`.
+2. `agent-result` : `abandoned?: [{ n, state: failed|unknown_outcome, code }]` (codes en liste fermée `ABANDON_CODES`), `value` facultative. Dans la transaction, avant le contrôle des actions d'agent occupées : `abandonAgentActions` (`actionPlanState.ts`, seul `updateMany` conditionné à `executor: 'agent'`, `accepted`, `pending`), cascade PC54 (`skipDependents`), `settlePlan`. Un `n` dans un autre état est ignoré. Plan devenu terminal : `200 { status }`, conversation toujours `running`, valeur rangée si donnée ; sinon `value` absente = `400 invalid_body` (abandons annulés). `n` hors plan, doublon, code ou état hors liste : `400`.
+3. Résultats de phase : l'API ne voit que `value` chiffrée (`gcm1`), jamais `outcomes` : rien à valider (la règle `check_phase_result` reste côté runtime / app).
+4. Vecteurs `action-plan.json` resynchronisés (+8 `abandonCases`), rejoués sur la FakeDb.
+
+### **Vérifications**
+type-check : 3 erreurs (préexistantes). `bun test` avec base : 1368 réussis, 0 échec.
+
+### **À reporter**
+Code `409 policy_not_list` (L03h) : à ajouter à la spec 12 §14 (côté dépôt runtime, par l'orchestrateur).
