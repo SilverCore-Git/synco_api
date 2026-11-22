@@ -28,6 +28,7 @@ describe('journaux du canal (04 §7)', () => {
 describe('aiLimiter : routes utilisateur du mode runtime', () => {
     test('reconnues', () => {
         for (const p of ['/runtime', '/runtime/', '/runtime/delegations', '/runtime/delegations/current/missing', '/runtime/delegations/d1/entries',
+            '/feature-policies', '/feature-policies/me', '/feature-policies/autonomous_mode/members/remove', '/feature-policies/me/autonomous_mode/opt-in',
             '/gateway-ticket', '/sessions/s1/runtime-ticket', '/sessions/s1/switch-to-runtime', '/sessions/s1/switch-to-local', '/sessions/s1/inbox', '/sessions/s1/key']) {
             expect({ p, ok: isAiRuntimeUserApiPath(p) }).toEqual({ p, ok: true });
         }

@@ -52,6 +52,14 @@ const USER_SPEC: Record<keyof AiRuntimeUserRouters, { owner: string; prefix: str
         prefix: '/api/orgs/o1/ai/runtime',
         routes: [['get', '/'], ['post', '/'], ['delete', '/'], ['post', '/threads/:threadId/key-envelope/reset']],
     },
+    policies: {
+        owner: 'L03h:aiFeaturePolicies',
+        prefix: '/api/orgs/o1/ai/feature-policies',
+        routes: [
+            ['get', '/'], ['get', '/me'], ['put', '/me/:feature/opt-in'], ['delete', '/me/:feature/opt-in'], ['put', '/:feature'],
+            ['get', '/:feature/members'], ['post', '/:feature/members'], ['post', '/:feature/members/remove'], ['get', '/:feature/events'],
+        ],
+    },
     tickets: {
         owner: 'L02:aiRuntimeTickets',
         prefix: '/api/orgs/o1/ai',
@@ -131,6 +139,7 @@ function userProbes(): AiRuntimeUserRouters {
         sessions: probe(USER_SPEC.sessions.owner, USER_SPEC.sessions.routes),
         delegations: probe(USER_SPEC.delegations.owner, USER_SPEC.delegations.routes),
         admin: probe(USER_SPEC.admin.owner, USER_SPEC.admin.routes),
+        policies: probe(USER_SPEC.policies.owner, USER_SPEC.policies.routes),
         tickets: probe(USER_SPEC.tickets.owner, USER_SPEC.tickets.routes),
     };
 }
