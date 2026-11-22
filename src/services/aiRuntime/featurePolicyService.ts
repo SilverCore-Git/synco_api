@@ -177,6 +177,8 @@ export interface EventView {
     userId: string | null;
     fromMode: string | null;
     toMode: string | null;
+    /** `mode_changed` quittant `list` : membres retirés de la liste vidée. */
+    removedCount: number | null;
     createdAt: Date;
 }
 
@@ -201,7 +203,7 @@ export async function listEvents(
         where: { orgId, feature, ...cursor },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit + 1,
-        select: { id: true, type: true, actorId: true, userId: true, fromMode: true, toMode: true, createdAt: true },
+        select: { id: true, type: true, actorId: true, userId: true, fromMode: true, toMode: true, removedCount: true, createdAt: true },
     });
     const events = rows.slice(0, limit);
     return ok({ events, next: rows.length > limit ? events[events.length - 1].id : null });
@@ -262,8 +264,9 @@ export async function setMode(
         changed = true;
         await tx.aiFeaturePolicy.updateMany({ where: { orgId, feature }, data: { mode, updatedBy: actorId } });
         // Hors de `list`, la liste n'a plus de sens : elle est vidée (jamais de membres périmés au retour en `list`).
-        if (eff.mode === 'list') await tx.aiFeaturePolicyMember.deleteMany({ where: { orgId, feature } });
-        await tx.aiFeaturePolicyEvent.create({ data: { orgId, feature, type: 'mode_changed', actorId, fromMode: eff.mode, toMode: mode } });
+        // Le nombre de membres retirés figure au journal.
+        const removedCount = eff.mode === 'list' ? (await tx.aiFeaturePolicyMember.deleteMany({ where: { orgId, feature } })).count : null;
+        await tx.aiFeaturePolicyEvent.create({ data: { orgId, feature, type: 'mode_changed', actorId, fromMode: eff.mode, toMode: mode, removedCount } });
         if (feature === 'autonomous_mode' && shrinks(eff.mode, mode)) {
             effects = await withdrawAutonomy(tx, ctx.now, orgId, actorId, { removeOptIns: true });
         }

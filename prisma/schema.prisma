@@ -2010,6 +2010,8 @@ model AiFeaturePolicyEvent {
   userId    String?
   fromMode  String?
   toMode    String?
+  /// 'mode_changed' qui quitte `list` : nombre de membres retirés de la liste vidée
+  removedCount Int?
   createdAt DateTime @default(now())
 
   @@index([orgId, feature, createdAt])

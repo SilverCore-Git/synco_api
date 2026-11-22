@@ -595,3 +595,19 @@ describe('opt-in : version comparée en égalité (revue L03h)', () => {
         expect((await summary(ctx, W.O1)).find((p) => p.feature === 'autonomous_mode')?.enabledCount).toBe(1);
     });
 });
+
+describe('journal : mode_changed porte le nombre de membres retirés en quittant list (revue L03h)', () => {
+    test('list → none avec 3 membres : removedCount = 3, lu aussi par listEvents ; all → none : null', async () => {
+        policyRow('tool_auto_accept', 'list');
+        listed('tool_auto_accept', W.B, U.D, U.E);
+        await setMode(ctx, W.O1, 'tool_auto_accept', 'none', W.A);
+        expect(fake.rows('aiFeaturePolicyMember')).toHaveLength(0);
+        expect(fake.rows('aiFeaturePolicyEvent').filter((e) => e.type === 'mode_changed')).toMatchObject([{ fromMode: 'list', toMode: 'none', removedCount: 3 }]);
+        const { listEvents } = await import('./featurePolicyService.js');
+        const r = await listEvents(ctx, W.O1, 'tool_auto_accept', { limit: 10 });
+        expect(r.ok && r.value.events[0].removedCount).toBe(3);
+        policyRow('runtime_mode', 'all');
+        await setMode(ctx, W.O1, 'runtime_mode', 'none', W.A);
+        expect(fake.rows('aiFeaturePolicyEvent').find((e) => e.feature === 'runtime_mode' && e.type === 'mode_changed')?.removedCount).toBeNull();
+    });
+});
