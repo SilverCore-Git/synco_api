@@ -503,3 +503,43 @@ describe('journal : purge à un an, bornée (PC48)', () => {
         expect(fake.rows('aiFeaturePolicyEvent')).toHaveLength(1); // le récent reste
     });
 });
+
+describe('retrait à l échelle de l org : requêtes sur le filtre, pas sur des identifiants lus (revue L03h)', () => {
+    test('opt-in et délégations de l org supprimés/révoqués par filtres { orgId, feature } ; aucun in non borné ; décompte conservé', async () => {
+        policyRow('autonomous_mode', 'all');
+        const many = Array.from({ length: 250 }, (_, i) => `bulk${i}`);
+        for (const id of many) {
+            fake.seed('user', { id, name: id, pseudo: null });
+            fake.seed('orgMember', { organizationId: W.O1, userId: id, role: 'MEMBER' });
+            optInRow(id);
+            delegate(`d-${id}`, id);
+        }
+        const seen: number[] = [];
+        const inLengths = (where: unknown): void => {
+            const walk = (v: unknown): void => {
+                if (Array.isArray(v)) v.forEach(walk);
+                else if (v && typeof v === 'object') {
+                    for (const [k, x] of Object.entries(v)) {
+                        if (k === 'in' && Array.isArray(x)) seen.push(x.length);
+                        walk(x);
+                    }
+                }
+            };
+            walk(where);
+        };
+        for (const model of ['aiFeatureOptIn', 'aiRuntimeDelegation', 'aiRuntimeDelegationEntry', 'aiSessionAuthorization', 'aiChatSession'] as const) {
+            const d = fake.delegate(model) as unknown as Record<string, (a: { where?: unknown }) => unknown>;
+            for (const op of ['deleteMany', 'updateMany', 'findMany']) {
+                const orig = d[op].bind(d);
+                d[op] = (a) => { inLengths(a.where); return orig(a); };
+            }
+        }
+        const r = await setMode(ctx, W.O1, 'autonomous_mode', 'none', W.A);
+        expect(r).toEqual({ ok: true, value: { feature: 'autonomous_mode', mode: 'none', revoked: 250 } });
+        expect(fake.rows('aiFeatureOptIn')).toHaveLength(0);
+        expect(fake.rows('aiRuntimeDelegation').every((d) => d.status === 'revoked' && d.revokedReason === 'autonomy_withdrawn')).toBe(true);
+        expect(fake.rows('aiRuntimeDelegationEntry')).toHaveLength(0);
+        expect(Math.max(0, ...seen)).toBeLessThanOrEqual(100);
+        expect(fake.rows('aiFeaturePolicyEvent').filter((e) => e.type === 'revoked')).toHaveLength(250);
+    });
+});

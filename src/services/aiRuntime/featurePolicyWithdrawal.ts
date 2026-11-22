@@ -42,6 +42,11 @@ export interface WithdrawalScope {
     removeOptIns: boolean;
 }
 
+/** Lots de 100 identifiants pour les requêtes `in` (jamais de liste non bornée). */
+function* chunksOf(ids: readonly string[], size = 100): Generator<string[]> {
+    for (let i = 0; i < ids.length; i += size) yield ids.slice(i, i + size);
+}
+
 export async function withdrawAutonomy(
     tx: WithdrawalDb,
     now: Date,
@@ -53,49 +58,48 @@ export async function withdrawAutonomy(
     const userFilter = scope.userIds ? { userId: { in: [...scope.userIds] } } : {};
     const affected = new Set<string>();
 
+    // Filtres d'ensemble sur { orgId, feature } (ou la liste ≤ 100 de `scope.userIds`) : jamais de `in` sur des identifiants lus.
     if (scope.removeOptIns) {
-        const optIns = await tx.aiFeatureOptIn.findMany({ where: { orgId, feature, ...userFilter }, select: { userId: true } });
-        if (optIns.length) {
-            await tx.aiFeatureOptIn.deleteMany({ where: { orgId, feature, userId: { in: optIns.map((o) => o.userId) } } });
-            for (const o of optIns) affected.add(o.userId);
-        }
+        const where = { orgId, feature, ...userFilter };
+        const optIns = await tx.aiFeatureOptIn.findMany({ where, select: { userId: true } });
+        await tx.aiFeatureOptIn.deleteMany({ where });
+        for (const o of optIns) affected.add(o.userId);
     }
 
-    // Délégations `auto` actives ; les filtres du `updateMany` rejouent ceux de la lecture (course avec une révocation).
-    const targets = await tx.aiRuntimeDelegation.findMany({
-        where: { orgId, status: 'active', mandateVersion: 2, mode: 'auto', ...userFilter },
-        select: { id: true },
+    // Délégations `auto` actives : lecture puis `updateMany` sur le MÊME filtre (même transaction).
+    const autoWhere = { orgId, status: 'active', mandateVersion: 2, mode: 'auto', ...userFilter };
+    const delegations: WithdrawalEffects['delegations'] = await tx.aiRuntimeDelegation.findMany({
+        where: autoWhere,
+        select: { id: true, userId: true, runtimeId: true },
     });
-    let delegations: WithdrawalEffects['delegations'] = [];
-    if (targets.length) {
-        const ids = targets.map((t) => t.id);
-        await tx.aiRuntimeDelegation.updateMany({
-            where: { id: { in: ids }, status: 'active', mandateVersion: 2, mode: 'auto' },
-            data: { status: 'revoked', activeKey: null, revokedAt: now, revokedReason: AUTONOMY_WITHDRAWN },
-        });
-        delegations = await tx.aiRuntimeDelegation.findMany({
-            where: { id: { in: ids }, status: 'revoked', revokedReason: AUTONOMY_WITHDRAWN, revokedAt: now },
-            select: { id: true, userId: true, runtimeId: true },
-        });
-        if (delegations.length) {
-            await tx.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: { in: delegations.map((d) => d.id) } } });
-            for (const d of delegations) affected.add(d.userId);
-        }
+    await tx.aiRuntimeDelegation.updateMany({
+        where: autoWhere,
+        data: { status: 'revoked', activeKey: null, revokedAt: now, revokedReason: AUTONOMY_WITHDRAWN },
+    });
+    for (const ids of chunksOf(delegations.map((d) => d.id))) {
+        await tx.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: { in: ids } } });
     }
+    for (const d of delegations) affected.add(d.userId);
 
     // Conversations : mises en pause, autorisations gardées.
     const pausedSessions: WithdrawalEffects['pausedSessions'] = [];
     if (delegations.length) {
-        const auths = await tx.aiSessionAuthorization.findMany({
-            where: { delegationId: { in: delegations.map((d) => d.id) }, revokedAt: null, activeSessionId: { not: null } },
-            select: { sessionId: true, runtimeId: true },
-        });
+        const auths: Array<{ sessionId: string; runtimeId: string }> = [];
+        for (const ids of chunksOf(delegations.map((d) => d.id))) {
+            auths.push(...await tx.aiSessionAuthorization.findMany({
+                where: { delegationId: { in: ids }, revokedAt: null, activeSessionId: { not: null } },
+                select: { sessionId: true, runtimeId: true },
+            }));
+        }
         const runtimeOf = new Map(auths.map((a) => [a.sessionId, a.runtimeId]));
         if (auths.length) {
-            const running = await tx.aiChatSession.findMany({
-                where: { id: { in: auths.map((a) => a.sessionId) }, regime: 'runtime', status: { in: ['queued', 'running'] } },
-                select: { id: true, userId: true, orgId: true, status: true },
-            });
+            const running: Array<{ id: string; userId: string; orgId: string; status: string }> = [];
+            for (const ids of chunksOf(auths.map((a) => a.sessionId))) {
+                running.push(...await tx.aiChatSession.findMany({
+                    where: { id: { in: ids }, regime: 'runtime', status: { in: ['queued', 'running'] } },
+                    select: { id: true, userId: true, orgId: true, status: true },
+                }));
+            }
             const byRuntime = new Map<string, typeof running>();
             for (const s of running) {
                 const runtimeId = runtimeOf.get(s.id);
@@ -105,15 +109,18 @@ export async function withdrawAutonomy(
             const events: Array<{ sessionId: string; type: string; actor: string; fromState: string; toState: string; code: string }> = [];
             for (const [runtimeId, sessions] of byRuntime) {
                 const key = `delegation:${runtimeId}`;
-                await tx.aiChatSession.updateMany({
-                    where: { id: { in: sessions.map((s) => s.id) }, regime: 'runtime', status: { in: ['queued', 'running'] } },
-                    data: { status: 'awaiting_key', awaitingKey: key, statusChangedAt: now },
-                });
-                const moved = await tx.aiChatSession.findMany({
-                    where: { id: { in: sessions.map((s) => s.id) }, status: 'awaiting_key', awaitingKey: key, statusChangedAt: now },
-                    select: { id: true },
-                });
-                const movedIds = new Set(moved.map((m) => m.id));
+                const movedIds = new Set<string>();
+                for (const ids of chunksOf(sessions.map((s) => s.id))) {
+                    await tx.aiChatSession.updateMany({
+                        where: { id: { in: ids }, regime: 'runtime', status: { in: ['queued', 'running'] } },
+                        data: { status: 'awaiting_key', awaitingKey: key, statusChangedAt: now },
+                    });
+                    const moved = await tx.aiChatSession.findMany({
+                        where: { id: { in: ids }, status: 'awaiting_key', awaitingKey: key, statusChangedAt: now },
+                        select: { id: true },
+                    });
+                    for (const m of moved) movedIds.add(m.id);
+                }
                 for (const s of sessions) {
                     if (!movedIds.has(s.id)) continue;
                     pausedSessions.push({ id: s.id, userId: s.userId, orgId: s.orgId });
