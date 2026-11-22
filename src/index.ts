@@ -102,6 +102,8 @@ import { fileManager } from './cdn/FileManager.js';
 import { cdnConfig } from './cdn/cdnConfig.js';
 import { startCdnCallbackServer } from './cdn/cdnInternalServer.js';
 import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
+import { startPrivacyPurges } from './privacy/purgeEngine.js';
+import { PURGE_TASKS } from './privacy/purgeTasks.js';
 
 
 const app = express();
@@ -435,6 +437,8 @@ server.listen(PORT, process.env.HOST, async () => {
     startCdnMaintenance();
     // Synco AI Runtime : expirations de délégations, délais d'attente, purge de la boîte de réception.
     startAiRuntimeMaintenance();
+    // Purges RGPD (C2 §5) : durées du catalogue, lots bornés, un bail par tâche.
+    startPrivacyPurges(PURGE_TASKS);
 
     // Migration automatique : créer les rôles système pour les orgs existantes
     const { migrateExistingOrgs } = await import('./services/roleService.js');

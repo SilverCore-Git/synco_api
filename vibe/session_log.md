@@ -1445,3 +1445,35 @@ type-check : 3 erreurs (préexistantes). `bun test` avec base : 1368 réussis, 0
 
 ### **À reporter**
 Code `409 policy_not_list` (L03h) : à ajouter à la spec 12 §14 (côté dépôt runtime, par l'orchestrateur).
+
+
+---
+
+## 📅 **2026-11-22 - R1 : moteur de purge RGPD et purges manquantes**
+
+**Statut** : ✅ **TERMINÉ** (`prisma db push` à faire : 2 tables, 2 colonnes, 3 index)
+
+### **Fait**
+1. **Moteur** (`src/privacy/purgeEngine.ts`) : une tâche par `purgeJob` ; lots de 1 000, 5 lots par clause et par passage, 60 s au plus ; bail par `updateMany` conditionné sur `PrivacyJobRun.leaseUntil` (création du suivi protégée par `P2002`) ; trace sans donnée personnelle (compteurs, `lastErrorCode` = code machine, jamais un message) ; une tâche en arriéré repasse à chaque tick (5 min), les autres à leur intervalle. Démarré par `startPrivacyPurges` dans `index.ts` (premier passage après 2 min).
+2. **Durées** : lues dans le catalogue (`catalogDays`, `catalogVariantDays`). `PrivacyRetentionOverride` n'est lue que pour un type `orgOverridable` sans décision (seul `ai.actionPlans`), toujours ramenée dans `[minDays, maxDays]` ; tous les réglages sont lus par pages (une org qui garde plus longtemps ne retombe jamais sur la durée globale).
+3. **Purges ajoutées** (`purgeTasks.ts`) : notifications (lues 35 j après `readAt`, repli `updatedAt` pour les lignes sans `readAt`, non lues 180 j), webhooks reçus (traités 7 j, en échec 30 j, `pending` jamais), jetons push FCM + APNs, demandes de liaison / réinitialisation de PIN expirées, invitations d'org expirées, invitations de salon (7 j après expiration), rappels d'évènements ponctuels passés, états OAuth expirés, enveloppe `wrap` des délégations closes (vidée, `wrapPurgedAt`), historique des tâches (2 ans), tickets SAV clos depuis 1 an, autorisations révoquées depuis 90 j, partages d'agenda refusés / révoqués depuis 30 j, plans d'action terminés (réglable par org).
+4. **Purges existantes déclarées, signatures inchangées** : `purgeOldSessionEvents`, `purgeOldThreadEnvelopeEvents`, `purgeOldFeaturePolicyEvents`, `purgeClosedPlanLinks`, `purgeConsumedInbox` (rendue bornée, paires `(sessionId, id)`), `purgeOldWebhookAuditLogs` (bornée ; options facultatives `batchSize`, `maxBatches`, `db`, `now`). `runAiRuntimeMaintenance` les appelle toujours chaque minute : le moteur les rejoue à son rythme et les trace (redondance sans effet, idempotente ; à trancher quand R3 ajoutera la purge manuelle).
+5. **Suppressions anticipées** (`earlyDeletion.ts`) : `readAt` posé à chaque lecture (HTTP, WebSocket, push), IP et user-agent d'un message webhook effacés dès qu'il est traité.
+6. **Catalogue** : 15 types passent à « appliquée » (`running`) ; `privacy:page` ne les marque plus « prévue ». `PrivacyJobRun` et `PrivacyRetentionOverride` quittent `plannedModels`.
+
+### **Laissé de côté par prudence (rien n'est supprimé)**
+- Invitations d'org sans date d'expiration (liens permanents) et épuisées (`uses >= maxUses` : comparaison de deux colonnes, impossible sans SQL brut) : le plafond de 30 jours du catalogue n'est pas appliqué ; la phrase publique ne l'affirme plus.
+- Messages webhook `pending` (état non prévu par le catalogue), partages d'agenda sans `respondedAt`, tickets `CLOSED` sans `closedAt`.
+- File d'attente de l'IA non consommée (30 j) : pas de décision, reste en gap R1.
+- Journal des politiques d'org : pas de suppression avec l'organisation (aucune clé étrangère), reste en gap R1.
+- `cleanupInvalidAPNSTokens` (envoie des pushes de test) et `cleanupOldAPNSTokens` (APNs seulement, non bornée) ne sont pas appelées.
+
+### **Effets visibles**
+- Les statistiques d'un webhook (`getWebhookStats`) comptent désormais une fenêtre glissante (7 j traités, 30 j en échec), plus l'historique complet.
+
+### **Limites**
+La FakeDb n'a ni verrou ni isolation : le bail est testé par `updateMany` conditionné et création concurrente, pas par des transactions réelles. Les tables et colonnes nouvelles n'existent pas en base : un test avec base crée une `Notification` (`support-feature.db.test.ts`, « suppression d'un ticket ») et échoue en `P2022` tant que `prisma db push` n'est pas fait.
+
+### **Prochaines Étapes**
+1. `prisma db push` (`privacy_job_runs`, `privacy_retention_overrides`, `Notification.readAt`, `AiRuntimeDelegation.wrapPurgedAt`, index `Notification(readAt)`, `Notification(isRead, createdAt)`, `TaskEvent(createdAt)`, `AiRuntimeDelegation(status, wrapPurgedAt)`).
+2. R3 : routes admin (aperçu, purge manuelle, réglage des durées, alertes sur `PrivacyJobRun`).
