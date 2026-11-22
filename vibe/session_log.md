@@ -244,6 +244,61 @@ npm run dev
 
 ---
 
+## 📅 **2026-11-22 - L03g : plans d'action, verrous et conditions du mode autonome**
+
+**Durée** : Session complète (reprise après interruption)  
+**Priorité** : ⭐⭐⭐⭐⭐ (Haute)  
+**Complexité** : Élevée  
+**Statut** : ✅ **TERMINÉ**
+
+### **Objectif**
+API des plans d'action de Synco AI (`synco_ai_runtime/docs/plan/12` §7 à §10, §12.1, §12.2) : routes, boîte,
+verrou `action_not_accepted`, sorties enregistrées et purgées (PC56), conditions `auto` (mandat v2), expiration
+avec bilan (PC62), bornes (PC61). Spec : `vibe/features/SYNCOAI_REFONTE_FEATURE.md` §16.
+
+### **Fichiers Créés**
+
+| Fichier | Description |
+|---------|-------------|
+| `src/services/aiRuntime/actionPlan{State,Service,Exec,Schemas,Maintenance,Header}.ts` | machine à états, routes métier, verrou, formats, passes de maintenance, en-tête `X-Synco-Plan` |
+| `src/services/aiRuntime/{autonomy,orgWaitLimits}.ts` | conditions `auto` ; délais d'attente de l'org (extraits de la maintenance) |
+| `src/routes/aiRuntimePlans.ts` | routes utilisateur des plans |
+| `src/routes/aiRuntimePlans.test.ts`, `runtimeInternal/runtimeAutonomy.test.ts`, `actionPlanMaintenance.test.ts`, `actionPlanHeader.test.ts` | tests sur FakeDb |
+
+### **Fichiers Modifiés**
+
+| Fichier | Modification |
+|---------|--------------|
+| `prisma/schema.prisma` | `AiActionPlan`, `AiActionPlanAction`, mandat v2 sur `AiRuntimeDelegation` |
+| `conversationTools.ts`, `conversationE2ee.ts`, `runtimeInternal/conversations.ts` | verrou et `plan` sur `tools/:name/execute` et `POST /e2ee/threads` ; routes `plans` |
+| `delegationService.ts`, `runtimeAuth*.ts`, `threadEnvelopeReset.ts` | mandat v2, second verrou `feature_not_allowed`, filtres `auto` |
+| `conversationLifecycle.ts`, `conversationLease.ts`, `runtimeMaintenance.ts` | message pendant un plan (PC55), exclusion de l'attente d'un plan accepté |
+| `categories.ts`, `threads.ts`, `spaces.ts`, `cdn/cdnTransferRoutes.ts`, `index.ts` | en-tête `X-Synco-Plan` (sortie d'action d'appareil, CORS) |
+
+### **Fonctionnalités Implémentées**
+✅ **Plans** : création en une transaction, décision partielle avec cascade, claim, progress, arrêt, résultats de phase.  
+✅ **Verrou PC38/PC47** : plan, décision, action prête, condensat de l'appel reçu, `refs` contre les sorties enregistrées.  
+✅ **Mode autonome** : mandat v2 stocké, `autonomy_required` / `feature_not_allowed` sur rt1, repose, réinitialisations, second verrou.  
+✅ **Cycle de vie** : expiration avec bilan, claim perdu, purge du lien objet ↔ action (clôture et rattrapage).  
+
+### **Commit**
+
+```bash
+b5addf2 feat(ai): point de branchement isFeatureAllowed (refus par défaut) et codes d'erreur des plans d'action (L03g)
+47488a2 feat(ai): mandat v2 stocké et conditions `auto` sur rt1, repose, réinitialisations et second verrou (L03g)
+1ff80c7 feat(ai): API des plans d'action, verrou action_not_accepted, conditions de phase et expiration (L03g)
+e0bc752 feat(ai): en-tête X-Synco-Plan sur les routes de création, sortie d'action enregistrée le temps du plan (L03g)
+```
+
+**Date** : 2026-11-22  
+
+### **Prochaines Étapes**
+1. `prisma db push` (nouvelles tables) puis tests avec base sur les plans.
+2. L03h : politiques d'org (`isFeatureAllowed`), retrait `autonomy_withdrawn`.
+3. `POST /api/threads/:threadId/key-envelope` (utilisateur) et texte du push « Votre plan continue ».
+
+---
+
 ## 📅 **2026-11-21 - L03f : réinitialisations rt1 en attente (PC31)**
 
 **Priorité** : ⭐⭐⭐⭐ · **Complexité** : Moyenne · **Statut** : ✅ **TERMINÉ**

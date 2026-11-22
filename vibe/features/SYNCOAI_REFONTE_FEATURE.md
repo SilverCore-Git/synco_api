@@ -940,3 +940,38 @@ nominatives en attente ; servi par `GET /:orgId` au propriétaire et aux détent
 **Tests** : `orgMemberLimit.test.ts`, `parsePrismaOrg.limit.test.ts` (sans base) ;
 `orgMemberLimit.db.test.ts` (décompte, refus, course à `limite − 1`, vérifiée : échoue en `ReadCommitted`) et
 `routes/orgs.users.limit.db.test.ts` (1 000 membres, formes de refus HTTP) exigent `DATABASE_URL`, ignorés sinon.
+
+## 16. L03g — plans d'action, verrou `action_not_accepted`, conditions `auto` (synco_ai_runtime/docs/plan/12)
+
+**Modèles** (`prisma/schema.prisma`, bloc commenté ; `prisma db push` reste à faire) : `AiActionPlan`,
+`AiActionPlanAction` (une ligne par action, `@@id([planId, n])`), et `AiRuntimeDelegation.mandateVersion`,
+`mode`, `ownerRsaSpkiHex`. Aucun contenu en clair. Lien objet ↔ action : `AiActionPlanAction.output`
+(identifiants), effacé à la clôture du plan (PC56).
+
+**Fichiers** : `actionPlanGraph.ts` (pur : niveaux, actions prêtes, cascade, condensats, verrou des `refs`),
+`actionPlanState.ts` (transitions, `settlePlan`, vue `PlanView`), `actionPlanService.ts` (création, décision, claim,
+progress, arrêt, `agent-result`, `plan_result`), `actionPlanExec.ts` (verrou, exécution d'une action d'agent,
+sortie d'une action d'appareil), `actionPlanMaintenance.ts` (passes 7, 8, 10 de 07 §9), `autonomy.ts`
+(conditions `auto`), `routes/aiRuntimePlans.ts` (routes utilisateur).
+
+**Routes** : utilisateur (sous `/api/orgs/:orgId/ai/sessions/:sessionId`) `GET /plans/:planId`,
+`POST /plans/:planId/{decision,claim,progress,stop}`, `plan_result` par `POST /inbox` ; canal
+`POST /conversations/:sessionId/plans` (1 Mio), `GET …/plans/:planId`, `POST …/plans/:planId/agent-result`,
+`tools/:name/execute` et `POST /e2ee/threads` avec `plan: { planId, n }`. `plan_decision` n'est déposé que par
+l'API (400 `invalid_body` ailleurs). En-tête `X-Synco-Plan` sur les routes de création (CORS autorisé).
+
+**Choix d'implémentation** (à relire) :
+- politique effective d'un outil sans spécification connue : `ask` (défaut sûr) ; outil interactif : hors plan ;
+- `POST …/plans` accepte `createdAt` et `expiresAt` en secondes Unix ou ISO 8601 ;
+- la décision applique la cascade (jamais d'action acceptée dont une dépendance est décochée) ;
+- plan terminal par arrêt : une action en cours rapporte `done`/`failed` sans claim ni sortie exigée ;
+- appel d'agent resté `executing` plus de 10 min : `unknown_outcome` par la maintenance (aucun report du worker
+  n'existe dans la spec pour cette issue) ;
+- fichier texte : la sortie est enregistrée à l'ouverture de l'envoi CDN (le `fileId` est créé à ce moment) ;
+- `isFeatureAllowed` : dépendance injectable (`ConversationDeps`, `RuntimeChannelAuthDeps.isAutonomyPermitted`),
+  REFUS par défaut jusqu'à L03h ; aucune délégation `auto` n'est donc déposable ni utilisable avant lui ;
+- push `AI_AWAITING_CONFIRMATION` de `agent-result` : texte générique existant (« Synco AI attend votre
+  confirmation »), pas encore « Votre plan continue » (texte à ajouter côté `pushText`, 07 §7).
+
+**Non couvert** : `POST /api/threads/:threadId/key-envelope` (route utilisateur nouvelle, 12 §12.1), journal des
+politiques et retrait `autonomy_withdrawn` (L03h), vérification des tables réelles (`prisma db push`).
