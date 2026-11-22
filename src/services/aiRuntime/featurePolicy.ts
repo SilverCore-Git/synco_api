@@ -122,7 +122,7 @@ export async function isFeatureAllowed(
             const eff = await readEffectivePolicy(db, orgId, feature);
             const allowed = await isMemberAllowed(db, orgId, userId, feature, eff);
             const optIn = await db.aiFeatureOptIn.findFirst({ where: { orgId, userId, feature }, select: { warningVersion: true } });
-            return { allowed, enabled: !!optIn && optIn.warningVersion >= AUTONOMY_WARNING_VERSION };
+            return { allowed, enabled: !!optIn && optIn.warningVersion === AUTONOMY_WARNING_VERSION };
         }
         case 'runtime_mode': {
             const aiConfig = await readOrgAiConfig(db, orgId);

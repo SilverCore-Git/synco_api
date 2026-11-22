@@ -55,7 +55,7 @@ export interface PolicySummary {
 async function enabledCountOf(db: PolicyReadDb, ctx: ServiceCtx, orgId: string, feature: ActiveFeature, memberCount: number): Promise<number> {
     switch (feature) {
         case 'autonomous_mode':
-            return db.aiFeatureOptIn.count({ where: { orgId, feature, warningVersion: { gte: AUTONOMY_WARNING_VERSION } } });
+            return db.aiFeatureOptIn.count({ where: { orgId, feature, warningVersion: AUTONOMY_WARNING_VERSION } });
         case 'runtime_mode':
             // Une délégation active par (utilisateur, runtime) et un runtime actif par org : une par personne.
             return db.aiRuntimeDelegation.count({ where: { orgId, status: 'active', expiresAt: { gt: ctx.now } } });
@@ -99,7 +99,7 @@ async function enabledAmong(ctx: ServiceCtx, orgId: string, feature: ActiveFeatu
     if (!userIds.length) return new Set();
     if (feature === 'autonomous_mode') {
         const rows = await ctx.db.aiFeatureOptIn.findMany({
-            where: { orgId, feature, userId: { in: userIds }, warningVersion: { gte: AUTONOMY_WARNING_VERSION } },
+            where: { orgId, feature, userId: { in: userIds }, warningVersion: AUTONOMY_WARNING_VERSION },
             select: { userId: true },
         });
         return new Set(rows.map((r) => r.userId));

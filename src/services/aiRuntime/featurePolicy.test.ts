@@ -583,3 +583,15 @@ describe('addMembers : contrôles dans la transaction, repli config borné (revu
         expect((await listMembers(ctx, W.O1, 'runtime_mode', { limit: 100 })).members.length).toBe(100);
     });
 });
+
+describe('opt-in : version comparée en égalité (revue L03h)', () => {
+    test('un opt-in à une version différente (même supérieure) ne vaut pas activé, ni dans isFeatureAllowed ni dans les décomptes', async () => {
+        policyRow('autonomous_mode', 'all');
+        optInRow(W.B, AUTONOMY_WARNING_VERSION + 1);
+        optInRow(U.D);
+        expect(await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'autonomous_mode')).toEqual({ allowed: true, enabled: false });
+        expect(await isFeatureAllowed(fake.asDb(), W.O1, U.D, 'autonomous_mode')).toEqual({ allowed: true, enabled: true });
+        const summary = (await import('./featurePolicyService.js')).listPolicies;
+        expect((await summary(ctx, W.O1)).find((p) => p.feature === 'autonomous_mode')?.enabledCount).toBe(1);
+    });
+});
