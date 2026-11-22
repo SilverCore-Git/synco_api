@@ -332,7 +332,13 @@ class FakeDelegate {
     async updateMany(args: { where?: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }> {
         // Évaluation et écriture dans la même étape synchrone (pas d'await entre les deux).
         const table = this.rows;
-        const targets = table.map((r, i) => [r, i] as const).filter(([r]) => matchWhere(r, args.where));
+        // Seul filtre de relation pris en charge : `plan: { … }` d'une ligne d'action (condition sur le statut du plan parent).
+        const { plan: planWhere, ...own } = args.where ?? {};
+        const matchesPlan = (r: Row): boolean =>
+            planWhere === undefined
+            || (this.model === 'aiActionPlanAction' && isPlainObject(planWhere)
+                && this.db.table('aiActionPlan').some((p) => p.id === r.planId && matchWhere(p, planWhere)));
+        const targets = table.map((r, i) => [r, i] as const).filter(([r]) => matchWhere(r, own) && matchesPlan(r));
         const updated = targets.map(([r, i]) => [this.applyData(r, args.data), i, r] as const);
         for (const [next, , prev] of updated) this.checkUnique(next, prev);
         for (const [next, i] of updated) table[i] = next;

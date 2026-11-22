@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { checkServerCall, indexByN, isReady, type ActionState } from './actionPlanGraph.js';
 import {
     PLAN_SELECT,
+    RUNNING_PLAN_STATUSES,
     isRunningPlan,
     loadActions,
     readOutput,
@@ -181,10 +182,15 @@ export async function recordDevicePlanOutput(
         const clean = sanitizeOutput(output);
         if (!clean) return;
         const { count } = await ctx.db.aiActionPlanAction.updateMany({
-            where: { planId: plan.id, n: ref.n, state: 'executing', executor: 'device', output: { equals: Prisma.DbNull } },
+            // Statut du plan dans la condition : un plan clos entre la lecture et l'écriture ne reçoit jamais de lien (PC56).
+            where: { planId: plan.id, n: ref.n, state: 'executing', executor: 'device', output: { equals: Prisma.DbNull }, plan: { status: { in: [...RUNNING_PLAN_STATUSES] } } },
             data: { output: clean as Prisma.InputJsonValue },
         });
-        if (count === 0) await recordPlanEvent(ctx.db, plan.sessionId, 'plan_duplicate_create', 'api', `${plan.id}.${ref.n}`);
+        if (count === 0) {
+            // Doublon seulement si une sortie existe déjà ; un plan clos entre-temps n'est pas une seconde création.
+            const now = await ctx.db.aiActionPlanAction.findFirst({ where: { planId: plan.id, n: ref.n }, select: { output: true } });
+            if (readOutput(now?.output) !== null) await recordPlanEvent(ctx.db, plan.sessionId, 'plan_duplicate_create', 'api', `${plan.id}.${ref.n}`);
+        }
     } catch (error) {
         console.error('[aiRuntime] sortie du plan non enregistrée:', errorTag(error));
     }

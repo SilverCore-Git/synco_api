@@ -1128,6 +1128,31 @@ describe('en-tête X-Synco-Plan : sortie d’une action d’appareil (12 §8.5)'
         expect(actionRow(1).output).toEqual({ id: ID1, spaceId: W.S1 });
     });
 
+    test('plan clos entre la lecture et l’écriture : aucun lien posé après la purge (le statut est dans la condition de l’updateMany)', async () => {
+        const ctx = await makeCtx(deps);
+        // La lecture voit un plan en cours ; le plan est clos juste avant l'écriture.
+        const racing = {
+            ...ctx,
+            db: new Proxy(ctx.db, {
+                get: (target, prop) => {
+                    const value = Reflect.get(target, prop) as unknown;
+                    if (prop !== 'aiChatSession') return value;
+                    return new Proxy(value as object, {
+                        get: (t, p) => {
+                            const fn = Reflect.get(t, p) as (...a: unknown[]) => Promise<unknown>;
+                            if (p !== 'findFirst') return fn;
+                            return async (...a: unknown[]) => { const r = await fn.apply(t, a); planRow().status = 'stopped'; return r; };
+                        },
+                    });
+                },
+            }),
+        };
+        await recordDevicePlanOutput(racing, W.A, { planId: PLAN, n: 1 }, { id: ID1 }, W.O1);
+        expect(planRow().status).toBe('stopped');
+        expect(actionRow(1).output).toBeNull();
+        expect(events('plan_duplicate_create')).toHaveLength(0);
+    });
+
     test('jamais de levée : erreur de base avalée', async () => {
         const ctx = await makeCtx(deps);
         const broken = { ...ctx, db: new Proxy(ctx.db, { get: () => { throw new Error('base indisponible'); } }) };
