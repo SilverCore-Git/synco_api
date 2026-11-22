@@ -352,8 +352,9 @@ export const DATA_CATALOG = [
             variants: [{ when: 'refusé ou révoqué', days: 30, anchor: { model: 'CalendarAccessGrant', field: 'respondedAt' } }],
             summary: "Pendant l'accès ; 30 jours après un refus ou une révocation",
         },
-        earlyDeletion: [],
+        earlyDeletion: ["compte de l'une des deux parties supprimé"],
         purgeJob: 'calendar.closedGrants', purgeStatus: 'missing', processors: [], export: 'metadata',
+        gaps: [{ text: "Suppression du partage quand le compte de l'une des deux parties est supprimé", lot: 'R1' }],
     },
     {
         id: 'calendar.external', ref: 28, theme: 'content',
@@ -436,8 +437,9 @@ export const DATA_CATALOG = [
             variants: [{ when: 'en échec', days: 30, anchor: { model: 'WebhookMessage', field: 'receivedAt' }, decision: 'PC68' }],
             summary: '7 jours (30 jours en cas d\'échec)',
         },
-        earlyDeletion: [],
+        earlyDeletion: ["traitement du message : adresse IP et user-agent effacés tout de suite"],
         purgeJob: 'webhook.inbound', purgeStatus: 'missing', processors: [], export: 'none',
+        gaps: [{ model: 'WebhookMessage', text: "Effacement de l'IP et du user-agent dès le traitement", lot: 'R1' }],
         notes: ['rawPayload en clair, avec IP et user-agent (C2 §3 point 2)'],
     },
     {
@@ -564,8 +566,9 @@ export const DATA_CATALOG = [
         personal: 'pseudonymous', protection: ['clear'],
         legalBasis: 'legitimate_interest', legalReviewed: false,
         retention: { kind: 'decided', days: 365, decision: 'PC48', orgOverridable: false, summary: '1 an' },
-        earlyDeletion: [],
+        earlyDeletion: ["organisation supprimée"],
         purgeJob: 'ai.policyEvents', purgeStatus: 'planned', processors: [], export: 'metadata',
+        gaps: [{ text: "Suppression du journal avec l'organisation (cascade ou purge)", lot: 'R1' }],
     },
     {
         id: 'ai.policies', ref: 43, theme: 'ai',
@@ -632,8 +635,9 @@ export const DATA_CATALOG = [
             variants: [{ when: 'révoquée', days: 90, anchor: { model: 'AiSessionAuthorization', field: 'revokedAt' } }],
             summary: 'Tant qu\'elle est active ; 90 jours après sa révocation',
         },
-        earlyDeletion: [],
+        earlyDeletion: ['conversation supprimée', 'compte supprimé'],
         purgeJob: 'ai.revokedAuthorizations', purgeStatus: 'missing', processors: [], export: 'metadata',
+        gaps: [{ text: 'Suppression des autorisations à la suppression de la conversation ou du compte', lot: 'R1' }],
     },
 
     // ───────────────────────── 2.6 SAV, conformité ─────────────────────────

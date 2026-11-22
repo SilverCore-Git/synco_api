@@ -240,6 +240,21 @@ describe('catalogue : durées', () => {
         expect(notifications?.gaps?.some((gap) => gap.lot === 'R1' && gap.text.includes('readAt'))).toBe(true);
     });
 
+    test('PC50 : évènements de suppression anticipée, purges confiées à R1', () => {
+        const expected: Readonly<Record<string, string>> = {
+            'ai.authorizations': 'conversation supprimée',
+            'calendar.grants': "compte de l'une des deux parties supprimé",
+            'ai.policyEvents': 'organisation supprimée',
+            'webhook.inbound': 'adresse IP et user-agent effacés',
+        };
+        for (const [id, event] of Object.entries(expected)) {
+            const entry = entries.find((candidate) => candidate.id === id);
+            expect(entry?.earlyDeletion.some((candidate) => candidate.includes(event)), id).toBe(true);
+            expect(entry?.gaps?.some((gap) => gap.lot === 'R1'), id).toBe(true);
+        }
+        expect(entries.find((entry) => entry.id === 'ai.authorizations')?.earlyDeletion).toContain('compte supprimé');
+    });
+
     test('PC56 : le lien vers les objets créés part à la fin du plan', () => {
         const plans = entries.find((entry) => entry.id === 'ai.actionPlans');
         expect(plans?.earlyDeletion.some((event) => event.includes('PC56'))).toBe(true);
