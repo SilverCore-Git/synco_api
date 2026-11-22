@@ -910,7 +910,7 @@ export const DATA_CATALOG = [
         models: [], external: { where: 'serveurs de l\'organisation : statistiques d\'usage (noms, coûts), autorisations, épingles de clés', owner: 'org' },
         personal: 'direct', protection: ['clear'],
         legalBasis: 'contract', legalReviewed: false,
-        retention: { kind: 'fixed', days: 90, orgOverridable: true, summary: "90 jours par défaut, réglé par l'organisation" },
+        retention: { kind: 'fixed', days: 90, orgOverridable: false, summary: "90 jours par défaut, réglé par l'organisation dans son runtime" },
         earlyDeletion: ['délégation révoquée : clés effacées de la mémoire du runtime'],
         purgeJob: 'runtime.dashboardHistory', purgeStatus: 'outside', processors: [], export: 'none',
         notes: ["L'organisation est responsable de ces données [À VALIDER PAR UN JURISTE]", 'Commande privacy forget-user : lot R8'],
