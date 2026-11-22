@@ -187,6 +187,8 @@ export async function purgePlanOutputs(db: Pick<PlanDb, 'aiActionPlanAction'>, p
         where: { planId, output: { not: Prisma.DbNull } },
         data: { output: Prisma.DbNull },
     });
+    // Envoi réservé mais jamais finalisé : plus de rattachement possible une fois le plan clos.
+    await db.aiActionPlanAction.updateMany({ where: { planId, pendingUploadId: { not: null } }, data: { pendingUploadId: null } });
     return count;
 }
 

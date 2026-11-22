@@ -1940,6 +1940,8 @@ model AiActionPlanAction {
   state     String       @default("pending")
   /// { "id": "…", "spaceId"?: "…" } : lien objet créé <- action (12 §8.5) ; null à la clôture du plan (PC56)
   output    Json?
+  /// Identifiant du fichier d'un envoi CDN ouvert sous cette action (12 §8.5) ; la sortie n'est écrite qu'à la finalisation. Effacé à la clôture.
+  pendingUploadId String?
   updatedAt DateTime     @updatedAt
 
   @@id([planId, n])

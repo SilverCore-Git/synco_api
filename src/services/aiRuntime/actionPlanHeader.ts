@@ -21,3 +21,27 @@ export async function recordPlanOutputFromRequest(req: Request, output: Recorded
         console.error('[aiRuntime] en-tête X-Synco-Plan ignoré:', errorTag(error));
     }
 }
+
+/** Route d'ouverture d'un envoi CDN : réserve le `fileId` sur l'action, sans enregistrer de sortie (12 §8.5). */
+export async function reservePlanUploadFromRequest(req: Request, output: RecordedOutput, orgId?: string): Promise<void> {
+    const ref = parsePlanHeader(req.header(PLAN_HEADER));
+    if (!ref || !req.user) return;
+    try {
+        const ctx = await makeCtx(defaultConversationDeps);
+        const { reserveDevicePlanUpload } = await import('./actionPlanExec.js');
+        await reserveDevicePlanUpload(ctx, req.user.sub, ref, output, orgId);
+    } catch (error) {
+        console.error('[aiRuntime] en-tête X-Synco-Plan ignoré:', errorTag(error));
+    }
+}
+
+/** Finalisation d'un envoi CDN (appel interne du CDN) : enregistre la sortie si l'action avait réservé ce fichier. */
+export async function recordPlanUploadFinalized(ownerId: string, output: RecordedOutput, orgId?: string): Promise<void> {
+    try {
+        const ctx = await makeCtx(defaultConversationDeps);
+        const { recordDevicePlanUpload } = await import('./actionPlanExec.js');
+        await recordDevicePlanUpload(ctx, ownerId, output, orgId);
+    } catch (error) {
+        console.error('[aiRuntime] envoi du plan non enregistré:', errorTag(error));
+    }
+}

@@ -6,10 +6,11 @@ import { allowAutonomy, call, makeTestDeps, startChannelApp, startUserApp, type 
 import { W, encMessage, gcm1, seedWorld } from '@/services/aiRuntime/conversationFixtures.js';
 import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import { serverCallDigest } from '@/services/aiRuntime/actionPlanGraph.js';
-import { recordDevicePlanOutput } from '@/services/aiRuntime/actionPlanExec.js';
+import { recordDevicePlanOutput, recordDevicePlanUpload, reserveDevicePlanUpload } from '@/services/aiRuntime/actionPlanExec.js';
 import { PLAN_BODY_LIMIT_BYTES } from '@/services/aiRuntime/actionPlanSchemas.js';
 import { RUNTIME_PLAN_BODY_LIMIT_BYTES, runtimeBodyLimit } from '@/services/aiRuntime/runtimeAuth.js';
 import { isAiRuntimeUserApiPath, runtimeChannelLogPath } from '@/services/aiRuntime/runtimeHttpPolicy.js';
+import { purgePlanOutputs } from '@/services/aiRuntime/actionPlanState.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import { createAiRuntimeSessionsRouter } from './aiRuntimeSessions.js';
 import { createRuntimeConversationsRouter } from './runtimeInternal/conversations.js';
@@ -1087,6 +1088,33 @@ describe('en-tête X-Synco-Plan : sortie d’une action d’appareil (12 §8.5)'
         expect(JSON.stringify(events('plan_duplicate_create'))).not.toContain('second-object');
         // La sortie est celle que `progress done` exige.
         expect((await progress(DEV1, 1, 'done')).status).toBe(200);
+    });
+
+    test('envoi CDN : l’ouverture réserve le fichier sans rien enregistrer, la sortie n’est écrite qu’à la finalisation (revue L03g, point 7)', async () => {
+        const ctx = await makeCtx(deps);
+        const ref = { planId: PLAN, n: 1 };
+        await reserveDevicePlanUpload(ctx, W.A, ref, { id: ID1, spaceId: SPACE }, W.O1);
+        expect(actionRow(1).output).toBeNull();
+        expect(actionRow(1).pendingUploadId).toBe(ID1);
+        // Un fichier jamais réservé, ou d'un autre utilisateur, ne rattache rien.
+        await recordDevicePlanUpload(ctx, W.A, { id: 'autre-fichier', spaceId: SPACE }, W.O1);
+        await recordDevicePlanUpload(ctx, W.B, { id: ID1, spaceId: SPACE }, W.O1);
+        expect(actionRow(1).output).toBeNull();
+        // Finalisation : sortie enregistrée, même si le claim a expiré entre-temps.
+        fake.advance(300_001);
+        await recordDevicePlanUpload(ctx, W.A, { id: ID1, spaceId: SPACE }, W.O1);
+        expect(actionRow(1).output).toEqual({ id: ID1, spaceId: SPACE });
+    });
+
+    test('envoi CDN abandonné (jamais finalisé) : aucun lien ; plan clos avant la finalisation : aucun lien, réservation effacée', async () => {
+        const ctx = await makeCtx(deps);
+        await reserveDevicePlanUpload(ctx, W.A, { planId: PLAN, n: 1 }, { id: ID1, spaceId: SPACE }, W.O1);
+        expect(actionRow(1).output).toBeNull();
+        planRow().status = 'stopped';
+        await purgePlanOutputs(ctx.db, PLAN);
+        expect(actionRow(1).pendingUploadId).toBeNull();
+        await recordDevicePlanUpload(ctx, W.A, { id: ID1, spaceId: SPACE }, W.O1);
+        expect(actionRow(1).output).toBeNull();
     });
 
     test('aucun enregistrement : autre utilisateur, action d’agent, action non executing, claim absent ou expiré, plan clos, id invalide', async () => {

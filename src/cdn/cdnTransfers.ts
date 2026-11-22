@@ -9,6 +9,7 @@ import { emitFileEvent } from './fileEvents.js';
 import { fileManager, toFileResponse } from './FileManager.js';
 import { openTransferWithQuota } from './storageQuota.js';
 import { resolveUploadTarget, type UploadTargetInput } from './uploadTarget.js';
+import { recordPlanUploadFinalized } from '@/services/aiRuntime/actionPlanHeader.js';
 
 /**
  * Transferts vers synco_cdn.
@@ -363,6 +364,8 @@ export async function completeTransfer(tid: string, body: CompleteBody): Promise
 
     const response = toFileResponse(file);
     emitFileEvent('file-added', file);
+    // Plan d'action (12 §8.5) : la sortie d'une action d'appareil n'est enregistrée qu'ici, fichier créé.
+    if (file.orgId) await recordPlanUploadFinalized(file.ownerId, { id: file.id, spaceId: file.workspaceId ?? undefined }, file.orgId);
     return { status: 201, body: response };
 }
 

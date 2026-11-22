@@ -166,32 +166,90 @@ export async function recordDevicePlanOutput(
     orgId?: string,
 ): Promise<void> {
     try {
-        const objectOrgId = orgId ?? (output.spaceId ? (await ctx.db.workSpace.findUnique({ where: { id: output.spaceId }, select: { orgId: true } }))?.orgId : undefined);
-        if (!objectOrgId) return;
-        const plan = await ctx.db.aiActionPlan.findFirst({ where: { id: ref.planId, userId, orgId: objectOrgId }, select: PLAN_SELECT });
-        if (!plan || !isRunningPlan(plan.status)) return;
-        const session = await ctx.db.aiChatSession.findFirst({ where: { id: plan.sessionId, userId, orgId: objectOrgId, regime: 'runtime' }, select: { id: true } });
-        if (!session) return;
-        const claimValid = plan.claimDeviceId !== null && plan.claimExpiresAt !== null && plan.claimExpiresAt.getTime() > ctx.now.getTime();
-        if (!claimValid) return;
-        const action = await ctx.db.aiActionPlanAction.findFirst({
-            where: { planId: plan.id, n: ref.n },
-            select: { executor: true, state: true, output: true },
-        });
-        if (!action || action.executor !== 'device' || action.state !== 'executing') return;
-        const clean = sanitizeOutput(output);
-        if (!clean) return;
-        const { count } = await ctx.db.aiActionPlanAction.updateMany({
-            // Statut du plan dans la condition : un plan clos entre la lecture et l'écriture ne reçoit jamais de lien (PC56).
-            where: { planId: plan.id, n: ref.n, state: 'executing', executor: 'device', output: { equals: Prisma.DbNull }, plan: { status: { in: [...RUNNING_PLAN_STATUSES] } } },
-            data: { output: clean as Prisma.InputJsonValue },
-        });
-        if (count === 0) {
-            // Doublon seulement si une sortie existe déjà ; un plan clos entre-temps n'est pas une seconde création.
-            const now = await ctx.db.aiActionPlanAction.findFirst({ where: { planId: plan.id, n: ref.n }, select: { output: true } });
-            if (readOutput(now?.output) !== null) await recordPlanEvent(ctx.db, plan.sessionId, 'plan_duplicate_create', 'api', `${plan.id}.${ref.n}`);
-        }
+        await writeDeviceOutput(ctx, userId, ref, output, orgId, { claimRequired: true, field: 'output' });
     } catch (error) {
         console.error('[aiRuntime] sortie du plan non enregistrée:', errorTag(error));
+    }
+}
+
+/**
+ * Envoi CDN d'une action d'appareil (`POST /api/cdn/uploads` avec `X-Synco-Plan`) : à l'OUVERTURE, seul l'identifiant du
+ * fichier à venir est réservé sur l'action (`pendingUploadId`, une fois) ; aucune sortie n'est enregistrée. Un envoi
+ * abandonné ou refusé ne laisse donc aucun lien. Mêmes contrôles que `recordDevicePlanOutput`.
+ */
+export async function reserveDevicePlanUpload(
+    ctx: ServiceCtx,
+    userId: string,
+    ref: PlanRef,
+    output: RecordedOutput,
+    orgId?: string,
+): Promise<void> {
+    try {
+        await writeDeviceOutput(ctx, userId, ref, output, orgId, { claimRequired: true, field: 'pendingUploadId' });
+    } catch (error) {
+        console.error('[aiRuntime] envoi du plan non réservé:', errorTag(error));
+    }
+}
+
+/**
+ * FINALISATION de l'envoi (le CDN a écrit le blob, le fichier existe) : si une action `executing` du plan de l'utilisateur
+ * avait réservé ce `fileId`, la sortie `{ id, spaceId }` est enregistrée maintenant. Le claim n'est plus exigé (l'envoi a pu
+ * durer plus que lui : un claim expiré a déjà fait passer l'action `unknown_outcome`, ce qui l'exclut ici).
+ */
+export async function recordDevicePlanUpload(ctx: ServiceCtx, userId: string, output: RecordedOutput, orgId?: string): Promise<void> {
+    try {
+        if (!OUTPUT_ID(output.id)) return;
+        const action = await ctx.db.aiActionPlanAction.findFirst({
+            where: { pendingUploadId: output.id, state: 'executing', executor: 'device' },
+            select: { planId: true, n: true },
+        });
+        if (!action) return;
+        await writeDeviceOutput(ctx, userId, { planId: action.planId, n: action.n }, output, orgId, { claimRequired: false, field: 'output' });
+    } catch (error) {
+        console.error('[aiRuntime] envoi du plan non enregistré:', errorTag(error));
+    }
+}
+
+async function writeDeviceOutput(
+    ctx: ServiceCtx,
+    userId: string,
+    ref: PlanRef,
+    output: RecordedOutput,
+    orgId: string | undefined,
+    opts: { claimRequired: boolean; field: 'output' | 'pendingUploadId' },
+): Promise<void> {
+    const objectOrgId = orgId ?? (output.spaceId ? (await ctx.db.workSpace.findUnique({ where: { id: output.spaceId }, select: { orgId: true } }))?.orgId : undefined);
+    if (!objectOrgId) return;
+    const plan = await ctx.db.aiActionPlan.findFirst({ where: { id: ref.planId, userId, orgId: objectOrgId }, select: PLAN_SELECT });
+    if (!plan || !isRunningPlan(plan.status)) return;
+    const session = await ctx.db.aiChatSession.findFirst({ where: { id: plan.sessionId, userId, orgId: objectOrgId, regime: 'runtime' }, select: { id: true } });
+    if (!session) return;
+    const claimValid = plan.claimDeviceId !== null && plan.claimExpiresAt !== null && plan.claimExpiresAt.getTime() > ctx.now.getTime();
+    if (opts.claimRequired && !claimValid) return;
+    const action = await ctx.db.aiActionPlanAction.findFirst({
+        where: { planId: plan.id, n: ref.n },
+        select: { executor: true, state: true, output: true },
+    });
+    if (!action || action.executor !== 'device' || action.state !== 'executing') return;
+    const clean = sanitizeOutput(output);
+    if (!clean) return;
+    // Statut du plan dans la condition : un plan clos entre la lecture et l'écriture ne reçoit jamais de lien (PC56).
+    const base = { planId: plan.id, n: ref.n, state: 'executing', executor: 'device', plan: { status: { in: [...RUNNING_PLAN_STATUSES] } } } satisfies Prisma.AiActionPlanActionWhereInput;
+    if (opts.field === 'pendingUploadId') {
+        if (!clean.id) return;
+        await ctx.db.aiActionPlanAction.updateMany({
+            where: { ...base, output: { equals: Prisma.DbNull }, pendingUploadId: null },
+            data: { pendingUploadId: clean.id },
+        });
+        return;
+    }
+    const { count } = await ctx.db.aiActionPlanAction.updateMany({
+        where: { ...base, output: { equals: Prisma.DbNull } },
+        data: { output: clean as Prisma.InputJsonValue },
+    });
+    if (count === 0) {
+        // Doublon seulement si une sortie existe déjà ; un plan clos entre-temps n'est pas une seconde création.
+        const now = await ctx.db.aiActionPlanAction.findFirst({ where: { planId: plan.id, n: ref.n }, select: { output: true } });
+        if (readOutput(now?.output) !== null) await recordPlanEvent(ctx.db, plan.sessionId, 'plan_duplicate_create', 'api', `${plan.id}.${ref.n}`);
     }
 }
