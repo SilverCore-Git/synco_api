@@ -1254,7 +1254,7 @@ Lot R0 de la conception C2 (PC49, PC50, PC63 à PC68) : `src/privacy/catalog.ts`
 | `src/privacy/catalogTypes.ts`, `src/privacy/processors.ts` | format du catalogue, registre des sous-traitants |
 | `src/privacy/catalog.ts` | 74 types (58 en base, 16 hors base), 76 modèles Prisma |
 | `src/privacy/catalog.test.ts` | exhaustivité DMMF, cohérence des durées, décisions figées, liste d'attente L03g |
-| `src/privacy/publicPage.ts` (+ test), `scripts/privacy-page.ts` | `bun run privacy:page [--out f.md | --update page.md]` |
+| `src/privacy/publicPage.ts` (+ test), `scripts/privacy-page.ts` | `bun run privacy:page [--draft] [--out f.md \| --update page.md]` : refuse (code 1) toute marque interne hors `--draft` ; durée « prévue » tant que la purge ne tourne pas |
 | `src/privacy/catalogExport.ts`, `src/routes/adminPrivacy.ts` (+ test) | `GET /api/admin/privacy/catalog[?format=register]` |
 
 ### **Fichiers Modifiés**
@@ -1271,4 +1271,5 @@ Lot R0 de la conception C2 (PC49, PC50, PC63 à PC68) : `src/privacy/catalog.ts`
 
 ### **Prochaines Étapes**
 1. Au merge de L03g : déplacer `AiActionPlan`, `AiActionPlanAction` de `plannedModels` vers `models` (ai.actionPlans), avec l'ancre ; retirer la liste d'attente du test.
-2. `PrivacyGrant` (PC67), `subjectScope`/`orgScope`/`exportSelect` : lots R2 à R4. Fichier de configuration du registre (responsable, DPO, transferts).
+2. R1 : `Notification.readAt` (ancre provisoire `updatedAt`), purges des évènements PC50 ajoutés (gaps R1).
+3. `PrivacyGrant` (PC67) ; notes et gaps exposés au seul référent données, `subjectScope`/`orgScope`/`exportSelect` : lots R2 à R4. Fichier de configuration du registre (responsable, DPO, transferts).
