@@ -48,6 +48,15 @@ export interface SessionStatusSocketPayload {
 /** Ouverture d'un envoi CDN : ticket, ou statut HTTP de l'erreur métier (`TransferError`). */
 export type UploadTransferResult = { ok: true; ticket: TransferTicket } | { ok: false; status: number };
 
+/** Fonctionnalités dont l'API décide pour L03g (liste fermée complète : 12 §11.1, L03h). */
+export type PolicyFeature = 'autonomous_mode';
+
+/** `isFeatureAllowed` (12 §11.2) : « autorisé et activé » = les deux. */
+export interface FeatureDecision {
+    allowed: boolean;
+    enabled: boolean;
+}
+
 export interface ConversationDeps {
     db(): Promise<Db>;
     now(): Date;
@@ -71,6 +80,12 @@ export interface ConversationDeps {
     openUploadTransfer(userId: string, input: CreateTransferInput): Promise<UploadTransferResult>;
     /** `thread:key-envelope-reset` sur les salles données (mêmes salles que `thread:created`). */
     emitThreadEnvelopeReset(rooms: string[], payload: ThreadEnvelopeResetPayload): Promise<void>;
+    /**
+     * Politique d'org d'une fonctionnalité (12 §11.2). Point de branchement de L03h (qui apporte les
+     * modèles de politique) : tant qu'il n'est pas livré, la valeur par défaut REFUSE (défaut `none`,
+     * PC39, administrateurs compris), si bien qu'aucune délégation `auto` n'est déposable ni utilisable.
+     */
+    isFeatureAllowed(orgId: string, userId: string, feature: PolicyFeature): Promise<FeatureDecision>;
     /** Clés publiques des membres d'un espace : MÊME service que `GET /api/spaces/:spaceId/members-keys`. */
     listSpaceMemberKeys(userId: string, spaceId: string): Promise<ServiceResult<SpaceMemberKey[]>>;
 }
@@ -169,6 +184,9 @@ export const defaultConversationDeps: ConversationDeps = {
     },
     async listSpaceMemberKeys(userId, spaceId) {
         return (await import('@/services/spaceMemberKeysService.js')).listSpaceMemberKeys(userId, spaceId);
+    },
+    async isFeatureAllowed() {
+        return { allowed: false, enabled: false };
     },
     async openUploadTransfer(userId, input) {
         const { openCreateTransfer, TransferError } = await import('@/cdn/cdnTransfers.js');
