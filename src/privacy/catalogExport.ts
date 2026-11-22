@@ -8,12 +8,23 @@ import { legalBasisText, TO_VALIDATE } from './publicPage.js';
  * seulement : aucun accès à la base, aucun contenu, aucune personne.
  */
 
+/**
+ * Entrée vue par un simple admin : sans `notes` ni `gaps`, qui décrivent des failles connues. Ils ne
+ * seront exposés qu'au rôle « référent données » (PrivacyGrant, PC67, lots R3/R4).
+ */
+export type AdminDataType = Omit<DataType, 'notes' | 'gaps'>;
+
+export function withoutInternalFindings(entry: DataType): AdminDataType {
+    const { notes: _notes, gaps: _gaps, ...rest } = entry;
+    return rest;
+}
+
 export interface CatalogPayload {
     readonly format: 'catalog';
     readonly count: { readonly total: number; readonly inDatabase: number; readonly outside: number };
     readonly themes: Readonly<Record<DataTheme, string>>;
     readonly processors: readonly Processor[];
-    readonly dataTypes: readonly DataType[];
+    readonly dataTypes: readonly AdminDataType[];
 }
 
 export function buildCatalogPayload(catalog: readonly DataType[] = DATA_CATALOG): CatalogPayload {
@@ -23,7 +34,7 @@ export function buildCatalogPayload(catalog: readonly DataType[] = DATA_CATALOG)
         count: { total: catalog.length, inDatabase: catalog.length - outside, outside },
         themes: THEMES,
         processors: Object.values(PROCESSORS),
-        dataTypes: catalog,
+        dataTypes: catalog.map(withoutInternalFindings),
     };
 }
 

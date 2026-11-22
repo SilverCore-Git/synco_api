@@ -39,6 +39,21 @@ describe('GET /api/admin/privacy/catalog', () => {
         expect(body.processors.some((processor) => processor.id === 'fcm')).toBe(true);
     });
 
+    test("ni notes ni gaps (failles connues) pour un simple admin, en attendant PC67", async () => {
+        expect(DATA_CATALOG.some((entry) => 'gaps' in entry)).toBe(true);
+        expect(DATA_CATALOG.some((entry) => 'notes' in entry)).toBe(true);
+        for (const format of ['', '?format=register']) {
+            const text = await (await fetch(`${base}/catalog${format}`)).text();
+            expect(text).not.toContain('"notes"');
+            expect(text).not.toContain('"gaps"');
+        }
+        const body = (await (await fetch(`${base}/catalog`)).json()) as CatalogPayload;
+        for (const entry of body.dataTypes) {
+            expect(Object.keys(entry)).not.toContain('notes');
+            expect(Object.keys(entry)).not.toContain('gaps');
+        }
+    });
+
     test('format=register : registre art. 30, champs d\'entreprise non inventés', async () => {
         const res = await fetch(`${base}/catalog?format=register`);
         expect(res.status).toBe(200);
