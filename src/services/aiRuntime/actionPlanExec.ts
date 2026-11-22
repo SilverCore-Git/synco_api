@@ -22,7 +22,8 @@ import { ID_PATTERN } from './conversationValidation.js';
  * VERROU `action_not_accepted` (PC38, PC47) : un appel du runtime à `POST …/tools/:name/execute` (outil dont la
  * politique effective est `ask`) ou à `POST /e2ee/threads` (quand celle de `create_thread` est `ask`) doit porter
  * `plan: { planId, n }`. Contrôles, dans l'ordre de la spec :
- *   1. plan de CETTE conversation et de l'utilisateur de l'autorisation, sinon 403 `action_not_accepted` ;
+ *   1. plan de CETTE conversation, de l'utilisateur, de l'org, de CETTE autorisation et du runtime signataire, sinon 403
+ *      `action_not_accepted` (un retour en local puis une nouvelle autorisation ne reprend pas les actions acceptées) ;
  *   2. statut `accepted`/`executing` avec décision écrite par la route utilisateur (`decidedAt`) : sinon
  *      `action_not_accepted` (jamais décidé) ou 409 `plan_not_executing` (clos, arrêté, expiré, `expiresAt` passé) ;
  *   3. action `n` acceptée (sinon 403), `pending` (sinon 409 `action_state_conflict`), d'exécutant `agent` et
@@ -56,14 +57,14 @@ const OUTPUT_ID = (v: unknown): v is string => typeof v === 'string' && ID_PATTE
  */
 export async function beginAgentAction(
     ctx: ServiceCtx,
-    scope: { sessionId: string; userId: string; orgId: string },
+    scope: { sessionId: string; userId: string; orgId: string; authId: string; runtimeId: string },
     ref: PlanRef,
     kind: ActionKind,
     call?: ServerCallInput,
 ): Promise<Result<LockedAction>> {
-    // 1. Plan de cette conversation, de cet utilisateur, de cette org.
+    // 1. Plan de cette conversation, de cet utilisateur, de cette org, proposé sous CETTE autorisation et par CE runtime.
     const plan = await ctx.db.aiActionPlan.findFirst({
-        where: { id: ref.planId, sessionId: scope.sessionId, userId: scope.userId, orgId: scope.orgId },
+        where: { id: ref.planId, sessionId: scope.sessionId, userId: scope.userId, orgId: scope.orgId, authId: scope.authId, runtimeId: scope.runtimeId },
         select: PLAN_SELECT,
     });
     if (!plan) return err('action_not_accepted');

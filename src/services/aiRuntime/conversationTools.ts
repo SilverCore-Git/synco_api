@@ -35,6 +35,7 @@ export type ToolOutcome = { ok: true; data: unknown } | { ok: false; status: num
 
 export interface ToolLease {
     sessionId: string;
+    authId: string;
     runtimeId: string;
     leaseEpoch: number;
 }
@@ -146,7 +147,7 @@ export async function executeServerTool(
     const callArgs = rawArgs as Record<string, unknown>;
     if (planCall.refs && Object.keys(planCall.refs).some((k) => Object.prototype.hasOwnProperty.call(callArgs, k))) return err('invalid_body');
     const call: ServerCallInput = { tool: name, args: callArgs, argsRefs: planCall.argsRefs, refs: planCall.refs };
-    const locked = await beginAgentAction(ctx, { sessionId: lease.sessionId, userId, orgId }, planCall.plan, 'server_call', call);
+    const locked = await beginAgentAction(ctx, { sessionId: lease.sessionId, userId, orgId, authId: lease.authId, runtimeId: lease.runtimeId }, planCall.plan, 'server_call', call);
     if (!locked.ok) return locked;
 
     let result: Awaited<ReturnType<NonNullable<ToolSpec['execute']>>>;

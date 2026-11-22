@@ -194,6 +194,7 @@ export async function createPlan(
             await tx.aiActionPlan.create({
                 data: {
                     id: plan.planId, sessionId, userId: conv.session.userId, orgId: conv.session.orgId, toolCallId: plan.toolCallId,
+                    authId: conv.authId, runtimeId,
                     status: 'proposed', actionCount: plan.actionCount, serverDigests: digests, agentResults: {},
                     createdAt, expiresAt,
                 },

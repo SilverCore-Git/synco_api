@@ -1893,6 +1893,10 @@ model AiActionPlan {
   orgId          String
   /// appel propose_actions
   toolCallId     String
+  /// autorisation et runtime sous lesquels le plan a été proposé : une action acceptée ne s'exécute que sous eux
+  /// (une nouvelle autorisation, après un retour en local, ne reprend jamais un ancien plan)
+  authId         String
+  runtimeId      String
   /// 'proposed' | 'accepted' | 'executing' | 'done' | 'failed' | 'interrupted' | 'rejected' | 'stopped' | 'expired'
   status         String
   /// 1 à 100 (PC61)

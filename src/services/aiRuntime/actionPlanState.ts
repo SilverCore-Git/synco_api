@@ -39,6 +39,8 @@ export interface PlanRow {
     userId: string;
     orgId: string;
     toolCallId: string;
+    authId: string;
+    runtimeId: string;
     status: string;
     actionCount: number;
     serverDigests: unknown;
@@ -58,7 +60,7 @@ export interface ActionRow extends GraphAction {
 }
 
 export const PLAN_SELECT = {
-    id: true, sessionId: true, userId: true, orgId: true, toolCallId: true, status: true, actionCount: true,
+    id: true, sessionId: true, userId: true, orgId: true, toolCallId: true, authId: true, runtimeId: true, status: true, actionCount: true,
     serverDigests: true, devicePhases: true, agentPhases: true, agentResults: true, createdAt: true, expiresAt: true,
     decidedAt: true, claimDeviceId: true, claimPhase: true, claimExpiresAt: true,
 } as const;
@@ -215,6 +217,31 @@ export async function stopRunningPlan(
     });
     await recordPlanEvent(db, sessionId, 'plan_status', 'api', 'stopped');
     return true;
+}
+
+/**
+ * Sortie du régime runtime (08 §3) : tout plan non terminal de la conversation (`proposed`, `accepted`, `executing`)
+ * passe `stopped`, ses actions `pending` `skipped`, ses liens objet sont purgés. Les actions `executing` vont à leur terme.
+ * Une nouvelle autorisation ne reprend donc jamais un plan de l'ancienne.
+ */
+export async function stopLivePlans(
+    db: Pick<Db, 'aiActionPlan' | 'aiActionPlanAction' | 'aiChatSessionEvent'>,
+    sessionId: string,
+): Promise<number> {
+    const plans = await db.aiActionPlan.findMany({ where: { sessionId, status: { in: [...LIVE_PLAN_STATUSES] } }, select: { id: true } });
+    let stopped = 0;
+    for (const { id } of plans) {
+        const upd = await db.aiActionPlan.updateMany({
+            where: { id, status: { in: [...LIVE_PLAN_STATUSES] } },
+            data: { status: 'stopped', claimDeviceId: null, claimPhase: null, claimExpiresAt: null },
+        });
+        if (upd.count !== 1) continue;
+        await db.aiActionPlanAction.updateMany({ where: { planId: id, state: 'pending' }, data: { state: 'skipped' } });
+        await purgePlanOutputs(db, id);
+        await recordPlanEvent(db, sessionId, 'plan_status', 'api', 'stopped');
+        stopped++;
+    }
+    return stopped;
 }
 
 /** `pending` → `skipped` pour les dépendantes transitives de `roots` (PC54), quel que soit leur exécutant. */

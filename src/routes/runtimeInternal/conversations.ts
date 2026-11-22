@@ -179,6 +179,7 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
         const name = String(req.params.name);
         const r = await executeServerTool(ctx, conv.session.orgId, conv.session.userId, name, body.data.args, {
             sessionId: conv.session.id,
+            authId: conv.authId,
             runtimeId: getRuntimeContext(req).runtimeId,
             leaseEpoch: body.data.leaseEpoch,
         }, { plan: body.data.plan, argsRefs: body.data.argsRefs, refs: body.data.refs });

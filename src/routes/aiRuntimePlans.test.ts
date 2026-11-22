@@ -107,13 +107,13 @@ interface SeedAction { executor: 'device' | 'agent'; after?: number[]; state?: s
 
 /** Plan inséré directement (sans passer par l'API) : états et sorties au choix. */
 function seedPlan(actions: SeedAction[], o: {
-    id?: string; sessionId?: string; userId?: string; orgId?: string; status?: string; digests?: Record<string, string>;
+    id?: string; authId?: string; runtimeId?: string; sessionId?: string; userId?: string; orgId?: string; status?: string; digests?: Record<string, string>;
     expiresInMs?: number; devicePhases?: number; agentPhases?: number; claim?: { deviceId: string; phase: number; expiresInMs: number };
 } = {}): string {
     const id = o.id ?? PLAN;
     const status = o.status ?? 'accepted';
     fake.seed('aiActionPlan', {
-        id, sessionId: o.sessionId ?? SES, userId: o.userId ?? W.A, orgId: o.orgId ?? W.O1, toolCallId: 'call_7', status,
+        id, sessionId: o.sessionId ?? SES, userId: o.userId ?? W.A, orgId: o.orgId ?? W.O1, toolCallId: 'call_7', authId: o.authId ?? ((o.sessionId ?? SES) === 'conv-b' ? 'auth-b' : AUTH), runtimeId: o.runtimeId ?? W.R1, status,
         actionCount: actions.length, serverDigests: o.digests ?? {}, devicePhases: o.devicePhases ?? 0, agentPhases: o.agentPhases ?? 0,
         createdAt: fake.now(), expiresAt: new Date(fake.now().getTime() + (o.expiresInMs ?? DAY)),
         decidedAt: status === 'proposed' ? null : fake.now(),
@@ -889,6 +889,36 @@ describe('verrou serveur des actions ask (12 §8.4)', () => {
             fake.seed('aiChatSession', { id: 'conv-a-bis', userId: W.A, orgId: W.O1, regime: 'runtime', runtimeId: W.R1, status: 'idle', messages: '[]' });
             seedPlan([{ executor: 'agent' }], { id: 'plan-bis', sessionId: 'conv-a-bis', status: 'executing', digests: { '1': DIGEST_T } });
             expect((await exec('create_task', { args: { title: 'T' }, plan: { planId: 'plan-bis', n: 1 } })).body).toEqual({ error: 'action_not_accepted' });
+            expect(executed).toHaveLength(0);
+        });
+
+        test('plan proposé sous une AUTRE autorisation ou par un AUTRE runtime : action_not_accepted (revue L03g)', async () => {
+            const run = () => exec('create_task', { args: { title: 'T' }, plan: { planId: PLAN, n: 2 } });
+            planRow().authId = 'auth-ancienne';
+            expect((await run()).body).toEqual({ error: 'action_not_accepted' });
+            planRow().authId = AUTH;
+            planRow().runtimeId = 'runtime-autre';
+            expect((await run()).body).toEqual({ error: 'action_not_accepted' });
+            expect(executed).toHaveLength(0);
+            planRow().runtimeId = W.R1;
+            expect((await run()).status).toBe(200);
+        });
+
+        test('retour en local puis nouvelle autorisation : plans non terminaux stopped, les actions acceptées sous l’ancienne ne s’exécutent plus', async () => {
+            seedPlan([{ executor: 'agent' }, { executor: 'device', after: [1] }], { id: 'plan-prop', status: 'proposed', digests: {} });
+            expect((await post('/switch-to-local', {})).status).toBe(200);
+            expect(planRow().status).toBe('stopped');
+            expect(planRow('plan-prop').status).toBe('stopped');
+            expect(fake.rows('aiActionPlanAction').filter((a) => a.state === 'pending')).toHaveLength(0);
+            expect(events('plan_status').map((e) => e.code)).toEqual(['stopped', 'stopped']);
+            // Nouvelle autorisation sur la même conversation (retour en runtime) : l'ancien plan, même remis `executing`, reste inerte.
+            Object.assign(session(), { regime: 'runtime', runtimeId: W.R1, status: 'running', leaseHolder: W.R1, leaseEpoch: 1, leaseExpiresAt: new Date(fake.now().getTime() + DAY) });
+            fake.seed('aiSessionAuthorization', {
+                id: 'auth-a2', sessionId: SES, activeSessionId: SES, userId: W.A, orgId: W.O1, runtimeId: W.R1, delegationId: DA, expiresAt: new Date(fake.now().getTime() + DAY),
+            });
+            planRow().status = 'executing';
+            actionRow(2).state = 'pending';
+            expect((await exec('create_task', { args: { title: 'T' }, plan: { planId: PLAN, n: 2 } }, { ...H, 'x-synco-auth': 'auth-a2' })).body).toEqual({ error: 'action_not_accepted' });
             expect(executed).toHaveLength(0);
         });
 

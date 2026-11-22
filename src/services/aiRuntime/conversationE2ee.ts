@@ -279,7 +279,7 @@ export async function createRuntimeThread(
     body: RuntimeCreateThreadBody,
 ): Promise<Result<Thread>> {
     const { userId, orgId } = conv.session;
-    const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
+    const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, authId: conv.authId, runtimeId, leaseEpoch: body.leaseEpoch });
     if (!gate.ok) return gate;
     // 12 §10.4 : un salon `rt1:` n'existe qu'en mode autonome (délégation `auto`, politique de l'org).
     const autonomy = await checkAutonomy(ctx, conv.delegationId, orgId, userId);
@@ -302,7 +302,7 @@ export async function createRuntimeThread(
         categoryId = fallback.value;
     }
     // Le verrou et l'entrée de l'action en `executing` juste avant l'écriture : un refus de portée n'use pas l'action.
-    const locked = planRef ? await beginAgentAction(ctx, { sessionId: conv.session.id, userId, orgId }, planRef, 'thread_create') : null;
+    const locked = planRef ? await beginAgentAction(ctx, { sessionId: conv.session.id, userId, orgId, authId: conv.authId, runtimeId }, planRef, 'thread_create') : null;
     if (locked && !locked.ok) return locked;
     let created: Awaited<ReturnType<ServiceCtx['deps']['createThread']>>;
     try {
@@ -336,7 +336,7 @@ export async function openRuntimeUpload(
 ): Promise<Result<TransferTicket>> {
     const { userId, orgId } = conv.session;
     if (body.orgId !== undefined && body.orgId !== orgId) return err('out_of_scope');
-    const gate = await checkToolGate(ctx, orgId, RUNTIME_UPLOAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
+    const gate = await checkToolGate(ctx, orgId, RUNTIME_UPLOAD_TOOL, { sessionId: conv.session.id, authId: conv.authId, runtimeId, leaseEpoch: body.leaseEpoch });
     if (!gate.ok) return gate;
     // Verrou (12 §8.4, §10.4). Mode autonome : délégation `auto` et politique de l'org permises (`checkAutonomy`),
     // et le plan reste exigé quand la politique effective est `ask`. Mode plan : toujours un plan avec une action acceptée.
@@ -359,7 +359,7 @@ export async function openRuntimeUpload(
     if (!key) return err('key_not_delegated');
 
     // L'entrée de l'action en `executing` juste avant l'ouverture : un refus de portée n'use pas l'action.
-    const locked = body.plan ? await beginAgentAction(ctx, { sessionId: conv.session.id, userId, orgId }, body.plan, 'file_create') : null;
+    const locked = body.plan ? await beginAgentAction(ctx, { sessionId: conv.session.id, userId, orgId, authId: conv.authId, runtimeId }, body.plan, 'file_create') : null;
     if (locked && !locked.ok) return locked;
     const { leaseEpoch: _leaseEpoch, orgId: _orgId, plan: _plan, ...content } = body;
     let opened: Awaited<ReturnType<ServiceCtx['deps']['openUploadTransfer']>>;
@@ -459,7 +459,7 @@ export async function postRuntimeThreadEnvelope(
 ): Promise<Result<{ threadId: string; updated: number }>> {
     if (body.ctx !== `thread:${threadId}` || body.version !== THREAD_KEY_VERSION) return err('invalid_body');
     const { userId, orgId } = conv.session;
-    const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
+    const gate = await checkToolGate(ctx, orgId, RUNTIME_THREAD_TOOL, { sessionId: conv.session.id, authId: conv.authId, runtimeId, leaseEpoch: body.leaseEpoch });
     if (!gate.ok) return gate;
     const autonomy = await checkAutonomy(ctx, conv.delegationId, orgId, userId);
     if (!autonomy.ok) return autonomy;

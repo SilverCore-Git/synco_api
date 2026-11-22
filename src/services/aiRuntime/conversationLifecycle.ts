@@ -16,7 +16,7 @@ import {
 import { checkSwitchToRuntime, inboxTransition, pushForStatus, wakeReason } from './conversationState.js';
 import { AbortTx, err, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { z } from 'zod';
-import { hasRunningPlan, rejectProposedPlanOnMessage, stopRunningPlan } from './actionPlanState.js';
+import { hasRunningPlan, rejectProposedPlanOnMessage, stopLivePlans, stopRunningPlan } from './actionPlanState.js';
 
 /**
  * Cycle de vie d'une conversation côté API : bascule local ↔ runtime (03 §6.4, 04 §5, 08 §3),
@@ -115,6 +115,8 @@ export async function exitRuntimeRegime(
             where: { sessionId, activeSessionId: sessionId },
             data: { activeSessionId: null, revokedAt: ctx.now, revokedReason: reason },
         });
+        // Les plans de l'ancien régime ne survivent pas : tout plan non terminal passe `stopped`.
+        await stopLivePlans(tx, sessionId);
         const convEntries = await tx.aiRuntimeDelegationEntry.findMany({
             where: { kind: 'conv', ref: sessionId },
             select: { delegationId: true, version: true },

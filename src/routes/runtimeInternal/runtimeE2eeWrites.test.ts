@@ -322,7 +322,7 @@ describe('POST /e2ee/cdn/uploads — envoi CDN pour l’utilisateur (outil creat
     describe('verrou des plans et du mode autonome (revue L03g)', () => {
         const seedAcceptedPlan = (o: { accepted?: boolean; executor?: string } = {}) => {
             fake.seed('aiActionPlan', {
-                id: 'plan-1', sessionId: 'conv-a', userId: W.A, orgId: W.O1, toolCallId: 'call_7', status: 'accepted', actionCount: 1, serverDigests: {},
+                id: 'plan-1', sessionId: 'conv-a', userId: W.A, orgId: W.O1, toolCallId: 'call_7', authId: 'auth-a', runtimeId: W.R1, status: 'accepted', actionCount: 1, serverDigests: {},
                 devicePhases: 0, agentPhases: 0, createdAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY), decidedAt: fake.now(),
             });
             fake.seed('aiActionPlanAction', { planId: 'plan-1', n: 1, executor: o.executor ?? 'agent', after: [], accepted: o.accepted ?? true, state: 'pending', output: null });
