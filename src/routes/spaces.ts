@@ -18,6 +18,7 @@ import { io } from '@/websocket/ws.js';
 import { createSpaceMeta, updateSpaceMeta } from '../services/spacesService.js';
 import { createAndSendNotification } from '../services/notificationService.js';
 import { listSpaceMemberKeys } from '../services/spaceMemberKeysService.js';
+import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 
 const router = Router();
 
@@ -748,6 +749,8 @@ router.post('/:spaceId/folders', checkFilesEnabled, validateRequest(validators.c
       }
     });
 
+    // Plan d'action (12 §8.5) : sans effet sur les droits, enregistre la sortie si l'en-tête X-Synco-Plan est présent.
+    await recordPlanOutputFromRequest(req, { id: newFolder.id, spaceId });
     res.status(201).json(newFolder);
     emitFolderEvent('folder-added', newFolder);
 

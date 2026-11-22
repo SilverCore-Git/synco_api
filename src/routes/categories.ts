@@ -5,6 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import type { Category } from '@/types/types.js';
 import parsePrismaCategory from '@/utils/parsePrismaCategory.js';
 import getPermission from '@/utils/getPermission.js';
+import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 import { isSpaceMember, requireSpaceAccess } from '@/utils/access.js';
 import { fileManager } from '@/cdn/FileManager.js';
 
@@ -131,6 +132,8 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
 
       const response: Category = parsePrismaCategory(category);
 
+      // Plan d'action (12 §8.5) : sans effet sur les droits, enregistre la sortie si l'en-tête X-Synco-Plan est présent.
+      await recordPlanOutputFromRequest(req, { id: category.id });
       res.status(201).json(response);
 
     } 
@@ -178,6 +181,7 @@ router.post('/space/:spaceId', validateRequest(validators.createCategorySchema),
 
       const response: Category = parsePrismaCategory(category);
 
+      await recordPlanOutputFromRequest(req, { id: category.id, spaceId });
       res.status(201).json(response);
 
     } 
