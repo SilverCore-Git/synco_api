@@ -27,7 +27,7 @@ const DB_ = 'deleg-b';
 const DAY = 86_400_000;
 
 async function start(options: TestDepsOptions = {}): Promise<void> {
-    const t = makeTestDeps(fake, { featurePolicy: allowAutonomy, policy: { toolPolicy: { create_thread: 'auto' } }, ...options });
+    const t = makeTestDeps(fake, { featurePolicy: allowAutonomy, policy: { toolPolicy: { create_thread: 'auto', create_file: 'auto' } }, ...options });
     recorded = t.recorded;
     server = await startChannelApp([
         createRuntimeDelegationsRouter(t.deps),
@@ -317,6 +317,59 @@ describe('POST /e2ee/cdn/uploads — envoi CDN pour l’utilisateur (outil creat
         fake.rows('workSpace')[0].membersId = [];
         expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'forbidden' });
         expect(recorded.uploads).toHaveLength(0);
+    });
+
+    describe('verrou des plans et du mode autonome (revue L03g)', () => {
+        const seedAcceptedPlan = (o: { accepted?: boolean; executor?: string } = {}) => {
+            fake.seed('aiActionPlan', {
+                id: 'plan-1', sessionId: 'conv-a', userId: W.A, orgId: W.O1, toolCallId: 'call_7', status: 'accepted', actionCount: 1, serverDigests: {},
+                devicePhases: 0, agentPhases: 0, createdAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY), decidedAt: fake.now(),
+            });
+            fake.seed('aiActionPlanAction', { planId: 'plan-1', n: 1, executor: o.executor ?? 'agent', after: [], accepted: o.accepted ?? true, state: 'pending', output: null });
+        };
+        const plan = { planId: 'plan-1', n: 1 };
+
+        test('mode autonome, politique create_file à ask : plan exigé ; avec une action acceptée, l\'envoi s\'ouvre et l\'action passe done', async () => {
+            await server.close();
+            await start({ policy: { toolPolicy: { create_thread: 'auto' } } });
+            const epoch = await lease();
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'action_not_accepted' });
+            expect(recorded.uploads).toHaveLength(0);
+            seedAcceptedPlan({ accepted: false });
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).body).toEqual({ error: 'action_not_accepted' });
+            expect(recorded.uploads).toHaveLength(0);
+            fake.rows('aiActionPlanAction')[0].accepted = true;
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).status).toBe(201);
+            expect(recorded.uploads).toHaveLength(1);
+            expect(fake.rows('aiActionPlanAction')[0].state).toBe('done');
+        });
+
+        test('mode plan (délégation non autonome) : plan exigé même si la politique est auto', async () => {
+            Object.assign(fake.rows('aiRuntimeDelegation')[0], { mandateVersion: 1, mode: 'plan' });
+            const epoch = await lease();
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'action_not_accepted' });
+            expect(recorded.uploads).toHaveLength(0);
+            seedAcceptedPlan();
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).status).toBe(201);
+        });
+
+        test('plan d\'une autre conversation ou action d\'appareil : refusé, rien n\'est ouvert', async () => {
+            Object.assign(fake.rows('aiRuntimeDelegation')[0], { mandateVersion: 1, mode: 'plan' });
+            const epoch = await lease();
+            seedAcceptedPlan({ executor: 'device' });
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).body).toEqual({ error: 'plan_phase_mismatch' });
+            fake.rows('aiActionPlan')[0].sessionId = 'conv-b';
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch, { plan }))).body).toEqual({ error: 'action_not_accepted' });
+            expect(recorded.uploads).toHaveLength(0);
+        });
+
+        test('mode autonome non permis par la politique de l\'org : feature_not_allowed', async () => {
+            await server.close();
+            await start({ featurePolicy: () => ({ allowed: false, enabled: false }) });
+            const epoch = await lease();
+            expect((await call(url('/e2ee/cdn/uploads'), 'POST', A, uploadBody(epoch))).body).toEqual({ error: 'feature_not_allowed' });
+            expect(recorded.uploads).toHaveLength(0);
+        });
     });
 
     test('bail exigé ; refus métier du service (UPLOAD, quota…) → forbidden sans message', async () => {

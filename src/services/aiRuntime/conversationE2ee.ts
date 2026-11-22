@@ -211,6 +211,8 @@ export const runtimeUploadSchema = z
     .object({
         leaseEpoch: formatIntSchema,
         orgId: idSchema.optional(),
+        /** Verrou des plans d'action (12 §8.4) : obligatoire en mode plan, et en mode autonome quand la politique de `create_file` est `ask`. */
+        plan: planRefSchema.optional(),
         workspaceId: idSchema,
         folderId: idSchema.optional(),
         fileName: z.string().min(1).max(255),
@@ -336,6 +338,13 @@ export async function openRuntimeUpload(
     if (body.orgId !== undefined && body.orgId !== orgId) return err('out_of_scope');
     const gate = await checkToolGate(ctx, orgId, RUNTIME_UPLOAD_TOOL, { sessionId: conv.session.id, runtimeId, leaseEpoch: body.leaseEpoch });
     if (!gate.ok) return gate;
+    // Verrou (12 §8.4, §10.4). Mode autonome : délégation `auto` et politique de l'org permises (`checkAutonomy`),
+    // et le plan reste exigé quand la politique effective est `ask`. Mode plan : toujours un plan avec une action acceptée.
+    const autonomy = await checkAutonomy(ctx, conv.delegationId, orgId, userId);
+    if (!autonomy.ok && autonomy.code !== 'autonomy_required') return autonomy;
+    const needsPlan = !autonomy.ok
+        || effectiveToolPolicy(gate.value.toolPolicy, RUNTIME_UPLOAD_TOOL, await ctx.deps.getToolSpec(RUNTIME_UPLOAD_TOOL)) === 'ask';
+    if (needsPlan && !body.plan) return err('action_not_accepted');
 
     const space = await ctx.db.workSpace.findUnique({ where: { id: body.workspaceId }, select: { orgId: true } });
     if (!space || space.orgId !== orgId) return err('out_of_scope');
@@ -349,9 +358,22 @@ export async function openRuntimeUpload(
     });
     if (!key) return err('key_not_delegated');
 
-    const { leaseEpoch: _leaseEpoch, orgId: _orgId, ...content } = body;
-    const opened = await ctx.deps.openUploadTransfer(userId, { ...content, orgId });
-    if (!opened.ok) return err(channelCodeForStatus(opened.status));
+    // L'entrée de l'action en `executing` juste avant l'ouverture : un refus de portée n'use pas l'action.
+    const locked = body.plan ? await beginAgentAction(ctx, { sessionId: conv.session.id, userId, orgId }, body.plan, 'file_create') : null;
+    if (locked && !locked.ok) return locked;
+    const { leaseEpoch: _leaseEpoch, orgId: _orgId, plan: _plan, ...content } = body;
+    let opened: Awaited<ReturnType<ServiceCtx['deps']['openUploadTransfer']>>;
+    try {
+        opened = await ctx.deps.openUploadTransfer(userId, { ...content, orgId });
+    } catch (error) {
+        if (locked) await finishAgentAction(ctx, locked.value, { state: 'unknown_outcome' });
+        throw error;
+    }
+    if (!opened.ok) {
+        if (locked) await finishAgentAction(ctx, locked.value, { state: 'failed' });
+        return err(channelCodeForStatus(opened.status));
+    }
+    if (locked) await finishAgentAction(ctx, locked.value, { state: 'done' });
     return ok(opened.ticket);
 }
 

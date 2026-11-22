@@ -112,7 +112,7 @@ beforeEach(async () => {
     // Routes de L03 avec le VRAI second verrou ; politique lue dans la base comme le second verrou.
     deps = { ...t.deps, sessionAuthorization: auth.requireSessionAuthorization, readPolicy: async (c) => {
         const p = readOrgRuntimePolicy(c);
-        return { ...p, toolPolicy: { ...p.toolPolicy, create_thread: 'auto' } };
+        return { ...p, toolPolicy: { ...p.toolPolicy, create_thread: 'auto', create_file: 'auto' } };
     } };
     recorded = t.recorded;
     server = await startProductionLikeChannel(createRuntimeInternalRouter({

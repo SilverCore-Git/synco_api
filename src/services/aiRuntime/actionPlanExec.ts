@@ -32,7 +32,7 @@ import { ID_PATTERN } from './conversationValidation.js';
  *      acceptée et prête (risque accepté PC57 : `refs` non recontrôlées).
  */
 
-export type ActionKind = 'server_call' | 'thread_create';
+export type ActionKind = 'server_call' | 'thread_create' | 'file_create';
 
 export interface ServerCallInput {
     tool: string;
