@@ -157,6 +157,24 @@ describe('interruptActionPlans (07 §9 passe 8)', () => {
     });
 });
 
+describe('action d\'appareil executing d\'un plan stopped (revue L03g, point 8)', () => {
+    test('passe unknown_outcome après le délai des actions d\'agent, dépendantes skipped ; avant le délai et plan non stopped : intact', async () => {
+        seedSession('running');
+        seedPlan('p', 'stopped', [{ executor: 'device', state: 'executing', output: { id: 'x' } }, { executor: 'agent', after: [1], state: 'skipped' }]);
+        seedSession('running', 's2');
+        seedPlan('live', 'executing', [{ executor: 'device', state: 'executing' }], { sessionId: 's2', claim: { deviceId: 'd1', expiresInMs: 10 * HOUR } });
+        fake.advance(AGENT_ACTION_STALE_MS - 1);
+        expect(await interruptActionPlans(await makeCtx(deps))).toBe(0);
+        fake.advance(2);
+        expect(await interruptActionPlans(await makeCtx(deps))).toBe(1);
+        expect(states('p')).toEqual(['unknown_outcome', 'skipped']);
+        expect(states('live')).toEqual(['executing']);
+        expect(plan('p').status).toBe('stopped');
+        expect(fake.rows('aiActionPlanAction').find((a) => a.planId === 'p' && a.n === 1)!.output).toBeNull();
+        expect(await interruptActionPlans(await makeCtx(deps))).toBe(0);
+    });
+});
+
 describe('purgeClosedPlanLinks (PC56, rattrapage borné)', () => {
     test('output non nul d’un plan terminal → null ; plan en cours : intact', async () => {
         seedPlan('closed', 'failed', [{ executor: 'device', state: 'done', output: { id: 'a' } }, { executor: 'agent', state: 'done', output: { id: 'b' } }]);

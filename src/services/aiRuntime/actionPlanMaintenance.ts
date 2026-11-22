@@ -18,7 +18,8 @@ import { findActiveAuthorization, pushApiTransition, recordStatusChange } from '
  * idempotentes (plusieurs instances de l'API peuvent les lancer) et BORNÉES :
  *   7. `expireActionPlans` : plans `proposed` / `accepted` / `executing` dont `expiresAt ≤ maintenant` (PC62) ;
  *   8. `interruptActionPlans` : claim expiré → actions d'appareil `executing` en `unknown_outcome` ; action d'agent
- *      restée `executing` trop longtemps (appel interrompu, jamais relancé) → `unknown_outcome` ;
+ *      restée `executing` trop longtemps (appel interrompu, jamais relancé), ou action d'appareil `executing` d'un plan
+ *      `stopped` (claim déjà libéré) → `unknown_outcome` ;
  *  10. `purgeClosedPlanLinks` : rattrapage du lien objet ↔ action d'un plan clos (PC56).
  */
 
@@ -111,11 +112,20 @@ export async function interruptActionPlans(ctx: ServiceCtx, batch = PLAN_PASS_BA
         if (!['accepted', 'executing'].includes(done.status)) await queueWaitingSession(ctx, plan.sessionId);
     }
 
-    const stale = await ctx.db.aiActionPlanAction.findMany({
-        where: { executor: 'agent', state: 'executing', updatedAt: { lt: new Date(ctx.now.getTime() - AGENT_ACTION_STALE_MS) } },
+    const staleBefore = new Date(ctx.now.getTime() - AGENT_ACTION_STALE_MS);
+    const staleAgent = await ctx.db.aiActionPlanAction.findMany({
+        where: { executor: 'agent', state: 'executing', updatedAt: { lt: staleBefore } },
         take: batch,
         select: { planId: true, n: true },
     });
+    // Plan `stopped` (arrêt, cancel, sortie du régime runtime) : le claim a été libéré, donc plus rien ne ferme une action
+    // d'appareil restée `executing` ; même délai que pour l'agent, puis `unknown_outcome`.
+    const staleDevice = await ctx.db.aiActionPlanAction.findMany({
+        where: { executor: 'device', state: 'executing', updatedAt: { lt: staleBefore }, plan: { status: 'stopped' } },
+        take: batch,
+        select: { planId: true, n: true },
+    });
+    const stale = [...staleAgent, ...staleDevice];
     for (const a of stale) {
         const result = await ctx.db.$transaction(async (tx) => {
             if (!(await transitionAction(tx, a.planId, a.n, 'executing', 'unknown_outcome'))) return null;

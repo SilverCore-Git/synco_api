@@ -259,13 +259,24 @@ class FakeDelegate {
         return r;
     }
 
+    /** Lignes qui satisfont `where`, y compris le filtre de relation `plan: { … }` d'une ligne d'action (statut du plan parent). */
+    private matching(where: Record<string, unknown> | undefined): Row[] {
+        const { plan: planWhere, ...own } = where ?? {};
+        return this.rows.filter(
+            (r) => matchWhere(r, own)
+                && (planWhere === undefined
+                    || (this.model === 'aiActionPlanAction' && isPlainObject(planWhere)
+                        && this.db.table('aiActionPlan').some((p) => p.id === r.planId && matchWhere(p, planWhere)))),
+        );
+    }
+
     async findFirst(args: FindArgs = {}): Promise<Row | null> {
-        const rows = sortRows(this.rows.filter((r) => matchWhere(r, args.where)), args.orderBy);
+        const rows = sortRows(this.matching(args.where), args.orderBy);
         return rows[0] ? pick(rows[0], args.select) : null;
     }
 
     async findMany(args: FindArgs = {}): Promise<Row[]> {
-        let rows = sortRows(this.rows.filter((r) => matchWhere(r, args.where)), args.orderBy);
+        let rows = sortRows(this.matching(args.where), args.orderBy);
         if (args.skip) rows = rows.slice(args.skip);
         if (args.take !== undefined) rows = rows.slice(0, args.take);
         return rows.map((r) => pick(r, args.select));
