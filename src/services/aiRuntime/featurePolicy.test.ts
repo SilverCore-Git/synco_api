@@ -552,3 +552,34 @@ describe('retrait à l échelle de l org : requêtes sur le filtre, pas sur des 
         expect(fake.rows('aiFeaturePolicyEvent').filter((e) => e.type === 'revoked')).toHaveLength(250);
     });
 });
+
+describe('addMembers : contrôles dans la transaction, repli config borné (revue L03h)', () => {
+    test('un membre expulsé entre le contrôle et la transaction n est pas ajouté ; rien n est écrit', async () => {
+        policyRow('autonomous_mode', 'list');
+        fake.beforeTransaction = (db) => db.setTable('orgMember', db.table('orgMember').filter((m) => m.userId !== W.B));
+        expect(await addMembers(ctx, W.O1, 'autonomous_mode', [W.B, U.D], W.A)).toEqual({ ok: false, code: 'invalid_body' });
+        expect(fake.rows('aiFeaturePolicyMember')).toHaveLength(0);
+        expect(fake.rows('aiFeaturePolicyEvent')).toHaveLength(0);
+    });
+
+    test('plafond vérifié avant l écriture, dans la transaction : 999 + 2 refusé sans rien écrire, 999 + 1 accepté', async () => {
+        policyRow('autonomous_mode', 'list');
+        for (let i = 0; i < 999; i++) fake.seed('aiFeaturePolicyMember', { orgId: W.O1, feature: 'autonomous_mode', userId: `m${i}` });
+        expect(await addMembers(ctx, W.O1, 'autonomous_mode', [W.B, U.D], W.A)).toEqual({ ok: false, code: 'invalid_body' });
+        expect(fake.rows('aiFeaturePolicyMember')).toHaveLength(999);
+        expect(fake.rows('aiFeaturePolicyEvent')).toHaveLength(0);
+        expect(await addMembers(ctx, W.O1, 'autonomous_mode', [W.B], W.A)).toEqual({ ok: true, value: { added: 1 } });
+        expect(await addMembers(ctx, W.O1, 'autonomous_mode', [U.D], W.A)).toEqual({ ok: false, code: 'invalid_body' });
+    });
+
+    test('repli aiConfig.runtime : isFeatureAllowed, isRuntimeModeAllowed et la liste lue bornent à 1 000 de la même façon', async () => {
+        const ids = Array.from({ length: 1005 }, (_, i) => `cfg${i}`);
+        org(W.O1).activeModules = aiConfig({ enabled: true, members: 'list', memberIds: ids });
+        const policy = await readOrgRuntimePolicy({ runtime: { enabled: true, members: 'list', memberIds: ids } });
+        for (const [id, expected] of [['cfg999', true], ['cfg1002', false]] as const) {
+            expect(await isRuntimeModeAllowed(fake.asDb(), W.O1, id, policy)).toBe(expected);
+            expect((await isFeatureAllowed(fake.asDb(), W.O1, id, 'runtime_mode', fake.now())).allowed).toBe(expected);
+        }
+        expect((await listMembers(ctx, W.O1, 'runtime_mode', { limit: 100 })).members.length).toBe(100);
+    });
+});

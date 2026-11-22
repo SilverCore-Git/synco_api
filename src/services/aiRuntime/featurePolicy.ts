@@ -39,6 +39,9 @@ export interface EffectivePolicy {
     configMemberIds: readonly string[];
 }
 
+/** Liste du repli `aiConfig.runtime` bornée comme une liste en base (PC30) : toutes les lectures du repli passent par ici. */
+export const boundedConfigMembers = (allowed: readonly string[]): readonly string[] => allowed.slice(0, FEATURE_LIST_MAX_MEMBERS);
+
 const DEFAULT_MODE: Record<PolicyFeature, PolicyMode> = {
     autonomous_mode: 'none',
     runtime_mode: 'none',
@@ -78,7 +81,7 @@ export async function readEffectivePolicy(
             source: 'config',
             updatedAt: null,
             updatedBy: null,
-            configMemberIds: members === 'all' ? [] : members.slice(0, FEATURE_LIST_MAX_MEMBERS),
+            configMemberIds: members === 'all' ? [] : boundedConfigMembers(members),
         };
     }
     return { mode: DEFAULT_MODE[feature], source: 'default', updatedAt: null, updatedBy: null, configMemberIds: [] };
@@ -100,7 +103,7 @@ export async function isMemberAllowed(db: PolicyReadDb, orgId: string, userId: s
 export async function isRuntimeModeAllowed(db: PolicyReadDb, orgId: string, userId: string, policy: OrgRuntimePolicy): Promise<boolean> {
     if (!policy.enabled) return false;
     const row = await db.aiFeaturePolicy.findFirst({ where: { orgId, feature: 'runtime_mode' }, select: { mode: true } });
-    if (!row) return policy.allowedMembers === 'all' || policy.allowedMembers.includes(userId);
+    if (!row) return policy.allowedMembers === 'all' || boundedConfigMembers(policy.allowedMembers).includes(userId);
     if (row.mode === 'all') return true;
     if (row.mode !== 'list') return false;
     return !!(await db.aiFeaturePolicyMember.findFirst({ where: { orgId, feature: 'runtime_mode', userId }, select: { userId: true } }));

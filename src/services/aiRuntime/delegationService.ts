@@ -12,6 +12,7 @@ import { EMPTY_WITHDRAWAL, runWithdrawalEffects, withdrawAutonomy, type Withdraw
 import { AbortTx, err, errorTag, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { checkRuntimeEligibility, exitRuntimeRegime, recordStatusChange, type ExitReason } from './conversationLifecycle.js';
 import { z } from 'zod';
+import { boundedConfigMembers } from './featurePolicy.js';
 import { AUTONOMY_WITHDRAWN } from './featurePolicyContract.js';
 import type { delegationDepositSchema } from './conversationValidation.js';
 
@@ -622,7 +623,8 @@ export async function enforceOrgRuntimePolicy(ctx: ServiceCtx, orgId: string): P
     if (!policyRow) {
         const allowed = policy?.allowedMembers ?? 'all';
         if (allowed === 'all') return { reason: null, revoked: [] };
-        removed = holders.filter((userId) => !allowed.includes(userId));
+        const bounded = boundedConfigMembers(allowed); // même liste que `isRuntimeModeAllowed`
+        removed = holders.filter((userId) => !bounded.includes(userId));
     } else if (policyRow.mode === 'all') {
         return { reason: null, revoked: [] };
     } else if (policyRow.mode === 'list') {

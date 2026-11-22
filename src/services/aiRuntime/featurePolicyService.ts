@@ -296,23 +296,29 @@ export async function addMembers(
     actorId: string,
 ): Promise<Result<{ added: number }>> {
     const ids = unique(userIds);
-    const members = await ctx.db.orgMember.findMany({ where: { organizationId: orgId, userId: { in: ids } }, select: { userId: true } });
-    if (members.length !== ids.length) return err('invalid_body');
     try {
         const added = await ctx.db.$transaction(async (tx) => {
+            // Appartenance relue DANS la transaction (face à une expulsion concurrente) : seuls des membres de l'org.
+            const members = await tx.orgMember.findMany({ where: { organizationId: orgId, userId: { in: ids } }, select: { userId: true } });
+            if (members.length !== ids.length) throw new AbortTx('invalid_body');
             const eff = await readEffectivePolicy(tx, orgId, feature);
             if (eff.mode !== 'list') throw new AbortTx('invalid_body'); // une liste n'existe qu'en mode `list`
             await ensureRow(tx, orgId, feature, eff, actorId);
-            const already = new Set(
-                (await tx.aiFeaturePolicyMember.findMany({ where: { orgId, feature, userId: { in: ids } }, select: { userId: true } })).map((m) => m.userId),
-            );
-            const fresh = ids.filter((id) => !already.has(id));
-            if (!fresh.length) return 0;
-            await tx.aiFeaturePolicyMember.createMany({ data: fresh.map((userId) => ({ orgId, feature, userId })), skipDuplicates: true });
-            // Plafond de 1 000 (PC30), vérifié après l'écriture : deux ajouts concurrents ne le dépassent pas.
-            if ((await tx.aiFeaturePolicyMember.count({ where: { orgId, feature } })) > FEATURE_LIST_MAX_MEMBERS) throw new AbortTx('invalid_body');
-            await tx.aiFeaturePolicyEvent.createMany({ data: fresh.map((userId) => ({ orgId, feature, type: 'member_added', actorId, userId })) });
+            const freshOf = async (): Promise<string[]> => {
+                const already = new Set(
+                    (await tx.aiFeaturePolicyMember.findMany({ where: { orgId, feature, userId: { in: ids } }, select: { userId: true } })).map((m) => m.userId),
+                );
+                return ids.filter((id) => !already.has(id));
+            };
+            if (!(await freshOf()).length) return 0;
+            // Verrou de ligne sur la politique (écriture `updatedBy`) : deux ajouts concurrents passent l'un après l'autre,
+            // le second compte les membres du premier. Sans cela, chacun compterait ses seules lignes (PC30).
             await tx.aiFeaturePolicy.updateMany({ where: { orgId, feature }, data: { updatedBy: actorId } });
+            const fresh = await freshOf();
+            if (!fresh.length) return 0;
+            if ((await tx.aiFeaturePolicyMember.count({ where: { orgId, feature } })) + fresh.length > FEATURE_LIST_MAX_MEMBERS) throw new AbortTx('invalid_body');
+            await tx.aiFeaturePolicyMember.createMany({ data: fresh.map((userId) => ({ orgId, feature, userId })), skipDuplicates: true });
+            await tx.aiFeaturePolicyEvent.createMany({ data: fresh.map((userId) => ({ orgId, feature, type: 'member_added', actorId, userId })) });
             return fresh.length;
         }, TX_OPTIONS);
         return ok({ added });
