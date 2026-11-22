@@ -233,6 +233,13 @@ describe('catalogue : durées', () => {
         }
     });
 
+    test('notifications lues : updatedAt est une ancre provisoire, readAt attendu de R1', () => {
+        const notifications = entries.find((entry) => entry.id === 'notifications');
+        expect(notifications?.retention.anchor).toMatchObject({ model: 'Notification', field: 'updatedAt' });
+        expect(notifications?.retention.anchor?.when).toContain('provisoire');
+        expect(notifications?.gaps?.some((gap) => gap.lot === 'R1' && gap.text.includes('readAt'))).toBe(true);
+    });
+
     test('PC56 : le lien vers les objets créés part à la fin du plan', () => {
         const plans = entries.find((entry) => entry.id === 'ai.actionPlans');
         expect(plans?.earlyDeletion.some((event) => event.includes('PC56'))).toBe(true);

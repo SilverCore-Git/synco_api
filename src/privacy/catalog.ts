@@ -478,12 +478,15 @@ export const DATA_CATALOG = [
         legalBasis: 'contract', legalReviewed: false,
         retention: {
             kind: 'fixed', days: 35, minDays: 35, maxDays: 365, decision: 'PC68', orgOverridable: false,
-            anchor: { model: 'Notification', field: 'updatedAt', when: 'lue' },
+            // Ancre PROVISOIRE : updatedAt bouge aussi pour d'autres raisons que la lecture. R1 ajoute
+            // Notification.readAt (le schéma n'est pas dans le périmètre de R0) et le prend comme ancre.
+            anchor: { model: 'Notification', field: 'updatedAt', when: 'lue (ancre provisoire, en attendant readAt)' },
             variants: [{ when: 'non lue', days: 180, anchor: { model: 'Notification', field: 'createdAt' }, decision: 'PC68' }],
             summary: 'Lues : 35 jours · non lues : 180 jours',
         },
         earlyDeletion: ["suppression par l'utilisateur", 'ticket SAV supprimé'],
         purgeJob: 'notifications', purgeStatus: 'missing', processors: ['fcm', 'apns', 'ui_avatars'], export: 'full',
+        gaps: [{ model: 'Notification', text: "Pas de date de lecture : ajouter Notification.readAt et l'utiliser comme ancre des notifications lues (updatedAt est provisoire)", lot: 'R1' }],
         notes: ['Minimum de 35 jours : couvre le rapport mensuel'],
     },
 
