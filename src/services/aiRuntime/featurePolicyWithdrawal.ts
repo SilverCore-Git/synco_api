@@ -38,6 +38,8 @@ export const EMPTY_WITHDRAWAL: WithdrawalEffects = { delegations: [], pausedSess
 export interface WithdrawalScope {
     /** Absent : toute l'org (passage à `none` ou `list`). Présent : ces utilisateurs seulement (≤ 100 par requête). */
     userIds?: readonly string[];
+    /** Toute l'org SAUF ces identifiants (≤ 1 000, la nouvelle liste) : le passage `all` → `list` ne retire que les exclus. */
+    exceptUserIds?: readonly string[];
     /** Supprimer aussi les `AiFeatureOptIn` (faux pour le `DELETE` de l'opt-in, déjà supprimé par l'appelant). */
     removeOptIns: boolean;
 }
@@ -55,7 +57,9 @@ export async function withdrawAutonomy(
     scope: WithdrawalScope,
 ): Promise<WithdrawalEffects> {
     const feature = 'autonomous_mode';
-    const userFilter = scope.userIds ? { userId: { in: [...scope.userIds] } } : {};
+    const userFilter = scope.userIds
+        ? { userId: { in: [...scope.userIds] } }
+        : scope.exceptUserIds ? { userId: { notIn: [...scope.exceptUserIds] } } : {};
     const affected = new Set<string>();
 
     // Filtres d'ensemble sur { orgId, feature } (ou la liste ≤ 100 de `scope.userIds`) : jamais de `in` sur des identifiants lus.

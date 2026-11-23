@@ -1501,3 +1501,19 @@ Instable sans rapport : `pushTicket.test.ts` « refusé si falsifié » échoue 
 
 ### **Prochaines Étapes**
 `prisma db push` (voir l'entrée R1) ; R3 : routes admin ; rejouer le 4 sur les nouvelles purges ajoutées plus tard (option `gate`).
+
+---
+
+## 📅 **2026-11-23 - Lot L11 (API) : suites de la revue**
+
+**Statut** : ✅ **TERMINÉ**
+
+### **Changements**
+- `GET /api/orgs/:orgId/ai/sessions/:id` rend tel quel le blob `isE2EE` (conversations du régime `client`) au lieu d'un historique vide ; tableaux et autres formats inchangés (`aiSessions.ts`).
+- `PUT /api/orgs/:orgId/ai/feature-policies/:feature` accepte `{ mode: 'list', userIds: [1..100] }` : mode et membres en UNE transaction (`setModeList`). Depuis `all`/`none` la liste devient `userIds` ; depuis `all`, le retrait du mode autonome (§11.4) ne touche que les personnes hors de la liste (`exceptUserIds` dans `withdrawAutonomy`). Déjà en `list` : les `userIds` sont ajoutés, personne n'est retiré. `{ mode: 'list' }` seul garde l'ancien comportement.
+
+### **Vérifications**
+type-check : 3 erreurs (préexistantes). `bun test` avec base : 1444 réussis, 0 échec.
+
+### **À reporter dans la spec**
+Route `PUT …/feature-policies/:feature` : corps `{ mode } | { mode: 'list', userIds }`.

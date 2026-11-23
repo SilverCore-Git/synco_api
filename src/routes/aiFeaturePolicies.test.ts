@@ -112,6 +112,50 @@ describe('PUT /feature-policies/:feature', () => {
         expect(fake.rows('aiFeatureOptIn')).toHaveLength(0);
     });
 
+    describe('PUT { mode: list, userIds } : mode et membres en une transaction (§11.4)', () => {
+        const autoDelegation = (id: string, userId: string) => fake.seed('aiRuntimeDelegation', {
+            id, runtimeId: W.R1, orgId: W.O1, userId, scope: 'org', issuedAt: fake.now(), expiresAt: new Date(fake.now().getTime() + DAY),
+            wrap: 'w', mandateSignature: 's', wrapHash: 'h', status: 'active', activeKey: `${userId}:${W.R1}`, mandateVersion: 2, mode: 'auto',
+        });
+        const optIn = (userId: string) => fake.seed('aiFeatureOptIn', { orgId: W.O1, userId, feature: 'autonomous_mode', enabledAt: fake.now(), warningVersion: 1 });
+
+        test('all → list : la liste est posée, seules les personnes HORS liste perdent l\'autonomie', async () => {
+            policyRow('autonomous_mode', 'all');
+            autoDelegation('d-b', W.B); optIn(W.B);
+            autoDelegation('d-d', D); optIn(D);
+            const r = await call(url('/autonomous_mode'), 'PUT', as(W.A), { mode: 'list', userIds: [W.B] });
+            expect(r).toEqual({ status: 200, body: { feature: 'autonomous_mode', mode: 'list', revoked: 1, added: 1 } });
+            expect(fake.rows('aiFeaturePolicyMember').map((m) => m.userId)).toEqual([W.B]);
+            expect(fake.rows('aiRuntimeDelegation').find((d) => d.id === 'd-b')).toMatchObject({ status: 'active' });
+            expect(fake.rows('aiRuntimeDelegation').find((d) => d.id === 'd-d')).toMatchObject({ status: 'revoked' });
+            expect(fake.rows('aiFeatureOptIn').map((o) => o.userId)).toEqual([W.B]);
+        });
+
+        test('non-membre de l\'org : 400 et rien n\'est écrit (ni mode, ni membres, ni retrait)', async () => {
+            policyRow('autonomous_mode', 'all');
+            autoDelegation('d-d', D);
+            const r = await call(url('/autonomous_mode'), 'PUT', as(W.A), { mode: 'list', userIds: [W.B, W.C] });
+            expect(r).toEqual({ status: 400, body: { error: 'invalid_body' } });
+            expect(fake.rows('aiFeaturePolicy')[0]).toMatchObject({ mode: 'all' });
+            expect(fake.rows('aiFeaturePolicyMember')).toHaveLength(0);
+            expect(fake.rows('aiRuntimeDelegation')[0]).toMatchObject({ status: 'active' });
+        });
+
+        test('400 : userIds vide, plus de 100, avec un autre mode', async () => {
+            for (const body of [{ mode: 'list', userIds: [] }, { mode: 'list', userIds: Array.from({ length: 101 }, (_, i) => `u${i}`) }, { mode: 'all', userIds: [W.B] }]) {
+                expect((await call(url('/autonomous_mode'), 'PUT', as(W.A), body)).status).toBe(400);
+            }
+        });
+
+        test('none → list : liste posée sans retrait ; déjà en liste : ajout sans aucun retrait', async () => {
+            let r = await call(url('/autonomous_mode'), 'PUT', as(W.A), { mode: 'list', userIds: [W.B] });
+            expect(r.body).toMatchObject({ mode: 'list', revoked: 0, added: 1 });
+            r = await call(url('/autonomous_mode'), 'PUT', as(W.A), { mode: 'list', userIds: [D] });
+            expect(r.body).toMatchObject({ added: 1 });
+            expect(fake.rows('aiFeaturePolicyMember').map((m) => m.userId).sort()).toEqual([W.B, D].sort());
+        });
+    });
+
     test('400 invalid_body : mode inconnu, absent, champ en trop, corps absent', async () => {
         for (const body of [{ mode: 'everyone' }, {}, { mode: 'all', extra: 1 }, { mode: 3 }, undefined]) {
             expect(await call(url('/autonomous_mode'), 'PUT', as(W.A), body)).toEqual({ status: 400, body: { error: 'invalid_body' } });

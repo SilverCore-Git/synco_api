@@ -156,6 +156,18 @@ describe('régime runtime et non-régression des anciennes conversations', () =>
         expect(back.status).toBe(400);
     });
 
+    test('GET /:id rend tel quel le blob isE2EE (régime client) et un tableau reste un tableau', async () => {
+        const blob = { isE2EE: true, ciphertext: 'c', encryptedAesKey: 'k', iv: 'i' };
+        const s = await prisma.aiChatSession.create({ data: { title: 'blob', messages: JSON.stringify(blob), userId: OWNER_ID, orgId: ORG_ID } });
+        const r = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`);
+        expect(r.status).toBe(200);
+        expect((await json(r)).messages).toEqual(blob);
+        const t = await prisma.aiChatSession.create({ data: { title: 'obj', messages: JSON.stringify({ x: 1 }), userId: OWNER_ID, orgId: ORG_ID } });
+        expect((await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${t.id}`))).messages).toEqual([]);
+        const u = await prisma.aiChatSession.create({ data: { title: 'arr', messages: JSON.stringify([{ role: 'user', content: 'a' }]), userId: OWNER_ID, orgId: ORG_ID } });
+        expect((await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${u.id}`))).messages).toEqual([{ role: 'user', content: 'a' }]);
+    });
+
     test('POST refuse un schéma inconnu et le régime runtime', async () => {
         const bad = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions`, { method: 'POST', body: JSON.stringify({ encryptionScheme: 'rot13' }) });
         expect(bad.status).toBe(400);
