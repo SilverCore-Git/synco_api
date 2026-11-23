@@ -320,3 +320,12 @@ describe('moteur complet', () => {
         expect(outcome).toEqual({ status: 'ran', deleted: 2000, backlog: 300 });
     });
 });
+
+describe('tombstones des comptes effacés (R2)', () => {
+    test('60 jours après l\'effacement ; plus récentes gardées', async () => {
+        fake.seed('deletedSubject', { subjectHash: 'a'.repeat(64), deletedAt: ago(61) });
+        fake.seed('deletedSubject', { subjectHash: 'b'.repeat(64), deletedAt: ago(59) });
+        await run('privacy.tombstones');
+        expect(fake.rows('deletedSubject').map((row: Row) => row.subjectHash)).toEqual(['b'.repeat(64)]);
+    });
+});

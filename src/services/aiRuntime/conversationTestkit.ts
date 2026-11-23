@@ -90,6 +90,7 @@ const MODELS: Record<string, ModelDef> = {
     message: { defaults: () => ({ senderId: null }), uniques: [['id']], id: nextCuid },
     encryptedSearchIndex: { defaults: () => ({ threadId: null, userId: null }), uniques: [['id']] },
     // Purges RGPD (R1)
+    deletedSubject: { defaults: () => ({}), uniques: [['subjectHash']] },
     privacyJobRun: {
         defaults: () => ({ leaseUntil: null, leaseHolder: null, lastStartedAt: null, lastSuccessAt: null, lastDeleted: 0, lastErrorCode: null, consecutiveFailures: 0, backlog: 0 }),
         uniques: [['jobId']],

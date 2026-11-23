@@ -427,6 +427,21 @@ const policyEventsTask: PurgeTask = {
     },
 };
 
+/** Tombstones des comptes effacés (R2) : 60 jours après l'effacement (rotation des sauvegardes + 30 j). */
+const tombstonesTask: PurgeTask = {
+    id: 'privacy.tombstones',
+    dataTypeId: 'privacy.tombstones',
+    intervalMs: HOUR_MS,
+    async run(ctx) {
+        const where: Prisma.DeletedSubjectWhereInput = { deletedAt: { lt: cutoffOf(ctx.now, catalogDays('privacy.tombstones')) } };
+        return purgeBatches(ctx, {
+            ids: async (take) => (await ctx.db.deletedSubject.findMany({ where, orderBy: [{ deletedAt: 'asc' }, { subjectHash: 'asc' }], take, select: { subjectHash: true } })).map((row) => row.subjectHash),
+            remove: async (ids) => (await ctx.db.deletedSubject.deleteMany({ where: { subjectHash: { in: ids } } })).count,
+            remaining: () => ctx.db.deletedSubject.count({ where }),
+        });
+    },
+};
+
 export const PURGE_TASKS: readonly PurgeTask[] = [
     notificationsTask,
     webhookInboundTask,
@@ -447,6 +462,7 @@ export const PURGE_TASKS: readonly PurgeTask[] = [
     sessionEventsTask,
     envelopeEventsTask,
     policyEventsTask,
+    tombstonesTask,
 ];
 
 /** Pour l'usage de R3 (aperçu, purge manuelle). */

@@ -740,13 +740,22 @@ export const DATA_CATALOG = [
     {
         id: 'privacy.tombstones', ref: 55, theme: 'support',
         label: 'Trace des comptes effacés (empreinte, sans identité lisible)', purpose: 'Réappliquer les effacements après une restauration de sauvegarde',
-        models: [], plannedModels: ['DeletedSubject'],
+        models: ['DeletedSubject'],
         personal: 'pseudonymous', protection: ['clear'],
         legalBasis: 'legal_obligation', legalReviewed: false,
-        retention: { kind: 'fixed', days: 60, orgOverridable: false, summary: 'Rotation des sauvegardes (30 jours) puis 30 jours' },
+        retention: {
+            kind: 'fixed', days: 60, orgOverridable: false,
+            anchor: { model: 'DeletedSubject', field: 'deletedAt' },
+            summary: 'Rotation des sauvegardes (30 jours) puis 30 jours',
+        },
         earlyDeletion: [],
-        purgeJob: 'privacy.tombstones', purgeStatus: 'planned', processors: [], export: 'none',
-        notes: ['60 j = rotation des sauvegardes (30 j, PC68) + 30 j (C2) ; suivre toute modification de la rotation'],
+        purgeJob: 'privacy.tombstones', purgeStatus: 'running', processors: ['keyguard'], export: 'none',
+        deletedBy: ['DeletedSubject : écrite par privacy/accountDeletion.ts, lue par le script privacy:replay-tombstones et la liste signée du keyguard'],
+        notes: [
+            '60 j = rotation des sauvegardes (30 j, PC68) + 30 j (C2) ; suivre toute modification de la rotation',
+            "Empreinte SHA-256 de l'identifiant, sans sel (le keyguard doit la recalculer) : quelqu'un qui connaît déjà l'identifiant peut savoir que le compte a été effacé",
+            'Base légale « obligation légale » (preuve de l\'effacement après restauration) : [À VALIDER PAR UN JURISTE]',
+        ],
     },
     {
         id: 'privacy.settings', ref: 56, theme: 'support',
