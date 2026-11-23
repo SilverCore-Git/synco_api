@@ -6,6 +6,7 @@ import { buildNotificationEmail, type NotificationEmailDetail, type Notification
 import { prisma } from '../lib/prisma.js';
 import { signPushTicket } from '../utils/pushTicket.js';
 import type { Notification } from '@prisma/client';
+import { markNotificationRead } from '../privacy/markRead.js';
 import { markReadData } from '../privacy/earlyDeletion.js';
 
 /**
@@ -436,14 +437,7 @@ export async function markNotificationAsRead(
   userId: string
 ): Promise<boolean> {
   try {
-    await prisma.notification.update({
-      where: {
-        id: notificationId,
-        userId
-      },
-      data: markReadData()
-    });
-    return true;
+    return await markNotificationRead(prisma, { id: notificationId, userId });
   } catch (error) {
     console.error('Error marking notification as read:', error);
     return false;
