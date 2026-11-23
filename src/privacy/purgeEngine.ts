@@ -151,6 +151,9 @@ export async function resolveRetention(db: Db, dataTypeId: string): Promise<Rete
     if (!orgOverridable || decision !== undefined) return { globalDays: base, perOrg: new Map() };
 
     let globalDays = base;
+    // `@@unique([dataTypeId, orgId])` n'empêche pas deux lignes `orgId = null` (NULL est distinct en SQL) :
+    // « un seul réglage global par type » est contrôlé ici. S'il y en a plusieurs, la plus longue l'emporte (on garde).
+    let globalSeen = false;
     const perOrg = new Map<string, number>();
     let cursor: string | undefined;
     for (;;) {
@@ -163,7 +166,11 @@ export async function resolveRetention(db: Db, dataTypeId: string): Promise<Rete
         });
         for (const row of rows) {
             if (!Number.isInteger(row.days)) continue;
-            if (row.orgId === null) globalDays = clampDays(entry, row.days);
+            if (row.orgId === null) {
+                const days = clampDays(entry, row.days);
+                globalDays = globalSeen ? Math.max(globalDays, days) : days;
+                globalSeen = true;
+            }
             else perOrg.set(row.orgId, clampDays(entry, row.days));
         }
         if (rows.length < OVERRIDE_PAGE) break;
@@ -183,9 +190,18 @@ export function orgNotIn(orgIds: readonly string[] | undefined): { AND?: Array<{
     return { AND: chunks.map((notIn) => ({ orgId: { notIn } })) };
 }
 
+/** `orgId` dans la liste, en tranches (`OR` de `in`) pour ne jamais dépasser la limite de paramètres d'une requête. */
+export function orgIn(orgIds: readonly string[] | undefined): { OR?: Array<{ orgId: { in: string[] } }> } {
+    if (!orgIds) return {};
+    const chunks: string[][] = [];
+    for (let i = 0; i < orgIds.length; i += EXCLUDE_CHUNK) chunks.push(orgIds.slice(i, i + EXCLUDE_CHUNK));
+    return { OR: (chunks.length ? chunks : [[]]).map((chunk) => ({ orgId: { in: chunk } })) };
+}
+
 /** Passages d'une tâche : un par org réglée (durée propre), puis le reste (durée globale). */
 export async function planRuns(db: Db, task: PurgeTask): Promise<PurgeRun[]> {
     const plan = await resolveRetention(db, task.dataTypeId);
+    // Périmètre (C2 §5) : un réglage par org ne vaut que pour une tâche `orgScoped` ; sinon la durée globale seule s'applique.
     if (!task.orgScoped || plan.perOrg.size === 0) return [{ days: plan.globalDays }];
     const byDays = new Map<number, string[]>();
     for (const [orgId, days] of plan.perOrg) byDays.set(days, [...(byDays.get(days) ?? []), orgId]);

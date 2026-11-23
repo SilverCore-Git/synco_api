@@ -12,6 +12,7 @@ import {
     acquireLease,
     errorCodeOf,
     isDue,
+    orgIn,
     orgNotIn,
     planRuns,
     purgeBatches,
@@ -240,6 +241,36 @@ describe('durées effectives (C2 §5)', () => {
         for (let i = 0; i < 1005; i++) override({ orgId: `org${i}`, days: 100 });
         const { perOrg } = await resolveRetention(await deps.db(), 'ai.actionPlans');
         expect(perOrg.size).toBe(1005);
+    });
+
+    test('plusieurs réglages globaux pour un type : un seul compte, le plus long (on garde)', async () => {
+        override({ orgId: null, days: 20 });
+        override({ orgId: null, days: 60 });
+        override({ orgId: null, days: 40 });
+        expect(await resolveRetention(await deps.db(), 'ai.actionPlans')).toMatchObject({ globalDays: 60 });
+    });
+
+    test('orgIn découpe la liste en tranches, et reste exacte au-delà de 500 orgs réglées', async () => {
+        const ids = Array.from({ length: 1200 }, (_, i) => `o${i}`);
+        expect(orgIn(ids).OR?.map((clause) => clause.orgId.in.length)).toEqual([500, 500, 200]);
+        for (const id of ids) override({ orgId: id, days: 7 });
+        const done = (id: string): void => { fake.seed('aiActionPlan', { id: `p-${id}`, orgId: id, userId: 'u', status: 'done', updatedAt: new Date(fake.now().getTime() - 10 * DAY_MS) }); };
+        done('o1100'); // dernière tranche
+        done('autre'); // org sans réglage : 30 jours, 10 j ne suffisent pas
+        await runPurgeTask(planTask, await makeCtx(deps));
+        expect(fake.rows('aiActionPlan').map((row) => row.id)).toEqual(['p-autre']);
+    });
+
+    test('un réglage par org ne vaut que pour une tâche orgScoped : une autre garde la durée globale', async () => {
+        override({ orgId: 'orgShort', days: 10 });
+        expect(await planRuns(await deps.db(), { ...planTask, orgScoped: false })).toEqual([{ days: 30 }]);
+    });
+
+    test('seules les tâches orgScoped portent un type réglable, et inversement', () => {
+        for (const task of PURGE_TASKS) {
+            const entry = entries.find((candidate) => candidate.id === task.dataTypeId);
+            expect(Boolean(task.orgScoped), task.id).toBe(Boolean(entry?.retention.orgOverridable));
+        }
     });
 
     test('orgNotIn découpe la liste en tranches', () => {

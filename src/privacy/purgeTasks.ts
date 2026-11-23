@@ -15,6 +15,7 @@ import {
     catalogDays,
     catalogVariantDays,
     cutoffOf,
+    orgIn,
     orgNotIn,
     purgeBatches,
     type PurgeCtx,
@@ -363,7 +364,7 @@ function actionPlansTask(): PurgeTask {
             const where: Prisma.AiActionPlanWhereInput = {
                 status: { in: [...TERMINAL_PLAN_STATUSES] },
                 updatedAt: { lt: cutoffOf(ctx.now, run.days) },
-                ...(run.orgIds ? { orgId: { in: [...run.orgIds] } } : {}),
+                ...orgIn(run.orgIds),
                 ...orgNotIn(run.excludeOrgIds),
             };
             const result = await purgeBatches(ctx, {
