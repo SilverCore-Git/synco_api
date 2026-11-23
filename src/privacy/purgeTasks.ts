@@ -107,7 +107,7 @@ const webhookAuditTask: PurgeTask = {
     dataTypeId: 'webhook.audit',
     intervalMs: HOUR_MS,
     async run(ctx, run) {
-        const deleted = await purgeOldWebhookAuditLogs(run.days, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches, db: ctx.db, now: ctx.now.getTime() });
+        const deleted = await purgeOldWebhookAuditLogs(run.days, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches, db: ctx.db, now: ctx.now.getTime(), gate: ctx.gate });
         const before = cutoffOf(ctx.now, run.days);
         return { deleted, backlog: deleted >= ctx.batchSize * ctx.maxBatches ? await ctx.db.webhookAuditLog.count({ where: { timestamp: { lt: before } } }) : 0 };
     },
@@ -359,7 +359,7 @@ function actionPlansTask(): PurgeTask {
         intervalMs: HOUR_MS,
         orgScoped: true,
         async run(ctx, run) {
-            const links = await purgeClosedPlanLinks(ctx.svc, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches });
+            const links = await purgeClosedPlanLinks(ctx.svc, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches, gate: ctx.gate });
             const where: Prisma.AiActionPlanWhereInput = {
                 status: { in: [...TERMINAL_PLAN_STATUSES] },
                 updatedAt: { lt: cutoffOf(ctx.now, run.days) },
@@ -384,9 +384,9 @@ const inboxTask: PurgeTask = {
     dataTypeId: 'ai.inbox',
     intervalMs: HOUR_MS,
     async run(ctx) {
-        const deleted = await purgeConsumedInbox(ctx.svc, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches });
+        const deleted = await purgeConsumedInbox(ctx.svc, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches, gate: ctx.gate });
         const where: Prisma.AiChatInboxItemWhereInput = { consumedAt: { lt: new Date(ctx.now.getTime() - catalogDays('ai.inbox') * DAY_MS) } };
-        return { deleted, backlog: deleted >= ctx.batchSize * ctx.maxBatches ? await ctx.db.aiChatInboxItem.count({ where }) : 0 };
+        return { deleted, backlog: await ctx.db.aiChatInboxItem.count({ where }) };
     },
 };
 
@@ -396,9 +396,9 @@ const sessionEventsTask: PurgeTask = {
     dataTypeId: 'ai.sessionEvents',
     intervalMs: HOUR_MS,
     async run(ctx) {
-        const deleted = await purgeOldSessionEvents(ctx.svc, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches });
+        const deleted = await purgeOldSessionEvents(ctx.svc, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches, gate: ctx.gate });
         const where: Prisma.AiChatSessionEventWhereInput = { createdAt: { lt: cutoffOf(ctx.now, catalogDays('ai.sessionEvents')) } };
-        return { deleted, backlog: deleted >= ctx.batchSize * ctx.maxBatches ? await ctx.db.aiChatSessionEvent.count({ where }) : 0 };
+        return { deleted, backlog: await ctx.db.aiChatSessionEvent.count({ where }) };
     },
 };
 
@@ -408,9 +408,9 @@ const envelopeEventsTask: PurgeTask = {
     dataTypeId: 'ai.envelopeEvents',
     intervalMs: HOUR_MS,
     async run(ctx) {
-        const deleted = await purgeOldThreadEnvelopeEvents(ctx.svc, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches });
+        const deleted = await purgeOldThreadEnvelopeEvents(ctx.svc, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches, gate: ctx.gate });
         const where: Prisma.AiThreadEnvelopeEventWhereInput = { createdAt: { lt: cutoffOf(ctx.now, catalogDays('ai.envelopeEvents')) } };
-        return { deleted, backlog: deleted >= ctx.batchSize * ctx.maxBatches ? await ctx.db.aiThreadEnvelopeEvent.count({ where }) : 0 };
+        return { deleted, backlog: await ctx.db.aiThreadEnvelopeEvent.count({ where }) };
     },
 };
 
@@ -420,9 +420,9 @@ const policyEventsTask: PurgeTask = {
     dataTypeId: 'ai.policyEvents',
     intervalMs: HOUR_MS,
     async run(ctx) {
-        const deleted = await purgeOldFeaturePolicyEvents(ctx.svc, { batchSize: ctx.batchSize });
+        const deleted = await purgeOldFeaturePolicyEvents(ctx.svc, { batchSize: ctx.batchSize, gate: ctx.gate });
         const where: Prisma.AiFeaturePolicyEventWhereInput = { createdAt: { lt: cutoffOf(ctx.now, catalogDays('ai.policyEvents')) } };
-        return { deleted, backlog: deleted >= ctx.batchSize ? await ctx.db.aiFeaturePolicyEvent.count({ where }) : 0 };
+        return { deleted, backlog: await ctx.db.aiFeaturePolicyEvent.count({ where }) };
     },
 };
 

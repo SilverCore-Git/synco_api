@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import type { BatchGate } from '../purgeGate.js';
 import { TERMINAL_PLAN_STATUSES } from './actionPlanGraph.js';
 import {
     LIVE_PLAN_STATUSES,
@@ -147,12 +148,13 @@ export async function interruptActionPlans(ctx: ServiceCtx, batch = PLAN_PASS_BA
  */
 export async function purgeClosedPlanLinks(
     ctx: ServiceCtx,
-    { batchSize = PLAN_LINK_PURGE_BATCH, maxBatches = PLAN_LINK_PURGE_MAX_BATCHES } = {},
+    { batchSize = PLAN_LINK_PURGE_BATCH, maxBatches = PLAN_LINK_PURGE_MAX_BATCHES, gate }: { batchSize?: number; maxBatches?: number; gate?: BatchGate } = {},
 ): Promise<number> {
     let purged = 0;
     // Les lignes purgées sortent du filtre « output non nul » : on ne saute que celles qui y restent (plans en cours).
     let kept = 0;
     for (let i = 0; i < maxBatches; i++) {
+        if (gate && !(await gate())) break;
         const rows = await ctx.db.aiActionPlanAction.findMany({
             where: { output: { not: Prisma.DbNull } },
             orderBy: [{ updatedAt: 'asc' }, { planId: 'asc' }, { n: 'asc' }],

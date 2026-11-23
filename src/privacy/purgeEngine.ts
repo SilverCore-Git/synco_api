@@ -37,6 +37,11 @@ export interface PurgeCtx {
     /** Horloge monotone injectable (tests de la borne de temps). */
     clock: () => number;
     deadlineAt: number;
+    /**
+     * Appelée avant CHAQUE lot (aussi par les purges enveloppées, via leur option `gate`) : faux dès que
+     * l'échéance est dépassée ou que le bail est perdu. Le moteur y prolonge aussi son bail.
+     */
+    gate: () => Promise<boolean>;
 }
 
 /** Durée (0 pour un type sans durée en jours) et périmètre d'un passage. `orgIds` / `excludeOrgIds` ne sont donnés qu'aux tâches `orgScoped`. */
@@ -80,7 +85,7 @@ export interface PurgeStep {
 export async function purgeBatches(ctx: PurgeCtx, step: PurgeStep): Promise<PurgeResult> {
     let deleted = 0;
     for (let i = 0; i < ctx.maxBatches; i++) {
-        if (ctx.clock() >= ctx.deadlineAt) return { deleted, backlog: await step.remaining() };
+        if (!(await ctx.gate())) return { deleted, backlog: await step.remaining() };
         const ids = await step.ids(ctx.batchSize);
         if (!ids.length) return { deleted, backlog: 0 };
         deleted += await step.remove(ids);
@@ -243,6 +248,7 @@ const INSTANCE_ID = randomUUID();
 
 export function makePurgeCtx(svc: ServiceCtx, options: PurgeEngineOptions = {}): PurgeCtx {
     const clock = options.clock ?? Date.now;
+    const deadlineAt = clock() + (options.maxRunMs ?? PURGE_MAX_RUN_MS);
     return {
         svc,
         db: svc.db,
@@ -250,7 +256,8 @@ export function makePurgeCtx(svc: ServiceCtx, options: PurgeEngineOptions = {}):
         batchSize: options.batchSize ?? PURGE_BATCH_SIZE,
         maxBatches: options.maxBatches ?? PURGE_MAX_BATCHES,
         clock,
-        deadlineAt: clock() + (options.maxRunMs ?? PURGE_MAX_RUN_MS),
+        deadlineAt,
+        gate: async () => clock() < deadlineAt,
     };
 }
 
@@ -263,9 +270,26 @@ export async function runPurgeTask(task: PurgeTask, svc: ServiceCtx, options: Pu
     } catch (error) {
         return { status: 'failed', code: errorCodeOf(error) };
     }
+    let leaseLost = false;
+    const startedAt = ctx.clock();
+    const hasTime = ctx.gate;
+    // Entre deux lots : échéance, puis prolongation du bail (`updateMany` sur le porteur) ; perdu = on s'arrête.
+    ctx.gate = async () => {
+        if (leaseLost) return false;
+        if (!(await hasTime())) return false;
+        const renewed = await ctx.db.privacyJobRun.updateMany({
+            where: { jobId: task.id, leaseHolder: holder },
+            data: { leaseUntil: new Date(ctx.now.getTime() + (ctx.clock() - startedAt) + PURGE_LEASE_MS) },
+        });
+        if (renewed.count !== 1) leaseLost = true;
+        return !leaseLost;
+    };
     try {
         let total = NO_RESULT;
-        for (const run of await planRuns(ctx.db, task)) total = addResults(total, await task.run(ctx, run));
+        for (const run of await planRuns(ctx.db, task)) {
+            total = addResults(total, await task.run(ctx, run));
+            if (leaseLost) return { status: 'busy' };
+        }
         // Relâche le bail seulement s'il est encore à nous (sinon une autre instance l'a repris).
         await ctx.db.privacyJobRun.updateMany({
             where: { jobId: task.id, leaseHolder: holder },

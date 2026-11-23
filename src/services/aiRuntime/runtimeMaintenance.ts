@@ -1,3 +1,4 @@
+import type { BatchGate } from '../purgeGate.js';
 import { errorTag } from './conversationResult.js';
 import { defaultConversationDeps, type ConversationDeps } from './conversationDeps.js';
 import { makeCtx, type ServiceCtx } from './conversationResult.js';
@@ -11,7 +12,7 @@ import {
 import { pushApiTransition, recordStatusChange } from './conversationLifecycle.js';
 import { DEFAULT_ORG_RUNTIME_LIMITS } from './runtimePolicyContract.js';
 import { orgWaitLimits } from './orgWaitLimits.js';
-import { expireActionPlans, interruptActionPlans, purgeClosedPlanLinks } from './actionPlanMaintenance.js';
+import { expireActionPlans, interruptActionPlans } from './actionPlanMaintenance.js';
 import { hasRunningPlan } from './actionPlanState.js';
 
 /**
@@ -95,12 +96,13 @@ async function failOrgWaits(ctx: ServiceCtx, orgId: string, statuses: string[], 
 
 export async function purgeConsumedInbox(
     ctx: ServiceCtx,
-    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES } = {},
+    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES, gate }: { batchSize?: number; maxBatches?: number; gate?: BatchGate } = {},
 ): Promise<number> {
     const before = new Date(ctx.now.getTime() - INBOX_RETENTION_MS);
     let total = 0;
     // Purge BORNÉE (R1) : la clé est (sessionId, id), la suppression vise donc les paires lues.
     for (let i = 0; i < maxBatches; i++) {
+        if (gate && !(await gate())) break;
         const batch = await ctx.db.aiChatInboxItem.findMany({
             where: { consumedAt: { lt: before } },
             orderBy: [{ consumedAt: 'asc' }, { sessionId: 'asc' }, { id: 'asc' }],
@@ -132,11 +134,12 @@ export const SESSION_EVENT_PURGE_MAX_BATCHES = 5;
 
 export async function purgeOldSessionEvents(
     ctx: ServiceCtx,
-    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES } = {},
+    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES, gate }: { batchSize?: number; maxBatches?: number; gate?: BatchGate } = {},
 ): Promise<number> {
     const before = new Date(ctx.now.getTime() - SESSION_EVENT_RETENTION_MS);
     let total = 0;
     for (let i = 0; i < maxBatches; i++) {
+        if (gate && !(await gate())) break;
         const batch = await ctx.db.aiChatSessionEvent.findMany({
             where: { createdAt: { lt: before } },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -159,11 +162,12 @@ export const THREAD_ENVELOPE_EVENT_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
 
 export async function purgeOldThreadEnvelopeEvents(
     ctx: ServiceCtx,
-    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES } = {},
+    { batchSize = SESSION_EVENT_PURGE_BATCH, maxBatches = SESSION_EVENT_PURGE_MAX_BATCHES, gate }: { batchSize?: number; maxBatches?: number; gate?: BatchGate } = {},
 ): Promise<number> {
     const before = new Date(ctx.now.getTime() - THREAD_ENVELOPE_EVENT_RETENTION_MS);
     let total = 0;
     for (let i = 0; i < maxBatches; i++) {
+        if (gate && !(await gate())) break;
         const batch = await ctx.db.aiThreadEnvelopeEvent.findMany({
             where: { createdAt: { lt: before } },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -186,7 +190,8 @@ export async function purgeOldThreadEnvelopeEvents(
 export const FEATURE_POLICY_EVENT_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
 export const FEATURE_POLICY_EVENT_PURGE_BATCH = 1_000;
 
-export async function purgeOldFeaturePolicyEvents(ctx: ServiceCtx, { batchSize = FEATURE_POLICY_EVENT_PURGE_BATCH } = {}): Promise<number> {
+export async function purgeOldFeaturePolicyEvents(ctx: ServiceCtx, { batchSize = FEATURE_POLICY_EVENT_PURGE_BATCH, gate }: { batchSize?: number; gate?: BatchGate } = {}): Promise<number> {
+    if (gate && !(await gate())) return 0;
     const before = new Date(ctx.now.getTime() - FEATURE_POLICY_EVENT_RETENTION_MS);
     const batch = await ctx.db.aiFeaturePolicyEvent.findMany({
         where: { createdAt: { lt: before } },
@@ -209,11 +214,8 @@ export async function runAiRuntimeMaintenance(deps: ConversationDeps = defaultCo
     await failTimedOutWaits(ctx);
     await expireActionPlans(ctx);
     await interruptActionPlans(ctx);
-    await purgeOldFeaturePolicyEvents(ctx);
-    await purgeConsumedInbox(ctx);
-    await purgeOldSessionEvents(ctx);
-    await purgeOldThreadEnvelopeEvents(ctx);
-    await purgeClosedPlanLinks(ctx);
+    // Les purges (journaux, boîte de réception, liens de plans) ne sont plus appelées ici : le moteur de purge
+    // (`src/privacy/purgeEngine.ts`) est seul à les lancer, avec bail et échéance. Les fonctions restent exportées.
 }
 
 export function startAiRuntimeMaintenance(): NodeJS.Timeout | null {

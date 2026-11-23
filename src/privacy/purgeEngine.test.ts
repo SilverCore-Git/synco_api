@@ -22,6 +22,9 @@ import {
     type PurgeTask,
 } from './purgeEngine.js';
 import { PURGE_TASKS } from './purgeTasks.js';
+import { purgeConsumedInbox, purgeOldSessionEvents, purgeOldThreadEnvelopeEvents, purgeOldFeaturePolicyEvents } from '../services/aiRuntime/runtimeMaintenance.js';
+import { purgeClosedPlanLinks } from '../services/aiRuntime/actionPlanMaintenance.js';
+import { readFileSync } from 'fs';
 
 let fake: FakeDb;
 let deps: ConversationDeps;
@@ -284,5 +287,76 @@ describe('registre et catalogue', () => {
 
     test('DAY_MS', () => {
         expect(DAY_MS).toBe(86_400_000);
+    });
+});
+
+describe('échéance et bail entre les lots (revue R1, point 4)', () => {
+    test('le bail est prolongé entre deux lots', async () => {
+        seedNotifications(3000);
+        const seen: number[] = [];
+        let t = 0;
+        const task = fakeTask({
+            run: (ctx) => purgeBatches(ctx, {
+                ids: async (take) => (await ctx.db.notification.findMany({ take, orderBy: { id: 'asc' }, select: { id: true } })).map((row) => row.id),
+                remove: async (ids) => { seen.push((jobRun('test.job')?.leaseUntil as Date).getTime()); return (await ctx.db.notification.deleteMany({ where: { id: { in: ids } } })).count; },
+                remaining: () => ctx.db.notification.count(),
+            }),
+        });
+        await runPurgeTask(task, await makeCtx(deps), { batchSize: 1000, maxBatches: 3, clock: () => (t += 1000) });
+        expect(seen.length).toBe(3);
+        expect(seen[1]).toBeGreaterThan(seen[0]);
+        expect(seen[2]).toBeGreaterThan(seen[1]);
+    });
+
+    test('bail perdu entre deux lots : la passe s\'arrête, rien de plus n\'est supprimé, le bail de l\'autre reste', async () => {
+        seedNotifications(3000);
+        const task = fakeTask({
+            run: (ctx) => purgeBatches(ctx, {
+                ids: async (take) => (await ctx.db.notification.findMany({ take, orderBy: { id: 'asc' }, select: { id: true } })).map((row) => row.id),
+                remove: async (ids) => {
+                    const count = (await ctx.db.notification.deleteMany({ where: { id: { in: ids } } })).count;
+                    await ctx.db.privacyJobRun.updateMany({ where: { jobId: 'test.job' }, data: { leaseHolder: 'instance-B' } });
+                    return count;
+                },
+                remaining: () => ctx.db.notification.count(),
+            }),
+        });
+        const outcome = await runPurgeTask(task, await makeCtx(deps), { batchSize: 1000, maxBatches: 3, holder: 'instance-A' });
+        expect(outcome).toEqual({ status: 'busy' });
+        expect(fake.rows('notification').length).toBe(2000);
+        expect(jobRun('test.job')?.leaseHolder).toBe('instance-B');
+    });
+
+    test('les purges enveloppées respectent la garde : fermée, elles ne suppriment rien', async () => {
+        const svc = await makeCtx(deps);
+        const old = new Date(svc.now.getTime() - 2 * 400 * DAY_MS);
+        fake.seed('aiChatSessionEvent', { id: 'e1', createdAt: old });
+        fake.seed('aiThreadEnvelopeEvent', { id: 'e2', createdAt: old });
+        fake.seed('aiFeaturePolicyEvent', { id: 'e3', createdAt: old });
+        fake.seed('aiChatInboxItem', { id: 'i1', sessionId: 's', consumedAt: old });
+        const closed = async (): Promise<boolean> => false;
+        expect(await purgeOldSessionEvents(svc, { gate: closed })).toBe(0);
+        expect(await purgeOldThreadEnvelopeEvents(svc, { gate: closed })).toBe(0);
+        expect(await purgeOldFeaturePolicyEvents(svc, { gate: closed })).toBe(0);
+        expect(await purgeConsumedInbox(svc, { gate: closed })).toBe(0);
+        expect(await purgeClosedPlanLinks(svc, { gate: closed })).toBe(0);
+        expect(fake.rows('aiChatSessionEvent').length + fake.rows('aiThreadEnvelopeEvent').length + fake.rows('aiFeaturePolicyEvent').length + fake.rows('aiChatInboxItem').length).toBe(4);
+        expect(await purgeOldSessionEvents(svc)).toBe(1); // sans garde : comme avant
+    });
+
+    test('échéance dépassée : une tâche enveloppée ne supprime rien', async () => {
+        const svc = await makeCtx(deps);
+        fake.seed('aiChatSessionEvent', { id: 'e1', createdAt: new Date(svc.now.getTime() - 400 * DAY_MS) });
+        let ticks = 0;
+        const task = PURGE_TASKS.find((candidate) => candidate.id === 'ai.sessionEvents');
+        if (!task) throw new Error('tâche absente');
+        await runPurgeTask(task, svc, { maxRunMs: 1000, clock: () => (ticks++ === 0 ? 0 : 10_000_000) });
+        expect(fake.rows('aiChatSessionEvent').length).toBe(1);
+    });
+
+    test('runAiRuntimeMaintenance n\'appelle plus aucune purge : le moteur seul purge', () => {
+        const source = readFileSync(new URL('../services/aiRuntime/runtimeMaintenance.ts', import.meta.url).pathname, 'utf8');
+        const body = source.slice(source.indexOf('export async function runAiRuntimeMaintenance'));
+        expect(body.slice(0, body.indexOf('export function startAiRuntimeMaintenance'))).not.toMatch(/await purge/);
     });
 });
