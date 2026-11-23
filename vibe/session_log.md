@@ -1477,3 +1477,27 @@ La FakeDb n'a ni verrou ni isolation : le bail est testé par `updateMany` condi
 ### **Prochaines Étapes**
 1. `prisma db push` (`privacy_job_runs`, `privacy_retention_overrides`, `Notification.readAt`, `AiRuntimeDelegation.wrapPurgedAt`, index `Notification(readAt)`, `Notification(isRead, createdAt)`, `TaskEvent(createdAt)`, `AiRuntimeDelegation(status, wrapPurgedAt)`).
 2. R3 : routes admin (aperçu, purge manuelle, réglage des durées, alertes sur `PrivacyJobRun`).
+
+
+---
+
+## 📅 **2026-11-23 - R1 : corrections de la revue**
+
+**Statut** : ✅ **TERMINÉ** (aucun changement de schéma en plus de ceux de R1 ; `prisma db push` reste à faire)
+
+### **Fait** (un commit par point, sauf mention)
+1. Jetons push : `lastUsedAt` écrit à chaque envoi réussi (APNs, FCM, appel entrant : `services/pushTokenUsage.ts`) ; purge des jetons actifs seulement si `lastUsedAt` posé et ancien ; sans `lastUsedAt`, seulement si `isActive: false`.
+2. et 3. (un seul commit) Webhooks `pending` passés en `failed` par le `catch` ; la purge traite les `pending` comme des `failed` (30 j) ; IP et user-agent retirés de `metadata` (note du catalogue : l'IP reste 90 j dans l'audit, PC68). Le doublon `pending`/`processed` de `logWebhookMessage` disparaît (l'appel est retiré).
+4. et 9. (un seul commit) Option `gate` (`services/purgeGate.ts`) sur les six purges enveloppées et les tâches qui les appellent ; le moteur y vérifie l'échéance et prolonge son bail (`updateMany` sur `leaseHolder`), et s'arrête (`busy`) s'il l'a perdu. `runAiRuntimeMaintenance` n'appelle plus aucune purge.
+5. Drapeau `running` dans `startPrivacyPurges` (délais injectables pour le test).
+6. `readAt` posé à la première lecture (`privacy/markRead.ts`, 4 points d'entrée ; les `updateMany` par lot filtrent `isRead: false`).
+7. Entrées de délégation supprimées seulement si la délégation est encore close (le testkit gère le filtre de relation `delegation`).
+8. Un seul réglage global par type (le plus long l'emporte), `orgScoped` cohérent avec `orgOverridable`, listes `in` / `notIn` découpées (`orgIn`, `orgNotIn`).
+10. `computeWebhookStats` (`privacy/webhookStats.ts`) : fenêtre 7 j / 30 j, rendue dans `stats.window`.
+
+### **Vérifications**
+type-check : 3 erreurs (préexistantes). `bun test` avec base : 1438 réussis, 1 échec attendu (`readAt` pas encore en base).
+Instable sans rapport : `pushTicket.test.ts` « refusé si falsifié » échoue de temps en temps (la signature altérée peut retomber sur le même caractère) ; `pentest-2026-10-01.test.ts` « ticket PeerJS ».
+
+### **Prochaines Étapes**
+`prisma db push` (voir l'entrée R1) ; R3 : routes admin ; rejouer le 4 sur les nouvelles purges ajoutées plus tard (option `gate`).
