@@ -1530,3 +1530,28 @@ Route `PUT …/feature-policies/:feature` : corps `{ mode } | { mode: 'list', us
 
 ### **Vérifications**
 type-check : 3 erreurs (préexistantes). `bun test` avec base : 1452 réussis, 0 échec, 5 ignorés (la porte `sendPush` par défaut n'a pas de test direct : elle lit la base).
+
+---
+
+## 📅 **2026-11-23 - Lot R2 : suppression de compte RGPD complète**
+
+**Statut** : ✅ **TERMINÉ** (changement de `schema.prisma` : `prisma db push` à faire par l'utilisateur)
+
+### **Changements**
+- `DeletedSubject` (`deleted_subjects`) : `subjectHash` (SHA-256 de `synco-deleted-subject:v1:<userId>`, `privacy/subjectHash.ts`), `deletedAt` ; purge `privacy.tombstones` à 60 jours (catalogue).
+- `privacy/accountDeletion.ts`, service unique, appelé par `DELETE /api/users/me` (Keycloak obligatoire ; 403, 409 inchangés) et `DELETE /api/admin/users/:id` (Keycloak au mieux ; 400, 403, 409 inchangés). Ordre : gardes, Keycloak, tombstone, tickets CDN, délégations (`account_deleted`, nouvelle raison : `delegation.revoked` + `user.revoked`), agendas Google (`disconnectConnection` : canal arrêté, jeton révoqué), appartenances (`revokeOrgMembership`), invitations à son adresse (en mémoire, par pages de 500), notifications SAV, puis une transaction : listes de membres et rédacteurs, `ThreadKey`, `AiConversationKey`, surcharges `Space/Folder/FilePermission`, états OAuth, `AdminGrant`/`ModeratorGrant`, politiques IA, `TaskEvent.actorId/targetUserId` à null, `User` (cascades).
+- `privacy/accountDeletionScope.ts` : sort de chaque colonne d'identifiant (cascade, explicite, garde, gardée avec raison) ; exhaustivité vérifiée sur la DMMF.
+- `bun run privacy:replay-tombstones [--apply]` (`privacy/tombstoneReplay.ts`) : rejoue l'effacement après restauration ; sortie en empreintes.
+- `GET /api/internal/privacy/tombstones` (sans JWT, limité à 10/min/IP) : `{ payload, signature }` Ed25519 (`node:crypto`), clé `PRIVACY_TOMBSTONES_SIGNING_KEY` (PKCS#8 DER base64, `.env.example`), `bun run privacy:tombstones-keygen`. Vecteur `tests/vectors/privacy/tombstones.json`, copié dans synco_keyguard.
+- Catalogue : trous R2 retirés, `deletedBy` renseignés, `ext.keyguard` en `on_event`.
+
+### **Gardé volontairement** (raisons dans `accountDeletionScope.ts`)
+Auteurs d'actions sur les lignes d'autres personnes (`creatorId` des copies de clés, `grantedBy`, `createdBy`, `bannedById`, `pairedById`, `updatedBy`) ; `ownerId` des espaces, catégories, salons et dossiers de l'org ; `DMConversationKey` de l'autre participant ; liens d'invitation créés par la personne (jusqu'à expiration) ; journaux `AiThreadEnvelopeEvent`, `AiFeaturePolicyEvent` (1 an), `WebhookAuditLog` (90 j, chiffré), `SupportTicketEvent` ; `Message.webhookCreatorId`.
+
+### **Vérifications**
+type-check : 3 erreurs (préexistantes). `bun test` avec base : 1478 réussis, 0 échec, 5 ignorés. Test de suppression complet (`accountDeletion.db.test.ts`, vraie base) : mutation « retirer `threadKey.deleteMany` » → échec `ThreadKey.userId=1`. Sans la table, la tombstone y est écrite dans un bouchon (vérifiée sur la FakeDb).
+
+### **Prochaines Étapes**
+1. `prisma db push` (`deleted_subjects`).
+2. Générer la paire de clés, renseigner `PRIVACY_TOMBSTONES_SIGNING_KEY` (API) et `KEYGUARD_TOMBSTONES_URL` / `KEYGUARD_TOMBSTONES_PUBLIC_KEY` (keyguard) ; n'exposer la route qu'au réseau interne (R9).
+3. Surcharges de droits à l'expulsion d'une org (`revokeOrgMembership`) : non traitées (hors suppression de compte).
