@@ -1271,6 +1271,9 @@ model Notification {
   body      String           @db.Text /// @encrypted
   data      Json?
   isRead    Boolean          @default(false)
+  /// Instant de la lecture (R1 : ancre de la purge des notifications lues, PC68). Null pour une
+  /// ligne antérieure ou non lue : `updatedAt` sert alors d'ancre provisoire aux lignes déjà lues.
+  readAt    DateTime?
   isSent    Boolean          @default(false)
   metadata  Json?
   createdAt DateTime         @default(now())
@@ -1280,6 +1283,8 @@ model Notification {
   @@index([userId, isRead])
   @@index([userId, createdAt])
   @@index([type, createdAt])
+  @@index([readAt])
+  @@index([isRead, createdAt])
 }
 
 // ============================================
@@ -1391,6 +1396,7 @@ model TaskEvent {
   @@index([spaceId, createdAt])
   @@index([taskId, createdAt])
   @@index([organizationId, createdAt])
+  @@index([createdAt])
   @@map("task_events")
 }
 
@@ -1736,6 +1742,9 @@ model AiRuntimeDelegation {
   mode            String  @default("plan")
   /// hex(SHA-256(SPKI)) de la clé RSA du propriétaire ; null en v1
   ownerRsaSpkiHex String?
+  /// Purge RGPD (R1) : instant où l'enveloppe `wrap` d'une délégation close a été vidée. Null tant
+  /// qu'elle n'a pas été traitée (une délégation active n'est jamais traitée).
+  wrapPurgedAt    DateTime?
 
   entries        AiRuntimeDelegationEntry[]
   authorizations AiSessionAuthorization[]
@@ -1745,6 +1754,7 @@ model AiRuntimeDelegation {
 
   @@index([runtimeId, status])
   @@index([userId, orgId])
+  @@index([status, wrapPurgedAt])
   @@map("ai_runtime_delegations")
 }
 
@@ -2764,4 +2774,41 @@ model SupportTicketTag {
 
   @@id([ticketId, tagId])
   @@map("support_ticket_tags")
+}
+
+/// Suivi des purges RGPD (R1, C2 §5) : UNE ligne par tâche (`jobId` = purgeJob du catalogue). Porte
+/// aussi le bail qui empêche deux instances de l'API de purger en même temps. Jamais de donnée
+/// personnelle ni de texte libre : `lastErrorCode` est un code machine.
+model PrivacyJobRun {
+  jobId               String    @id
+  /// Fin du bail ; une autre instance ne démarre qu'après cet instant.
+  leaseUntil          DateTime?
+  /// Identifiant aléatoire de l'instance qui tient le bail (sans lien avec une personne).
+  leaseHolder         String?
+  lastStartedAt       DateTime?
+  lastSuccessAt       DateTime?
+  lastDeleted         Int       @default(0)
+  lastErrorCode       String?
+  consecutiveFailures Int       @default(0)
+  /// Éléments échus restant après la dernière passe.
+  backlog             Int       @default(0)
+  updatedAt           DateTime  @updatedAt
+
+  @@map("privacy_job_runs")
+}
+
+/// Durée de conservation réglée pour un type du catalogue (R1, C2 §5) : `orgId` nul = réglage global.
+/// Seuls les types `orgOverridable` du catalogue sont lus, et toujours dans leurs bornes.
+model PrivacyRetentionOverride {
+  id         String   @id @default(cuid())
+  dataTypeId String
+  orgId      String?
+  days       Int
+  setById    String
+  setAt      DateTime @default(now())
+  reason     String   @db.Text
+
+  @@unique([dataTypeId, orgId])
+  @@index([orgId])
+  @@map("privacy_retention_overrides")
 }

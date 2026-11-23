@@ -1,3 +1,4 @@
+import { computeWebhookStats } from '@/privacy/webhookStats.js';
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
 import { emitNewMessageNotif } from '@/websocket/newMessageNotif.js';
@@ -20,7 +21,6 @@ import {
   isGitHubPayload,
   isSyncoPayload
 } from '@/utils/webhookMappers.js';
-import { logWebhookMessage } from '@/middleware/webhookLogger.js';
 import { createAndSendNotification, filterUnmutedRecipients } from '@/services/notificationService.js';
 import type { Response } from 'express';
 import type { Webhook, WebhookPayload } from '@/types/webhooks.js';
@@ -28,6 +28,7 @@ import crypto from 'crypto';
 import { webhookPayloadSchema, sanitizeWebhookEmbeds } from '@/middleware/webhookValidation.js';
 import { ZodError } from 'zod';
 import { missingWebhookPermissions } from '@/utils/webhookPermissions.js';
+import { PROCESSED_WEBHOOK_CLEARED } from '../privacy/earlyDeletion.js';
 
 // ============================================
 // Configuration
@@ -744,25 +745,16 @@ export async function getWebhookStats(req: any, res: Response): Promise<void> {
       }
     }
     
-    // Compter les messages
-    const totalCalls = await prisma.webhookMessage.count({
-      where: { webhookId }
-    });
-    
-    const successCount = await prisma.webhookMessage.count({
-      where: { webhookId, status: 'processed' }
-    });
-    
-    const errorCount = await prisma.webhookMessage.count({
-      where: { webhookId, status: 'failed' }
-    });
+    // Fenêtre glissante de la purge (7 j traités, 30 j en échec) ; une ligne par appel (revue R1, point 10).
+    const counts = await computeWebhookStats(prisma, webhookId);
     
     res.json({
       success: true,
       stats: {
-        totalCalls,
-        successCount,
-        errorCount,
+        totalCalls: counts.totalCalls,
+        successCount: counts.successCount,
+        errorCount: counts.errorCount,
+        window: counts.window,
         lastUsedAt: webhook.lastUsedAt,
         lastErrorAt: webhook.lastErrorAt,
         createdAt: webhook.createdAt
@@ -880,6 +872,8 @@ export async function testWebhook(req: any, res: Response): Promise<void> {
  * NE REQUIERT PAS JWT auth (utilise webhookAuth)
  */
 export async function receiveWebhook(req: any, res: Response): Promise<void> {
+  // Message `pending` créé à l'étape 4 : passé en `failed` par le catch s'il n'arrive pas à `processed`.
+  let pendingMessageId: string | undefined;
   try {
     const { webhookId: _webhookId } = req.params;
     const webhook = req.webhook as Webhook;
@@ -1082,6 +1076,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
         status: 'pending'
       }
     });
+    pendingMessageId = webhookMessage.id;
     
     // 5. Envoi du message dans le thread
     // Pas de senderId : cette route est publique (pas de JWT), un message
@@ -1106,7 +1101,9 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
       where: { id: webhookMessage.id },
       data: {
         status: 'processed',
-        processedAt: new Date()
+        processedAt: new Date(),
+        // PC50 : l'IP et le user-agent ne servent qu'à l'anti-abus pendant le traitement ; effacés dès qu'il est fini.
+        ...PROCESSED_WEBHOOK_CLEARED
       }
     });
     
@@ -1128,18 +1125,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
       }
     });
     
-    // 8. Log du message
-    await logWebhookMessage(
-      webhook.id,
-      payload,
-      'processed',
-      {
-        messageId: message.id,
-        threadId: targetThreadId,
-        senderIp: getClientIp(req),
-        userAgent: req.get('User-Agent')
-      }
-    );
+    // 8. (pas de second log : la ligne créée à l'étape 4 est déjà passée à `processed`)
     
     // 9. Envoyer le message via WebSocket aux clients connectés au thread
     // Le message porte déjà isWebhook/webhookName/webhookAvatar : pas besoin
@@ -1219,6 +1205,14 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
     
   } catch (error: any) {
     console.error('[WebhookController] receiveWebhook error:', error);
+
+    // Un message resté `pending` ne serait jamais purgé : on le passe en `failed` (code machine, pas de message brut).
+    if (pendingMessageId) {
+      await prisma.webhookMessage.update({
+        where: { id: pendingMessageId },
+        data: { status: 'failed', errorMessage: 'processing_failed' }
+      }).catch((updateError: unknown) => console.error('[WebhookController] pending -> failed non écrit', updateError instanceof Error ? updateError.name : 'error'));
+    }
     
     // Log de l'erreur
     const webhookId = req.params.webhookId;

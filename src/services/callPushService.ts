@@ -1,6 +1,7 @@
 import { getFirebaseMessaging, isFCMConfigured } from '../config/fcm.js';
 import { prisma } from '../lib/prisma.js';
 import { parseNotificationPrefs } from './notificationService.js';
+import { markTokensUsed } from './pushTokenUsage.js';
 
 /**
  * Push « appel entrant » pour l'app Android (synco_app : SyncoMessagingService.java), qui affiche une
@@ -48,6 +49,7 @@ async function sendData(userId: string, data: Record<string, string>, ttlMs: num
         .map((r: MulticastResult['responses'][number], i: number) =>
             (!r.success && r.error?.code === 'messaging/registration-token-not-registered' ? tokens[i] : null))
         .filter((t: string | null): t is string => t !== null);
+    await markTokensUsed(tokens.filter((_, i) => res.responses[i]?.success === true));
     if (dead.length) {
         await prisma.notificationToken.updateMany({ where: { token: { in: dead } }, data: { isActive: false } });
     }

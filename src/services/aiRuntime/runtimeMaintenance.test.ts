@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb } from './conversationTestkit.js';
 import { makeTestDeps, type Recorded } from './conversationTestApp.js';
 import { W, seedWorld } from './conversationFixtures.js';
-import { WAIT_TIMEOUT_MS, purgeOldSessionEvents, purgeOldThreadEnvelopeEvents, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
+import { WAIT_TIMEOUT_MS, purgeConsumedInbox, purgeOldSessionEvents, purgeOldThreadEnvelopeEvents, runAiRuntimeMaintenance } from './runtimeMaintenance.js';
 import { makeCtx } from './conversationResult.js';
 import type { ConversationDeps } from './conversationDeps.js';
 import { readOrgRuntimePolicy } from './runtimePolicy.js';
@@ -61,7 +61,7 @@ describe('maintenance du mode runtime', () => {
         fake.seed('aiChatInboxItem', { id: 'old', sessionId: 's', kind: 'message', payload: '{}', source: 'api', consumedAt: new Date(fake.now().getTime() - 8 * 86_400_000) });
         fake.seed('aiChatInboxItem', { id: 'recent', sessionId: 's', kind: 'message', payload: '{}', source: 'api', consumedAt: fake.now() });
         fake.seed('aiChatInboxItem', { id: 'pending', sessionId: 's', kind: 'message', payload: '{}', source: 'api' });
-        await runAiRuntimeMaintenance(deps);
+        await purgeConsumedInbox(await makeCtx(deps));
         expect(fake.rows('aiChatInboxItem').map((i) => i.id)).toEqual(['recent', 'pending']);
     });
 
@@ -70,7 +70,7 @@ describe('maintenance du mode runtime', () => {
         fake.seed('aiChatSessionEvent', { id: 'e-old', sessionId: 's', type: 'status', actor: 'api', createdAt: new Date(fake.now().getTime() - 90 * DAY - 1) });
         fake.seed('aiChatSessionEvent', { id: 'e-edge', sessionId: 's', type: 'lease_lost', actor: 'runtime', createdAt: new Date(fake.now().getTime() - 90 * DAY) });
         fake.seed('aiChatSessionEvent', { id: 'e-new', sessionId: 's', type: 'status', actor: 'api', createdAt: fake.now() });
-        await runAiRuntimeMaintenance(deps);
+        await purgeOldSessionEvents(await makeCtx(deps));
         expect(fake.rows('aiChatSessionEvent').map((e) => e.id)).toEqual(['e-edge', 'e-new']);
     });
 
@@ -92,7 +92,7 @@ describe('maintenance du mode runtime', () => {
         fake.seed('aiThreadEnvelopeEvent', row('x-366', at(366)));
         fake.seed('aiThreadEnvelopeEvent', row('x-364', at(364)));
         fake.seed('aiThreadEnvelopeEvent', row('x-new', at(0)));
-        await runAiRuntimeMaintenance(deps);
+        await purgeOldThreadEnvelopeEvents(await makeCtx(deps));
         expect(fake.rows('aiThreadEnvelopeEvent').map((e) => e.id)).toEqual(['x-364', 'x-new']);
     });
 

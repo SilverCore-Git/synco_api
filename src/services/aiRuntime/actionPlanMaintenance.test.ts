@@ -192,9 +192,11 @@ describe('purgeClosedPlanLinks (PC56, rattrapage borné)', () => {
         expect(await purgeClosedPlanLinks(await makeCtx(deps), { batchSize: 2, maxBatches: 5 })).toBe(4);
     });
 
-    test('la passe fait partie de la maintenance périodique', async () => {
+    test('la maintenance périodique n\'appelle plus la passe (le moteur de purge la lance, R1)', async () => {
         seedPlan('closed', 'done', [{ executor: 'device', state: 'done', output: { id: 'a' } }]);
         await runAiRuntimeMaintenance(deps);
+        expect(fake.rows('aiActionPlanAction')[0].output).not.toBeNull();
+        await purgeClosedPlanLinks(await makeCtx(deps));
         expect(fake.rows('aiActionPlanAction')[0].output).toBeNull();
     });
 });

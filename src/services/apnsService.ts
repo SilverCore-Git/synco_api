@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { getAPNProvider, getAPNSTopic, isAPNSConfigured } from '../config/apns.js';
 import { prisma } from '../lib/prisma.js';
 import { SendAPNSNotificationSchema, APNSResultSchema } from '../schemas/apns.js';
+import { markTokensUsed } from './pushTokenUsage.js';
 import type { z } from 'zod';
 
 type SendAPNSNotification = z.infer<typeof SendAPNSNotificationSchema>;
@@ -101,6 +102,7 @@ export async function sendAPNSToToken(
     const result = await provider.send(apnsNotification, token);
 
     if (result.sent.length > 0) {
+      await markTokensUsed([token]);
       return APNSResultSchema.parse({
         success: true,
       });

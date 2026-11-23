@@ -125,8 +125,7 @@ export const DATA_CATALOG = [
             summary: "Jusqu'à leur expiration (quelques minutes)",
         },
         earlyDeletion: ['utilisation de la demande'],
-        purgeJob: 'e2ee.expiredRequests', purgeStatus: 'missing', processors: [], export: 'none',
-        gaps: [{ text: "Balayage seulement à l'appel suivant du même utilisateur", lot: 'R1' }],
+        purgeJob: 'e2ee.expiredRequests', purgeStatus: 'running', processors: [], export: 'none',
     },
     {
         id: 'staff.grants', ref: 9, theme: 'account',
@@ -182,11 +181,16 @@ export const DATA_CATALOG = [
         retention: {
             kind: 'fixed', days: 30, orgOverridable: false,
             anchor: { model: 'OrgInvite', field: 'createdAt', when: 'invitation ciblée (e-mail)' },
-            summary: "Jusqu'à leur acceptation ou leur expiration, 30 jours au plus",
+            // Le plafond de 30 jours n'est pas appliqué (voir `gaps`) : la phrase publique n'affirme que ce qui est fait.
+            summary: "Jusqu'à leur acceptation ou leur expiration",
         },
         earlyDeletion: ['acceptation', "expiration ou épuisement d'un lien", "suppression du compte de l'invité"],
-        purgeJob: 'org.expiredInvites', purgeStatus: 'missing', processors: ['smtp'], export: 'metadata',
-        gaps: [{ text: "Les invitations à l'adresse d'un compte supprimé restent", lot: 'R2' }],
+        purgeJob: 'org.expiredInvites', purgeStatus: 'running', processors: ['smtp'], export: 'metadata',
+        gaps: [
+            { text: "Les invitations à l'adresse d'un compte supprimé restent", lot: 'R2' },
+            { text: "Pas encore supprimées : invitations sans date d'expiration et invitations épuisées (le plafond de 30 jours des invitations ciblées n'est pas appliqué)", lot: 'R1' },
+        ],
+        notes: ["La purge ne supprime que les invitations dont la date d'expiration est passée : dans le doute, un lien permanent n'est jamais supprimé"],
     },
     {
         id: 'org.permissions', ref: 14, theme: 'org',
@@ -222,7 +226,7 @@ export const DATA_CATALOG = [
             summary: '7 jours après leur expiration',
         },
         earlyDeletion: ['épuisement du lien'],
-        purgeJob: 'org.expiredThreadInvites', purgeStatus: 'missing', processors: [], export: 'none',
+        purgeJob: 'org.expiredThreadInvites', purgeStatus: 'running', processors: [], export: 'none',
     },
 
     // ───────────────────────── 2.3 Contenus ─────────────────────────
@@ -316,7 +320,7 @@ export const DATA_CATALOG = [
             summary: '2 ans',
         },
         earlyDeletion: ['suppression du compte : identifiants mis à null'],
-        purgeJob: 'content.taskEvents', purgeStatus: 'missing', processors: [], export: 'metadata',
+        purgeJob: 'content.taskEvents', purgeStatus: 'running', processors: [], export: 'metadata',
         gaps: [{ text: 'Pseudonymisation de actorId et targetUserId à la suppression du compte', lot: 'R2' }],
     },
     {
@@ -341,7 +345,7 @@ export const DATA_CATALOG = [
             summary: "1 jour après un évènement ponctuel passé",
         },
         earlyDeletion: ["envoi du rappel d'un évènement ponctuel"],
-        purgeJob: 'calendar.pastReminders', purgeStatus: 'missing', processors: [], export: 'metadata',
+        purgeJob: 'calendar.pastReminders', purgeStatus: 'running', processors: [], export: 'metadata',
     },
     {
         id: 'calendar.grants', ref: 27, theme: 'content',
@@ -355,8 +359,8 @@ export const DATA_CATALOG = [
             summary: "Pendant l'accès ; 30 jours après un refus ou une révocation",
         },
         earlyDeletion: ["compte de l'une des deux parties supprimé"],
-        purgeJob: 'calendar.closedGrants', purgeStatus: 'missing', processors: [], export: 'metadata',
-        gaps: [{ text: "Suppression du partage quand le compte de l'une des deux parties est supprimé", lot: 'R1' }],
+        purgeJob: 'calendar.closedGrants', purgeStatus: 'running', processors: [], export: 'metadata',
+        notes: ["Le partage disparaît avec le compte de l'une des deux parties (cascade du schéma sur ownerId et granteeId)"],
     },
     {
         id: 'calendar.external', ref: 28, theme: 'content',
@@ -385,7 +389,7 @@ export const DATA_CATALOG = [
             summary: "Jusqu'à leur expiration (quelques minutes)",
         },
         earlyDeletion: ['fin de la connexion'],
-        purgeJob: 'calendar.expiredOAuthStates', purgeStatus: 'missing', processors: [], export: 'none',
+        purgeJob: 'calendar.expiredOAuthStates', purgeStatus: 'running', processors: [], export: 'none',
     },
     {
         id: 'calendar.feed', ref: 30, theme: 'content',
@@ -440,9 +444,12 @@ export const DATA_CATALOG = [
             summary: '7 jours (30 jours en cas d\'échec)',
         },
         earlyDeletion: ["traitement du message : adresse IP et user-agent effacés tout de suite"],
-        purgeJob: 'webhook.inbound', purgeStatus: 'missing', processors: [], export: 'none',
-        gaps: [{ model: 'WebhookMessage', text: "Effacement de l'IP et du user-agent dès le traitement", lot: 'R1' }],
-        notes: ['rawPayload en clair, avec IP et user-agent (C2 §3 point 2)'],
+        purgeJob: 'webhook.inbound', purgeStatus: 'running', processors: [], export: 'none',
+        notes: [
+            'rawPayload en clair (C2 §3 point 2) ; adresse IP et user-agent ne sont plus gardés une fois le message traité',
+            "Un message « en attente » depuis plus de 24 h est traité comme un échec (30 jours)",
+            "L'adresse IP reste 90 jours dans le journal de sécurité (webhook.audit, PC68)",
+        ],
     },
     {
         id: 'webhook.audit', ref: 34, theme: 'notifications',
@@ -456,8 +463,8 @@ export const DATA_CATALOG = [
             summary: '90 jours',
         },
         earlyDeletion: [],
-        purgeJob: 'webhook.audit', purgeStatus: 'not_scheduled', processors: [], export: 'metadata',
-        notes: ['purgeOldWebhookAuditLogs (services/webhookAuditCleanup.ts) existe, rien ne la lance'],
+        purgeJob: 'webhook.audit', purgeStatus: 'running', processors: [], export: 'metadata',
+        notes: ['purgeOldWebhookAuditLogs (services/webhookAuditCleanup.ts), bornée, lancée par le moteur de purge'],
     },
     {
         id: 'push.tokens', ref: 35, theme: 'notifications',
@@ -471,8 +478,8 @@ export const DATA_CATALOG = [
             summary: "Supprimés dès qu'ils ne fonctionnent plus, ou après 6 mois sans usage",
         },
         earlyDeletion: ['jeton refusé par le fournisseur : supprimé tout de suite'],
-        purgeJob: 'push.staleTokens', purgeStatus: 'not_scheduled', processors: ['fcm', 'apns'], export: 'metadata',
-        notes: ['cleanupOldAPNSTokens existe (APNs seulement), rien ne la lance ; FCM jamais nettoyé'],
+        purgeJob: 'push.staleTokens', purgeStatus: 'running', processors: ['fcm', 'apns'], export: 'metadata',
+        notes: ['La purge couvre toutes les plateformes (FCM compris) ; cleanupOldAPNSTokens (APNs seulement, non bornée) n\'est plus appelée'],
     },
     {
         id: 'notifications', ref: 36, theme: 'notifications',
@@ -482,16 +489,15 @@ export const DATA_CATALOG = [
         legalBasis: 'contract', legalReviewed: false,
         retention: {
             kind: 'fixed', days: 35, minDays: 35, maxDays: 365, decision: 'PC68', orgOverridable: false,
-            // Ancre PROVISOIRE : updatedAt bouge aussi pour d'autres raisons que la lecture. R1 ajoute
-            // Notification.readAt (le schéma n'est pas dans le périmètre de R0) et le prend comme ancre.
-            anchor: { model: 'Notification', field: 'updatedAt', when: 'lue (ancre provisoire, en attendant readAt)' },
+            // R1 : Notification.readAt est l'ancre des notifications lues. Une ligne lue AVANT l'existence de
+            // readAt (readAt nul) garde updatedAt comme ancre provisoire (voir les notes).
+            anchor: { model: 'Notification', field: 'readAt', when: 'lue' },
             variants: [{ when: 'non lue', days: 180, anchor: { model: 'Notification', field: 'createdAt' }, decision: 'PC68' }],
             summary: 'Lues : 35 jours · non lues : 180 jours',
         },
         earlyDeletion: ["suppression par l'utilisateur", 'ticket SAV supprimé'],
-        purgeJob: 'notifications', purgeStatus: 'missing', processors: ['fcm', 'apns', 'ui_avatars'], export: 'full',
-        gaps: [{ model: 'Notification', text: "Pas de date de lecture : ajouter Notification.readAt et l'utiliser comme ancre des notifications lues (updatedAt est provisoire)", lot: 'R1' }],
-        notes: ['Minimum de 35 jours : couvre le rapport mensuel'],
+        purgeJob: 'notifications', purgeStatus: 'running', processors: ['fcm', 'apns', 'ui_avatars'], export: 'full',
+        notes: ['Minimum de 35 jours : couvre le rapport mensuel', 'Lignes lues avant la date de lecture : ancre provisoire updatedAt (readAt nul)'],
     },
 
     // ───────────────────────── 2.5 Synco AI ─────────────────────────
@@ -598,8 +604,8 @@ export const DATA_CATALOG = [
             summary: '30 jours après la fin du plan',
         },
         earlyDeletion: ['suppression de la conversation', "fin du plan : lien vers les objets créés effacé (PC56)"],
-        purgeJob: 'ai.actionPlans', purgeStatus: 'missing', processors: [], export: 'metadata',
-        gaps: [{ text: 'Purge des plans après 30 jours : non faite (seul le lien vers les objets créés part, PC56)', lot: 'R1' }],
+        purgeJob: 'ai.actionPlans', purgeStatus: 'running', processors: [], export: 'metadata',
+        notes: ['Seuls les plans terminés sont supprimés ; la durée est la seule réglable par organisation (PrivacyRetentionOverride)'],
     },
     {
         id: 'ai.runtimes', ref: 45, theme: 'ai',
@@ -627,9 +633,9 @@ export const DATA_CATALOG = [
             summary: "Jusqu'à leur expiration ou leur révocation",
         },
         earlyDeletion: ['révocation ou expiration : enveloppe et entrées effacées tout de suite'],
-        purgeJob: 'ai.closedDelegations', purgeStatus: 'missing', processors: [], export: 'metadata',
-        notes: ['La ligne (mandat public) reste tant qu\'une ThreadKey y renvoie'],
-        gaps: [{ text: 'Enveloppe wrap révoquée gardée pour toujours', lot: 'R1' }, { text: 'Suppression du compte : runtime non prévenu (delegation.revoked)', lot: 'R2' }],
+        purgeJob: 'ai.closedDelegations', purgeStatus: 'running', processors: [], export: 'metadata',
+        notes: ['La ligne (mandat public) reste tant qu\'une ThreadKey y renvoie ; son enveloppe wrap est vidée une fois la délégation close'],
+        gaps: [{ text: 'Suppression du compte : runtime non prévenu (delegation.revoked)', lot: 'R2' }],
     },
     {
         id: 'ai.authorizations', ref: 47, theme: 'ai',
@@ -643,8 +649,8 @@ export const DATA_CATALOG = [
             summary: 'Tant qu\'elle est active ; 90 jours après sa révocation',
         },
         earlyDeletion: ['conversation supprimée', 'compte supprimé'],
-        purgeJob: 'ai.revokedAuthorizations', purgeStatus: 'missing', processors: [], export: 'metadata',
-        gaps: [{ text: 'Suppression des autorisations à la suppression de la conversation ou du compte', lot: 'R1' }],
+        purgeJob: 'ai.revokedAuthorizations', purgeStatus: 'running', processors: [], export: 'metadata',
+        notes: ['Supprimées avec la conversation, la délégation ou le compte (cascades du schéma)'],
     },
 
     // ───────────────────────── 2.6 SAV, conformité ─────────────────────────
@@ -660,7 +666,7 @@ export const DATA_CATALOG = [
             summary: '1 an après la clôture [À VALIDER PAR UN JURISTE]',
         },
         earlyDeletion: ['suppression du compte'],
-        purgeJob: 'support.closedTickets', purgeStatus: 'missing', processors: [], export: 'ciphertext_and_metadata',
+        purgeJob: 'support.closedTickets', purgeStatus: 'running', processors: [], export: 'ciphertext_and_metadata',
         notes: ['Durée « preuve » : à valider par un juriste avant la production (PC68)'],
     },
     {
@@ -745,7 +751,7 @@ export const DATA_CATALOG = [
     {
         id: 'privacy.settings', ref: 56, theme: 'support',
         label: 'Réglages et suivi des suppressions automatiques', purpose: 'Piloter les purges',
-        models: [], plannedModels: ['PrivacyRetentionOverride', 'PrivacyJobRun', 'PrivacySizeSnapshot'],
+        models: ['PrivacyRetentionOverride', 'PrivacyJobRun'], plannedModels: ['PrivacySizeSnapshot'],
         personal: 'pseudonymous', protection: ['clear'],
         legalBasis: 'legitimate_interest', legalReviewed: false,
         retention: {
@@ -755,6 +761,7 @@ export const DATA_CATALOG = [
         },
         earlyDeletion: [],
         purgeJob: 'privacy.jobRuns', purgeStatus: 'planned', processors: [], export: 'none',
+        notes: ['PrivacyJobRun garde UNE ligne par purge (dernier passage), sans donnée personnelle : rien à purger tant que PrivacySizeSnapshot (R3) n\'existe pas'],
     },
     {
         id: 'admin.legacy', ref: 57, theme: 'support',

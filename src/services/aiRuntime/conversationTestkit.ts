@@ -40,7 +40,7 @@ const MODELS: Record<string, ModelDef> = {
         uniques: [['id'], ['activeOrgId']],
     },
     aiRuntimeDelegation: {
-        defaults: () => ({ status: 'active', activeKey: null, revokedAt: null, revokedReason: null, runtimeStatus: null, mandateVersion: 1, mode: 'plan', ownerRsaSpkiHex: null }),
+        defaults: () => ({ status: 'active', activeKey: null, revokedAt: null, revokedReason: null, runtimeStatus: null, mandateVersion: 1, mode: 'plan', ownerRsaSpkiHex: null, wrapPurgedAt: null }),
         uniques: [['id'], ['activeKey']],
     },
     aiRuntimeDelegationEntry: {
@@ -89,6 +89,26 @@ const MODELS: Record<string, ModelDef> = {
     identityTransition: { defaults: () => ({}), uniques: [['id'], ['userId', 'seq']], id: nextCuid },
     message: { defaults: () => ({ senderId: null }), uniques: [['id']], id: nextCuid },
     encryptedSearchIndex: { defaults: () => ({ threadId: null, userId: null }), uniques: [['id']] },
+    // Purges RGPD (R1)
+    privacyJobRun: {
+        defaults: () => ({ leaseUntil: null, leaseHolder: null, lastStartedAt: null, lastSuccessAt: null, lastDeleted: 0, lastErrorCode: null, consecutiveFailures: 0, backlog: 0 }),
+        uniques: [['jobId']],
+    },
+    privacyRetentionOverride: { defaults: () => ({ orgId: null }), uniques: [['id'], ['dataTypeId', 'orgId']] },
+    notification: { defaults: () => ({ isRead: false, readAt: null, isSent: false }), uniques: [['id']] },
+    notificationToken: { defaults: () => ({ isActive: true, lastUsedAt: null, deviceId: null }), uniques: [['id']] },
+    webhookMessage: { defaults: () => ({ status: 'pending', senderIp: null, userAgent: null, receivedAt: new Date(), processedAt: null }), uniques: [['id']] },
+    webhookAuditLog: { defaults: () => ({}), uniques: [['id']] },
+    deviceLinkRequest: { defaults: () => ({}), uniques: [['id']] },
+    pinResetRequest: { defaults: () => ({ attempts: 0, verifiedAt: null }), uniques: [['userId']] },
+    orgInvite: { defaults: () => ({ expiresAt: null, maxUses: null, uses: 0 }), uniques: [['id']] },
+    threadInvite: { defaults: () => ({ maxUses: null, uses: 0 }), uniques: [['id']] },
+    eventReminder: { defaults: () => ({ remindAt: null, sent: false }), uniques: [['id']] },
+    calendarEvent: { defaults: () => ({}), uniques: [['id']] },
+    externalCalendarOAuthState: { defaults: () => ({}), uniques: [['id']] },
+    taskEvent: { defaults: () => ({}), uniques: [['id']] },
+    supportTicket: { defaults: () => ({ status: 'PENDING', closedAt: null }), uniques: [['id']] },
+    calendarAccessGrant: { defaults: () => ({ status: 'PENDING', respondedAt: null }), uniques: [['id']] },
 };
 
 /** Créations imbriquées prises en charge (`data: { e2eeKeys: { create: [...] } }`). */
@@ -209,7 +229,7 @@ export class UniqueViolation extends Error {
     }
 }
 
-interface FindArgs { where?: Record<string, unknown>; select?: Record<string, unknown>; orderBy?: unknown; take?: number; skip?: number }
+interface FindArgs { where?: Record<string, unknown>; select?: Record<string, unknown>; orderBy?: unknown; take?: number; skip?: number; cursor?: Record<string, unknown> }
 
 class FakeDelegate {
     constructor(private readonly db: FakeDb, private readonly model: string) {}
@@ -234,7 +254,7 @@ class FakeDelegate {
             else if (isPlainObject(v) && 'set' in v) next[k] = v.set;
             else next[k] = structuredClone(v);
         }
-        if ('updatedAt' in row || this.model !== 'aiChatInboxItem') next.updatedAt = this.db.now();
+        if (!('updatedAt' in data) && ('updatedAt' in row || this.model !== 'aiChatInboxItem')) next.updatedAt = this.db.now();
         return next;
     }
 
@@ -265,9 +285,15 @@ class FakeDelegate {
 
     /** Lignes qui satisfont `where`, y compris le filtre de relation `plan: { … }` d'une ligne d'action (statut du plan parent). */
     private matching(where: Record<string, unknown> | undefined): Row[] {
-        const { plan: planWhere, ...own } = where ?? {};
+        const { plan: planWhere, event: eventWhere, delegation: delegationWhere, ...own } = where ?? {};
         return this.rows.filter(
             (r) => matchWhere(r, own)
+                && (eventWhere === undefined
+                    || (this.model === 'eventReminder' && isPlainObject(eventWhere)
+                        && this.db.table('calendarEvent').some((e) => e.id === r.eventId && matchWhere(e, eventWhere))))
+                && (delegationWhere === undefined
+                    || (this.model === 'aiRuntimeDelegationEntry' && isPlainObject(delegationWhere)
+                        && this.db.table('aiRuntimeDelegation').some((d) => d.id === r.delegationId && matchWhere(d, delegationWhere))))
                 && (planWhere === undefined
                     || (this.model === 'aiActionPlanAction' && isPlainObject(planWhere)
                         && this.db.table('aiActionPlan').some((p) => p.id === r.planId && matchWhere(p, planWhere)))),
@@ -281,13 +307,17 @@ class FakeDelegate {
 
     async findMany(args: FindArgs = {}): Promise<Row[]> {
         let rows = sortRows(this.matching(args.where), args.orderBy);
+        if (args.cursor) {
+            const at = rows.findIndex((r) => matchWhere(r, args.cursor));
+            rows = at < 0 ? [] : rows.slice(at);
+        }
         if (args.skip) rows = rows.slice(args.skip);
         if (args.take !== undefined) rows = rows.slice(0, args.take);
         return rows.map((r) => pick(r, args.select));
     }
 
     async count(args: { where?: Record<string, unknown> } = {}): Promise<number> {
-        return this.rows.filter((r) => matchWhere(r, args.where)).length;
+        return this.matching(args.where).length;
     }
 
     async create(args: { data: Record<string, unknown>; select?: Record<string, unknown> }): Promise<Row> {
@@ -374,7 +404,8 @@ class FakeDelegate {
     }
 
     async deleteMany(args: { where?: Record<string, unknown> } = {}): Promise<{ count: number }> {
-        const keep = this.rows.filter((r) => !matchWhere(r, args.where));
+        const doomed = new Set(this.matching(args.where));
+        const keep = this.rows.filter((r) => !doomed.has(r));
         const count = this.rows.length - keep.length;
         this.db.setTable(this.model, keep);
         return { count };

@@ -2,6 +2,8 @@ import { Server, Socket } from 'socket.io';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
 import { sendPushNotification } from '../../services/notificationService.js';
+import { markNotificationRead } from '../../privacy/markRead.js';
+import { markReadData } from '../../privacy/earlyDeletion.js';
 
 // Schéma de validation
 const SendNotificationSchema = z.object({
@@ -138,13 +140,9 @@ export default (io: Server, socket: Socket) => {
         const userId = socket.data.userId;
         const { notificationId } = validated;
 
-        await prisma.notification.update({
-          where: {
-            id: notificationId,
-            userId
-          },
-          data: { isRead: true }
-        });
+        if (!(await markNotificationRead(prisma, { id: notificationId, userId }))) {
+          throw new Error('Notification not found');
+        }
 
         callback({
           success: true,
@@ -202,7 +200,7 @@ export default (io: Server, socket: Socket) => {
             userId,
             isRead: false
           },
-          data: { isRead: true }
+          data: markReadData()
         });
 
         callback({
@@ -261,8 +259,8 @@ export default (io: Server, socket: Socket) => {
 
         if (toMark.length > 0) {
           await prisma.notification.updateMany({
-            where: { id: { in: toMark } },
-            data: { isRead: true }
+            where: { id: { in: toMark }, isRead: false },
+            data: markReadData()
           });
         }
 
@@ -302,8 +300,8 @@ export default (io: Server, socket: Socket) => {
 
         if (toMark.length > 0) {
           await prisma.notification.updateMany({
-            where: { id: { in: toMark } },
-            data: { isRead: true }
+            where: { id: { in: toMark }, isRead: false },
+            data: markReadData()
           });
         }
 
@@ -345,8 +343,8 @@ export default (io: Server, socket: Socket) => {
 
         if (toMark.length > 0) {
           await prisma.notification.updateMany({
-            where: { id: { in: toMark } },
-            data: { isRead: true }
+            where: { id: { in: toMark }, isRead: false },
+            data: markReadData()
           });
         }
 

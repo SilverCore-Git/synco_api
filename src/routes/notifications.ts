@@ -14,6 +14,8 @@ import {
   SetMuteSchema
 } from '../schemas/notifications.js';
 import { parseNotificationPrefs } from '../services/notificationService.js';
+import { markNotificationRead } from '../privacy/markRead.js';
+import { markReadData } from '../privacy/earlyDeletion.js';
 
 // Garde-fou contre un JSON de préférences qui gonflerait sans fin.
 const MAX_MUTED_PER_KIND = 500;
@@ -296,14 +298,14 @@ router.patch('/:id/read', authMiddleware, validateNotificationOwnership, async (
   try {
     const id = String(req.params.id);
 
-    const notification = await prisma.notification.update({
-      where: { id },
-      data: { isRead: true }
-    });
+    if (!(await markNotificationRead(prisma, { id }))) {
+      res.status(404).json({ error: 'Notification not found' });
+      return;
+    }
 
     res.json({
-      id: notification.id,
-      isRead: notification.isRead
+      id,
+      isRead: true
     });
   } catch (error) {
     console.error('Error marking notification as read:', error);
@@ -321,7 +323,7 @@ router.patch('/read-all', authMiddleware, async (req: Request, res: Response): P
         userId,
         isRead: false
       },
-      data: { isRead: true }
+      data: markReadData()
     });
 
     res.json({ count: result.count });

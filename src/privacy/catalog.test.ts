@@ -37,8 +37,6 @@ const AWAITING_PARALLEL_LOTS: Readonly<Record<string, { readonly entry: string; 
     PrivacyAdminLog: { entry: 'privacy.adminLog', lot: 'R3' },
     PrivacyExport: { entry: 'privacy.exports', lot: 'R4' },
     DeletedSubject: { entry: 'privacy.tombstones', lot: 'R2' },
-    PrivacyRetentionOverride: { entry: 'privacy.settings', lot: 'R1' },
-    PrivacyJobRun: { entry: 'privacy.settings', lot: 'R1' },
     PrivacySizeSnapshot: { entry: 'privacy.settings', lot: 'R3' },
 };
 
@@ -267,14 +265,14 @@ describe('catalogue : durées', () => {
         }
     });
 
-    test('notifications lues : updatedAt est une ancre provisoire, readAt attendu de R1', () => {
+    test('notifications lues : readAt est l\'ancre (R1), updatedAt reste provisoire pour les lignes sans readAt', () => {
         const notifications = entries.find((entry) => entry.id === 'notifications');
-        expect(notifications?.retention.anchor).toMatchObject({ model: 'Notification', field: 'updatedAt' });
-        expect(notifications?.retention.anchor?.when).toContain('provisoire');
-        expect(notifications?.gaps?.some((gap) => gap.lot === 'R1' && gap.text.includes('readAt'))).toBe(true);
+        expect(notifications?.retention.anchor).toMatchObject({ model: 'Notification', field: 'readAt' });
+        expect(notifications?.purgeStatus).toBe('running');
+        expect(notifications?.notes?.some((note) => note.includes('updatedAt'))).toBe(true);
     });
 
-    test('PC50 : évènements de suppression anticipée, purges confiées à R1', () => {
+    test('PC50 : évènements de suppression anticipée', () => {
         const expected: Readonly<Record<string, string>> = {
             'ai.authorizations': 'conversation supprimée',
             'calendar.grants': "compte de l'une des deux parties supprimé",
@@ -284,9 +282,11 @@ describe('catalogue : durées', () => {
         for (const [id, event] of Object.entries(expected)) {
             const entry = entries.find((candidate) => candidate.id === id);
             expect(entry?.earlyDeletion.some((candidate) => candidate.includes(event)), id).toBe(true);
-            expect(entry?.gaps?.some((gap) => gap.lot === 'R1'), id).toBe(true);
         }
         expect(entries.find((entry) => entry.id === 'ai.authorizations')?.earlyDeletion).toContain('compte supprimé');
+        // R1 : ces trous sont comblés (cascade du schéma ou purge) ; seul le journal des politiques reste ouvert.
+        const stillOpenForR1 = entries.filter((entry) => entry.gaps?.some((gap) => gap.lot === 'R1')).map((entry) => entry.id);
+        expect(stillOpenForR1).toEqual(['org.invites', 'ai.inbox', 'ai.policyEvents']);
     });
 
     test('PC56 : le lien vers les objets créés part à la fin du plan', () => {
