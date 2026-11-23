@@ -73,9 +73,9 @@ export async function webhookLogger(req: Request, res: Response, next: NextFunct
         method: req.method,
         path: req.path,
         statusCode: responseStatusCode,
-        durationMs: duration,
-        userAgent: req.get('User-Agent'),
-        ip: getClientIp(req)
+        durationMs: duration
+        // Ni IP ni user-agent ici : ils sont déjà dans les colonnes `ipAddress` / `userAgent` (90 j, PC68),
+        // ne pas les répéter en clair dans le JSON.
       };
       
       // Ajouter des infos spécifiques selon le type de requête

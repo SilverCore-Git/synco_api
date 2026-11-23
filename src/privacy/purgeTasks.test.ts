@@ -55,15 +55,16 @@ describe('notifications (point 1) : lues 35 j après la lecture, non lues 180 j 
 });
 
 describe('webhooks reçus (point 2) : 7 j une fois traités, 30 j en échec', () => {
-    test('traités après 7 j, en échec après 30 j, « pending » jamais', async () => {
+    test('traités après 7 j, en échec ou « pending » après 30 j', async () => {
         const msg = (id: string, status: string, days: number): void => { fake.seed('webhookMessage', { id, webhookId: 'w', rawPayload: {}, status, receivedAt: ago(days) }); };
         msg('done-old', 'processed', 8);
         msg('done-new', 'processed', 6);
         msg('failed-mid', 'failed', 20);
         msg('failed-old', 'failed', 31);
-        msg('pending-old', 'pending', 400);
+        msg('pending-old', 'pending', 31); // traitement mort : traité comme un échec
+        msg('pending-recent', 'pending', 2);
         expect((await run('webhook.inbound')).status).toBe('ran');
-        expect(ids('webhookMessage')).toEqual(['done-new', 'failed-mid', 'pending-old']);
+        expect(ids('webhookMessage')).toEqual(['done-new', 'failed-mid', 'pending-recent']);
     });
 });
 

@@ -29,4 +29,14 @@ describe('PC50 : suppression anticipée, sans attendre la purge', () => {
         expect(webhookSenderMeta('pending', meta)).toEqual(meta);
         expect(PROCESSED_WEBHOOK_CLEARED).toEqual({ senderIp: null, userAgent: null });
     });
+
+    test('le contrôleur passe le message pending en failed sur erreur, et le logger n\'écrit ni IP ni user-agent dans metadata', () => {
+        const controller = readFileSync(new URL('../controllers/webhooks.ts', import.meta.url).pathname, 'utf8');
+        expect(controller).toMatch(/pendingMessageId = webhookMessage\.id/);
+        expect(controller).toMatch(/status: 'failed', errorMessage: 'processing_failed'/);
+        expect(controller).not.toMatch(/logWebhookMessage\(/);
+        const logger = readFileSync(new URL('../middleware/webhookLogger.ts', import.meta.url).pathname, 'utf8');
+        const metadata = logger.slice(logger.indexOf('const metadata'), logger.indexOf('// Ajouter des infos'));
+        expect(metadata).not.toMatch(/userAgent:|ip:/);
+    });
 });

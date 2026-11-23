@@ -447,7 +447,8 @@ export const DATA_CATALOG = [
         purgeJob: 'webhook.inbound', purgeStatus: 'running', processors: [], export: 'none',
         notes: [
             'rawPayload en clair (C2 §3 point 2) ; adresse IP et user-agent ne sont plus gardés une fois le message traité',
-            "Un message encore « en attente » n'est jamais supprimé par la purge",
+            "Un message « en attente » depuis plus de 24 h est traité comme un échec (30 jours)",
+            "L'adresse IP reste 90 jours dans le journal de sécurité (webhook.audit, PC68)",
         ],
     },
     {

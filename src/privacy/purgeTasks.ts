@@ -74,8 +74,9 @@ const notificationsTask: PurgeTask = {
 // ───────────────────────── 2. Webhooks reçus (point 2) ─────────────────────────
 
 /**
- * Traités : 7 jours après réception. En échec : 30 jours. Un message encore `pending` n'est JAMAIS
- * supprimé ici (état non prévu par le catalogue : dans le doute, on garde).
+ * Traités : 7 jours après réception. En échec : 30 jours. Un message `pending` de plus de 24 h est
+ * un traitement mort (le contrôleur passe désormais en `failed` sur erreur) : traité comme `failed`.
+ * Le délai de 30 jours (très au-delà de 24 h) garantit qu'un traitement en cours n'est jamais touché.
  */
 const webhookInboundTask: PurgeTask = {
     id: 'webhook.inbound',
@@ -84,7 +85,7 @@ const webhookInboundTask: PurgeTask = {
     async run(ctx) {
         const clauses: Prisma.WebhookMessageWhereInput[] = [
             { status: 'processed', receivedAt: { lt: cutoffOf(ctx.now, catalogDays('webhook.inbound')) } },
-            { status: 'failed', receivedAt: { lt: cutoffOf(ctx.now, catalogVariantDays('webhook.inbound', 'échec')) } },
+            { status: { in: ['failed', 'pending'] }, receivedAt: { lt: cutoffOf(ctx.now, catalogVariantDays('webhook.inbound', 'échec')) } },
         ];
         let total = NO_RESULT;
         for (const where of clauses) {
