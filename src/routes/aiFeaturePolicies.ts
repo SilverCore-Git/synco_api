@@ -13,6 +13,7 @@ import {
     optOut,
     removeMembers,
     setMode,
+    setModeList,
     MEMBER_WRITE_MAX,
 } from '@/services/aiRuntime/featurePolicyService.js';
 import type { PermissionResult } from '@/utils/getPermission.js';
@@ -24,7 +25,8 @@ import type { PermissionResult } from '@/utils/getPermission.js';
  * orgBanMiddleware et aiLimiter). Gardes au niveau de chaque route (jamais de `router.use()` qui répond).
  *
  *   GET    /                                  [admin]  { policies: [{ feature, mode, memberCount, enabledCount, updatedAt, updatedBy }] }
- *   PUT    /:feature                          [admin]  { mode } → { feature, mode, revoked }        400 · 403 · 404 · 409 feature_reserved
+ *   PUT    /:feature                          [admin]  { mode } | { mode: 'list', userIds: [1..100] } → { feature, mode, revoked }  400 · 403 · 404 · 409 feature_reserved
+ *                                                       (avec userIds : mode + membres en UNE transaction ; retrait §11.4 hors liste seulement)
  *   GET    /:feature/members                  [admin]  ?after=&limit=1..100&q= → { members: [{ userId, addedAt, enabled }], next }
  *   POST   /:feature/members                  [admin]  { userIds: [1..100] } (membres de l'org) → { added }  409 policy_not_list (mode ≠ list)
  *   POST   /:feature/members/remove           [admin]  { userIds: [1..100] } → { removed, revoked }
@@ -39,8 +41,12 @@ import type { PermissionResult } from '@/utils/getPermission.js';
 
 const isAdmin = (perm: PermissionResult | null): boolean => !!perm && (perm.isOwner || perm.permissions['ORG_AI'] === true);
 
-const modeBody = z.object({ mode: z.enum(['all', 'none', 'list']) }).strict();
 const ID = /^[A-Za-z0-9_:.@+-]{1,200}$/;
+// `userIds` n'accompagne que `list` : passage en liste ET membres en une transaction (§11.4).
+const modeBody = z.union([
+    z.object({ mode: z.enum(['all', 'none']) }).strict(),
+    z.object({ mode: z.literal('list'), userIds: z.array(z.string().regex(ID)).min(1).max(MEMBER_WRITE_MAX).optional() }).strict(),
+]);
 const userIdsBody = z.object({ userIds: z.array(z.string().regex(ID)).min(1).max(MEMBER_WRITE_MAX) }).strict();
 const optInBody = z.object({ warningVersion: z.number().int().min(1).max(1_000_000) }).strict();
 const membersQuery = z.object({
@@ -161,7 +167,9 @@ export function createAiFeaturePoliciesRouter(deps: ConversationDeps = defaultCo
             if (!feature) return;
             const body = modeBody.safeParse(req.body);
             if (!body.success || !POLICY_MODES.includes(body.data.mode)) return sendL03Error(res, 'invalid_body');
-            const r = await setMode(ctx, orgOf(req), feature, body.data.mode, userOf(req));
+            const r = body.data.mode === 'list' && body.data.userIds
+                ? await setModeList(ctx, orgOf(req), feature, body.data.userIds, userOf(req))
+                : await setMode(ctx, orgOf(req), feature, body.data.mode, userOf(req));
             if (!r.ok) return sendL03Error(res, r.code);
             res.json(r.value);
         } catch (error) {

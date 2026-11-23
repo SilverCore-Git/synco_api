@@ -277,6 +277,60 @@ export async function setMode(
     return ok({ feature, mode, revoked });
 }
 
+/**
+ * `PUT /:feature` `{ mode: 'list', userIds }` : passage en liste ET membres en UNE transaction (12 §11.4). Depuis `all`
+ * ou `none`, la liste devient `userIds` et le retrait du mode autonome ne touche que les personnes HORS de la liste
+ * (jamais celles qui la gardent). Déjà en `list` : les `userIds` sont ajoutés, personne n'est retiré.
+ */
+export async function setModeList(
+    ctx: ServiceCtx,
+    orgId: string,
+    feature: ActiveFeature,
+    userIds: readonly string[],
+    actorId: string,
+): Promise<Result<{ feature: ActiveFeature; mode: 'list'; revoked: number; added: number }>> {
+    const ids = unique(userIds);
+    let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
+    let changed = false;
+    let added = 0;
+    try {
+        await ctx.db.$transaction(async (tx) => {
+            const members = await tx.orgMember.findMany({ where: { organizationId: orgId, userId: { in: ids } }, select: { userId: true } });
+            if (members.length !== ids.length) throw new AbortTx('invalid_body');
+            const eff = await readEffectivePolicy(tx, orgId, feature);
+            await ensureRow(tx, orgId, feature, eff, actorId);
+            if (eff.mode !== 'list') {
+                changed = true;
+                await tx.aiFeaturePolicy.updateMany({ where: { orgId, feature }, data: { mode: 'list', updatedBy: actorId } });
+                await tx.aiFeaturePolicyEvent.create({ data: { orgId, feature, type: 'mode_changed', actorId, fromMode: eff.mode, toMode: 'list', removedCount: null } });
+            } else {
+                // Verrou de ligne (cf. addMembers) : le plafond se compte après les ajouts concurrents.
+                await tx.aiFeaturePolicy.updateMany({ where: { orgId, feature }, data: { updatedBy: actorId } });
+            }
+            const already = new Set(
+                (await tx.aiFeaturePolicyMember.findMany({ where: { orgId, feature, userId: { in: ids } }, select: { userId: true } })).map((m) => m.userId),
+            );
+            const fresh = ids.filter((id) => !already.has(id));
+            if ((await tx.aiFeaturePolicyMember.count({ where: { orgId, feature } })) + fresh.length > FEATURE_LIST_MAX_MEMBERS) throw new AbortTx('invalid_body');
+            if (fresh.length) {
+                await tx.aiFeaturePolicyMember.createMany({ data: fresh.map((userId) => ({ orgId, feature, userId })), skipDuplicates: true });
+                await tx.aiFeaturePolicyEvent.createMany({ data: fresh.map((userId) => ({ orgId, feature, type: 'member_added', actorId, userId })) });
+            }
+            added = fresh.length;
+            if (changed && feature === 'autonomous_mode' && eff.mode === 'all') {
+                effects = await withdrawAutonomy(tx, ctx.now, orgId, actorId, { exceptUserIds: ids, removeOptIns: true });
+            }
+        }, TX_OPTIONS);
+    } catch (error) {
+        if (error instanceof AbortTx) return err(error.code);
+        throw error;
+    }
+    await runWithdrawalEffects(ctx, orgId, effects);
+    let revoked = effects.delegations.length;
+    if (feature === 'runtime_mode' && changed) revoked = await enforceRuntime(ctx, orgId);
+    return ok({ feature, mode: 'list', revoked, added });
+}
+
 /** `member_not_allowed` : révocation existante des délégations des membres qui ne sont plus autorisés. */
 async function enforceRuntime(ctx: ServiceCtx, orgId: string): Promise<number> {
     try {
