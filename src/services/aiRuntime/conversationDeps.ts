@@ -152,7 +152,10 @@ export const defaultConversationDeps: ConversationDeps = {
         // createAndSendNotification : notification persistée (centre de notifications), push FCM (web et
         // Android) et APNS (iOS) selon les préférences de l'utilisateur (`push`, `mentionsOnly`, `sound`),
         // e-mail seulement en mode « tout » (notificationService.ts).
-        const { createAndSendNotification } = await import('@/services/notificationService.js');
+        const { createAndSendNotification, isAgentNotificationEnabled, parseNotificationPrefs } = await import('@/services/notificationService.js');
+        // Catégorie « Agent IA » (PC25) : un cas désactivé ne produit ni notification, ni push, ni évènement de bulle.
+        const owner = await (await import('@/lib/prisma.js')).prisma.user.findUnique({ where: { id: userId }, select: { notificationPreferences: true } });
+        if (!isAgentNotificationEnabled(parseNotificationPrefs(owner?.notificationPreferences), type)) return;
         const text = PUSH_TEXT[type];
         const notification = await createAndSendNotification({
             userId,

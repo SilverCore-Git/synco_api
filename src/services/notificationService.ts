@@ -36,7 +36,56 @@ export type EmailMode = 'all' | 'mentions';
  */
 export type MuteMap = Record<string, string | null>;
 
+/**
+ * Catégorie « Agent IA » (PC25) : un interrupteur par cas de notification de l'agent. Tout est actif par défaut ;
+ * `enabled: false` coupe la catégorie entière. Pilote la notification (centre, push, bulle) de Synco AI.
+ */
+export interface AgentNotificationPrefs {
+  enabled: boolean;
+  /** AI_AWAITING_USER */
+  question: boolean;
+  /** AI_AWAITING_CONFIRMATION */
+  plan: boolean;
+  /** AI_AWAITING_KEY */
+  missingKey: boolean;
+  /** AI_TURN_DONE */
+  done: boolean;
+  /** AI_FAILED */
+  failed: boolean;
+}
+
+export type AgentNotificationCase = Exclude<keyof AgentNotificationPrefs, 'enabled'>;
+
+/** Type de notification de l'agent → cas. AI_AUTONOMY_WITHDRAWN (décision d'org) n'y figure pas : toujours envoyée. */
+const AGENT_CASE_BY_TYPE: Record<string, AgentNotificationCase> = {
+  AI_AWAITING_USER: 'question',
+  AI_AWAITING_CONFIRMATION: 'plan',
+  AI_AWAITING_KEY: 'missingKey',
+  AI_TURN_DONE: 'done',
+  AI_FAILED: 'failed',
+};
+
+export function parseAgentNotificationPrefs(raw: unknown): AgentNotificationPrefs {
+  const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  return {
+    enabled: p.enabled !== false,
+    question: p.question !== false,
+    plan: p.plan !== false,
+    missingKey: p.missingKey !== false,
+    done: p.done !== false,
+    failed: p.failed !== false,
+  };
+}
+
+/** Faut-il notifier ce type de l'agent à cet utilisateur ? Un type hors catégorie (retrait d'autonomie) passe toujours. */
+export function isAgentNotificationEnabled(prefs: NotificationPrefs, type: string): boolean {
+  const c = AGENT_CASE_BY_TYPE[type];
+  if (!c) return true;
+  return prefs.agent.enabled && prefs.agent[c];
+}
+
 export interface NotificationPrefs {
+  agent: AgentNotificationPrefs;
   push: boolean;
   email: boolean;
   sound: boolean;
@@ -61,6 +110,7 @@ function parseMuteMap(raw: unknown, now: number): MuteMap {
 export function parseNotificationPrefs(raw: unknown, now: number = Date.now()): NotificationPrefs {
   const p: any = raw && typeof raw === 'object' ? raw : {};
   return {
+    agent: parseAgentNotificationPrefs(p.agent),
     push: p.push !== false,
     email: p.email !== false,
     sound: p.sound !== false,
