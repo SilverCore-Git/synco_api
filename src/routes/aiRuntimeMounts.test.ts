@@ -60,6 +60,11 @@ const USER_SPEC: Record<keyof AiRuntimeUserRouters, { owner: string; prefix: str
             ['get', '/:feature/members'], ['post', '/:feature/members'], ['post', '/:feature/members/remove'], ['get', '/:feature/events'],
         ],
     },
+    plans: {
+        owner: 'L13b:aiRuntimePlansSummary',
+        prefix: '/api/orgs/o1/ai/plans',
+        routes: [['get', '/summary']],
+    },
     tickets: {
         owner: 'L02:aiRuntimeTickets',
         prefix: '/api/orgs/o1/ai',
@@ -140,6 +145,7 @@ function userProbes(): AiRuntimeUserRouters {
         delegations: probe(USER_SPEC.delegations.owner, USER_SPEC.delegations.routes),
         admin: probe(USER_SPEC.admin.owner, USER_SPEC.admin.routes),
         policies: probe(USER_SPEC.policies.owner, USER_SPEC.policies.routes),
+        plans: probe(USER_SPEC.plans.owner, USER_SPEC.plans.routes),
         tickets: probe(USER_SPEC.tickets.owner, USER_SPEC.tickets.routes),
     };
 }
