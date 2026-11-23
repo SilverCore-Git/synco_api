@@ -8,6 +8,10 @@ import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 
 const router = Router({ mergeParams: true });
 
+function isE2eeBlob(v: unknown): v is { isE2EE: true } {
+    return typeof v === 'object' && v !== null && !Array.isArray(v) && (v as { isE2EE?: unknown }).isE2EE === true;
+}
+
 // Check permissions middleware (must be called after authMiddleware)
 const checkOrgMember = async (req: Request, res: Response, next: Function) => {
     try {
@@ -107,10 +111,13 @@ router.get('/:sessionId', async (req: Request, res: Response): Promise<void> => 
             return;
         }
 
-        let messages: any[] = [];
+        let messages: unknown = [];
         try {
-            const parsed = JSON.parse(session.messages);
+            const parsed: unknown = JSON.parse(session.messages);
             if (Array.isArray(parsed)) messages = parsed;
+            // Blob E2EE du régime `client` (enveloppe chiffrée par l'appareil) : rendu tel quel, le
+            // serveur ne le lit pas. Sans lui l'historique reviendrait vide.
+            else if (isE2eeBlob(parsed)) messages = parsed;
         } catch { /* messages reste [] */ }
 
         res.json({ ...session, messages });
