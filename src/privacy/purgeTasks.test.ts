@@ -181,6 +181,25 @@ describe('délégations closes (point 7) : enveloppe vidée, ligne gardée', () 
     });
 });
 
+describe('délégation redevenue active entre la lecture et la suppression (revue R1, point 7)', () => {
+    test('ses entrées ne sont pas supprimées', async () => {
+        fake.seed('aiRuntimeDelegation', { id: 'd', runtimeId: 'r', orgId: 'o', userId: 'u', scope: 'org', issuedAt: ago(5), expiresAt: ahead(5), wrap: 'srd1.secret', mandateSignature: 's', wrapHash: 'h', status: 'revoked', activeKey: null, updatedAt: ago(1) });
+        fake.seed('aiRuntimeDelegationEntry', { delegationId: 'd', kind: 'thread', ref: 'x', version: 1, ciphertext: 'c', writtenBy: 'client' });
+        const task = PURGE_TASKS.find((candidate) => candidate.id === 'ai.closedDelegations');
+        if (!task) throw new Error('tâche absente');
+        const svc = await makeCtx(deps);
+        const db = svc.db;
+        const findMany = db.aiRuntimeDelegation.findMany.bind(db.aiRuntimeDelegation);
+        db.aiRuntimeDelegation.findMany = (async (args: Parameters<typeof findMany>[0]) => {
+            const found = await findMany(args);
+            for (const row of fake.rows('aiRuntimeDelegation')) row.status = 'active'; // réactivée juste après la lecture
+            return found;
+        }) as typeof findMany;
+        await runPurgeTask(task, svc);
+        expect(fake.rows('aiRuntimeDelegationEntry').length).toBe(1);
+    });
+});
+
 describe('types sans durée (point 10)', () => {
     test('historique des tâches : 2 ans', async () => {
         fake.seed('taskEvent', { id: 'old', taskId: 't', organizationId: 'o', type: 'CREATED', createdAt: ago(731) });

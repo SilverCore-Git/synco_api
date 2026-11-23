@@ -260,7 +260,7 @@ const closedDelegationsTask: PurgeTask = {
         return purgeBatches(ctx, {
             ids: async (take) => idsOf(await ctx.db.aiRuntimeDelegation.findMany({ where, orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }], take, select: { id: true } })),
             remove: async (ids) => {
-                await ctx.db.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: { in: ids } } });
+                await ctx.db.aiRuntimeDelegationEntry.deleteMany({ where: { delegationId: { in: ids }, delegation: { status: { in: CLOSED_DELEGATION_STATUSES } } } });
                 // Condition rejouée : une délégation devenue active entre-temps n'est pas touchée.
                 const { count } = await ctx.db.aiRuntimeDelegation.updateMany({
                     where: { id: { in: ids }, status: { in: CLOSED_DELEGATION_STATUSES }, wrapPurgedAt: null },

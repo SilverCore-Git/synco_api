@@ -285,12 +285,15 @@ class FakeDelegate {
 
     /** Lignes qui satisfont `where`, y compris le filtre de relation `plan: { … }` d'une ligne d'action (statut du plan parent). */
     private matching(where: Record<string, unknown> | undefined): Row[] {
-        const { plan: planWhere, event: eventWhere, ...own } = where ?? {};
+        const { plan: planWhere, event: eventWhere, delegation: delegationWhere, ...own } = where ?? {};
         return this.rows.filter(
             (r) => matchWhere(r, own)
                 && (eventWhere === undefined
                     || (this.model === 'eventReminder' && isPlainObject(eventWhere)
                         && this.db.table('calendarEvent').some((e) => e.id === r.eventId && matchWhere(e, eventWhere))))
+                && (delegationWhere === undefined
+                    || (this.model === 'aiRuntimeDelegationEntry' && isPlainObject(delegationWhere)
+                        && this.db.table('aiRuntimeDelegation').some((d) => d.id === r.delegationId && matchWhere(d, delegationWhere))))
                 && (planWhere === undefined
                     || (this.model === 'aiActionPlanAction' && isPlainObject(planWhere)
                         && this.db.table('aiActionPlan').some((p) => p.id === r.planId && matchWhere(p, planWhere)))),
