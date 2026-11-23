@@ -6,6 +6,7 @@ import aiRuntimeAdminRouter from './aiRuntimeAdmin.js';
 import aiRuntimeDelegationsRouter from './aiRuntimeDelegations.js';
 import aiRuntimeSessionsRouter from './aiRuntimeSessions.js';
 import aiFeaturePoliciesRouter from './aiFeaturePolicies.js';
+import aiRuntimePlansSummaryRouter from './aiRuntimePlansSummary.js';
 
 /**
  * Montage des routes de la refonte Synco AI (runtime auto-hébergé) dans index.ts.
@@ -41,6 +42,8 @@ export interface AiRuntimeUserRouters {
     admin: Router;
     /** L03h — /api/orgs/:orgId/ai/feature-policies/… (politiques d'org des fonctionnalités IA, 12 §12.3) */
     policies: Router;
+    /** L13b — /api/orgs/:orgId/ai/plans/summary (optionnel : les sondes de test ne le fournissent pas) */
+    plans?: Router;
     /** L02 — /api/orgs/:orgId/ai/{gateway-ticket,sessions/:sessionId/runtime-ticket} */
     tickets: Router;
 }
@@ -55,6 +58,7 @@ const defaultUser: AiRuntimeUserRouters = {
     delegations: aiRuntimeDelegationsRouter,
     admin: aiRuntimeAdminRouter,
     policies: aiFeaturePoliciesRouter,
+    plans: aiRuntimePlansSummaryRouter,
     tickets: aiRuntimeTicketsRouter,
 };
 
@@ -73,5 +77,6 @@ export function mountAiRuntimeUserRoutes(app: Express, routers: AiRuntimeUserRou
     app.use('/api/orgs/:orgId/ai/runtime/delegations', routers.delegations);
     app.use('/api/orgs/:orgId/ai/runtime', routers.admin);
     app.use('/api/orgs/:orgId/ai/feature-policies', routers.policies);
+    if (routers.plans) app.use('/api/orgs/:orgId/ai/plans', routers.plans);
     app.use('/api/orgs/:orgId/ai', routers.tickets);
 }

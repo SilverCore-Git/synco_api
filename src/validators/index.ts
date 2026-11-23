@@ -233,6 +233,15 @@ export const updateUserSchema = z.object({
     sound: z.boolean().optional(),
     mentionsOnly: z.boolean().optional(),
     emailMode: z.enum(['all', 'mentions']).optional(),
+    // Catégorie « Agent IA » (PC25), objet complet remplacé à chaque écriture.
+    agent: z.object({
+      enabled: z.boolean(),
+      question: z.boolean(),
+      plan: z.boolean(),
+      missingKey: z.boolean(),
+      done: z.boolean(),
+      failed: z.boolean(),
+    }).strict().optional(),
   }).optional(),
   data: z.record(z.string(), z.any()).optional(),
 });

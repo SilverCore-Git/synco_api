@@ -1517,3 +1517,16 @@ type-check : 3 erreurs (préexistantes). `bun test` avec base : 1444 réussis, 0
 
 ### **À reporter dans la spec**
 Route `PUT …/feature-policies/:feature` : corps `{ mode } | { mode: 'list', userIds }`.
+
+---
+
+## 📅 **2026-11-23 - Lot L13b (API) : résumé des plans et notifications de l'agent**
+
+**Statut** : ✅ **TERMINÉ**
+
+### **Changements**
+- `GET /api/orgs/:orgId/ai/plans/summary` (`aiRuntimePlansSummary.ts`, `planSummary.ts`) : `{ toValidate, inProgress, pending: [{ id, conversationId, expiresAt, actionCount }] }`, filtré par utilisateur et org, 2 comptages et 20 lignes au plus, aucun contenu. Monté dans `aiRuntimeMounts.ts` (`plans`, optionnel).
+- Préférence « Agent IA » (PC25) dans `User.notificationPreferences.agent` (JSON libre : **aucun changement de `schema.prisma`**, rien à `db push`) : `enabled, question, plan, missingKey, done, failed`, tout actif par défaut. `isAgentNotificationEnabled` ; `defaultConversationDeps.sendPush` n'envoie ni notification, ni push, ni évènement de bulle pour un cas coupé. `AI_AUTONOMY_WITHDRAWN` reste toujours envoyée. Validateur de `PATCH /users/me` étendu (objet complet, strict).
+
+### **Vérifications**
+type-check : 3 erreurs (préexistantes). `bun test` avec base : 1452 réussis, 0 échec, 5 ignorés (la porte `sendPush` par défaut n'a pas de test direct : elle lit la base).
