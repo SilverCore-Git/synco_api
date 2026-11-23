@@ -18,7 +18,8 @@
     "test": "bun test",
     "email:preview": "bun scripts/email-preview.ts",
     "privacy:page": "bun scripts/privacy-page.ts",
-    "privacy:replay-tombstones": "bun scripts/privacy-replay-tombstones.ts"
+    "privacy:replay-tombstones": "bun scripts/privacy-replay-tombstones.ts",
+    "privacy:tombstones-keygen": "bun scripts/privacy-tombstones-keygen.ts"
   },
   "keywords": [
     "api",

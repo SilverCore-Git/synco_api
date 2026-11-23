@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
  * le compte a été effacé (voir la note du catalogue `privacy.tombstones`).
  *
  * Format partagé avec synco_keyguard (`src/tombstones.ts`) : toute modification casse la purge du
- * keyguard ; le vecteur `tests/vectors/tombstones.json` est rejoué des deux côtés.
+ * keyguard ; le vecteur `tests/vectors/privacy/tombstones.json` est rejoué des deux côtés.
  */
 export const SUBJECT_HASH_PREFIX = 'synco-deleted-subject:v1:';
 

@@ -54,6 +54,7 @@ import messagesRouter from './routes/messages.js';
 import linkPreviewRouter from './routes/linkPreview.js';
 import linkPreviewImageRouter from './routes/linkPreviewImage.js';
 import pushActionsRouter from './routes/pushActions.js';
+import privacyTombstonesRouter from './routes/privacyTombstones.js';
 import usersRouter from './routes/users.js';
 import e2eeV4Router from './routes/e2eeV4.js';
 import reactionsRouter from './routes/reactions.js';
@@ -348,6 +349,17 @@ const pushActionsLimiter = rateLimit({
   legacyHeaders: false,
 });
 app.use('/api/push', pushActionsLimiter, pushActionsRouter);
+
+// Liste signée des tombstones pour synco_keyguard (R2) : sans JWT, la confiance repose sur la
+// signature Ed25519 ; seulement des empreintes. Le keyguard la lit une fois par jour.
+const privacyTombstonesLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+app.use('/api/internal/privacy', privacyTombstonesLimiter, privacyTombstonesRouter);
 
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
