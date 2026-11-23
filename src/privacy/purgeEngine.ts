@@ -338,15 +338,25 @@ export async function runDuePurges(tasks: readonly PurgeTask[], deps: Conversati
 }
 
 /** Démarre le moteur au lancement de l'API (comme `startCdnMaintenance`). */
-export function startPrivacyPurges(tasks: readonly PurgeTask[], deps: ConversationDeps = defaultConversationDeps): NodeJS.Timeout {
+export function startPrivacyPurges(
+    tasks: readonly PurgeTask[],
+    deps: ConversationDeps = defaultConversationDeps,
+    timing: { firstDelayMs: number; tickMs: number } = { firstDelayMs: 2 * 60_000, tickMs: PURGE_TICK_MS },
+): NodeJS.Timeout {
+    // Un tick plus long que 5 minutes ne doit pas être doublé par le suivant dans la même instance.
+    let running = false;
     const tick = (): void => {
-        runDuePurges(tasks, deps).catch((error: unknown) => {
-            console.error('[privacyPurges] échec :', errorCodeOf(error));
-        });
+        if (running) return;
+        running = true;
+        runDuePurges(tasks, deps)
+            .catch((error: unknown) => {
+                console.error('[privacyPurges] échec :', errorCodeOf(error));
+            })
+            .finally(() => { running = false; });
     };
     // Premier passage après 2 minutes : le démarrage de l'API ne doit pas attendre les purges.
-    setTimeout(tick, 2 * 60_000).unref?.();
-    const timer = setInterval(tick, PURGE_TICK_MS);
+    setTimeout(tick, timing.firstDelayMs).unref?.();
+    const timer = setInterval(tick, timing.tickMs);
     timer.unref?.();
     return timer;
 }

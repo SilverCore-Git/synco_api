@@ -18,6 +18,7 @@ import {
     resolveRetention,
     runDuePurges,
     runPurgeTask,
+    startPrivacyPurges,
     type PurgeCtx,
     type PurgeTask,
 } from './purgeEngine.js';
@@ -358,5 +359,23 @@ describe('échéance et bail entre les lots (revue R1, point 4)', () => {
         const source = readFileSync(new URL('../services/aiRuntime/runtimeMaintenance.ts', import.meta.url).pathname, 'utf8');
         const body = source.slice(source.indexOf('export async function runAiRuntimeMaintenance'));
         expect(body.slice(0, body.indexOf('export function startAiRuntimeMaintenance'))).not.toMatch(/await purge/);
+    });
+});
+
+describe('pas de chevauchement de deux ticks (revue R1, point 5)', () => {
+    test('tant qu\'un tick tourne, les suivants de la même instance sont ignorés', async () => {
+        let started = 0;
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const counting: ConversationDeps = {
+            ...deps,
+            db: async () => { started++; await gate; return deps.db(); },
+        };
+        const timer = startPrivacyPurges([fakeTask()], counting, { firstDelayMs: 1, tickMs: 5 });
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        clearInterval(timer);
+        expect(started).toBe(1);
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 10));
     });
 });
