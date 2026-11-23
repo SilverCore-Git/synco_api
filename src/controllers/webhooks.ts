@@ -1,3 +1,4 @@
+import { computeWebhookStats } from '@/privacy/webhookStats.js';
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
 import { emitNewMessageNotif } from '@/websocket/newMessageNotif.js';
@@ -744,25 +745,16 @@ export async function getWebhookStats(req: any, res: Response): Promise<void> {
       }
     }
     
-    // Compter les messages
-    const totalCalls = await prisma.webhookMessage.count({
-      where: { webhookId }
-    });
-    
-    const successCount = await prisma.webhookMessage.count({
-      where: { webhookId, status: 'processed' }
-    });
-    
-    const errorCount = await prisma.webhookMessage.count({
-      where: { webhookId, status: 'failed' }
-    });
+    // Fenêtre glissante de la purge (7 j traités, 30 j en échec) ; une ligne par appel (revue R1, point 10).
+    const counts = await computeWebhookStats(prisma, webhookId);
     
     res.json({
       success: true,
       stats: {
-        totalCalls,
-        successCount,
-        errorCount,
+        totalCalls: counts.totalCalls,
+        successCount: counts.successCount,
+        errorCount: counts.errorCount,
+        window: counts.window,
         lastUsedAt: webhook.lastUsedAt,
         lastErrorAt: webhook.lastErrorAt,
         createdAt: webhook.createdAt
