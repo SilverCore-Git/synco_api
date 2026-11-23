@@ -1,0 +1,159 @@
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { FakeDb, type Row } from '../services/aiRuntime/conversationTestkit.js';
+import {
+    AccountDeletionRefused,
+    IdentityDeletionFailed,
+    deleteAccount,
+    deleteInvitesForEmail,
+    type AccountDeletionDeps,
+} from './accountDeletion.js';
+import { subjectHash } from './subjectHash.js';
+
+/**
+ * Service d'effacement (R2) sur la FakeDb : ordre des étapes, tombstone, gardes, restes sans clé
+ * étrangère. Les cascades réelles sont vérifiées par `accountDeletion.db.test.ts` (avec base).
+ */
+
+const U = 'user-gone';
+const OTHER = 'user-stays';
+let fake: FakeDb;
+let calls: string[];
+let deps: AccountDeletionDeps;
+
+beforeEach(() => {
+    fake = new FakeDb();
+    calls = [];
+    deps = {
+        db: fake.asDb(),
+        now: () => fake.now(),
+        deleteIdentity: async (id) => { calls.push(`identity:${id}`); },
+        revokeTickets: async (id) => { calls.push(`tickets:${id}`); },
+        revokeDelegations: async (id) => { calls.push(`delegations:${id}`); },
+        disconnectCalendar: async (c) => { calls.push(`calendar:${c.id}`); },
+        revokeMembership: async (orgId, memberId, id) => {
+            calls.push(`membership:${orgId}`);
+            await fake.asDb().orgMember.deleteMany({ where: { id: memberId, userId: id } });
+        },
+        deleteSupportNotifications: async (id) => { calls.push(`support:${id}`); },
+        log: (step) => { calls.push(`log:${step}`); },
+    };
+    fake.seed('user', { id: U, email: 'Gone@Example.org' });
+    fake.seed('user', { id: OTHER, email: 'stays@example.org' });
+});
+
+const rows = (model: string): Row[] => fake.rows(model);
+
+describe('effacement du compte (R2)', () => {
+    test('ordre : identité, tombstone, CDN, délégations, agendas, appartenances, SAV, puis la base', async () => {
+        fake.seed('organization', { id: 'o1', ownerId: OTHER, name: 'O' });
+        fake.seed('orgMember', { id: 'm1', organizationId: 'o1', userId: U });
+        fake.seed('externalCalendarConnection', { id: 'cal1', userId: U, organizationId: 'o1', provider: 'GOOGLE' });
+        let tombstoneAtIdentity = -1;
+        deps.deleteIdentity = async () => { tombstoneAtIdentity = rows('deletedSubject').length; calls.push('identity'); };
+
+        const report = await deleteAccount(U, { identity: 'required' }, deps);
+
+        expect(calls).toEqual(['identity', `tickets:${U}`, `delegations:${U}`, 'calendar:cal1', 'membership:o1', `support:${U}`]);
+        expect(tombstoneAtIdentity).toBe(0);
+        expect(report.failedSteps).toEqual([]);
+        expect(rows('user').map((u) => u.id)).toEqual([OTHER]);
+    });
+
+    test('tombstone : empreinte seule, sans identifiant ni e-mail en clair ; un rejeu garde la date d’origine', async () => {
+        await deleteAccount(U, { identity: 'required' }, deps);
+        const first = rows('deletedSubject').map((r) => ({ subjectHash: r.subjectHash, deletedAt: r.deletedAt }));
+        expect(first).toEqual([{ subjectHash: subjectHash(U), deletedAt: fake.now() }]);
+        expect(JSON.stringify(first)).not.toContain(U);
+        expect(JSON.stringify(first).toLowerCase()).not.toContain('gone@');
+
+        const original = fake.now();
+        fake.advance(86_400_000);
+        await deleteAccount(U, { identity: 'best_effort' }, deps);
+        expect(rows('deletedSubject').map((r) => [r.subjectHash, r.deletedAt])).toEqual([[subjectHash(U), original]]);
+    });
+
+    test('gardes : propriétaire d’org et super-admin refusés, rien n’est touché', async () => {
+        fake.seed('organization', { id: 'o-owned', ownerId: U, name: 'O' });
+        await expect(deleteAccount(U, { identity: 'required' }, deps)).rejects.toBeInstanceOf(AccountDeletionRefused);
+        expect(calls).toEqual([]);
+        expect(rows('deletedSubject')).toEqual([]);
+        expect(rows('user')).toHaveLength(2);
+    });
+
+    test('identité obligatoire en échec : rien n’est effacé, pas de tombstone', async () => {
+        deps.deleteIdentity = async () => { throw new Error('keycloak down'); };
+        await expect(deleteAccount(U, { identity: 'required' }, deps)).rejects.toBeInstanceOf(IdentityDeletionFailed);
+        expect(rows('deletedSubject')).toEqual([]);
+        expect(rows('user')).toHaveLength(2);
+    });
+
+    test('identité au mieux (admin, rejeu) : l’échec est journalisé, l’effacement continue', async () => {
+        deps.deleteIdentity = async () => { throw new Error('404'); };
+        await deleteAccount(U, { identity: 'best_effort' }, deps);
+        expect(calls[0]).toBe('log:identity');
+        expect(rows('user').map((u) => u.id)).toEqual([OTHER]);
+    });
+
+    test('une étape en échec n’arrête pas les suivantes ; elle est rapportée', async () => {
+        deps.revokeDelegations = async () => { throw new Error('runtime'); };
+        const report = await deleteAccount(U, { identity: 'required' }, deps);
+        expect(report.failedSteps).toEqual(['delegations']);
+        expect(calls).toContain(`support:${U}`);
+        expect(rows('user').map((u) => u.id)).toEqual([OTHER]);
+    });
+
+    test('restes sans clé étrangère : listes de membres, clés de salon, surcharges, clés IA, OAuth, rôles d’équipe, politiques', async () => {
+        fake.seed('workSpace', { id: 'w', orgId: 'old', membersId: [U, OTHER] });
+        fake.seed('category', { id: 'c', membersId: [U] });
+        fake.seed('thread', { id: 't', membersId: [OTHER, U], writersId: [U] });
+        fake.seed('threadKey', { id: 'k1', threadId: 't', userId: U });
+        fake.seed('threadKey', { id: 'k2', threadId: 't', userId: OTHER, creatorId: U });
+        fake.seed('aiConversationKey', { id: 'ck', sessionId: 's-other', userId: U });
+        fake.seed('spacePermission', { workspaceId: 'w', userId: U });
+        fake.seed('folderPermission', { folderId: 'f', userId: U });
+        fake.seed('filePermission', { fileId: 'x', userId: U });
+        fake.seed('filePermission', { fileId: 'x', userId: OTHER });
+        fake.seed('externalCalendarOAuthState', { id: 'st', userId: U, organizationId: 'o' });
+        fake.seed('adminGrant', { userId: U, grantedBy: OTHER });
+        fake.seed('moderatorGrant', { userId: U, grantedBy: OTHER });
+        fake.seed('aiFeaturePolicyMember', { orgId: 'o', feature: 'chat', userId: U });
+        fake.seed('aiFeatureOptIn', { orgId: 'o', feature: 'chat', userId: U });
+
+        await deleteAccount(U, { identity: 'required' }, deps);
+
+        expect(rows('workSpace')[0]!.membersId).toEqual([OTHER]);
+        expect(rows('category')[0]!.membersId).toEqual([]);
+        expect(rows('thread')[0]).toMatchObject({ membersId: [OTHER], writersId: [] });
+        // La copie de l'autre personne reste, avec son auteur (gardé : vérification de signature).
+        expect(rows('threadKey').map((k) => [k.id, k.creatorId])).toEqual([['k2', U]]);
+        for (const model of ['aiConversationKey', 'spacePermission', 'folderPermission', 'externalCalendarOAuthState', 'adminGrant', 'moderatorGrant', 'aiFeaturePolicyMember', 'aiFeatureOptIn']) {
+            expect(rows(model), model).toEqual([]);
+        }
+        expect(rows('filePermission').map((p) => p.userId)).toEqual([OTHER]);
+    });
+
+    test('historique des tâches pseudonymisé, pas supprimé', async () => {
+        fake.seed('taskEvent', { id: 'e1', taskId: 't', organizationId: 'o', type: 'ASSIGNED', actorId: U, targetUserId: OTHER });
+        fake.seed('taskEvent', { id: 'e2', taskId: 't', organizationId: 'o', type: 'ASSIGNED', actorId: OTHER, targetUserId: U });
+        await deleteAccount(U, { identity: 'required' }, deps);
+        expect(rows('taskEvent').map((e) => [e.id, e.actorId, e.targetUserId])).toEqual([['e1', null, OTHER], ['e2', OTHER, null]]);
+    });
+
+    test('invitations à son adresse (champ chiffré : comparaison en mémoire, insensible à la casse), par pages', async () => {
+        fake.seed('orgInvite', { id: 'i-mine', organizationId: 'o', creatorId: OTHER, code: 'a', email: ' gone@example.ORG ' });
+        fake.seed('orgInvite', { id: 'i-other', organizationId: 'o', creatorId: OTHER, code: 'b', email: 'stays@example.org' });
+        fake.seed('orgInvite', { id: 'i-link', organizationId: 'o', creatorId: U, code: 'c', email: null });
+        const report = await deleteAccount(U, { identity: 'required' }, deps);
+        expect(report.invitesDeleted).toBe(1);
+        // Le lien sans adresse créé par la personne reste (gardé : encore valable pour l'org).
+        expect(rows('orgInvite').map((i) => i.id).sort()).toEqual(['i-link', 'i-other']);
+    });
+
+    test('pagination des invitations : 1 200 lignes, toutes parcourues', async () => {
+        for (let i = 0; i < 1200; i++) {
+            fake.seed('orgInvite', { id: `i${String(i).padStart(5, '0')}`, organizationId: 'o', creatorId: OTHER, code: `c${i}`, email: i % 400 === 399 ? 'gone@example.org' : `x${i}@example.org` });
+        }
+        expect(await deleteInvitesForEmail(fake.asDb(), 'gone@example.org')).toBe(3);
+        expect(rows('orgInvite')).toHaveLength(1197);
+    });
+});

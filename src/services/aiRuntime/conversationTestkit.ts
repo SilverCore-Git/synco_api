@@ -91,6 +91,12 @@ const MODELS: Record<string, ModelDef> = {
     encryptedSearchIndex: { defaults: () => ({ threadId: null, userId: null }), uniques: [['id']] },
     // Purges RGPD (R1)
     deletedSubject: { defaults: () => ({}), uniques: [['subjectHash']] },
+    spacePermission: { defaults: () => ({ userId: null, roleId: null }), uniques: [['id']], id: nextCuid },
+    folderPermission: { defaults: () => ({ userId: null, roleId: null }), uniques: [['id']], id: nextCuid },
+    filePermission: { defaults: () => ({ userId: null, roleId: null }), uniques: [['id']], id: nextCuid },
+    adminGrant: { defaults: () => ({}), uniques: [['userId']] },
+    moderatorGrant: { defaults: () => ({}), uniques: [['userId']] },
+    externalCalendarConnection: { defaults: () => ({}), uniques: [['id']], id: nextCuid },
     privacyJobRun: {
         defaults: () => ({ leaseUntil: null, leaseHolder: null, lastStartedAt: null, lastSuccessAt: null, lastDeleted: 0, lastErrorCode: null, consecutiveFailures: 0, backlog: 0 }),
         uniques: [['jobId']],

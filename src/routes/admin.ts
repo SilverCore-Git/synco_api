@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
-import { deleteOrganizationWithPolicies, deleteUserPolicyRows } from '@/services/aiRuntime/featurePolicyCleanup.js';
+import { deleteOrganizationWithPolicies } from '@/services/aiRuntime/featurePolicyCleanup.js';
+import { accountDeletionRefusal, defaultAccountDeletionDeps, deleteAccount } from '@/privacy/accountDeletion.js';
 import { prisma } from '@/lib/prisma.js';
-import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
 import { invalidateOrgBanState } from '@/services/orgBanService.js';
 import { disconnectBannedUser, notifyOrgBanned, notifyOrgUnbanned } from '@/websocket/ws.js';
@@ -10,7 +10,7 @@ import { appDomain } from '@/services/emailLayout.js';
 import { buildOrgBannedEmail, buildOrgUnbannedEmail } from '@/services/emailTemplates.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
-import { deleteSupportNotificationsForCreator, isSupportStaff } from '@/services/supportService.js';
+import { isSupportStaff } from '@/services/supportService.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
 import { onOrgAiStateChanged, onUserBanned } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { z } from 'zod';
@@ -373,46 +373,16 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
             return;
         }
 
-        // Une organisation dont `ownerId` pointe vers ce compte n'a pas de
-        // contrainte de clé étrangère (cf. prisma/schema.prisma) : la
-        // supprimer sans prévenir laisserait l'organisation orpheline pour
-        // ses autres membres (même garde-fou que DELETE /api/users/me).
-        const ownedOrgsCount = await prisma.organization.count({ where: { ownerId: userId } });
-        if (ownedOrgsCount > 0) {
+        // Service unique d'effacement (R2, privacy/accountDeletion.ts) : même ordre et mêmes
+        // trous comblés que DELETE /api/users/me ; ici Keycloak au mieux (peut-être déjà supprimé).
+        const deps = await defaultAccountDeletionDeps();
+        if (await accountDeletionRefusal(deps.db, userId) === 'org_owner') {
             res.status(409).json({
                 error: 'Cet utilisateur est propriétaire d\'au moins une organisation. Transférez-en la propriété avant de le supprimer.'
             });
             return;
         }
-
-        // Delete from Keycloak first: it's what actually guarantees the
-        // account becomes unusable, even if the local cleanup below fails.
-        try {
-            const kcAdminClient = await getAdminClient();
-            await kcAdminClient.users.del({ id: userId });
-        } catch (kcError: any) {
-            console.error('[ADMIN] Erreur suppression Keycloak (peut-être déjà supprimé):', kcError.message);
-        }
-
-        // Ses tickets SAV partent en cascade : retirer d'abord les
-        // notifications qui les visent, sinon elles restent non lues chez
-        // les modérateurs.
-        await deleteSupportNotificationsForCreator(userId).catch((err) =>
-            console.error('[ADMIN] Nettoyage des notifications SAV:', err));
-
-        // Delete from DB
-        // Les lignes des politiques IA (07 §10, sans @relation : RGPD) partent dans la même transaction que le compte.
-        await prisma.$transaction(async (tx) => {
-            await tx.user.delete({ where: { id: userId } });
-            await deleteUserPolicyRows(tx, userId);
-        });
-        void revokeUserTickets(userId);
-
-        // Remove any admin/moderator grant they held — le compte étant
-        // supprimé, onDelete: Cascade a déjà retiré ses SupportStaffKeyShare
-        // (FK sur User), mais pas ces deux lignes qui n'ont pas de FK vers User.
-        await prisma.adminGrant.deleteMany({ where: { userId } });
-        await prisma.moderatorGrant.deleteMany({ where: { userId } });
+        await deleteAccount(userId, { identity: 'best_effort' }, deps);
 
         res.json({ success: true });
     } catch (error) {
