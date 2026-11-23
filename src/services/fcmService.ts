@@ -1,6 +1,7 @@
 import { getFirebaseMessaging, isFCMConfigured } from '../config/fcm.js';
 import { prisma } from '../lib/prisma.js';
 import { FCMNotificationSchema, SendFCMNotificationSchema, FCMResultSchema, FCMTopicSchema } from '../schemas/fcm.js';
+import { markTokensUsed } from './pushTokenUsage.js';
 import type { z } from 'zod';
 
 type SendFCMNotification = z.infer<typeof SendFCMNotificationSchema>;
@@ -115,6 +116,7 @@ export async function sendFCMToToken(
     };
 
     const response = await messaging.send(message);
+    await markTokensUsed([token]);
 
     return FCMResultSchema.parse({
       success: true,

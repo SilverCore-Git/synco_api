@@ -114,10 +114,12 @@ const webhookAuditTask: PurgeTask = {
 
 /**
  * Jetons de notification (toutes plateformes, FCM compris) : supprimés dès qu'ils ne fonctionnent plus
- * (`isActive: false`), ou après 180 jours sans usage. « Sans usage » = ni `lastUsedAt` ni `updatedAt`
- * (bougé par chaque ré-enregistrement) n'est plus récent que l'échéance : un appareil qui se
- * ré-enregistre n'est jamais purgé. `cleanupOldAPNSTokens` (APNs seulement, non bornée) n'est plus la
- * référence : elle reste en place, non appelée.
+ * (`isActive: false`), ou après 180 jours sans usage. « Sans usage » = `lastUsedAt` POSÉ et plus ancien que
+ * l'échéance (écrit à chaque envoi réussi, `pushTokenUsage.ts`), et `updatedAt` (bougé par chaque
+ * ré-enregistrement) aussi : un appareil qui se ré-enregistre n'est jamais purgé. Un jeton sans `lastUsedAt`
+ * (jamais utilisé, ou antérieur à cette écriture) n'est supprimé que s'il est `isActive: false` : dans le
+ * doute on garde. `cleanupOldAPNSTokens` (APNs seulement, non bornée) n'est plus la référence : elle reste
+ * en place, non appelée.
  */
 const pushTokensTask: PurgeTask = {
     id: 'push.staleTokens',
@@ -128,7 +130,7 @@ const pushTokensTask: PurgeTask = {
         const settled = new Date(ctx.now.getTime() - SETTLE_MS);
         const clauses: Prisma.NotificationTokenWhereInput[] = [
             { isActive: false, updatedAt: { lt: settled } },
-            { updatedAt: { lt: unused }, OR: [{ lastUsedAt: null }, { lastUsedAt: { lt: unused } }] },
+            { isActive: true, updatedAt: { lt: unused }, lastUsedAt: { lt: unused } },
         ];
         let total = NO_RESULT;
         for (const where of clauses) {

@@ -4,6 +4,7 @@ import { makeTestDeps } from '../services/aiRuntime/conversationTestApp.js';
 import { makeCtx } from '../services/aiRuntime/conversationResult.js';
 import type { ConversationDeps } from '../services/aiRuntime/conversationDeps.js';
 import { DAY_MS, runDuePurges, runPurgeTask, type PurgeOutcome } from './purgeEngine.js';
+import { markTokensUsed } from '../services/pushTokenUsage.js';
 import { PURGE_TASKS } from './purgeTasks.js';
 
 /**
@@ -85,7 +86,16 @@ describe('purges déclarées, jamais lancées (point 5)', () => {
         tok('fcm-used-recently', 'fcm', { updatedAt: ago(181), lastUsedAt: ago(5) });
         tok('apns-reregistered', 'apns', { updatedAt: ago(3), lastUsedAt: null });
         expect((await run('push.staleTokens')).status).toBe('ran');
-        expect(ids('notificationToken')).toEqual(['apns-inactive-fresh', 'apns-reregistered', 'fcm-used-recently']);
+        tok('fcm-never-stamped', 'fcm', { updatedAt: ago(400), lastUsedAt: null }); // actif sans lastUsedAt : on garde
+        await run('push.staleTokens');
+        expect(ids('notificationToken')).toEqual(['apns-inactive-fresh', 'apns-reregistered', 'apns-stale-never-used', 'fcm-never-stamped', 'fcm-used-recently']);
+    });
+
+    test('markTokensUsed écrit lastUsedAt : un jeton actif envoyé est ensuite épargné', async () => {
+        fake.seed('notificationToken', { id: 'a', userId: 'u', token: 'tok-a', platform: 'fcm', deviceId: 'a', updatedAt: ago(300), lastUsedAt: ago(250) });
+        await markTokensUsed(['tok-a'], await deps.db(), fake.now());
+        await run('push.staleTokens');
+        expect(ids('notificationToken')).toEqual(['a']);
     });
 });
 
