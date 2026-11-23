@@ -61,7 +61,7 @@ describe('Q13 = A : user.revoked à chaque révocation de toutes les délégatio
         expect(userRevokedUntil(new Date(1_795_000_000_001))).toBe(1_795_000_001);
     });
 
-    for (const reason of ['user_revoked', 'admin_revoked', 'member_left', 'member_not_allowed', 'org_banned', 'ai_disabled', 'runtime_disabled'] as const) {
+    for (const reason of ['user_revoked', 'admin_revoked', 'member_left', 'member_not_allowed', 'org_banned', 'ai_disabled', 'runtime_disabled', 'account_deleted'] as const) {
         test(`${reason} → delegation.revoked puis user.revoked { userId, until = maintenant }`, async () => {
             fake.advance(123);
             await revokeDelegations(ctx, { orgId: W.O1, userId: W.A }, reason);
