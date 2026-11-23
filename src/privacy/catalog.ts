@@ -39,8 +39,12 @@ export const DATA_CATALOG = [
         },
         earlyDeletion: ["demande d'effacement", 'suppression du compte'],
         purgeJob: 'account.inactive', purgeStatus: 'missing',
+        deletedBy: ['privacy/accountDeletion.ts : service unique (DELETE /api/users/me, DELETE /api/admin/users/:id, privacy:replay-tombstones) ; sort de chaque colonne dans privacy/accountDeletionScope.ts'],
         processors: ['keycloak', 'smtp'], export: 'full',
-        notes: ['Durée des comptes inactifs (PC64) : [À VALIDER PAR UN JURISTE]'],
+        notes: [
+            'Durée des comptes inactifs (PC64) : [À VALIDER PAR UN JURISTE]',
+            "Gardés après la suppression du compte : identifiants dans les journaux de sécurité jusqu'à leur durée (ai.envelopeEvents et ai.policyEvents 1 an, webhook.audit 90 j), auteurs d'actions sur les lignes d'autres personnes (privacy/accountDeletionScope.ts)",
+        ],
     },
     {
         id: 'account.settings', ref: 2, theme: 'account',
@@ -136,7 +140,7 @@ export const DATA_CATALOG = [
         retention: { kind: 'lifetime', lifetimeOf: 'role', orgOverridable: false, summary: 'Pendant la durée du rôle' },
         earlyDeletion: ['retrait du rôle'],
         purgeStatus: 'on_event',
-        deletedBy: ['AdminGrant : routes/admin.ts (retrait du rôle) et routes/users.ts (suppression du compte)'],
+        deletedBy: ['AdminGrant : routes/admin.ts (retrait du rôle) et privacy/accountDeletion.ts (suppression du compte) ; ModeratorGrant : cascade et même service'],
         processors: [], export: 'metadata',
         notes: ['PrivacyGrant (« référent données », PC67) : modèle à créer par un lot ultérieur'],
     },
@@ -186,8 +190,8 @@ export const DATA_CATALOG = [
         },
         earlyDeletion: ['acceptation', "expiration ou épuisement d'un lien", "suppression du compte de l'invité"],
         purgeJob: 'org.expiredInvites', purgeStatus: 'running', processors: ['smtp'], export: 'metadata',
+        deletedBy: ["OrgInvite : privacy/accountDeletion.ts (suppression du compte), invitations à son adresse (comparaison en mémoire, champ chiffré) ; les liens qu'elle a créés restent jusqu'à leur expiration"],
         gaps: [
-            { text: "Les invitations à l'adresse d'un compte supprimé restent", lot: 'R2' },
             { text: "Pas encore supprimées : invitations sans date d'expiration et invitations épuisées (le plafond de 30 jours des invitations ciblées n'est pas appliqué)", lot: 'R1' },
         ],
         notes: ["La purge ne supprime que les invitations dont la date d'expiration est passée : dans le doute, un lien permanent n'est jamais supprimé"],
@@ -201,7 +205,8 @@ export const DATA_CATALOG = [
         retention: { kind: 'lifetime', lifetimeOf: 'membership', orgOverridable: false, summary: "Jusqu'à votre départ de l'organisation" },
         earlyDeletion: ['départ du membre : surcharges par personne retirées'],
         purgeStatus: 'cascade', processors: [], export: 'metadata',
-        gaps: [{ text: 'Surcharges userId au départ ou à la suppression du compte [À VÉRIFIER]', lot: 'R2' }],
+        deletedBy: ['SpacePermission, FolderPermission, FilePermission : surcharges userId supprimées par privacy/accountDeletion.ts (suppression du compte)'],
+        gaps: [{ text: 'Surcharges userId au départ d\'une org (expulsion) [À VÉRIFIER]', lot: 'ultérieur' }],
     },
     {
         id: 'org.structure', ref: 15, theme: 'org',
@@ -212,7 +217,8 @@ export const DATA_CATALOG = [
         retention: { kind: 'lifetime', lifetimeOf: 'org', orgOverridable: false, summary: "Tant que l'organisation les garde" },
         earlyDeletion: ['départ du membre : retiré des listes de membres'],
         purgeStatus: 'cascade', processors: [], export: 'metadata',
-        gaps: [{ text: "L'ex-membre supprimé reste dans membersId", lot: 'R2' }],
+        deletedBy: ['membersId / writersId : retirés par privacy/accountDeletion.ts (suppression du compte), y compris dans les orgs déjà quittées'],
+        notes: ["Espaces, catégories, salons et dossiers créés par la personne : gardés pour l'org, ownerId conservé [À VÉRIFIER : transfert au propriétaire de l'org]"],
     },
     {
         id: 'org.threadInvites', ref: 16, theme: 'org',
@@ -239,7 +245,8 @@ export const DATA_CATALOG = [
         retention: { kind: 'lifetime', lifetimeOf: 'membership', orgOverridable: false, summary: "Tant que vous avez accès au contenu" },
         earlyDeletion: ['départ du membre'],
         purgeStatus: 'cascade', processors: [], export: 'ciphertext_and_metadata',
-        gaps: [{ model: 'ThreadKey', text: 'Compte supprimé : les ThreadKey restent (userId sans clé étrangère)', lot: 'R2' }],
+        deletedBy: ['ThreadKey, AiConversationKey : copies de la personne supprimées par privacy/accountDeletion.ts (suppression du compte) (sans clé étrangère)'],
+        notes: ["Copies des autres personnes : l'auteur (creatorId) reste, il sert à vérifier la signature de la copie (FC4)"],
     },
     {
         id: 'content.messages', ref: 18, theme: 'content',
@@ -321,7 +328,7 @@ export const DATA_CATALOG = [
         },
         earlyDeletion: ['suppression du compte : identifiants mis à null'],
         purgeJob: 'content.taskEvents', purgeStatus: 'running', processors: [], export: 'metadata',
-        gaps: [{ text: 'Pseudonymisation de actorId et targetUserId à la suppression du compte', lot: 'R2' }],
+        deletedBy: ['actorId et targetUserId mis à null par privacy/accountDeletion.ts (suppression du compte) : l\'historique de l\'org reste, sans la personne'],
     },
     {
         id: 'calendar.events', ref: 25, theme: 'content',
@@ -375,7 +382,7 @@ export const DATA_CATALOG = [
         },
         earlyDeletion: ['déconnexion', 'révocation : jetons effacés tout de suite'],
         purgeJob: 'calendar.revokedConnections', purgeStatus: 'missing', processors: ['google_calendar'], export: 'metadata',
-        gaps: [{ text: "Suppression du compte : le jeton Google n'est pas révoqué chez Google", lot: 'R2' }],
+        deletedBy: ['privacy/accountDeletion.ts (suppression du compte) : canal arrêté et jeton révoqué chez Google (disconnectConnection), puis cascade'],
     },
     {
         id: 'calendar.oauthState', ref: 29, theme: 'content',
@@ -635,7 +642,7 @@ export const DATA_CATALOG = [
         earlyDeletion: ['révocation ou expiration : enveloppe et entrées effacées tout de suite'],
         purgeJob: 'ai.closedDelegations', purgeStatus: 'running', processors: [], export: 'metadata',
         notes: ['La ligne (mandat public) reste tant qu\'une ThreadKey y renvoie ; son enveloppe wrap est vidée une fois la délégation close'],
-        gaps: [{ text: 'Suppression du compte : runtime non prévenu (delegation.revoked)', lot: 'R2' }],
+        deletedBy: ['privacy/accountDeletion.ts (suppression du compte) : révocation account_deleted (delegation.revoked et user.revoked envoyés au runtime) avant la cascade'],
     },
     {
         id: 'ai.authorizations', ref: 47, theme: 'ai',
@@ -825,8 +832,8 @@ export const DATA_CATALOG = [
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'setting', orgOverridable: false, summary: 'Tant que la récupération est activée' },
         earlyDeletion: ['suppression du compte'],
-        purgeStatus: 'missing', processors: ['keyguard'], export: 'none',
-        gaps: [{ text: "Suppression du compte : rien n'est effacé dans le keyguard", lot: 'R2' }],
+        purgeStatus: 'on_event', processors: ['keyguard'], export: 'none',
+        deletedBy: ["synco_app : DELETE /v1/setup du keyguard avant DELETE /api/users/me ; filet : le keyguard lit chaque jour la liste signée des tombstones (GET /api/internal/privacy/tombstones) et purge les comptes concernés"],
         notes: ['Protection au repos dans le keyguard : [À VÉRIFIER]'],
     },
     {
