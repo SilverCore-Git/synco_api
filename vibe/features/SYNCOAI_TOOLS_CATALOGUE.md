@@ -720,7 +720,7 @@ une consigne. La vraie protection reste le plan d'action : aucune action `ask` s
 
 ## 8. Recherche en ligne : `web_search` et `web_fetch`
 
-Recherches faites le **2026-11-24** (sources au §8.9). Les prix sont ceux affichés ce jour-là, hors taxes.
+Recherches faites le **2026-11-24** (sources au §8.11). Les prix sont ceux affichés ce jour-là, hors taxes.
 
 ### 8.1 Deux voies
 
@@ -898,3 +898,81 @@ worker : conversion HTML → texte (dans le bac à sable), marquage « non fiabl
 Points non confirmés par une source primaire : la conservation des requêtes chez Staan et Mojeek (plan
 standard), la confidentialité de Tavily (sources tierces), la recherche Gemini sur l'endpoint compatible
 OpenAI. À vérifier par le lot L15-web avant tout choix définitif.
+
+---
+
+## 9. Découpage en lots L15
+
+### 9.1 Règle : aucun fichier partagé entre lots qui tournent en même temps
+
+Les fichiers communs sont pris **une fois** par le socle L15-0, qui crée à vide tous les points d'extension.
+Ensuite chaque lot n'écrit que ses propres fichiers. Deux lots qui doivent toucher le même routeur sont mis
+**l'un après l'autre** (cas `spaces.ts` : espaces puis fichiers ; `users.ts` : membres puis messages).
+
+### 9.2 Lots
+
+| Lot | Contenu | Fichiers possédés (synco_api sauf mention) | Dépend de |
+|---|---|---|---|
+| **L00i** (Opus, spec, sans code) | les 9 nouveaux `kind` (§5), champ `risk` et sensibilité (remplace 12 §4 provisoire), fonctionnalité `web_access` (12 §11.1), protocole du proxy `web` et du relais CDN (06, 10), chemins du canal pour les lectures E2EE (04) | `synco_ai_runtime/docs/plan/` | porte E |
+| **L15-0** socle | `ToolSpec` étendu (`domain`, `risk`, `defaultPolicy`, `keywords`, `core`, `runtime`) ; `toolRegistry.ts` réduit à la concaténation de `services/ai/tools/<domaine>.ts` (**tous créés vides**) ; `find_tools` ; `GET /ai/tools` versionné, `?domain`, `?core` ; refus d'un `toolPolicy` `auto` sur un outil sensible ; enveloppe `<untrusted>` ; app : registre des rendus `components/ai/results/<Domaine>Result.vue` (vides) et registre des exécutants de kind `services/aiRuntime/planKinds/<kind>.ts` ; worker : lecture du champ `runtime` (fin de la liste en dur), `crates/worker/src/tools/<domaine>.rs` vides | `toolRegistry.ts`, `routes/aiChat.ts`, `aiTurnRunner.ts`, app `ToolResultBody.vue`, `ToolStepItem.vue`, worker `tools/mod.rs` | — (en parallèle de L00i) |
+| **L15a** tâches | §3.3 ; extractions de `routes/tasks.ts` | `tools/tasks.ts`, `tasksService.ts`, `routes/tasks.ts`, `TasksResult.vue` | L15-0 |
+| **L15b** agenda | §3.4 | `tools/agenda.ts`, `agendaService.ts`, `calendarAccessService.ts`, `externalCalendarService.ts`, `routes/agenda.ts`, `calendarAccess.ts`, `externalCalendarConnections.ts`, `AgendaResult.vue` | L15-0 |
+| **L15c** espaces, catégories, salons | §3.5, §3.6 (hors kinds client) ; nouveaux `categoriesService.ts`, `threadsService.ts` ; vérification du cas `space.create` (§5) | `tools/spaces.ts`, `tools/threads.ts`, `spacesService.ts`, `routes/spaces.ts` (**partie espaces seulement**), `categories.ts`, `threads.ts`, `ThreadInvites.ts`, `itemAccess.ts`, `stats.ts`, socket `space.ts`, `thread.ts` (`thread:update`, `thread:delete`) | L15-0 |
+| **L15d** membres, rôles, org | §3.9 ; nouveau `orgService.ts` ; garde `tool_forbidden_grant` | `tools/members.ts`, `roleService.ts`, `orgInvites.ts`, `membershipRevocation.ts`, `routes/roles.ts`, `orgs.ts`, `orgs.users.ts`, `users.ts` | L15-0 |
+| **L15e** notifications, statut | §3.10 | `tools/notifications.ts`, `notificationService.ts`, `presence.ts`, `routes/notifications.ts`, socket `notifications.ts`, `status.ts` | L15-0 |
+| **L15h** rapports, webhooks | §3.11 ; `get_webhook` sans secret | `tools/reports.ts`, `activityReportService.ts`, `routes/activityReports.ts`, `routes/webhooks.ts` et son service | L15-0 |
+| **L15g** fichiers, dossiers | §3.8 ; nouveau `filesService.ts` (extraction des handlers fichiers et dossiers de `spaces.ts`) ; app : exécutant `file.update_text` ; `read_file` côté appareil | `tools/files.ts`, `filesService.ts`, `routes/spaces.ts` (partie fichiers), `mentions.ts` ; app `fileActions.ts`, `planKinds/file.update_text.ts` | **L15c** (même routeur), L00i |
+| **L15f** messages, réactions, MP | §3.7 ; `messagesService.ts`, `reactionsService.ts` ; app : exécutants `message.*`, `dm.*`, outils de lecture ; `list_recent_dms` | `tools/messages.ts`, `routes/messages.ts`, `reactions.ts`, socket `dm.ts`, `reactions.ts`, `users.ts` (une route) ; app `planKinds/message.*.ts`, `dm.*.ts` | L00i, **L15c** (socket `thread.ts`), **L15d** (`users.ts`) |
+| **L15j** support (demandeur) | §3.12 ; exécutants `support.*` | `tools/support.ts`, `supportService.ts` (partie demandeur), `routes/support.ts`, socket `support.ts` ; app `planKinds/support.*.ts` | L00i, L15f (modèle des exécutants E2EE) |
+| **L15-rt** runtime E2EE | lectures W (§5.1), `message.send` / `thread.add_members` en mode autonome, relais CDN (§5.2) si retenu | `runtimeHttpPolicy.ts`, `routes/runtimeInternal/*` ; runtime `crates/worker/src/tools/{messages,files,support}.rs`, superviseur (relais CDN) | L00i, L15f, L15g, L15j |
+| **L15-search** recherche transversale | §3.2, §7 ; `searchService.ts` qui appelle les services des domaines | `tools/search.ts`, `services/ai/searchService.ts`, `routes/mentions.ts` → `mentionsService.ts` ; app `search_everything` | L15a, b, c, d, g (services en place) |
+| **L15-web** web | §8 : proxy `web` du superviseur, adaptateurs Staan / SearXNG / Mojeek / Brave, garde de fuite et provenance dans le worker, conversion HTML → texte dans le worker, `web_access` (API + écrans admin et utilisateur), sous-traitant au catalogue RGPD | runtime `crates/supervisor/src/sandbox/web_proxy.rs`, `crates/worker/src/tools/web.rs` ; API `aiFeaturePolicies.ts` + son service, `privacy/processors.ts`, `privacy/catalogTypes.ts` ; app réglages IA (L13b) et paramètres IA de l'org | L00i, L15-0, choix 5 à 8 de la porte E |
+
+### 9.3 Ordre (4 lots au plus en parallèle, L15)
+
+```
+vague 0 : L00i (spec) ∥ L15-0 (socle)
+vague 1 : L15a tâches ∥ L15b agenda ∥ L15c espaces-salons ∥ L15d membres
+vague 2 : L15e notifications ∥ L15h rapports-webhooks ∥ L15g fichiers (après c) ∥ L15f messages (après c, d, L00i)
+vague 3 : L15j support ∥ L15-search ∥ L15-web
+vague 4 : L15-rt runtime E2EE (après f, g, j)
+```
+
+Chaque lot : revue Opus des permissions (L15), test « sans la permission, l'outil échoue comme la route »
+pour chaque outil mutant, manifeste généré sans erreur, `bun test`, `bun run type-check`, `vue-tsc` par
+node, `cargo test` selon les dépôts.
+
+---
+
+## 10. Choix à soumettre à l'utilisateur (porte E)
+
+1. **L'agent peut-il faire les gestes « lourds » ?** Exclure un membre, changer des rôles ou des
+   permissions, inviter des personnes, envoyer des e-mails, supprimer un espace ou un salon. Chaque geste
+   reste à cocher un par un dans le plan, jamais coché d'avance, jamais en « toujours accepter ».
+   *Recommandation : oui, avec ces protections, et l'agent ne peut jamais donner à quelqu'un le droit de
+   régler l'IA ou les rôles.*
+2. **Ce que l'agent ne fera jamais** (liste du §4) : clés de chiffrement, compte, Synco AI lui-même,
+   configuration de l'org, création ou suppression d'org, administration et modération de Synco, secrets
+   de webhook et d'agenda, rejoindre par un lien d'invitation, appels en direct, envoi de fichiers non
+   texte. *Recommandation : valider la liste telle quelle ; les messages privés restent possibles, mais
+   seulement depuis l'appareil de l'utilisateur, pas par le serveur IA.*
+3. **Un message écrit par l'agent doit-il se signaler ?** *Recommandation : oui, toujours une petite
+   mention « avec Synco AI » sous le message, pour que les collègues sachent qu'il a été rédigé par
+   l'agent, même validé par l'utilisateur.*
+4. **Petits gestes personnels sans confirmation** : marquer comme lu, mettre en sourdine, changer son
+   statut, ajouter un rappel, réordonner ses tâches. *Recommandation : oui, sans confirmation ; l'org peut
+   toujours les remettre en confirmation.*
+5. **Comment l'agent cherche sur internet ?** Soit par la recherche intégrée du fournisseur d'IA (simple,
+   mais Synco ne voit pas la recherche avant qu'elle parte), soit par un service de recherche que Synco
+   appelle lui-même (Synco peut bloquer une recherche qui contiendrait des informations privées).
+   *Recommandation : le service appelé par Synco.*
+6. **Quel service de recherche par défaut ?** *Recommandation : Staan (Qwant et Ecosia, européen, données
+   dans l'UE, environ 2 € les 1 000 recherches), sous réserve de recevoir leur contrat de traitement des
+   données ; option « tout chez soi » : SearXNG ; option « meilleurs résultats » hors UE : Brave.*
+7. **Qui a l'accès web au départ ?** *Recommandation : personne ; l'administrateur de l'org l'ouvre à tous
+   ou à certains, puis chacun l'active avec un court avertissement — c'est un nouveau prestataire qui reçoit
+   des données.*
+8. **Quand l'agent doit-il demander avant d'aller sur le web ?** *Recommandation : il lit sans demander les
+   pages trouvées par sa recherche ou données par l'utilisateur ; il demande pour toute autre adresse, et
+   pour toute recherche qui semble contenir une information privée (texte d'un message, nom d'un collègue,
+   numéro…), en montrant exactement ce qui partirait.*
