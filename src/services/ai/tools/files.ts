@@ -8,6 +8,7 @@ export const filesTools: ToolSpec[] = [
         // La liste des extensions fait référence à synco_app/src/assets/utils/
         // textFileFormats.ts, qui valide pour de vrai à l'exécution.
         name: 'create_file',
+        thirdPartyText: false,
         domain: 'files',
         risk: 'R1',
         defaultPolicy: 'ask',
@@ -32,6 +33,7 @@ export const filesTools: ToolSpec[] = [
         // manuelle depuis le gestionnaire de fichiers, donc aucune logique
         // d'autorisation à redupliquer côté serveur.
         name: 'create_folder',
+        thirdPartyText: false,
         domain: 'files',
         risk: 'R1',
         defaultPolicy: 'ask',

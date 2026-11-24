@@ -5,6 +5,7 @@ import type { ToolSpec } from '../toolSpec.js';
 export const threadsTools: ToolSpec[] = [
     {
         name: 'create_thread',
+        thirdPartyText: false,
         domain: 'threads',
         risk: 'R1',
         defaultPolicy: 'ask',
@@ -24,6 +25,8 @@ export const threadsTools: ToolSpec[] = [
     },
     {
         name: 'list_threads',
+        thirdPartyText: true,
+        untrusted: 'thread',
         domain: 'threads',
         risk: 'R0',
         defaultPolicy: 'auto',

@@ -6,6 +6,7 @@ import type { ToolSpec } from '../toolSpec.js';
 export const spacesTools: ToolSpec[] = [
     {
         name: 'create_space',
+        thirdPartyText: false,
         domain: 'spaces',
         risk: 'R1',
         defaultPolicy: 'ask',
@@ -29,6 +30,8 @@ export const spacesTools: ToolSpec[] = [
     },
     {
         name: 'list_spaces',
+        thirdPartyText: true,
+        untrusted: 'space',
         domain: 'spaces',
         risk: 'R0',
         defaultPolicy: 'auto',
@@ -43,6 +46,7 @@ export const spacesTools: ToolSpec[] = [
     },
     {
         name: 'update_space',
+        thirdPartyText: false,
         domain: 'spaces',
         risk: 'R2',
         defaultPolicy: 'ask',

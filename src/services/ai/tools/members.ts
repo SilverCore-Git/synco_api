@@ -5,6 +5,8 @@ import type { ToolSpec } from '../toolSpec.js';
 export const membersTools: ToolSpec[] = [
     {
         name: 'list_members',
+        thirdPartyText: true,
+        untrusted: 'member',
         domain: 'members',
         risk: 'R0',
         defaultPolicy: 'auto',

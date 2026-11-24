@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { toolRegistry, getToolSpec } from './toolRegistry.js';
 import { messagesForModel } from './untrusted.js';
+import { requiresConfirmation } from './toolSpec.js';
 import { getAgentSystemPrompt } from '@/utils/aiPrompt.js';
 import type { ProviderAdapter, UsageInfo } from './providerAdapters/types.js';
 import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
@@ -139,7 +140,7 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             continue;
         }
 
-        if (spec.category === 'server' && (!spec.mutating || spec.defaultPolicy === 'auto')) {
+        if (spec.category === 'server' && (!spec.mutating || (spec.defaultPolicy === 'auto' && !requiresConfirmation(spec)))) {
             const result = await spec.execute!({ orgId: ctx.orgId, userId: ctx.userId, args });
             const toolResult = result.ok ? result.data : { error: result.error };
             const toolMsg: StoredMessage = {

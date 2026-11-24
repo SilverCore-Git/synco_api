@@ -5,6 +5,7 @@ import type { ToolSpec } from '../toolSpec.js';
 export const tasksTools: ToolSpec[] = [
     {
         name: 'create_task',
+        thirdPartyText: false,
         domain: 'tasks',
         risk: 'R1',
         defaultPolicy: 'ask',
@@ -23,6 +24,8 @@ export const tasksTools: ToolSpec[] = [
     },
     {
         name: 'read_tasks',
+        thirdPartyText: true,
+        untrusted: 'task',
         domain: 'tasks',
         risk: 'R0',
         defaultPolicy: 'auto',
@@ -37,6 +40,8 @@ export const tasksTools: ToolSpec[] = [
     },
     {
         name: 'get_task',
+        thirdPartyText: true,
+        untrusted: 'task',
         domain: 'tasks',
         risk: 'R0',
         defaultPolicy: 'auto',
@@ -55,6 +60,8 @@ export const tasksTools: ToolSpec[] = [
     },
     {
         name: 'update_task',
+        thirdPartyText: true,
+        untrusted: 'task',
         domain: 'tasks',
         risk: 'R2',
         defaultPolicy: 'ask',
@@ -74,6 +81,8 @@ export const tasksTools: ToolSpec[] = [
     },
     {
         name: 'complete_task',
+        thirdPartyText: true,
+        untrusted: 'task',
         domain: 'tasks',
         risk: 'R2',
         defaultPolicy: 'ask',
@@ -89,6 +98,7 @@ export const tasksTools: ToolSpec[] = [
     },
     {
         name: 'delete_task',
+        thirdPartyText: false,
         domain: 'tasks',
         risk: 'R3',
         defaultPolicy: 'ask',

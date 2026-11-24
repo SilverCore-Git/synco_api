@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { isExcludedTool, isSensitiveRisk, TOOL_DOMAINS, type RuntimeToolSpec, type ToolDomain } from './toolSpec.js';
+import { isExcludedTool, isHiddenFromRuntime, isSensitiveRisk, TOOL_DOMAINS, type RuntimeToolSpec, type ToolDomain } from './toolSpec.js';
 
 /**
  * Manifeste des outils (L14 §6.3) : source unique de `GET /api/orgs/:orgId/ai/tools`, du manifeste donné
@@ -16,6 +16,11 @@ export interface ToolManifestEntry {
     risk: NonNullable<RuntimeToolSpec['risk']> | null;
     /** R3, R4, RP : non précoché, jamais `auto`. Recalculé ici, jamais lu d'un nom d'outil. */
     sensitive: boolean;
+    /** Exception explicite (web_search, web_fetch) : sensible mais `auto`, garde ailleurs (12 §4.1 règle 4). */
+    sensitiveAutoAllowed: boolean;
+    /** Étiquette `source` de l'enveloppe `<untrusted>` à poser autour du résultat, ou null. */
+    untrusted: string | null;
+    thirdPartyText: boolean;
     defaultPolicy: NonNullable<RuntimeToolSpec['defaultPolicy']> | null;
     keywords: string[];
     core: boolean;
@@ -33,6 +38,9 @@ export function toManifestEntry(spec: RuntimeToolSpec): ToolManifestEntry {
         domain: spec.domain ?? null,
         risk: spec.risk ?? null,
         sensitive: spec.risk !== undefined ? isSensitiveRisk(spec.risk) : false,
+        sensitiveAutoAllowed: spec.sensitiveAutoAllowed === true,
+        untrusted: spec.untrusted ?? null,
+        thirdPartyText: spec.thirdPartyText === true,
         defaultPolicy: spec.defaultPolicy ?? null,
         keywords: spec.keywords ?? [],
         core: spec.core ?? false,
@@ -42,8 +50,8 @@ export function toManifestEntry(spec: RuntimeToolSpec): ToolManifestEntry {
 }
 
 /** Manifeste complet (outils exclus retirés), ordre du registre. */
-export function buildToolManifest(tools: readonly RuntimeToolSpec[]): ToolManifestEntry[] {
-    return tools.filter((t) => !isExcludedTool(t.name)).map(toManifestEntry);
+export function buildToolManifest(tools: readonly RuntimeToolSpec[], excluded?: readonly string[]): ToolManifestEntry[] {
+    return tools.filter((t) => !isExcludedTool(t.name, excluded)).map(toManifestEntry);
 }
 
 function canonical(value: unknown): unknown {
@@ -67,6 +75,8 @@ export function manifestVersion(entries: readonly ToolManifestEntry[]): string {
 export interface ManifestFilter {
     domain?: ToolDomain;
     core?: boolean;
+    /** Manifeste du runtime : sans les outils `device_only` (EX-13, `create_file`, documentation…). */
+    forRuntime?: boolean;
 }
 
 export interface VersionedManifest {
@@ -76,7 +86,7 @@ export interface VersionedManifest {
 }
 
 export function buildVersionedManifest(tools: readonly RuntimeToolSpec[], filter: ManifestFilter = {}): VersionedManifest {
-    const all = buildToolManifest(tools);
+    const all = buildToolManifest(filter.forRuntime ? tools.filter((t) => !isHiddenFromRuntime(t)) : tools);
     const selected = all.filter((e) => (filter.domain === undefined || e.domain === filter.domain) && (!filter.core || e.core));
     return { version: manifestVersion(all), tools: selected };
 }

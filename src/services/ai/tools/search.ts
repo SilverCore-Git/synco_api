@@ -4,6 +4,8 @@ import type { ToolSpec } from '../toolSpec.js';
 export const searchTools: ToolSpec[] = [
     {
         name: 'search_messages',
+        thirdPartyText: true,
+        untrusted: 'message',
         domain: 'search',
         risk: 'R0',
         defaultPolicy: 'auto',

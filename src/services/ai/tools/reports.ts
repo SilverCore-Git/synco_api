@@ -16,6 +16,7 @@ const { startsAt: _scheduleStartsAt, endsAt: _scheduleEndsAt, ...ScheduleShapeFo
 export const reportsTools: ToolSpec[] = [
     {
         name: 'list_email_reports',
+        thirdPartyText: false,
         domain: 'reports',
         risk: 'R0',
         defaultPolicy: 'auto',
@@ -31,6 +32,7 @@ export const reportsTools: ToolSpec[] = [
     },
     {
         name: 'create_email_report',
+        thirdPartyText: false,
         domain: 'reports',
         risk: 'R4',
         defaultPolicy: 'ask',

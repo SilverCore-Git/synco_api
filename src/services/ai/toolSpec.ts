@@ -23,7 +23,15 @@ export interface ToolExecutionContext {
     orgId: string;
     userId: string;
     args: any;
+    /** Appel venu du runtime : les outils `device_only` n'y existent pas (utilisé par `find_tools`). */
+    runtime?: boolean;
+    /** Outils que la politique de l'org refuse (`deny`), quand l'appelant les connaît déjà. */
+    denied?: ReadonlySet<string>;
 }
+
+/** Outil absent du manifeste servi au runtime : `device_only` (hors outils interactifs, que le worker gère). */
+export const isHiddenFromRuntime = (spec: { runtime?: string; interactive?: boolean }): boolean =>
+    spec.runtime === 'device_only' && !spec.interactive;
 
 export interface ToolSpec {
     name: string;
@@ -49,6 +57,12 @@ export interface ToolSpec {
     core: boolean;
     /** Exécutable par le worker du runtime, ou seulement par l'appareil. */
     runtime: ToolRuntime;
+    /** Le résultat contient du texte écrit par un autre que l'utilisateur (tâches, messages, noms…). Obligatoire :
+     *  le déclarer force le choix, et `untrusted` doit alors être renseigné (contrôle au chargement du registre). */
+    thirdPartyText: boolean;
+    /** Exception explicite (12 §4.1 règle 4) : outil sensible mais `auto`, garde ailleurs. Liste fermée
+     *  (`SENSITIVE_AUTO_ALLOWED_TOOLS`) : `web_search` et `web_fetch` seulement. */
+    sensitiveAutoAllowed?: boolean;
     /** Étiquette `source` de l'enveloppe `<untrusted>` : le résultat contient du texte écrit par un autre que
      *  l'utilisateur (message, fichier, ticket, page web) et est donné au modèle comme une donnée (L14 §7.4). */
     untrusted?: string;
@@ -65,7 +79,7 @@ export function isSensitiveTool(spec: Pick<ToolSpec, 'risk'>): boolean {
     return isSensitiveRisk(spec.risk);
 }
 
-type ToolMetaKey = 'domain' | 'risk' | 'defaultPolicy' | 'keywords' | 'core' | 'runtime';
+type ToolMetaKey = 'domain' | 'risk' | 'defaultPolicy' | 'keywords' | 'core' | 'runtime' | 'thirdPartyText';
 
 /**
  * Spécification d'outil telle que la consomment le runtime et les tests : les champs du catalogue y
@@ -74,46 +88,25 @@ type ToolMetaKey = 'domain' | 'risk' | 'defaultPolicy' | 'keywords' | 'core' | '
  */
 export type RuntimeToolSpec = Omit<ToolSpec, ToolMetaKey> & Partial<Pick<ToolSpec, ToolMetaKey>>;
 
-/** Noms d'outils retirés du manifeste et de `find_tools` (exclusions EX-1 à EX-18, PC87). */
-export const EXCLUDED_TOOL_NAMES: readonly string[] = [
-    // EX-1 clés et cérémonies E2EE
-    'init_e2ee', 'reset_e2ee', 'set_pin', 'get_space_key', 'share_thread_key', 'request_thread_key', 'distribute_keys', 'bootstrap_thread_e2ee',
-    // EX-2 compte
-    'update_account', 'change_password', 'delete_account', 'update_user_preferences',
-    // EX-3 appareils et jetons push
-    'register_push_device', 'remove_push_device',
-    // EX-4 Synco AI lui-même
-    'pair_runtime', 'revoke_runtime', 'set_autonomous_mode', 'create_delegation', 'list_ai_conversations', 'read_ai_conversation',
-    'rename_ai_conversation', 'delete_ai_conversation', 'update_ai_policy',
-    // EX-5 configuration de l'org
-    'update_org_config',
-    // EX-6 créer ou supprimer une org
-    'create_org', 'delete_org',
-    // EX-7 rôles de plateforme
-    'ban_user', 'take_support_ticket', 'transfer_support_ticket', 'add_internal_note',
-    // EX-8 secret de webhook
-    'regenerate_webhook_secret', 'get_webhook_secret',
-    // EX-9 jeton ICS
-    'get_ics_token', 'regenerate_ics_token', 'delete_ics_token',
-    // EX-10 Google Agenda (OAuth)
-    'connect_google_calendar',
-    // EX-11 fichier ICS
-    'import_ics_file',
-    // EX-12 rejoindre par code
-    'join_thread_by_code', 'join_org_by_code',
-    // EX-13 MP par le runtime
-    'runtime_read_dm', 'runtime_send_dm',
-    // EX-14 aperçu de lien
-    'link_preview',
-    // EX-15 fichier binaire
-    'upload_file',
-    // EX-16 téléchargement local
-    'download_file',
-    // EX-17 messages de support
-    'edit_support_message', 'delete_support_message', 'react_support_ticket',
-    // EX-18 appels et vocal
-    'start_call', 'join_call', 'mute_participant', 'disconnect_participant',
-];
+/**
+ * Noms d'outils retirés du manifeste et de `find_tools` (exclusions EX-1 à EX-18, PC87).
+ *
+ * Vide à dessein : le catalogue L14 (§2 à §4) ne nomme aucun outil pour ces 18 exclusions, ce sont des
+ * routes ou des gestes (clés E2EE, compte, webhooks, ICS…) qui n'ont pas d'outil. Un outil exclu est donc
+ * absent du registre par construction. Si un lot ajoute un jour un outil exclu par erreur, le nommer ici
+ * suffit à le retirer du manifeste et de `find_tools`, et `registryProblems` fait échouer le chargement.
+ */
+export const EXCLUDED_TOOL_NAMES: readonly string[] = [];
 
-const EXCLUDED = new Set(EXCLUDED_TOOL_NAMES);
-export const isExcludedTool = (name: string): boolean => EXCLUDED.has(name);
+export const isExcludedTool = (name: string, excluded: readonly string[] = EXCLUDED_TOOL_NAMES): boolean => excluded.includes(name);
+
+/** Outils du domaine MP (EX-13) : jamais exécutés par le runtime, `runtime: 'device_only'` obligatoire. */
+export const isDmToolName = (name: string): boolean => /(^|_)dms?($|_)/.test(name);
+
+/** Seuls outils sensibles admis en `auto` (12 §4.1 règle 4) : liste fermée, pas déduite du nom d'un autre outil. */
+export const SENSITIVE_AUTO_ALLOWED_TOOLS: readonly string[] = ['web_search', 'web_fetch'];
+
+/** Un outil qui ne s'exécute jamais sans confirmation : sensible, hors exception explicite (12 §4.1). */
+export function requiresConfirmation(spec: Partial<Pick<ToolSpec, 'risk' | 'sensitiveAutoAllowed'>>): boolean {
+    return spec.risk !== undefined && isSensitiveRisk(spec.risk) && spec.sensitiveAutoAllowed !== true;
+}

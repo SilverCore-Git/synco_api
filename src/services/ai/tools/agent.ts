@@ -8,6 +8,7 @@ export const agentTools: ToolSpec[] = [
     // déclarer leur signature aux providers pilotés serveur.
     {
         name: 'list_documentation',
+        thirdPartyText: false,
         domain: 'agent',
         risk: 'R0',
         defaultPolicy: 'auto',
@@ -21,6 +22,7 @@ export const agentTools: ToolSpec[] = [
     },
     {
         name: 'read_documentation',
+        thirdPartyText: false,
         domain: 'agent',
         risk: 'R0',
         defaultPolicy: 'auto',
@@ -36,6 +38,7 @@ export const agentTools: ToolSpec[] = [
     },
     {
         name: 'search_documentation',
+        thirdPartyText: false,
         domain: 'agent',
         risk: 'R0',
         defaultPolicy: 'auto',
@@ -51,6 +54,7 @@ export const agentTools: ToolSpec[] = [
     },
     {
         name: 'request_image_upload',
+        thirdPartyText: false,
         domain: 'agent',
         risk: 'R0',
         defaultPolicy: 'interactive',
@@ -73,6 +77,7 @@ export const agentTools: ToolSpec[] = [
     },
     {
         name: 'ask_question',
+        thirdPartyText: false,
         domain: 'agent',
         risk: 'R0',
         defaultPolicy: 'interactive',
@@ -98,6 +103,7 @@ export const agentTools: ToolSpec[] = [
         // Server (et non « agent ») : l'exécution est un simple calcul sur le manifeste, sans état de conversation ;
         // le chargement des outils découverts dans l'ensemble de la conversation relève de L16.
         name: 'find_tools',
+        thirdPartyText: false,
         domain: 'agent',
         risk: 'R0',
         defaultPolicy: 'auto',
@@ -114,9 +120,11 @@ export const agentTools: ToolSpec[] = [
         }),
         category: 'server',
         mutating: false,
-        execute: async ({ args }) => {
+        execute: async ({ orgId, args, runtime, denied }) => {
             const { findTools } = await import('../toolSearch.js');
-            return { ok: true, data: findTools({ query: args.query, domain: args.domain, limit: args.limit }) };
+            const { loadDeniedTools } = await import('../orgToolPolicy.js');
+            const refused = denied ?? await loadDeniedTools(orgId);
+            return { ok: true, data: findTools({ query: args.query, domain: args.domain, limit: args.limit }, undefined, { denied: refused, runtime }) };
         },
     },
 ];

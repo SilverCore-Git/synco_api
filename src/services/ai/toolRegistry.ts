@@ -1,4 +1,4 @@
-import { isExcludedTool, type ToolSpec } from './toolSpec.js';
+import { EXCLUDED_TOOL_NAMES, isExcludedTool, isDmToolName, isSensitiveRisk, SENSITIVE_AUTO_ALLOWED_TOOLS, type ToolSpec } from './toolSpec.js';
 import { tasksTools } from './tools/tasks.js';
 import { agendaTools } from './tools/agenda.js';
 import { spacesTools } from './tools/spaces.js';
@@ -41,14 +41,26 @@ export const toolRegistry: ToolSpec[] = [
     ...agentTools,
 ];
 
-/** Premier nom en double ou exclu (PC87), pour le test d'unicité et le contrôle au démarrage. */
-export function registryProblems(tools: readonly ToolSpec[]): string[] {
+/**
+ * Contrôles du registre, faits au chargement (et testés) : noms uniques, aucun outil exclu (PC87), aucun outil
+ * sensible en `auto` hors exception explicite (12 §4.1), exception réservée à la liste fermée, domaine MP en
+ * `device_only` (EX-13), texte de tiers toujours enveloppé (`untrusted`).
+ */
+export function registryProblems(tools: readonly ToolSpec[], excluded: readonly string[] = EXCLUDED_TOOL_NAMES): string[] {
     const seen = new Set<string>();
     const problems: string[] = [];
     for (const t of tools) {
         if (seen.has(t.name)) problems.push(`nom en double : ${t.name}`);
         seen.add(t.name);
-        if (isExcludedTool(t.name)) problems.push(`outil exclu présent : ${t.name}`);
+        if (isExcludedTool(t.name, excluded)) problems.push(`outil exclu présent : ${t.name}`);
+        if (isSensitiveRisk(t.risk) && t.defaultPolicy === 'auto' && t.sensitiveAutoAllowed !== true) {
+            problems.push(`outil sensible en auto sans exception explicite : ${t.name}`);
+        }
+        if (t.sensitiveAutoAllowed === true && !SENSITIVE_AUTO_ALLOWED_TOOLS.includes(t.name)) {
+            problems.push(`exception auto hors liste fermée : ${t.name}`);
+        }
+        if (isDmToolName(t.name) && t.runtime !== 'device_only') problems.push(`outil MP exécutable par le runtime (EX-13) : ${t.name}`);
+        if (t.thirdPartyText && !t.untrusted) problems.push(`texte de tiers sans enveloppe untrusted : ${t.name}`);
     }
     return problems;
 }
