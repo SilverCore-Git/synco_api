@@ -154,8 +154,8 @@ run('outils Rapports et Webhooks : refus identiques à ceux des routes', () => {
     test('create, get, list, update : aucun secret, jeton ni URL d’entrée dans les résultats (PC103, EX-8)', async () => {
         const created = await callTool('create_webhook', OWNER, { spaceId: SPACE, name: 'Intégration CI', targetChannelId: THREAD, e2eeEnabled: true });
         expect(created.ok).toBe(true);
-        const row = await prisma.webhook.findFirstOrThrow({ where: { workspaceId: SPACE } });
-        webhookId = row.id;
+        webhookId = (created as { ok: true; data: { webhook: { id: string } } }).data.webhook.id;
+        const row = await prisma.webhook.findUniqueOrThrow({ where: { id: webhookId } });
         expect(row.requireSignature).toBe(true);
         expect(row.defaultThreadId).toBe(THREAD);
 
@@ -236,6 +236,127 @@ run('outils Rapports et Webhooks : refus identiques à ceux des routes', () => {
         const r = await callTool('delete_webhook', OWNER, { webhookId });
         expect(r.ok).toBe(true);
         expect(await prisma.webhook.count({ where: { id: webhookId } })).toBe(0);
+    });
+
+    // ----- PC106 : un webhook ne publie que dans son salon, et son créateur doit toujours y avoir accès -----
+
+    describe('PC106 : salon imposé', () => {
+        const PRIVATE = `${RUN}-private`;
+        let hookId = '';
+
+        const receive = async (id: string, payload: Record<string, unknown>) => {
+            const { receiveWebhook } = await import('@/controllers/webhooks.js');
+            const full = await prisma.webhook.findUniqueOrThrow({ where: { id } });
+            const captured: { status: number; body: Record<string, unknown> } = { status: 200, body: {} };
+            const res = {
+                status(code: number) { captured.status = code; return res; },
+                json(body: Record<string, unknown>) { captured.body = body; return res; },
+            };
+            await receiveWebhook({
+                params: { webhookId: id, token: full.token }, webhook: full, validatedPayload: payload,
+                ip: '', get: (): string | undefined => undefined,
+            }, res as never);
+            return captured;
+        };
+        const messageCount = () => prisma.message.count({ where: { webhookId: hookId } });
+
+        beforeAll(async () => {
+            await prisma.thread.create({
+                data: { id: PRIVATE, categoryId: `${RUN}-cat`, index: 1, name: 'privé', workspaceId: SPACE, ownerId: OWNER, membersId: [OWNER, MEMBER], isPrivate: true },
+            });
+            const created = await callTool('create_webhook', OWNER, { spaceId: SPACE, name: 'Salon imposé', targetChannelId: THREAD });
+            expect(created.ok).toBe(true);
+            hookId = (created as { ok: true; data: { webhook: { id: string } } }).data.webhook.id;
+            // Le créateur devient MEMBER (sans ORG_WEBHOOKS) : seule la réception et la modification sont en jeu.
+            await prisma.webhook.update({ where: { id: hookId }, data: { creatorId: MEMBER } });
+        });
+
+        test('création sans salon : refusée par la route comme par l’outil', async () => {
+            const viaRoute = await route(OWNER, 'POST', `space/${SPACE}/webhooks`, { name: 'sans salon' });
+            const viaTool = await callTool('create_webhook', OWNER, { spaceId: SPACE, name: 'sans salon' });
+            expect(viaRoute.status).toBe(400);
+            expect(viaTool.ok).toBe(false);
+            if (!viaTool.ok) expect(viaTool.status).toBe(400);
+            expect(await prisma.webhook.count({ where: { workspaceId: SPACE, id: { notIn: [webhookId, hookId] } } })).toBe(0);
+        });
+
+        test('salon privé sans accès du créateur : refus à la création (contrôle) et à la modification', async () => {
+            const { checkWebhookChannel, updateWebhookCore } = await import('@/services/webhookService.js');
+            await prisma.thread.update({ where: { id: PRIVATE }, data: { membersId: [OWNER] } });
+            const check = await checkWebhookChannel(MEMBER, SPACE, PRIVATE);
+            expect(check.ok).toBe(false);
+            if (!check.ok) expect(check.status).toBe(403);
+            const upd = await updateWebhookCore(MEMBER, hookId, { targetChannelId: PRIVATE });
+            expect(upd.ok).toBe(false);
+            if (!upd.ok) expect(upd.status).toBe(403);
+            expect((await prisma.webhook.findUniqueOrThrow({ where: { id: hookId } })).defaultThreadId).toBe(THREAD);
+            // Avec l'accès, le changement de salon passe ; sans salon (null), jamais.
+            await prisma.thread.update({ where: { id: PRIVATE }, data: { membersId: [OWNER, MEMBER] } });
+            expect((await checkWebhookChannel(MEMBER, SPACE, PRIVATE)).ok).toBe(true);
+            const nul = await updateWebhookCore(MEMBER, hookId, { targetChannelId: null });
+            expect(nul.ok).toBe(false);
+        });
+
+        test('cas nominal : message publié dans le salon du webhook', async () => {
+            const r = await receive(hookId, { content: 'bonjour' });
+            expect(r.status).toBe(200);
+            expect(await messageCount()).toBe(1);
+        });
+
+        test('cible imposée : _synco.targetThreadId différent refusé, identique accepté', async () => {
+            const before = await messageCount();
+            const other = await receive(hookId, { content: 'x', _synco: { targetThreadId: PRIVATE } });
+            expect(other.status).toBe(403);
+            expect(await messageCount()).toBe(before);
+            const same = await receive(hookId, { content: 'y', _synco: { targetThreadId: THREAD } });
+            expect(same.status).toBe(200);
+            expect(await messageCount()).toBe(before + 1);
+        });
+
+        test('créateur retiré du salon privé puis réception : refus', async () => {
+            await prisma.webhook.update({ where: { id: hookId }, data: { defaultThreadId: PRIVATE } });
+            expect((await receive(hookId, { content: 'ok' })).status).toBe(200);
+            const before = await messageCount();
+            await prisma.thread.update({ where: { id: PRIVATE }, data: { membersId: [OWNER] } });
+            expect((await receive(hookId, { content: 'refus' })).status).toBe(403);
+            expect(await messageCount()).toBe(before);
+            await prisma.thread.update({ where: { id: PRIVATE }, data: { membersId: [OWNER, MEMBER] } });
+        });
+
+        test('créateur exclu de l’organisation puis réception : refus', async () => {
+            await prisma.webhook.update({ where: { id: hookId }, data: { defaultThreadId: THREAD } });
+            expect((await receive(hookId, { content: 'ok' })).status).toBe(200);
+            const before = await messageCount();
+            await prisma.orgMember.deleteMany({ where: { organizationId: ORG, userId: MEMBER } });
+            expect((await receive(hookId, { content: 'refus' })).status).toBe(403);
+            expect(await messageCount()).toBe(before);
+            await prisma.orgMember.create({ data: { organizationId: ORG, userId: MEMBER, role: 'MEMBER' } });
+        });
+
+        test('webhook sans salon, ou salon supprimé : refus', async () => {
+            const before = await messageCount();
+            await prisma.webhook.update({ where: { id: hookId }, data: { defaultThreadId: null } });
+            expect((await receive(hookId, { content: 'a' })).status).toBe(403);
+            await prisma.webhook.update({ where: { id: hookId }, data: { defaultThreadId: `${RUN}-supprime` } });
+            expect((await receive(hookId, { content: 'b' })).status).toBe(403);
+            expect(await messageCount()).toBe(before);
+            await prisma.webhook.update({ where: { id: hookId }, data: { defaultThreadId: THREAD } });
+        });
+
+        test('test_webhook et send_test_email_report : au plus 5 envois par minute et par utilisateur', async () => {
+            const { resetTestLimit } = await import('@/services/outboundTestLimit.js');
+            resetTestLimit();
+            const results = [];
+            for (let i = 0; i < 6; i++) results.push(await callTool('test_webhook', MEMBER, { webhookId: hookId }));
+            expect(results.slice(0, 5).every(r => r.ok)).toBe(true);
+            const sixth = results[5]!;
+            expect(sixth.ok).toBe(false);
+            if (!sixth.ok) expect(sixth.status).toBe(429);
+            // Même compteur pour les rapports : l'utilisateur est déjà au plafond.
+            const report = await callTool('send_test_email_report', OWNER, { reportId: 'inconnu' });
+            expect(report.ok).toBe(false);
+            resetTestLimit();
+        });
     });
 
     // ----- Rapports -----
