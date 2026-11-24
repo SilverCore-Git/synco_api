@@ -104,6 +104,7 @@ router.patch('/:orgId/agenda/access/:grantId/respond', checkAgendaEnabled, async
 // PATCH /:orgId/agenda/access/:grantId/color
 router.patch('/:orgId/agenda/access/:grantId/color', checkAgendaEnabled, async (req: Request, res: Response) => {
     try {
+        const orgId = String(req.params.orgId);
         const grantId = String(req.params.grantId);
         const userId = req.user!.sub;
         const parsed = colorPatchSchema.safeParse(req.body);
@@ -112,7 +113,7 @@ router.patch('/:orgId/agenda/access/:grantId/color', checkAgendaEnabled, async (
             return;
         }
 
-        const result = await setGrantColor(userId, grantId, parsed.data.color);
+        const result = await setGrantColor(userId, orgId, grantId, parsed.data.color);
         handleResult(res, result, 200, (grant) => ({ grant }));
     } catch (error) {
         console.error('[PATCH /agenda/access/:grantId/color]', error);
@@ -123,9 +124,10 @@ router.patch('/:orgId/agenda/access/:grantId/color', checkAgendaEnabled, async (
 // DELETE /:orgId/agenda/access/:grantId
 router.delete('/:orgId/agenda/access/:grantId', checkAgendaEnabled, async (req: Request, res: Response) => {
     try {
+        const orgId = String(req.params.orgId);
         const grantId = String(req.params.grantId);
         const userId = req.user!.sub;
-        const result = await revokeGrant(userId, grantId);
+        const result = await revokeGrant(userId, orgId, grantId);
         handleResult(res, result, 200, ({ grantId }) => ({ success: true, grantId }));
     } catch (error) {
         console.error('[DELETE /agenda/access/:grantId]', error);

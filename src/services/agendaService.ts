@@ -420,10 +420,12 @@ export interface UpdateOccurrenceInput {
 export async function updateOccurrence(userId: string, orgId: string, eventId: string, occurrenceStartAt: Date, input: UpdateOccurrenceInput): Promise<ServiceResult<any>> {
     const root = await prisma.calendarEvent.findFirst({ where: { id: eventId, organizationId: orgId, recurrenceParentId: null } });
     if (!root) return fail(404, 'Événement introuvable.');
-    if (!root.recurrenceRule) return fail(400, "Cet événement n'est pas récurrent.");
 
+    // Le droit d'écriture avant tout détail sur l'évènement : sinon le 400 « pas récurrent » trahit à un
+    // non-autorisé l'existence et la nature d'un évènement qu'il ne peut pas voir.
     const denied = await assertCanWrite(userId, orgId, root.creatorId);
     if (denied) return denied;
+    if (!root.recurrenceRule) return fail(400, "Cet événement n'est pas récurrent.");
 
     const existingException = await prisma.calendarEvent.findFirst({
         where: { recurrenceParentId: eventId, originalStartAt: occurrenceStartAt }
@@ -466,10 +468,12 @@ export async function updateOccurrence(userId: string, orgId: string, eventId: s
 export async function cancelOccurrence(userId: string, orgId: string, eventId: string, occurrenceStartAt: Date): Promise<ServiceResult<{ eventId: string; occurrenceStartAt: string }>> {
     const root = await prisma.calendarEvent.findFirst({ where: { id: eventId, organizationId: orgId, recurrenceParentId: null } });
     if (!root) return fail(404, 'Événement introuvable.');
-    if (!root.recurrenceRule) return fail(400, "Cet événement n'est pas récurrent.");
 
+    // Le droit d'écriture avant tout détail sur l'évènement : sinon le 400 « pas récurrent » trahit à un
+    // non-autorisé l'existence et la nature d'un évènement qu'il ne peut pas voir.
     const denied = await assertCanWrite(userId, orgId, root.creatorId);
     if (denied) return denied;
+    if (!root.recurrenceRule) return fail(400, "Cet événement n'est pas récurrent.");
 
     const existingException = await prisma.calendarEvent.findFirst({
         where: { recurrenceParentId: eventId, originalStartAt: occurrenceStartAt }
@@ -626,19 +630,22 @@ export async function addReminder(userId: string, orgId: string, eventId: string
     return ok(reminder);
 }
 
-export async function removeReminder(userId: string, eventId: string, reminderId: string): Promise<ServiceResult<{ reminderId: string }>> {
-    const reminder = await prisma.eventReminder.findFirst({ where: { id: reminderId, eventId, userId } });
+export async function removeReminder(userId: string, orgId: string, eventId: string, reminderId: string): Promise<ServiceResult<{ reminderId: string }>> {
+    // Filtré sur l'org de la requête (ou de la conversation de l'agent) : un rappel d'une autre org reste introuvable.
+    const reminder = await prisma.eventReminder.findFirst({ where: { id: reminderId, eventId, userId, event: { organizationId: orgId } } });
     if (!reminder) return fail(404, 'Rappel introuvable.');
 
     await prisma.eventReminder.delete({ where: { id: reminderId } });
     return ok({ reminderId });
 }
 
-export async function listMyReminders(userId: string, orgId: string): Promise<ServiceResult<any>> {
+/** `limit` : plafond posé en base (l'outil de l'agent) ; sans lui, la route garde son comportement (tout, du plus récent créé). */
+export async function listMyReminders(userId: string, orgId: string, limit?: number): Promise<ServiceResult<any>> {
     const reminders = await prisma.eventReminder.findMany({
         where: { userId, sent: false, event: { organizationId: orgId } },
         include: { event: { select: { id: true, title: true, startAt: true } } },
-        orderBy: { createdAt: 'desc' }
+        orderBy: limit === undefined ? { createdAt: 'desc' } : [{ event: { startAt: 'asc' } }, { id: 'asc' }],
+        ...(limit === undefined ? {} : { take: limit })
     });
     return ok(reminders);
 }

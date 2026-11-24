@@ -20,6 +20,33 @@ export const MAX_REMINDERS = 100;
 export const MAX_GRANTS_PER_SIDE = 100;
 export const MAX_CONNECTIONS = 50;
 const MAX_RANGE_DAYS = 92;
+/** Invités ajoutables par appel d'outil (un lot plus gros se fait à la main : chaque invité reçoit un e-mail). */
+export const MAX_ATTENDEES_PER_CALL = 10;
+/** Une resynchronisation manuelle par connexion toutes les 5 minutes (chacune télécharge un flux externe). */
+export const SYNC_MIN_INTERVAL_MS = 5 * 60 * 1000;
+
+const tooManyAttendees = `Au plus ${MAX_ATTENDEES_PER_CALL} invités par appel : invitez les autres en plusieurs appels.`;
+
+/** Dernière tentative de resynchronisation, par utilisateur et par connexion (le refus d'un tiers ne la pose jamais). */
+const lastSyncAttempt = new Map<string, number>();
+export function resetSyncGuard(): void { lastSyncAttempt.clear(); }
+
+/**
+ * URL ICS acceptée par l'outil : `webcal:` devient `https:` avant toute validation, et en production seul le
+ * port 443 (ou le port par défaut) est admis, pour que le serveur ne soit pas un sondeur de ports.
+ */
+export function normalizeIcsUrl(raw: string, production: boolean = process.env.NODE_ENV === 'production'): { ok: true; url: string } | { ok: false; error: string } {
+    const swapped = /^webcals?:/i.test(raw) ? raw.replace(/^webcals?:/i, 'https:') : raw;
+    let parsed: URL;
+    try {
+        parsed = new URL(swapped);
+    } catch {
+        return { ok: false, error: 'URL de calendrier invalide.' };
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return { ok: false, error: 'Seules les URL https (ou webcal) sont acceptées.' };
+    if (production && parsed.port !== '' && parsed.port !== '443') return { ok: false, error: 'Seul le port 443 est accepté pour un agenda ICS.' };
+    return { ok: true, url: parsed.toString() };
+}
 
 const id = z.string().min(1).max(100);
 const isoDate = z.string().datetime();
@@ -46,7 +73,10 @@ function run<S extends z.ZodTypeAny>(
 ): (ctx: ToolExecutionContext) => Promise<ServiceResult<unknown>> {
     return async ({ orgId, userId, args }) => {
         const parsed = schema.safeParse(args);
-        if (!parsed.success) return fail(400, 'Paramètres invalides.');
+        if (!parsed.success) {
+            const issue = parsed.error.issues[0];
+            return fail(400, issue ? `Paramètres invalides : ${issue.path.join('.') || 'arguments'} — ${issue.message}` : 'Paramètres invalides.');
+        }
         const module = await checkAgendaModule(orgId);
         if (!module.ok) return module;
         return fn({ orgId, userId }, parsed.data);
@@ -54,6 +84,7 @@ function run<S extends z.ZodTypeAny>(
 }
 
 const noParams = z.object({});
+const attendeeIdsParam = z.array(id).max(MAX_ATTENDEES_PER_CALL, tooManyAttendees);
 const listEventsParams = z.object({ from: isoDate, to: isoDate, calendars: z.array(id).max(20).optional() });
 const eventIdParams = z.object({ eventId: id });
 const eventFields = {
@@ -63,7 +94,7 @@ const eventFields = {
     allDay: z.boolean(),
     location: z.string().max(500).nullable(),
     description: z.string().max(5000).nullable(),
-    attendeeIds: z.array(id).max(200),
+    attendeeIds: attendeeIdsParam,
     recurrence: recurrence.nullable(),
 };
 const createEventParams = z.object({
@@ -84,8 +115,8 @@ const updateEventParams = z.object({
     allDay: eventFields.allDay.optional(),
     location: eventFields.location.optional(),
     description: eventFields.description.optional(),
-    attendeeIds: eventFields.attendeeIds.optional(),
-    recurrence: eventFields.recurrence.optional(),
+    // Ni `attendeeIds` ni `recurrence: null` ici : retirer un invité ou la récurrence est un geste sensible.
+    recurrence: recurrence.optional(),
 });
 const updateOccurrenceParams = z.object({
     eventId: id,
@@ -98,7 +129,7 @@ const updateOccurrenceParams = z.object({
     description: eventFields.description.optional(),
 });
 const occurrenceParams = z.object({ eventId: id, occurrenceStartAt: isoDate });
-const addAttendeesParams = z.object({ eventId: id, userIds: z.array(id).min(1).max(200) });
+const addAttendeesParams = z.object({ eventId: id, userIds: z.array(id).min(1).max(MAX_ATTENDEES_PER_CALL, tooManyAttendees) });
 const removeAttendeeParams = z.object({ eventId: id, userId: id });
 const respondEventParams = z.object({ eventId: id, response: z.enum(['accepted', 'declined', 'tentative']) });
 const addReminderParams = z.object({ eventId: id, minutesBefore: z.number().int().min(0).max(40320) });
@@ -107,8 +138,8 @@ const accessLevelParams = z.object({ userId: id, level: levelEnum });
 const respondAccessParams = z.object({ grantId: id, accept: z.boolean() });
 const colorParams = z.object({ grantId: id, color: z.string().regex(/^#[0-9a-fA-F]{6}$/) });
 const grantParams = z.object({ grantId: id });
-const addIcsParams = z.object({ url: z.string().url().max(2000), name: z.string().trim().min(1).max(200).optional() });
-const updateIcsParams = z.object({ connectionId: id, url: z.string().url().max(2000) });
+const addIcsParams = z.object({ url: z.string().max(2000), name: z.string().trim().min(1).max(200).optional() });
+const updateIcsParams = z.object({ connectionId: id, url: z.string().max(2000) });
 const connectionParams = z.object({ connectionId: id });
 
 const RSVP_STATUS = { accepted: 'ACCEPTED', declined: 'DECLINED', tentative: 'TENTATIVE' } as const;
@@ -132,6 +163,18 @@ function toServiceFields(a: {
         allDay: a.allDay,
         recurrenceRule: a.recurrence,
         attendeeIds: a.attendeeIds,
+    };
+}
+
+/** Refus explicite (avant la validation générique) de ce que `update_event` ne fait pas. */
+function guardUpdateEvent(inner: (ctx: ToolExecutionContext) => Promise<ServiceResult<unknown>>): (ctx: ToolExecutionContext) => Promise<ServiceResult<unknown>> {
+    return (ctx) => {
+        const raw = ctx.args as Record<string, unknown> | null;
+        if (raw && typeof raw === 'object') {
+            if ('attendeeIds' in raw) return Promise.resolve(fail(400, "update_event ne modifie pas les invités : utilisez add_event_attendees pour inviter et remove_event_attendee pour retirer."));
+            if (raw.recurrence === null) return Promise.resolve(fail(400, "update_event ne supprime pas la récurrence d'un évènement : supprimez l'évènement ou ses occurrences."));
+        }
+        return inner(ctx);
     };
 }
 
@@ -200,10 +243,11 @@ export const agendaTools: ToolSpec[] = [
         category: 'server',
         mutating: false,
         execute: run(noParams, async ({ orgId, userId }) => {
-            const result = await listMyReminders(userId, orgId);
+            // Plafond posé en base, par date d'évènement : on lit un élément de plus pour savoir s'il en reste.
+            const result = await listMyReminders(userId, orgId, MAX_REMINDERS + 1);
             if (!result.ok) return result;
-            const { items, total, truncated } = bound(result.data as unknown[], MAX_REMINDERS);
-            return ok({ reminders: items, total, truncated });
+            const all = result.data as unknown[];
+            return ok({ reminders: all.slice(0, MAX_REMINDERS), total: Math.min(all.length, MAX_REMINDERS), truncated: all.length > MAX_REMINDERS });
         }),
     },
     {
@@ -215,7 +259,7 @@ export const agendaTools: ToolSpec[] = [
         keywords: ['agenda', 'créer', 'ajouter', 'évènement', 'réunion', 'rendez-vous', 'inviter', 'récurrence', 'event'],
         core: true,
         runtime: 'yes',
-        description: "Créer un évènement dans mon agenda (début start et fin end au format ISO), avec des invités (attendeeIds, 200 au plus) et une récurrence (freq, interval, until ou count). Les invités sont prévenus.",
+        description: "Créer un évènement dans mon agenda (début start et fin end au format ISO), avec des invités (attendeeIds, 10 au plus par appel) et une récurrence (freq, interval, until ou count). Les invités sont prévenus.",
         parameters: createEventParams,
         category: 'server',
         mutating: true,
@@ -235,14 +279,14 @@ export const agendaTools: ToolSpec[] = [
         keywords: ['évènement', 'modifier', 'déplacer', 'reporter', 'titre', 'lieu', 'horaire', 'série'],
         core: false,
         runtime: 'yes',
-        description: "Modifier un évènement (toute la série s'il est récurrent) : titre, horaires, lieu, description, invités, récurrence.",
+        description: "Modifier un évènement (toute la série s'il est récurrent) : titre, horaires, lieu, description, récurrence. Ne change pas les invités et ne supprime pas la récurrence (add_event_attendees, remove_event_attendee).",
         parameters: updateEventParams,
         category: 'server',
         mutating: true,
-        execute: run(updateEventParams, ({ orgId, userId }, a) => {
+        execute: guardUpdateEvent(run(updateEventParams, ({ orgId, userId }, a) => {
             if (endsBeforeStart(a.start, a.end)) return Promise.resolve(fail(400, "La fin de l'évènement précède son début."));
             return updateEvent(userId, orgId, a.eventId, toServiceFields(a));
-        }),
+        })),
     },
     {
         name: 'update_event_occurrence',
@@ -306,7 +350,7 @@ export const agendaTools: ToolSpec[] = [
         keywords: ['inviter', 'invités', 'participants', 'évènement', 'ajouter'],
         core: false,
         runtime: 'yes',
-        description: 'Inviter des membres de l\'organisation à un évènement (200 au plus) ; ils reçoivent une notification.',
+        description: 'Inviter des membres de l\'organisation à un évènement (10 au plus par appel) ; ils reçoivent une notification.',
         parameters: addAttendeesParams,
         category: 'server',
         mutating: true,
@@ -370,7 +414,7 @@ export const agendaTools: ToolSpec[] = [
         parameters: deleteReminderParams,
         category: 'server',
         mutating: true,
-        execute: run(deleteReminderParams, ({ userId }, a) => removeReminder(userId, a.eventId, a.reminderId)),
+        execute: run(deleteReminderParams, ({ orgId, userId }, a) => removeReminder(userId, orgId, a.eventId, a.reminderId)),
     },
     {
         name: 'list_calendar_access',
@@ -456,7 +500,7 @@ export const agendaTools: ToolSpec[] = [
         parameters: colorParams,
         category: 'server',
         mutating: true,
-        execute: run(colorParams, ({ userId }, a) => setGrantColor(userId, a.grantId, a.color)),
+        execute: run(colorParams, ({ orgId, userId }, a) => setGrantColor(userId, orgId, a.grantId, a.color)),
     },
     {
         name: 'revoke_calendar_access',
@@ -471,11 +515,12 @@ export const agendaTools: ToolSpec[] = [
         parameters: grantParams,
         category: 'server',
         mutating: true,
-        execute: run(grantParams, ({ userId }, a) => revokeGrant(userId, a.grantId)),
+        execute: run(grantParams, ({ orgId, userId }, a) => revokeGrant(userId, orgId, a.grantId)),
     },
     {
         name: 'list_external_calendars',
-        thirdPartyText: false,
+        thirdPartyText: true,
+        untrusted: 'external_calendar',
         domain: 'agenda',
         risk: 'R0',
         defaultPolicy: 'auto',
@@ -506,7 +551,11 @@ export const agendaTools: ToolSpec[] = [
         parameters: addIcsParams,
         category: 'server',
         mutating: true,
-        execute: run(addIcsParams, ({ orgId, userId }, a) => addIcsUrlConnection(userId, orgId, a.url, a.name ?? null, null)),
+        execute: run(addIcsParams, ({ orgId, userId }, a) => {
+            const checked = normalizeIcsUrl(a.url);
+            if (!checked.ok) return Promise.resolve(fail(400, checked.error));
+            return addIcsUrlConnection(userId, orgId, checked.url, a.name ?? null, null);
+        }),
     },
     {
         name: 'update_ics_calendar_url',
@@ -521,7 +570,11 @@ export const agendaTools: ToolSpec[] = [
         parameters: updateIcsParams,
         category: 'server',
         mutating: true,
-        execute: run(updateIcsParams, ({ orgId, userId }, a) => updateIcsUrlConnection(userId, orgId, a.connectionId, a.url, undefined, undefined)),
+        execute: run(updateIcsParams, ({ orgId, userId }, a) => {
+            const checked = normalizeIcsUrl(a.url);
+            if (!checked.ok) return Promise.resolve(fail(400, checked.error));
+            return updateIcsUrlConnection(userId, orgId, a.connectionId, checked.url, undefined, undefined);
+        }),
     },
     {
         name: 'sync_external_calendar',
@@ -532,11 +585,22 @@ export const agendaTools: ToolSpec[] = [
         keywords: ['agenda externe', 'synchroniser', 'resynchroniser', 'actualiser', 'google', 'ics'],
         core: false,
         runtime: 'yes',
-        description: "Resynchroniser l'un de mes agendas externes (Google ou lien ICS).",
+        description: "Resynchroniser l'un de mes agendas externes (Google ou lien ICS), une fois toutes les 5 minutes au plus par agenda.",
         parameters: connectionParams,
         category: 'server',
         mutating: true,
-        execute: run(connectionParams, ({ orgId, userId }, a) => triggerManualSync(userId, orgId, a.connectionId)),
+        execute: run(connectionParams, async ({ orgId, userId }, a) => {
+            const key = `${userId}:${a.connectionId}`;
+            const last = lastSyncAttempt.get(key);
+            if (last !== undefined && Date.now() - last < SYNC_MIN_INTERVAL_MS) {
+                const wait = Math.ceil((SYNC_MIN_INTERVAL_MS - (Date.now() - last)) / 1000);
+                return fail(429, `Cet agenda a été resynchronisé il y a moins de 5 minutes : réessayez dans ${wait} s.`);
+            }
+            const result = await triggerManualSync(userId, orgId, a.connectionId);
+            // Un refus de droit (403, 404) ne compte pas : un tiers ne doit pas pouvoir bloquer le propriétaire.
+            if (result.ok || (result.status !== 403 && result.status !== 404)) lastSyncAttempt.set(key, Date.now());
+            return result;
+        }),
     },
     {
         name: 'remove_external_calendar',
