@@ -1613,3 +1613,5 @@ type-check : 4 lignes d'erreur dans 4 fichiers non touchés (préexistantes). `b
 
 ### **Prochaines Étapes**
 1. Les lots L15a… n'écrivent que leur `tools/<domaine>.ts`. 2. Charger les outils découverts par `find_tools` dans l'ensemble de la conversation (L16).
+
+**Corrections L15-0 après revue** : contrôles du registre au chargement (sensible en auto, exception web fermée, MP `device_only`, `thirdPartyText` ⇒ `untrusted`), neutralisation de tous les chevrons, `400 tool_policy_sensitive_auto`, inconnu en auto retiré, `find_tools` filtré (deny, `device_only`), manifeste du runtime versionné sans `device_only`. `EXCLUDED_TOOL_NAMES` vide : le catalogue ne nomme aucun outil exclu. `bun test` : 1541 réussis.
