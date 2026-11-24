@@ -6,52 +6,12 @@ import parsePrismaOrg from '@/utils/parsePrismaOrg.js';
 import getPermission from '@/utils/getPermission.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
-import { applyAiConfigUpdate, AiConfigError } from '@/services/ai/orgAiConfig.js';
-import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
+import { orgViewInclude, updateOrganization } from '@/services/orgService.js';
 import { deleteOrganizationWithPolicies } from '@/services/aiRuntime/featurePolicyCleanup.js';
-import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { countPendingNamedInvites } from '@/services/orgMemberLimit.js';
 
 
 const router = Router();
-
-// Vue filtrée d'une organisation pour un membre donné : les salons privés et
-// les espaces ne sont inclus que si l'appelant en est membre. GET /:orgId
-// l'appliquait déjà ; les routes de mise à jour (PATCH /:orgId, /stats,
-// /config) renvoyaient homeThreads/workspaces non filtrés — audit QA18.
-const orgViewInclude = (userId: string) => ({
-  homeCategories: {
-    orderBy: { index: 'asc' as const },
-  },
-  homeThreads: {
-    where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
-    orderBy: { index: 'asc' as const },
-  },
-  members: {
-    include: {
-      user: true,
-      memberRoles: { include: { role: true } },
-    },
-  },
-  workspaces: {
-    where: { membersId: { has: userId } },
-    include: {
-      categories: {
-        orderBy: { index: 'asc' as const },
-        include: {
-          threads: {
-            where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
-            orderBy: { index: 'asc' as const },
-          },
-        },
-      },
-      threads: {
-        where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
-        orderBy: { index: 'asc' as const },
-      },
-    },
-  },
-});
 
 // GET /api/orgs/:orgId - Get organization
 router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
@@ -225,93 +185,15 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
 
     try {
 
-      const orgId = String(req.params.orgId);
       const { name, logo, activeModules } = req.body;
-      const userId = req.user!.sub;
+      const result = await updateOrganization(req.user!.sub, String(req.params.orgId), { name, logo, activeModules });
 
-      const perm = await getPermission(userId, { orgId });
-
-      if (!perm)
-      {
-        res.status(403).json({ error: 'Unauthorized' });
+      if (!result.ok) {
+        res.status(result.status).json(result.body);
         return;
       }
 
-      if (!perm || (!perm.isOwner && !perm.permissions['ORG_GENERAL']))
-      {
-        res.status(403).json({ error: 'Unauthorized' });
-        return;
-      }
-
-      let aiKeysUpdate: { aiProviderKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
-
-      if (activeModules && activeModules.aiConfig) {
-        // ORG_AI figurait au registre et dans l'UI des rôles (« Configurer
-        // l'assistant Synco IA ») mais n'était évaluée nulle part : la config
-        // IA — clé API comprise — était modifiable avec ORG_GENERAL seul.
-        // Même classe que P8 (VIEW / SHARE / UPLOAD jamais évaluées).
-        if (!perm.isOwner && !perm.permissions['ORG_AI']) {
-          res.status(403).json({ error: 'Forbidden: permission ORG_AI requise pour configurer Synco IA' });
-          return;
-        }
-
-        // Plusieurs providers peuvent être activés en même temps, chacun avec sa propre clé :
-        // les clés vont dans une colonne chiffrée dédiée, jamais dans activeModules (lisible
-        // par tous les membres). Le format historique (un seul provider + apiKey) reste accepté.
-        const stored = await prisma.organization.findUnique({
-          where: { id: orgId },
-          select: { activeModules: true, aiApiKey: true, aiProviderKeys: true },
-        });
-        let update: ReturnType<typeof applyAiConfigUpdate>;
-        try {
-          update = applyAiConfigUpdate(activeModules.aiConfig, {
-            activeModulesAiConfig: (stored?.activeModules as any)?.aiConfig,
-            aiApiKey: stored?.aiApiKey,
-            aiProviderKeys: stored?.aiProviderKeys,
-          });
-        } catch (e) {
-          if (e instanceof AiConfigError) { res.status(400).json({ error: e.message, ...(e.code && { code: e.code }) }); return; }
-          throw e;
-        }
-        activeModules.aiConfig = update.storedConfig;
-        aiKeysUpdate = { aiProviderKeys: update.providerKeysJson, clearLegacyKey: !!stored?.aiApiKey };
-      }
-
-      const currentOrg = await prisma.organization.findUnique({ where: { id: orgId } });
-      const features = (currentOrg?.features as string[]) || [];
-
-      if (activeModules) {
-        if (!features.includes('todo')) activeModules.todo = false;
-        if (!features.includes('files')) activeModules.files = false;
-        if (!features.includes('ai')) activeModules.ai = false;
-      }
-
-      const org = await prisma.organization.update({
-        where: { id: orgId },
-        data: {
-          ...(name && { name }),
-          ...(logo && { logo }),
-          ...(activeModules && { activeModules }),
-          ...(aiKeysUpdate && {
-            aiProviderKeys: aiKeysUpdate.aiProviderKeys,
-            ...(aiKeysUpdate.clearLegacyKey && { aiApiKey: null }),
-          }),
-        },
-        // Même vue filtrée que GET /:orgId : sans elle, homeThreads et
-        // workspaces revenaient en entier (salons privés, espaces dont
-        // l'appelant n'est pas membre) à tout porteur de ORG_GENERAL/OWNER
-        // qui n'y a par ailleurs aucun accès (audit QA18).
-        include: orgViewInclude(userId),
-      });
-
-      const parsed = parsePrismaOrg(org);
-
-      if (activeModules) emitOrgModulesUpdated(orgId, parsed.features, parsed.activeModules);
-      // Mode runtime de Synco AI : délégations révoquées si le module IA, le mode runtime ou la liste
-      // des membres autorisés ne les permet plus (L03b, M2).
-      if (activeModules) await onOrgAiStateChanged(orgId);
-
-      res.json(parsed);
+      res.json(result.data);
 
     } 
     catch (error) {
