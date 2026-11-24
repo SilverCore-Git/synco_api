@@ -111,6 +111,10 @@ run('outils messages, réactions, MP', () => {
         expectSpec('send_dm', 'R1', 'ask', 'device_only', 'client');
         expectSpec('edit_dm', 'R2', 'ask', 'device_only', 'client');
         expectSpec('delete_dm', 'R3', 'ask', 'device_only', 'server');
+        // Diffusion bornée : 10 mentions au plus par appel.
+        const ids = (n: number) => Array.from({ length: n }, (_, i) => `u${i}`);
+        expect(tool('send_message').parameters.safeParse({ threadId: 't', text: 'x', mentionUserIds: ids(10) }).success).toBe(true);
+        expect(tool('send_message').parameters.safeParse({ threadId: 't', text: 'x', mentionUserIds: ids(11) }).success).toBe(false);
     });
 
     test('manifeste généré sans erreur pour le domaine', async () => {

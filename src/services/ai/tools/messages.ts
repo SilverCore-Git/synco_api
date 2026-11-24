@@ -23,6 +23,8 @@ const id = z.string().min(1).max(64);
 const text = z.string().min(1).max(8000);
 const emoji = z.string().min(1).max(16);
 const target = z.enum(['message', 'dm']);
+/** Mentions par message envoyé par l'agent : chaque mention notifie un membre. */
+const MAX_MENTIONS = 10;
 /** Membres listés par émoji au plus : une réaction peut venir de centaines de membres (orgs de 1000+). */
 const USERS_PER_EMOJI = 20;
 
@@ -104,7 +106,8 @@ export const messagesTools: ToolSpec[] = [
             threadId: id,
             text,
             replyTo: id.optional(),
-            mentionUserIds: z.array(id).max(50).optional(),
+            // 10 mentions au plus par appel (diffusion bornée, consignes L15 ; le kind en admet 50, 12 §4.2).
+            mentionUserIds: z.array(id).max(MAX_MENTIONS).optional(),
             fileIds: z.array(id).max(10).optional(),
         }),
         category: 'client',
