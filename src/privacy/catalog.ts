@@ -247,7 +247,8 @@ export const DATA_CATALOG = [
         earlyDeletion: ['départ du membre'],
         purgeStatus: 'cascade', processors: [], export: 'ciphertext_and_metadata',
         deletedBy: ['ThreadKey, AiConversationKey : copies de la personne supprimées par privacy/accountDeletion.ts (suppression du compte) (sans clé étrangère)'],
-        notes: ["Copies des autres personnes : l'auteur (creatorId) reste, il sert à vérifier la signature de la copie (FC4)"],
+        notes: ["Copies des autres personnes : l'auteur (creatorId) reste, il sert à vérifier la signature de la copie (FC4)",
+            "Messages privés : la copie de clé de l'autre participant est gardée (ses fichiers restent lisibles) ; le schéma y consigne les deux participants, donc l'identifiant de la personne effacée y reste (userOneId/userTwoId) tant que l'autre participant garde la conversation"],
     },
     {
         id: 'content.messages', ref: 18, theme: 'content',

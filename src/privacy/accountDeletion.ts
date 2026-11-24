@@ -156,6 +156,9 @@ async function deleteLocalRows(db: Db, userId: string): Promise<void> {
         await tx.orgInvite.deleteMany({ where: { creatorId: userId } });
         await tx.threadInvite.deleteMany({ where: { creatorId: userId } });
 
+        // Messages postés par un webhook que la personne avait créé : le contenu reste (il est à l'org), pas son identifiant.
+        await tx.message.updateMany({ where: { webhookCreatorId: userId }, data: { webhookCreatorId: null } });
+
         // Historique des tâches de l'org : gardé (2 ans), sans l'identifiant de la personne (C2 §9 point 8).
         await tx.taskEvent.updateMany({ where: { actorId: userId }, data: { actorId: null } });
         await tx.taskEvent.updateMany({ where: { targetUserId: userId }, data: { targetUserId: null } });

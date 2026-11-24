@@ -55,13 +55,15 @@ export const SUBJECT_COLUMNS: Readonly<Partial<Record<ModelName, Readonly<Record
     ThreadKey: { userId: explicit, creatorId: kept(KEY_AUTHOR), envelopeResetBy: kept("Auteur de la réinitialisation d'une enveloppe de salon (Q21) ; part avec la copie") },
     OrgKey: { userId: cascade },
     WorkspaceKey: { userId: cascade, creatorId: kept(KEY_AUTHOR) },
+    // Le schéma lie la copie de clé aux deux participants (userOneId/userTwoId) : on garde la copie de
+    // l'autre personne, donc l'identifiant de la personne effacée y reste (documenté dans le catalogue).
     DMConversationKey: {
         ownerId: cascade,
         userOneId: kept("Copie de l'AUTRE participant : ses fichiers envoyés en message privé restent chiffrés avec ; la supprimer les rendrait illisibles pour lui"),
         userTwoId: kept("Même règle que userOneId"),
         creatorId: kept(KEY_AUTHOR),
     },
-    Message: { senderId: cascade, webhookCreatorId: kept("Messages postés par un webhook dans un salon de l'organisation : contenu de l'org (PC66 ne vise que les messages de la personne) [À VÉRIFIER]") },
+    Message: { senderId: cascade, webhookCreatorId: explicit },
     MessageReaction: { userId: cascade },
     DMMessage: { recipientId: cascade, senderId: cascade },
     DMMessageReaction: { userId: cascade },

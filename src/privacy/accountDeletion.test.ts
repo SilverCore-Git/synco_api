@@ -162,6 +162,13 @@ describe('effacement du compte (R2)', () => {
         expect(rows('orgInvite').map((i) => i.id).sort()).toEqual(['i-other']);
     });
 
+    test('messages de webhook : webhookCreatorId mis à null, message gardé ', async () => {
+        fake.seed('message', { id: 'm-hook', webhookCreatorId: U, senderId: null });
+        fake.seed('message', { id: 'm-other', webhookCreatorId: OTHER, senderId: null });
+        await deleteAccount(U, { identity: 'required' }, deps);
+        expect(rows('message').map((m) => [m.id, m.webhookCreatorId])).toEqual([['m-hook', null], ['m-other', OTHER]]);
+    });
+
     test('liens d’invitation créés par la personne (org et salon) supprimés, ceux des autres gardés', async () => {
         fake.seed('orgInvite', { id: 'oi-mine', organizationId: 'o', creatorId: U, code: 'm1', email: null });
         fake.seed('orgInvite', { id: 'oi-other', organizationId: 'o', creatorId: OTHER, code: 'm2', email: null });
