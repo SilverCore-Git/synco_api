@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { registryProblems, toolRegistry, getToolSpec } from './toolRegistry.js';
 import { buildToolManifest, buildVersionedManifest, manifestVersion } from './toolManifest.js';
 import { findTools } from './toolSearch.js';
-import { EXCLUDED_TOOL_NAMES, TOOL_DOMAINS, isHiddenFromRuntime, isSensitiveRisk, type ToolSpec } from './toolSpec.js';
+import { EXCLUDED_TOOL_NAMES, TOOL_DOMAINS, isHiddenFromRuntime, isSensitiveRisk, shouldAutoExecute, type ToolSpec } from './toolSpec.js';
 
 const base = { description: 'd', parameters: z.object({}), category: 'server' as const, domain: 'tasks' as const, keywords: [], core: false, runtime: 'yes' as const, thirdPartyText: false };
 const personal: ToolSpec = { ...base, name: 'mark_thread_read', risk: 'R2p', mutating: true, defaultPolicy: 'auto' };
@@ -139,5 +139,19 @@ describe('find_tools', () => {
         const spec = getToolSpec('find_tools')!;
         const res = await spec.execute!({ orgId: 'o', userId: 'u', args: { query: 'rapport' } });
         expect(res.ok).toBe(true);
+    });
+});
+
+describe('exécution directe ou confirmation (I4)', () => {
+    test('un sensible mutant demande confirmation même avec defaultPolicy auto', () => {
+        expect(shouldAutoExecute({ mutating: true, risk: 'R3', defaultPolicy: 'auto' })).toBe(false);
+        expect(shouldAutoExecute({ mutating: true, risk: 'RP', defaultPolicy: 'auto' })).toBe(false);
+        expect(shouldAutoExecute({ mutating: true, risk: 'R4', defaultPolicy: 'ask' })).toBe(false);
+    });
+    test('exception explicite, geste personnel et lecture s’exécutent directement', () => {
+        expect(shouldAutoExecute({ mutating: true, risk: 'R4', defaultPolicy: 'auto', sensitiveAutoAllowed: true })).toBe(true);
+        expect(shouldAutoExecute({ mutating: true, risk: 'R2p', defaultPolicy: 'auto' })).toBe(true);
+        expect(shouldAutoExecute({ mutating: false, risk: 'R0', defaultPolicy: 'auto' })).toBe(true);
+        expect(shouldAutoExecute({ mutating: true, risk: 'R1', defaultPolicy: 'ask' })).toBe(false);
     });
 });

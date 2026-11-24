@@ -110,3 +110,11 @@ export const SENSITIVE_AUTO_ALLOWED_TOOLS: readonly string[] = ['web_search', 'w
 export function requiresConfirmation(spec: Partial<Pick<ToolSpec, 'risk' | 'sensitiveAutoAllowed'>>): boolean {
     return spec.risk !== undefined && isSensitiveRisk(spec.risk) && spec.sensitiveAutoAllowed !== true;
 }
+
+/**
+ * Décision pure « exécuter directement ou demander » d'un outil `server` (boucle de tours) : jamais sans
+ * confirmation pour un outil mutant sensible hors exception explicite, même si `defaultPolicy` vaut `auto`.
+ */
+export function shouldAutoExecute(spec: Pick<ToolSpec, 'mutating' | 'defaultPolicy' | 'risk' | 'sensitiveAutoAllowed'>): boolean {
+    return !spec.mutating || (spec.defaultPolicy === 'auto' && !requiresConfirmation(spec));
+}
