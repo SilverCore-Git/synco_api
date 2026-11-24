@@ -4,6 +4,9 @@ import { requireThreadAccess } from '@/utils/access.js';
 import { invalidateUserPermissions } from '@/utils/getPermission.js';
 import { fileManager } from '@/cdn/FileManager.js';
 import { io } from '@/websocket/ws.js';
+import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
+import { removeEntriesForThread } from '@/services/aiRuntime/delegationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import type { Thread } from '@/types/types.js';
 
@@ -179,16 +182,25 @@ export async function removeThreadMembers(userId: string, threadId: string, user
     if (userIds.includes(existing.ownerId)) return fail(400, 'Le propriétaire du salon ne peut pas en être retiré');
 
     const removed = new Set(userIds);
-    const [thread] = await prisma.$transaction([
-        prisma.thread.update({
+    const thread = await prisma.$transaction(async (tx) => {
+        // Relu dans la transaction : un retrait concurrent n'écrase pas l'autre.
+        const fresh = await tx.thread.findUnique({ where: { id: threadId }, select: { membersId: true, writersId: true } });
+        await tx.threadKey.deleteMany({ where: { threadId, userId: { in: userIds } } });
+        return tx.thread.update({
             where: { id: threadId },
             data: {
-                membersId: existing.membersId.filter(id => !removed.has(id)),
-                writersId: existing.writersId.filter(id => !removed.has(id)),
+                membersId: (fresh?.membersId ?? []).filter(id => !removed.has(id)),
+                writersId: (fresh?.writersId ?? []).filter(id => !removed.has(id)),
             },
-        }),
-        prisma.threadKey.deleteMany({ where: { threadId, userId: { in: userIds } } }),
-    ]);
+        });
+    });
+
+    // Synco AI Runtime (03 §8) : l'entrée du salon sort des délégations actives des retirés.
+    try {
+        await removeEntriesForThread(await makeCtx(defaultConversationDeps), userIds, threadId);
+    } catch (error) {
+        console.error('[threadsService] entrées de délégation non retirées:', errorTag(error));
+    }
 
     for (const id of userIds) {
         invalidateUserPermissions(id);
@@ -231,9 +243,21 @@ export async function addThreadMembers(userId: string, threadId: string, input: 
     // Dans un salon public, l'accès suit celui de l'espace : il n'y a pas d'accès individuel à donner.
     if (!existing.isPrivate) return fail(400, "Seul l'accès à un salon privé peut être donné");
 
+    // Donner l'accès scelle la clé du salon : seul un membre explicite qui détient déjà sa propre clé peut le
+    // faire, sans dérogation pour le propriétaire de l'org (il se serait ajouté pour lire tout l'historique).
+    const ownKey = existing.membersId.includes(userId)
+        ? await prisma.threadKey.findUnique({ where: { threadId_userId: { threadId, userId } }, select: { commitment: true, signature: true } })
+        : null;
+    if (!ownKey) return fail(403, "Vous devez être membre de ce salon et en détenir la clé pour y donner l'accès");
+
     const userIds = [...new Set(input.userIds)];
+    if (userIds.includes(userId)) return fail(400, 'Vous ne pouvez pas vous ajouter vous-même à ce salon');
     const keys = input.keys ?? [];
     if (keys.some(k => !userIds.includes(k.userId))) return fail(400, 'Une clé est destinée à un utilisateur hors de la liste');
+    // L'enveloppe FC4 de la clé de l'appelant est reprise : obligatoire quand elle en porte une.
+    if ((ownKey.commitment || ownKey.signature) && keys.some(k => !k.commitment || !k.signature)) {
+        return fail(400, 'Enveloppe FC4 (commitment et signature) obligatoire pour ces clés');
+    }
 
     const orgId = existing.organizationId ?? existing.workspace?.orgId;
     if (!orgId) return fail(500, 'Organisation introuvable pour ce salon.');
@@ -243,18 +267,25 @@ export async function addThreadMembers(userId: string, threadId: string, input: 
     if (existing.workspace && userIds.some(id => !existing.workspace!.membersId.includes(id))) {
         return fail(400, "Un ou plusieurs membres ne font pas partie de l'espace");
     }
+    if ((await prisma.user.count({ where: { id: { in: userIds }, bannedAt: { not: null } } })) > 0) {
+        return fail(400, 'Un ou plusieurs comptes sont suspendus');
+    }
 
-    const membersId = [...new Set([...existing.membersId, ...userIds])];
-    const [thread] = await prisma.$transaction([
-        prisma.thread.update({ where: { id: threadId }, data: { membersId } }),
-        prisma.threadKey.createMany({
+    const thread = await prisma.$transaction(async (tx) => {
+        const fresh = await tx.thread.findUnique({ where: { id: threadId }, select: { membersId: true } });
+        const updated = await tx.thread.update({
+            where: { id: threadId },
+            data: { membersId: [...new Set([...(fresh?.membersId ?? []), ...userIds])] },
+        });
+        await tx.threadKey.createMany({
             data: keys.map(k => ({
                 threadId, userId: k.userId, encryptedKey: k.encryptedKey, creatorId: userId,
                 commitment: k.commitment ?? null, signature: k.signature ?? null,
             })),
             skipDuplicates: true,
-        }),
-    ]);
+        });
+        return updated;
+    });
 
     userIds.forEach(invalidateUserPermissions);
     const response = parsePrismaThread(thread);
