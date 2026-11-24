@@ -1,6 +1,11 @@
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import parsePrismaWorkSpace from '@/utils/parsePrismaWorkSpace.js';
+import { requireSpaceAccess } from '@/utils/access.js';
+import { revokeSpaceMembership } from './membershipRevocation.js';
+import { createAndSendNotification } from './notificationService.js';
+import { fileManager } from '@/cdn/FileManager.js';
+import { io } from '@/websocket/ws.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 export interface CreateSpaceMetaInput {
@@ -85,4 +90,225 @@ export async function updateSpaceMeta(userId: string, spaceId: string, input: Up
     });
 
     return ok(parsePrismaWorkSpace(workspace));
+}
+
+/** Un espace avec ses catégories et les salons visibles de l'utilisateur (GET /spaces/:spaceId). */
+export async function getSpace(userId: string, spaceId: string): Promise<ServiceResult<any>> {
+    // membersId seul ne suffit pas : l'appartenance à l'org est revérifiée
+    // (audit QA2 — un ex-membre resté dans membersId relisait l'espace).
+    const access = await requireSpaceAccess(userId, spaceId);
+    if (!access.ok) return fail(404, 'WorkSpace not found');
+
+    const workspace = await prisma.workSpace.findFirst({
+        where: { id: spaceId, membersId: { has: userId } },
+        include: {
+            categories: { orderBy: { index: 'asc' } },
+            threads: {
+                where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
+                orderBy: { index: 'asc' },
+            },
+        },
+    });
+    if (!workspace) return fail(404, 'WorkSpace not found');
+    return ok(parsePrismaWorkSpace(workspace));
+}
+
+export interface ThreadKeysInput {
+    threadId: string;
+    keys: Array<{ userId: string; encryptedKey: string }>;
+    commitment?: string;
+    signature?: string;
+}
+
+export interface UpdateSpaceMembersInput {
+    membersId: string[];
+    keys?: ThreadKeysInput[];
+}
+
+/** Remplace la liste des membres d'un espace (PATCH /spaces/:spaceId/members), propriétaire de l'espace seulement. */
+export async function updateSpaceMembers(userId: string, spaceId: string, input: UpdateSpaceMembersInput): Promise<ServiceResult<{ membersId: string[] }>> {
+    const workspace = await prisma.workSpace.findFirst({ where: { id: spaceId } });
+    if (!workspace) return fail(404, 'WorkSpace not found');
+    if (workspace.ownerId !== userId) return fail(403, 'Unauthorized');
+
+    const membersId = input.membersId;
+    const submittedKeys = input.keys ?? [];
+
+    // 1. Every targeted thread must belong to THIS space. The Zod schema
+    //    only validates that threadId is a string, never its scope.
+    const submittedThreadIds = [...new Set(submittedKeys.map(t => t.threadId))];
+    if (submittedThreadIds.length > 0) {
+        const validThreads = await prisma.thread.count({
+            where: { id: { in: submittedThreadIds }, workspaceId: spaceId },
+        });
+        if (validThreads !== submittedThreadIds.length) {
+            return fail(403, "Un ou plusieurs salons n'appartiennent pas à cet espace");
+        }
+    }
+
+    // 2. Every key recipient must be a member of the organization.
+    const recipientIds = [...new Set(submittedKeys.flatMap(t => t.keys.map(k => k.userId)))];
+    if (recipientIds.length > 0) {
+        const validMembers = await prisma.orgMember.count({
+            where: { userId: { in: recipientIds }, organizationId: workspace.orgId },
+        });
+        if (validMembers !== recipientIds.length) {
+            return fail(403, "Un ou plusieurs destinataires ne sont pas membres de l'organisation");
+        }
+    }
+
+    // 3. Same for members assigned to the space itself.
+    if (membersId.length > 0) {
+        const validSpaceMembers = await prisma.orgMember.count({
+            where: { userId: { in: membersId }, organizationId: workspace.orgId },
+        });
+        if (validSpaceMembers !== membersId.length) {
+            return fail(400, "Un ou plusieurs membres ne font pas partie de l'organisation");
+        }
+    }
+
+    await prisma.$transaction([
+        prisma.workSpace.update({ where: { id: spaceId }, data: { membersId } }),
+        prisma.category.updateMany({ where: { workspaceId: spaceId }, data: { membersId } }),
+        prisma.thread.updateMany({ where: { workspaceId: spaceId, isPrivate: false }, data: { membersId } }),
+        // Création uniquement : une copie existante n'est jamais remplacée
+        // (audit QW5, même règle que /key/share et distribute-thread-keys).
+        prisma.threadKey.createMany({
+            data: submittedKeys.flatMap((threadKeys) =>
+                threadKeys.keys.map((k) => ({
+                    userId: k.userId,
+                    encryptedKey: k.encryptedKey,
+                    threadId: threadKeys.threadId,
+                    creatorId: userId,
+                    commitment: threadKeys.commitment ?? null,
+                    signature: threadKeys.signature ?? null,
+                }))
+            ),
+            skipDuplicates: true,
+        }),
+    ]);
+
+    // Les membres retirés perdent tout ce que /leave aurait nettoyé : salons
+    // privés, clés de salon et d'espace, rooms WebSocket (audit QW3).
+    const nextMemberIds = new Set(membersId);
+    const removedUserIds = (workspace.membersId || []).filter(
+        id => !nextMemberIds.has(id) && id !== workspace.ownerId
+    );
+    await revokeSpaceMembership(spaceId, removedUserIds);
+
+    // Nouveaux membres uniquement : sans ça, chaque simple réédition de la
+    // liste aurait renvoyé une notification "ajouté" à tout le monde.
+    const previousMemberIds = new Set(workspace.membersId || []);
+    const newlyAddedUserIds = membersId.filter(id => !previousMemberIds.has(id) && id !== userId);
+
+    if (newlyAddedUserIds.length > 0) {
+        const adder = await prisma.user.findUnique({ where: { id: userId }, select: { name: true, avatarUrl: true } });
+
+        await Promise.all(newlyAddedUserIds.map(async (addedUserId) => {
+            try {
+                const notification = await createAndSendNotification({
+                    userId: addedUserId,
+                    senderId: userId,
+                    type: 'WORKSPACE_ADDED',
+                    title: 'Ajouté à un espace',
+                    body: `${adder?.name || 'Quelqu\'un'} vous a ajouté à ${workspace.name}`,
+                    data: { spaceId, orgId: workspace.orgId, route: `/${workspace.orgId}/${spaceId}` },
+                    metadata: { senderName: adder?.name, senderAvatar: adder?.avatarUrl, spaceName: workspace.name },
+                });
+                io.to(`user:${addedUserId}`).emit('notification:push', notification);
+            } catch (e) {
+                console.error('[Spaces] Échec de la notification d\'ajout au workspace:', e);
+            }
+        }));
+    }
+
+    return ok({ membersId });
+}
+
+/** Retire des membres d'un espace (outil `remove_space_members`) : même droit que PATCH /members, le propriétaire reste. */
+export async function removeSpaceMembers(userId: string, spaceId: string, userIds: string[]): Promise<ServiceResult<{ membersId: string[] }>> {
+    const workspace = await prisma.workSpace.findFirst({ where: { id: spaceId } });
+    if (!workspace) return fail(404, 'WorkSpace not found');
+    if (workspace.ownerId !== userId) return fail(403, 'Unauthorized');
+    if (userIds.includes(workspace.ownerId)) return fail(400, "Le propriétaire de l'espace ne peut pas en être retiré");
+    const removed = new Set(userIds);
+    return updateSpaceMembers(userId, spaceId, { membersId: workspace.membersId.filter(id => !removed.has(id)) });
+}
+
+/** L'utilisateur quitte l'espace (POST /spaces/:spaceId/leave). */
+export async function leaveSpace(userId: string, spaceId: string): Promise<ServiceResult<{ success: true; membersId: string[] }>> {
+    const workspace = await prisma.workSpace.findFirst({ where: { id: spaceId } });
+    if (!workspace || !workspace.membersId.includes(userId)) return fail(404, 'WorkSpace not found');
+
+    // Le propriétaire garde un accès total via ownerId (cf. resolvePermission) :
+    // le laisser "partir" ne lui retirerait rien et orphelinerait l'espace.
+    if (workspace.ownerId === userId) {
+        return fail(403, "Le propriétaire ne peut pas quitter son espace, il doit le supprimer.");
+    }
+
+    const membersId = workspace.membersId.filter(id => id !== userId);
+
+    // Pas d'opérateur "retirer d'un tableau" côté Prisma : on relit les lignes
+    // qui contiennent l'utilisateur et on réécrit leur membersId filtré.
+    const [categories, threads] = await Promise.all([
+        prisma.category.findMany({ where: { workspaceId: spaceId, membersId: { has: userId } }, select: { id: true, membersId: true } }),
+        prisma.thread.findMany({ where: { workspaceId: spaceId, membersId: { has: userId } }, select: { id: true, membersId: true } }),
+    ]);
+
+    await prisma.$transaction([
+        prisma.workSpace.update({ where: { id: spaceId }, data: { membersId } }),
+        ...categories.map(c => prisma.category.update({ where: { id: c.id }, data: { membersId: c.membersId.filter(id => id !== userId) } })),
+        ...threads.map(t => prisma.thread.update({ where: { id: t.id }, data: { membersId: t.membersId.filter(id => id !== userId) } })),
+        prisma.threadKey.deleteMany({ where: { userId, thread: { workspaceId: spaceId } } }),
+        prisma.workspaceKey.deleteMany({ where: { userId, workspaceId: spaceId } }),
+    ]);
+
+    // Sortir toutes les sessions de l'utilisateur de la room du space, puis
+    // prévenir toute l'org (même room que space:update, cf. websocket/routes/space.ts).
+    io.in(`user:${userId}`).socketsLeave(`space:${spaceId}`);
+    io.to(`org:${workspace.orgId}`).emit('space:updated', {
+        orgId: workspace.orgId,
+        spaceId,
+        data: { name: workspace.name, logo: workspace.logo, members: membersId },
+    });
+
+    return ok({ success: true, membersId });
+}
+
+/** Supprime un espace et ses salons (DELETE /spaces/:spaceId) ; `deleteFiles` efface aussi ses fichiers et dossiers. */
+export async function deleteSpace(userId: string, spaceId: string, options: { deleteFiles?: boolean } = {}): Promise<ServiceResult<null>> {
+    const perm = await getPermission(userId, { spaceId });
+    if (!perm || (!perm.isOwner && !perm.permissions['SPACE_DELETE'])) {
+        return fail(403, 'Forbidden: You do not have permission to delete this workspace');
+    }
+
+    // Les pièces jointes des messages des salons de cet espace sont de toute
+    // façon condamnées (cascade) : seul fileManager.deleteFile() supprime le
+    // blob chiffré sur disque.
+    const threadAttachments = await prisma.storedFile.findMany({
+        where: { message: { thread: { workspaceId: spaceId } } },
+        select: { id: true },
+    });
+    for (const file of threadAttachments) {
+        await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /spaces] Failed to delete thread attachment file', file.id, err));
+    }
+
+    // Fichiers et dossiers du gestionnaire de fichiers (WorkSpace -> StoredFile/Folder
+    // en onDelete: SetNull) : supprimés seulement sur demande explicite.
+    if (options.deleteFiles) {
+        const spaceFiles = await prisma.storedFile.findMany({ where: { workspaceId: spaceId }, select: { id: true } });
+        for (const file of spaceFiles) {
+            await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /spaces] Failed to delete workspace file', file.id, err));
+        }
+        await prisma.folder.deleteMany({ where: { workspaceId: spaceId } });
+    }
+
+    await prisma.workSpace.delete({ where: { id: spaceId } });
+    return ok(null);
+}
+
+/** Garde des outils IA : l'espace doit appartenir à l'org de la conversation (l'identifiant vient du modèle, cf. audit QI8). */
+export async function ensureSpaceInOrg(orgId: string, spaceId: string): Promise<ServiceResult<null>> {
+    const space = await prisma.workSpace.findFirst({ where: { id: spaceId, orgId }, select: { id: true } });
+    return space ? ok(null) : fail(404, 'Espace introuvable dans cette organisation.');
 }
