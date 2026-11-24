@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PLAN_MAX_ACTIONS } from './actionPlanGraph.js';
+import { MAX_TD_LENGTH } from './textDeclaration.js';
 import {
     encryptedMessagesSchema,
     formatIntSchema,
@@ -142,6 +143,9 @@ export const decisionSchema = z.discriminatedUnion('decision', [
             decision: z.literal('accept'),
             accepted: z.array(z.number().int().min(1).max(PLAN_MAX_ACTIONS)).min(1).max(PLAN_MAX_ACTIONS),
             serverDigests: z.array(z.object({ n: z.number().int().min(1).max(PLAN_MAX_ACTIONS), sha256Hex: z.string().regex(SHA256_HEX) }).strict()).max(PLAN_MAX_ACTIONS),
+            // PC94 (12 §10.7) : déclaration signée du texte de chaque message.send / message.edit d'exécutant agent ; forme
+            // et cohérence contrôlées par `checkTextDeclarations` (textDeclaration.ts), signature jamais vérifiée par l'API.
+            textDeclarations: z.array(z.object({ n: z.number().int().min(1).max(PLAN_MAX_ACTIONS), value: z.string().min(1).max(MAX_TD_LENGTH) }).strict()).max(PLAN_MAX_ACTIONS).optional(),
         })
         .strict(),
     z.object({ decision: z.literal('reject'), reason: z.literal('plan_invalid').optional() }).strict(),

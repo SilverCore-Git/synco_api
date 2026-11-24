@@ -57,6 +57,8 @@ export interface PlanRow {
 
 export interface ActionRow extends GraphAction {
     output: unknown;
+    /** L00j (12 §10.7) : déclaration du texte rangée à la décision. */
+    textDeclaration: string | null;
 }
 
 export const PLAN_SELECT = {
@@ -65,9 +67,9 @@ export const PLAN_SELECT = {
     decidedAt: true, claimDeviceId: true, claimPhase: true, claimExpiresAt: true,
 } as const;
 
-export const ACTION_SELECT = { n: true, executor: true, after: true, accepted: true, state: true, output: true } as const;
+export const ACTION_SELECT = { n: true, executor: true, after: true, accepted: true, state: true, output: true, textDeclaration: true } as const;
 
-type ActionDbRow = { n: number; executor: string; after: number[]; accepted: boolean; state: string; output: unknown };
+type ActionDbRow = { n: number; executor: string; after: number[]; accepted: boolean; state: string; output: unknown; textDeclaration?: string | null };
 
 export const toActionRow = (a: ActionDbRow): ActionRow => ({
     n: a.n,
@@ -76,6 +78,7 @@ export const toActionRow = (a: ActionDbRow): ActionRow => ({
     accepted: a.accepted,
     state: a.state as ActionState,
     output: a.output,
+    textDeclaration: a.textDeclaration ?? null,
 });
 
 export async function loadActions(db: Pick<PlanDb, 'aiActionPlanAction'>, planId: string): Promise<ActionRow[]> {
@@ -124,6 +127,8 @@ export interface PlanView {
         ready: boolean;
         state: string;
         output: RecordedOutput | null;
+        /** L00j (12 §10.7) : segment `td1:` rangé à la décision, `null` sinon ou après la clôture (comme `output`). */
+        textDeclaration: string | null;
     }>;
     agentResults: Array<{ phase: number; value: string }>;
 }
@@ -172,6 +177,7 @@ export function buildPlanView(plan: PlanRow, actions: readonly ActionRow[], now:
             state: a.state,
             // PC56 : jamais de sortie après la clôture, quoi qu'il reste en base.
             output: isTerminalPlanStatus(plan.status) ? null : readOutput(a.output),
+            textDeclaration: isTerminalPlanStatus(plan.status) ? null : (a.textDeclaration ?? null),
         })),
         agentResults: readAgentResults(plan.agentResults),
     };
@@ -189,7 +195,9 @@ export async function purgePlanOutputs(db: Pick<PlanDb, 'aiActionPlanAction'>, p
     });
     // Envoi réservé mais jamais finalisé : plus de rattachement possible une fois le plan clos.
     await db.aiActionPlanAction.updateMany({ where: { planId, pendingUploadId: { not: null } }, data: { pendingUploadId: null } });
-    return count;
+    // Déclaration du texte d'un message autonome (L00j, PC94) : le temps du plan seulement (07 §10).
+    const declarations = await db.aiActionPlanAction.updateMany({ where: { planId, textDeclaration: { not: null } }, data: { textDeclaration: null } });
+    return count + declarations.count;
 }
 
 export async function recordPlanEvent(db: Pick<PlanDb, 'aiChatSessionEvent'>, sessionId: string, type: string, actor: 'api' | 'runtime', code: string): Promise<void> {
