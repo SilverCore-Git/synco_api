@@ -1,10 +1,7 @@
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
-import parsePrismaOrg from '@/utils/parsePrismaOrg.js';
 import { publicProfileFields } from '@/utils/userProfile.js';
 import { applyAiConfigUpdate, AiConfigError } from '@/services/ai/orgAiConfig.js';
-import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
-import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { ORG_MEMBER_LIMIT } from '@/config/orgLimits.js';
 import { svcFail, svcOk } from '@/services/roleService.js';
 
@@ -14,45 +11,10 @@ import { svcFail, svcOk } from '@/services/roleService.js';
  * modules (EX-5), ni à la création / suppression d'org (EX-6) : ils n'appellent que ce qui est borné ici.
  */
 
-// Vue filtrée d'une organisation pour un membre donné : les salons privés et les espaces ne sont inclus que si
-// l'appelant en est membre (audit QA18).
-export const orgViewInclude = (userId: string) => ({
-  homeCategories: {
-    orderBy: { index: 'asc' as const },
-  },
-  homeThreads: {
-    where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
-    orderBy: { index: 'asc' as const },
-  },
-  members: {
-    include: {
-      user: true,
-      memberRoles: { include: { role: true } },
-    },
-  },
-  workspaces: {
-    where: { membersId: { has: userId } },
-    include: {
-      categories: {
-        orderBy: { index: 'asc' as const },
-        include: {
-          threads: {
-            where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
-            orderBy: { index: 'asc' as const },
-          },
-        },
-      },
-      threads: {
-        where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
-        orderBy: { index: 'asc' as const },
-      },
-    },
-  },
-});
-
 /**
  * `PATCH /api/orgs/:orgId` : nom, logo et modules. La configuration IA (`activeModules.aiConfig`) exige en
- * plus ORG_AI. Les outils de l'agent n'appellent cette fonction qu'avec `name` et `logo`.
+ * plus ORG_AI. Les outils de l'agent n'appellent cette fonction qu'avec `name` et `logo`. La vue complète de
+ * l'org, la diffusion temps réel des modules et la révocation des délégations IA restent à la charge de la route.
  */
 export async function updateOrganization(
   userId: string,
@@ -115,18 +77,10 @@ export async function updateOrganization(
         ...(aiKeysUpdate.clearLegacyKey && { aiApiKey: null }),
       }),
     },
-    // Même vue filtrée que GET /:orgId (audit QA18).
-    include: orgViewInclude(userId),
+    select: { id: true, name: true, logo: true },
   });
 
-  const parsed = parsePrismaOrg(org);
-
-  if (activeModules) emitOrgModulesUpdated(orgId, parsed.features, parsed.activeModules);
-  // Mode runtime de Synco AI : délégations révoquées si le module IA, le mode runtime ou la liste des membres
-  // autorisés ne les permet plus (L03b, M2).
-  if (activeModules) await onOrgAiStateChanged(orgId);
-
-  return svcOk(parsed);
+  return svcOk(org);
 }
 
 /** `GET /api/users/me/organizations` : les organisations de l'appelant. */

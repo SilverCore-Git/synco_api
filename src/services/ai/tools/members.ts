@@ -227,7 +227,7 @@ export const membersTools: ToolSpec[] = [
         mutating: true,
         // `activeModules` n'est jamais transmis : la configuration de l'org est hors des outils (EX-5).
         execute: async ({ orgId, userId, args }) =>
-            toToolResult(await updateOrganization(userId, orgId, { name: args.name, logo: args.logo }), (o) => ({ id: o.id, name: o.name, logo: o.logo })),
+            toToolResult(await updateOrganization(userId, orgId, { name: args.name, logo: args.logo })),
     },
 
     // ── Membres et invitations ───────────────────────────────────────────────

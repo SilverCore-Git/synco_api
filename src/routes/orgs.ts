@@ -6,12 +6,52 @@ import parsePrismaOrg from '@/utils/parsePrismaOrg.js';
 import getPermission from '@/utils/getPermission.js';
 import { getAdminClient } from '@/lib/keycloak.js';
 import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
-import { orgViewInclude, updateOrganization } from '@/services/orgService.js';
+import { updateOrganization } from '@/services/orgService.js';
+import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
+import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { deleteOrganizationWithPolicies } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import { countPendingNamedInvites } from '@/services/orgMemberLimit.js';
 
 
 const router = Router();
+
+// Vue filtrée d'une organisation pour un membre donné : les salons privés et
+// les espaces ne sont inclus que si l'appelant en est membre. GET /:orgId
+// l'appliquait déjà ; les routes de mise à jour (PATCH /:orgId, /stats,
+// /config) renvoyaient homeThreads/workspaces non filtrés — audit QA18.
+const orgViewInclude = (userId: string) => ({
+  homeCategories: {
+    orderBy: { index: 'asc' as const },
+  },
+  homeThreads: {
+    where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
+    orderBy: { index: 'asc' as const },
+  },
+  members: {
+    include: {
+      user: true,
+      memberRoles: { include: { role: true } },
+    },
+  },
+  workspaces: {
+    where: { membersId: { has: userId } },
+    include: {
+      categories: {
+        orderBy: { index: 'asc' as const },
+        include: {
+          threads: {
+            where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
+            orderBy: { index: 'asc' as const },
+          },
+        },
+      },
+      threads: {
+        where: { OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
+        orderBy: { index: 'asc' as const },
+      },
+    },
+  },
+});
 
 // GET /api/orgs/:orgId - Get organization
 router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
@@ -185,15 +225,28 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
 
     try {
 
+      const orgId = String(req.params.orgId);
+      const userId = req.user!.sub;
       const { name, logo, activeModules } = req.body;
-      const result = await updateOrganization(req.user!.sub, String(req.params.orgId), { name, logo, activeModules });
 
+      const result = await updateOrganization(userId, orgId, { name, logo, activeModules });
       if (!result.ok) {
         res.status(result.status).json(result.body);
         return;
       }
 
-      res.json(result.data);
+      // Même vue filtrée que GET /:orgId : sans elle, homeThreads et workspaces revenaient en entier
+      // (salons privés, espaces dont l'appelant n'est pas membre) à tout porteur de ORG_GENERAL/OWNER
+      // qui n'y a par ailleurs aucun accès (audit QA18).
+      const org = await prisma.organization.findUniqueOrThrow({ where: { id: orgId }, include: orgViewInclude(userId) });
+      const parsed = parsePrismaOrg(org);
+
+      if (activeModules) emitOrgModulesUpdated(orgId, parsed.features, parsed.activeModules);
+      // Mode runtime de Synco AI : délégations révoquées si le module IA, le mode runtime ou la liste
+      // des membres autorisés ne les permet plus (L03b, M2).
+      if (activeModules) await onOrgAiStateChanged(orgId);
+
+      res.json(parsed);
 
     } 
     catch (error) {
