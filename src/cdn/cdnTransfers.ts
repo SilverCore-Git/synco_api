@@ -182,17 +182,20 @@ export async function openCreateTransfer(ownerId: string, input: CreateTransferI
 }
 
 /** Ouvre l'envoi d'un nouveau contenu pour un fichier existant (édition). */
-export async function openReplaceTransfer(ownerId: string, fileId: string, input: E2eeContent): Promise<TransferTicket> {
+export async function openReplaceTransfer(ownerId: string, fileId: string, input: E2eeContent & { expectedBlobId?: string }): Promise<TransferTicket> {
     validateContent(input);
     const file = await prisma.storedFile.findUnique({ where: { id: fileId } });
     if (!file) throw new TransferError(404, 'Fichier introuvable');
 
     const rights = await checkReplaceRights(ownerId, file, input.size);
     if (!rights.ok) throw new TransferError(rights.status, rights.error);
+    // Le droit d'abord, puis l'état : le refus ne révèle rien à qui ne peut pas écrire.
+    if (input.expectedBlobId && file.blobId !== input.expectedBlobId) throw new TransferError(409, 'file_changed');
 
     return open(ownerId, rights.maxStorage, {
         fileId,
         replace: true,
+        expectedBlobId: input.expectedBlobId ?? null,
         orgId: file.orgId,
         size: BigInt(input.size),
         partSize: input.partSize,
@@ -382,6 +385,11 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
             await markAborted(transfer.id);
             return conflict('file_deleted');
         }
+        // Le fichier a changé depuis la lecture du client : rien n'est écrit, le CDN supprime le blob (4xx).
+        if (transfer.expectedBlobId && current.blobId !== transfer.expectedBlobId) {
+            await markAborted(transfer.id);
+            return conflict('file_changed');
+        }
         const file = await prisma.$transaction(async (tx) => {
             const { count } = await tx.cdnTransfer.updateMany({
                 where: { id: transfer.id, status: 'OPEN' },
@@ -414,6 +422,8 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
         await fileManager.deleteBlob(current.blobId);
         const response = toFileResponse(file);
         emitFileEvent('file-updated', file);
+        // Plan d'action (12 §8.5) : sortie enregistrée à la bascule du contenu, si l'action avait réservé ce fichier.
+        if (file.orgId) await recordPlanUploadFinalized(file.ownerId, { id: file.id, spaceId: file.workspaceId ?? undefined }, file.orgId);
         return { status: 200, body: response };
     }
 }

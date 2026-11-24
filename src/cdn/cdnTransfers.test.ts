@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import express, { NextFunction, Request, Response } from 'express';
 import type { Server } from 'http';
 import * as crypto from 'crypto';
@@ -254,6 +254,53 @@ describe('envoi d\'un nouveau fichier', () => {
             size: encryptedSize(10), partSize: PART, encryptedFileKey: 'k', keyVersion: 1, iv: IV,
         });
         expect(res.status).toBe(403);
+    });
+
+    const replaceBody = (extra: Record<string, unknown> = {}) => ({
+        size: encryptedSize(10_000), partSize: PART, encryptedFileKey: 'wrapped-key-3', keyVersion: 2, iv: IV, ...extra,
+    });
+
+    test('remplacement avec expectedBlobId périmé : 409 file_changed dès l\'ouverture, droit contrôlé avant', async () => {
+        const before = await prisma.storedFile.findUniqueOrThrow({ where: { id: open.fileId } });
+        const stale = await postJson(OWNER, `/api/cdn/transfers/uploads/replace/${open.fileId}`, replaceBody({ expectedBlobId: 'ancien-blob' }));
+        expect(stale.status).toBe(409);
+        expect((await stale.json() as any).error).toBe('file_changed');
+        // Sans droit d'écriture : 403, jamais l'état du fichier.
+        expect((await postJson(OUTSIDER, `/api/cdn/transfers/uploads/replace/${open.fileId}`, replaceBody({ expectedBlobId: 'ancien-blob' }))).status).toBe(403);
+        expect((await prisma.storedFile.findUniqueOrThrow({ where: { id: open.fileId } })).blobId).toBe(before.blobId);
+    });
+
+    test('TOCTOU : le fichier change entre l\'ouverture et la finalisation, rien n\'est écrit (409 file_changed)', async () => {
+        const base = await prisma.storedFile.findUniqueOrThrow({ where: { id: open.fileId } });
+        const first = await (await postJson(OWNER, `/api/cdn/transfers/uploads/replace/${open.fileId}`, replaceBody({ expectedBlobId: base.blobId }))).json() as any;
+        const second = await (await postJson(OWNER, `/api/cdn/transfers/uploads/replace/${open.fileId}`, replaceBody({ expectedBlobId: base.blobId }))).json() as any;
+        const firstClaims = decodeTicket(first.ticket);
+        const secondClaims = decodeTicket(second.ticket);
+
+        expect((await cdnFinishes(second, secondClaims)).status).toBe(200);
+        const afterSecond = await prisma.storedFile.findUniqueOrThrow({ where: { id: open.fileId } });
+        expect(afterSecond.blobId).toBe(secondClaims.fid);
+
+        // La première édition, lue sur l'ancien contenu, finalise après : refusée, le contenu de la seconde reste.
+        const late = await cdnFinishes(first, firstClaims);
+        expect(late.status).toBe(409);
+        expect((await late.json() as any).error).toBe('file_changed');
+        expect((await prisma.storedFile.findUniqueOrThrow({ where: { id: open.fileId } })).blobId).toBe(secondClaims.fid);
+        expect((await prisma.cdnTransfer.findUniqueOrThrow({ where: { id: first.tid } })).status).toBe('ABORTED');
+        // Sans expectedBlobId : comportement inchangé (dernier écrit gagne).
+        const free = await (await postJson(OWNER, `/api/cdn/transfers/uploads/replace/${open.fileId}`, replaceBody())).json() as any;
+        expect((await cdnFinishes(free, decodeTicket(free.ticket))).status).toBe(200);
+    });
+
+    test('plan d\'action : le remplacement réserve le fichier à l\'ouverture et enregistre la sortie à la finalisation (12 §8.5)', async () => {
+        const planHeader = await import('@/services/aiRuntime/actionPlanHeader.js');
+        const recorded: Array<{ id: string; spaceId?: string }> = [];
+        const spy = spyOn(planHeader, 'recordPlanUploadFinalized').mockImplementation(async (_owner: string, out: { id: string; spaceId?: string }) => { recorded.push(out); });
+        try {
+            const t = await (await postJson(OWNER, `/api/cdn/transfers/uploads/replace/${open.fileId}`, replaceBody())).json() as any;
+            expect((await cdnFinishes(t, decodeTicket(t.ticket))).status).toBe(200);
+            expect(recorded).toEqual([{ id: open.fileId, spaceId: SPACE }]);
+        } finally { spy.mockRestore(); }
     });
 
     test('déplacement vers le dossier d\'une autre organisation : refusé', async () => {
