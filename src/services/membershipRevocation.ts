@@ -2,7 +2,8 @@ import { prisma } from '@/lib/prisma.js';
 import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { io } from '@/websocket/ws.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
-import { invalidateUserPermissions } from '@/utils/getPermission.js';
+import getPermission, { invalidateUserPermissions } from '@/utils/getPermission.js';
+import { canActOnMember, svcFail, svcOk } from '@/services/roleService.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForSpace, revokeDelegations } from '@/services/aiRuntime/delegationService.js';
@@ -153,4 +154,39 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
   } catch (error) {
     console.error('[membershipRevocation] délégations Synco AI non révoquées:', errorTag(error));
   }
+}
+
+/**
+ * Exclusion d'un membre (`POST /orgs/users/:orgId/kick/:kickedId`, outil `remove_member`) : permission
+ * ORG_MEMBERS, cible dans l'org, jamais soi-même ni le propriétaire, hiérarchie stricte, puis révocation
+ * complète. `kickedId` est un `OrgMember.id`.
+ */
+export async function kickMember(userId: string, orgId: string, kickedId: string) {
+  const perm = await getPermission(userId, { orgId });
+  if (!perm || (!perm.isOwner && !perm.permissions['ORG_MEMBERS'])) {
+    return svcFail(403, "Interdit. Vous n'avez pas la permission d'expulser un membre.");
+  }
+
+  const targetMember = await prisma.orgMember.findUnique({ where: { id: kickedId } });
+
+  // La cible doit appartenir à l'organisation contre laquelle la permission a été vérifiée.
+  if (!targetMember || targetMember.organizationId !== orgId) {
+    return svcFail(404, "L'utilisateur ciblé n'est pas ou plus membre de cette organisation.");
+  }
+  // kickedId est un OrgMember.id, pas un sub (audit QA20).
+  if (targetMember.userId === userId) return svcFail(400, 'Vous ne pouvez pas vous expulser vous-même.');
+
+  // Propriétaire réel (Organization.ownerId), pas le champ legacy role (audit QA20).
+  const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } });
+  if (org?.ownerId === targetMember.userId) return svcFail(403, "Impossible d'expulser le propriétaire de l'organisation.");
+
+  // Hiérarchie : un délégué n'expulse que des membres strictement en dessous de lui (audit QA6).
+  if (!perm.isOwner && !(await canActOnMember(userId, orgId, targetMember.userId))) {
+    return svcFail(403, 'Vous ne pouvez pas expulser un membre de rang égal ou supérieur au vôtre.');
+  }
+
+  // Révocation complète, identique à un départ (audits QA2 / QW3).
+  await revokeOrgMembership(orgId, kickedId, targetMember.userId);
+  io.to(`org:${orgId}`).emit('member:kicked', { orgId, memberId: kickedId });
+  return svcOk({ message: "L'utilisateur a été expulsé avec succès." });
 }
