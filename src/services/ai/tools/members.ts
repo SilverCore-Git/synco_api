@@ -12,7 +12,6 @@ import {
 import { updateOrganization, listMyOrganizations, getOrgSummary, listMembersPage, getMemberProfile } from '../../orgService.js';
 import { kickMember } from '../../membershipRevocation.js';
 import { createOrgInviteLink, sendOrgInviteEmail, listOrgInvites, revokeOrgInvite } from '../../orgInvites.js';
-import { appDomain } from '../../emailLayout.js';
 
 /**
  * Domaine `members` (catalogue L14 §3.9) : membres, rôles, permissions, organisation, invitations.
@@ -65,10 +64,17 @@ const overrideSchema = z.object({
 });
 
 /** Invitation sans son code (le code est le secret du lien) : l'agent désigne une invitation par `inviteId`. */
+/** a***@domaine : l'adresse d'un invité ne va pas au modèle en clair. */
+const maskEmail = (email: string | null): string | null => {
+    if (!email) return null;
+    const at = email.lastIndexOf('@');
+    return at < 1 ? '***' : `${email[0]}***${email.slice(at)}`;
+};
+
 const inviteView = (i: { id: string; email: string | null; maxUses: number | null; uses: number; expiresAt: Date | null; createdAt: Date; creatorId: string }) => ({
     id: i.id,
     kind: i.email ? 'email' : 'link',
-    email: i.email,
+    email: maskEmail(i.email),
     maxUses: i.maxUses,
     uses: i.uses,
     expiresAt: i.expiresAt,
@@ -206,7 +212,7 @@ export const membersTools: ToolSpec[] = [
         mutating: false,
         execute: async ({ orgId, userId, args }) => {
             const outcome = args.fileId
-                ? await getFileOverrides(userId, orgId, args.fileId)
+                ? await getFileOverrides(userId, orgId, args.fileId, { strict: true })
                 : args.folderId
                     ? await getFolderOverrides(userId, orgId, args.spaceId, args.folderId)
                     : await getSpaceOverrides(userId, orgId, args.spaceId);
@@ -255,12 +261,13 @@ export const membersTools: ToolSpec[] = [
         risk: 'R4',
         defaultPolicy: 'ask',
         keywords: ['inviter', 'invitation', 'lien', 'rejoindre', 'invite link'],
-        description: "Créer un lien d'invitation à l'organisation (30 jours au plus, 10 000 usages au plus). Quiconque a le lien peut rejoindre l'organisation.",
+        description: "Créer un lien d'invitation à l'organisation (30 jours au plus, 10 usages par défaut, 1000 au plus). Le lien n'est jamais montré à l'agent : l'utilisateur le copie dans Paramètres > Invitations.",
         parameters: z.object({ expiresInHours: z.number().positive().max(720).optional(), maxUses: z.number().int().positive().max(1000).optional() }),
         mutating: true,
         execute: async ({ orgId, userId, args }) =>
-            toToolResult(await createOrgInviteLink(userId, orgId, { maxUses: args.maxUses, expiresInHours: args.expiresInHours ?? 24 * 7 }), (i) => ({
-                inviteId: i.id, inviteUrl: `${appDomain()}/invite/${i.code}`, maxUses: i.maxUses, expiresAt: i.expiresAt,
+            toToolResult(await createOrgInviteLink(userId, orgId, { maxUses: args.maxUses ?? 10, expiresInHours: args.expiresInHours ?? 24 * 7 }), (i) => ({
+                // Le code est le secret du lien : jamais dans le résultat donné au modèle (PC103).
+                inviteId: i.id, expiresAt: i.expiresAt, maxUses: i.maxUses,
             })),
     },
     {
@@ -280,7 +287,8 @@ export const membersTools: ToolSpec[] = [
                 if (outcome.ok) { results.push({ email, status: 'sent' }); continue; }
                 // Droit manquant ou org pleine : même échec que la route, pour tout le lot.
                 if (results.length === 0 && (outcome.status === 403 || outcome.body.error === 'org_member_limit')) return toToolResult(outcome);
-                results.push({ email, status: 'failed', reason: outcome.body.error === 'org_member_limit' ? 'org_member_limit' : String(outcome.body.error ?? outcome.status) });
+                // Motif générique : ne dit pas si l'adresse appartient déjà à un membre.
+                results.push({ email, status: 'failed', reason: outcome.body.error === 'org_member_limit' ? 'org_member_limit' : 'not_invited' });
             }
             return ok({ results });
         },
@@ -306,7 +314,7 @@ export const membersTools: ToolSpec[] = [
         risk: 'RP',
         defaultPolicy: 'ask',
         keywords: ['rôle', 'créer', 'permissions', 'create role'],
-        description: "Créer un rôle personnalisé. Ne peut jamais accorder ORG_AI ni ORG_ROLES (refus `tool_forbidden_grant`).",
+        description: "Créer un rôle personnalisé. Ne peut jamais accorder ORG_AI, ORG_ROLES ni ORG_WEBHOOKS (refus `tool_forbidden_grant`).",
         parameters: z.object({
             name: z.string().min(1).max(32),
             color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
@@ -323,7 +331,7 @@ export const membersTools: ToolSpec[] = [
         risk: 'RP',
         defaultPolicy: 'ask',
         keywords: ['rôle', 'modifier', 'permissions', 'update role'],
-        description: "Modifier un rôle (nom, couleur, permissions). Ne peut jamais accorder ORG_AI ni ORG_ROLES (refus `tool_forbidden_grant`) ; en retirer reste possible.",
+        description: "Modifier un rôle (nom, couleur, permissions). Ne peut jamais accorder ORG_AI, ORG_ROLES ni ORG_WEBHOOKS, ni lever un refus qui les bloque (refus `tool_forbidden_grant`) ; en retirer reste possible.",
         parameters: z.object({
             roleId: id,
             name: z.string().min(1).max(32).optional(),
@@ -343,10 +351,10 @@ export const membersTools: ToolSpec[] = [
         risk: 'RP',
         defaultPolicy: 'ask',
         keywords: ['rôles', 'hiérarchie', 'ordre', 'réordonner', 'reorder roles'],
-        description: "Changer la hiérarchie des rôles : la liste des identifiants, du plus haut au plus bas.",
+        description: "Changer la hiérarchie des rôles : la liste des identifiants, du plus haut au plus bas. Ne déplace jamais OWNER ni ADMIN.",
         parameters: z.object({ order: z.array(id).max(100) }),
         mutating: true,
-        execute: async ({ orgId, userId, args }) => toToolResult(await reorderRoles(userId, orgId, { roleIds: args.order })),
+        execute: async ({ orgId, userId, args }) => toToolResult(await reorderRoles(userId, orgId, { roleIds: args.order }, AGENT)),
     },
     {
         ...base,
@@ -358,7 +366,7 @@ export const membersTools: ToolSpec[] = [
         description: "Supprimer un rôle personnalisé (jamais un rôle système).",
         parameters: z.object({ roleId: id }),
         mutating: true,
-        execute: async ({ orgId, userId, args }) => toToolResult(await deleteRole(userId, orgId, args.roleId), () => ({ deletedRoleId: args.roleId })),
+        execute: async ({ orgId, userId, args }) => toToolResult(await deleteRole(userId, orgId, args.roleId, AGENT), () => ({ deletedRoleId: args.roleId })),
     },
     {
         ...base,
@@ -367,7 +375,7 @@ export const membersTools: ToolSpec[] = [
         risk: 'RP',
         defaultPolicy: 'ask',
         keywords: ['rôle', 'donner', 'attribuer', 'ajouter', 'membre', 'assign role'],
-        description: "Donner un rôle à des membres. Refus `tool_forbidden_grant` si le rôle accorde ORG_AI ou ORG_ROLES.",
+        description: "Donner un rôle à des membres. Refus `tool_forbidden_grant` si le rôle accorde ORG_AI, ORG_ROLES ou ORG_WEBHOOKS.",
         parameters: z.object({ roleId: id, userIds: z.array(id).min(1).max(100) }),
         mutating: true,
         execute: async ({ orgId, userId, args }) => {
@@ -389,7 +397,7 @@ export const membersTools: ToolSpec[] = [
         risk: 'RP',
         defaultPolicy: 'ask',
         keywords: ['rôle', 'retirer', 'membre', 'remove role'],
-        description: "Retirer un rôle à des membres.",
+        description: "Retirer un rôle à des membres (refus `tool_forbidden_grant` si cela lève un refus sur ORG_AI, ORG_ROLES ou ORG_WEBHOOKS).",
         parameters: z.object({ roleId: id, userIds: z.array(id).min(1).max(100) }),
         mutating: true,
         execute: async ({ orgId, userId, args }) => {
@@ -397,7 +405,7 @@ export const membersTools: ToolSpec[] = [
             if (!members.ok) return toToolResult(members);
             const done: string[] = [];
             for (const m of members.data) {
-                const outcome = await removeRoleMember(userId, orgId, args.roleId, m.memberId);
+                const outcome = await removeRoleMember(userId, orgId, args.roleId, m.memberId, AGENT);
                 if (!outcome.ok) return partialFailure(outcome, done);
                 done.push(m.userId);
             }
@@ -411,7 +419,7 @@ export const membersTools: ToolSpec[] = [
         risk: 'RP',
         defaultPolicy: 'ask',
         keywords: ['rôle', 'changer', 'membre', 'promouvoir', 'set role'],
-        description: "Définir le rôle d'un membre : REMPLACE tous ses rôles par celui-ci. Refus `tool_forbidden_grant` si le rôle accorde ORG_AI ou ORG_ROLES.",
+        description: "Définir le rôle d'un membre : REMPLACE tous ses rôles par celui-ci. Refus `tool_forbidden_grant` si le rôle accorde ORG_AI, ORG_ROLES ou ORG_WEBHOOKS.",
         parameters: z.object({ userId: id, roleId: id }),
         mutating: true,
         execute: async ({ orgId, userId, args }) => {

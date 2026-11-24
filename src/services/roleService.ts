@@ -327,7 +327,7 @@ export const svcFail = (status: number, error: string, extra: Record<string, unk
 export interface SvcOptions { agent?: boolean }
 
 /** Permissions qu'aucun outil de l'agent ne peut accorder (catalogue L14 §3.9) : étendre ses propres pouvoirs sur l'IA ou les rôles. */
-export const AGENT_FORBIDDEN_GRANTS: readonly Permission[] = ['ORG_AI', 'ORG_ROLES'];
+export const AGENT_FORBIDDEN_GRANTS: readonly Permission[] = ['ORG_AI', 'ORG_ROLES', 'ORG_WEBHOOKS'];
 export const TOOL_FORBIDDEN_GRANT = 'tool_forbidden_grant';
 
 /** Clés interdites parmi les valeurs `ALLOW` d'un jeu de permissions. */
@@ -336,7 +336,7 @@ export function forbiddenGrantsIn(values: Partial<Record<string, string>>): Perm
 }
 
 const refuseGrant = (keys: Permission[]) =>
-  svcFail(403, TOOL_FORBIDDEN_GRANT, { permissions: keys, detail: "L'agent ne peut accorder ni ORG_AI ni ORG_ROLES (retirer ces droits reste possible)." });
+  svcFail(403, TOOL_FORBIDDEN_GRANT, { permissions: keys, detail: "L'agent ne peut accorder ni ORG_AI, ni ORG_ROLES, ni ORG_WEBHOOKS, ni lever un refus qui les bloque (retirer ces droits reste possible)." });
 
 async function emitOrg(orgId: string, event: string, payload?: Record<string, unknown>): Promise<void> {
   // Import différé : ce module est chargé par des services qui n'ont pas besoin du canal temps réel.
@@ -352,6 +352,87 @@ const canManageRoles = (perm: ActorPerm | null): perm is ActorPerm => !!perm && 
 export async function orgMemberIdsOf(orgId: string, userIds: string[]): Promise<Map<string, string>> {
   const rows = await prisma.orgMember.findMany({ where: { organizationId: orgId, userId: { in: userIds } }, select: { id: true, userId: true } });
   return new Map(rows.map(r => [r.userId, r.id]));
+}
+
+type RoleValues = Record<Permission, PermissionValue>;
+
+/** Permissions interdites à l'agent effectivement détenues : un DENY d'un rôle l'emporte (resolvePermission.ts), puis un ALLOW. */
+function forbiddenHeld(roles: RoleValues[]): Set<Permission> {
+  const held = new Set<Permission>();
+  for (const key of AGENT_FORBIDDEN_GRANTS) {
+    const values = roles.map(r => r[key]);
+    if (!values.includes('DENY') && values.includes('ALLOW')) held.add(key);
+  }
+  return held;
+}
+
+interface HypotheticalChange {
+  /** Nouvelles valeurs d'un rôle (`null` : rôle supprimé). */
+  roleValues?: Map<string, RoleValues | null>;
+  /** Nouveaux rôles (identifiants) d'un membre, par userId. */
+  rolesOf?: Map<string, string[]>;
+}
+
+/**
+ * Permissions interdites que des membres GAGNENT à un geste de l'agent, en comparant l'état avant et après.
+ * Couvre ce que la garde sur les ALLOW écrits ne voit pas : retirer un DENY (retrait ou suppression du rôle
+ * qui le porte, passage à INHERIT, remplacement de rôles). Le propriétaire réel a déjà tout : ignoré.
+ */
+async function forbiddenGains(orgId: string, userIds: string[] | { roleId: string }, change: HypotheticalChange): Promise<Permission[]> {
+  const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } });
+  const where = Array.isArray(userIds)
+    ? { organizationId: orgId, userId: { in: userIds } }
+    : { organizationId: orgId, memberRoles: { some: { roleId: userIds.roleId } } };
+  const members = await prisma.orgMember.findMany({
+    where,
+    select: { userId: true, role: true, memberRoles: { select: { roleId: true } } },
+    take: 1000,
+  });
+  const wanted = new Set<string>();
+  for (const m of members) {
+    m.memberRoles.forEach(mr => wanted.add(mr.roleId));
+    change.rolesOf?.get(m.userId)?.forEach(id => wanted.add(id));
+  }
+  const rows = await prisma.role.findMany({ where: { id: { in: [...wanted] }, orgId }, include: { permissions: true } });
+  const current = new Map(rows.map(r => [r.id, effectiveRoleValues(r.permissions, r.name)]));
+  const valuesOf = (ids: string[], hypothetical: boolean, legacy: string | null): RoleValues[] => {
+    const list = ids.flatMap(id => {
+      const v = hypothetical && change.roleValues?.has(id) ? change.roleValues.get(id) : current.get(id);
+      return v ? [v] : [];
+    });
+    // Sans rôle, les valeurs par défaut du rôle système (comme resolvePermissionsFull).
+    return list.length > 0 ? list : [effectiveRoleValues([], legacy && SYSTEM_ROLE_DEFAULTS[legacy] ? legacy : 'MEMBER')];
+  };
+
+  const gained = new Set<Permission>();
+  for (const m of members) {
+    if (m.userId === org?.ownerId) continue;
+    const ids = m.memberRoles.map(mr => mr.roleId);
+    const before = forbiddenHeld(valuesOf(ids, false, m.role));
+    const after = forbiddenHeld(valuesOf(change.rolesOf?.get(m.userId) ?? ids, true, m.role));
+    for (const k of after) if (!before.has(k)) gained.add(k);
+  }
+  return [...gained];
+}
+
+/** Le cache de permissions de chaque porteur de ces rôles est invalidé (leurs droits viennent de changer). */
+async function invalidateRoleHolders(orgId: string, roleIds: string[]): Promise<void> {
+  const rows = await prisma.memberRole.findMany({ where: { roleId: { in: roleIds }, member: { organizationId: orgId } }, select: { member: { select: { userId: true } } } });
+  for (const userId of new Set(rows.map(r => r.member.userId))) invalidateUserPermissions(userId);
+}
+
+/** Nouvelles positions après un réordonnancement (mêmes règles que `reorderRoles`). */
+function simulateReorder(isOwner: boolean, actorRank: number, roles: Array<{ id: string; position: number }>, roleIds: string[]): Map<string, number> {
+  const out = new Map(roles.map(r => [r.id, r.position]));
+  const byId = new Map(roles.map(r => [r.id, r]));
+  if (isOwner) {
+    roleIds.forEach((id, index) => { if (byId.has(id)) out.set(id, (roleIds.length - index) * 10); });
+  } else {
+    const movable = roleIds.map(id => byId.get(id)).filter((r): r is { id: string; position: number } => !!r && r.position < actorRank);
+    const positions = movable.map(r => r.position).sort((a, b) => b - a);
+    movable.forEach((r, i) => out.set(r.id, positions[i]!));
+  }
+  return out;
 }
 
 // ── Rôles ──
@@ -464,6 +545,20 @@ export async function updateRole(userId: string, orgId: string, roleId: string, 
   if (opts.agent) {
     const forbidden = forbiddenGrantsIn(permUpdates ?? {});
     if (forbidden.length > 0) return refuseGrant(forbidden);
+    if (permUpdates) {
+      // Lever un DENY (INHERIT ou ALLOW) donne le droit aux porteurs du rôle qui n'avaient que ce refus.
+      const rows = await prisma.rolePermission.findMany({ where: { roleId }, select: { permission: true, value: true } });
+      const next = new Map(rows.map(r => [r.permission, r.value]));
+      for (const [k, v] of Object.entries(permUpdates)) next.set(k, v);
+      const after = effectiveRoleValues([...next].map(([permission, value]) => ({ permission, value })), role.name);
+      const gained = await forbiddenGains(orgId, { roleId }, { roleValues: new Map([[roleId, after]]) });
+      if (gained.length > 0) return refuseGrant(gained);
+    }
+  }
+
+  // Un nom déjà pris est refusé comme à la création.
+  if (name !== undefined && name !== role.name && await prisma.role.findFirst({ where: { orgId, name, id: { not: roleId } }, select: { id: true } })) {
+    return svcFail(409, 'Un rôle avec ce nom existe déjà');
   }
 
   if (!perm.isOwner) {
@@ -503,6 +598,7 @@ export async function updateRole(userId: string, orgId: string, roleId: string, 
   }
 
   const result = await prisma.role.findUnique({ where: { id: roleId }, include: { permissions: true } });
+  await invalidateRoleHolders(orgId, [roleId]);
   await emitOrg(orgId, 'roles:updated');
   return svcOk(result);
 }
@@ -511,13 +607,26 @@ export const reorderRolesSchema = z.object({
   roleIds: z.array(z.string()), // du plus haut (index 0) au plus bas
 });
 
-export async function reorderRoles(userId: string, orgId: string, body: unknown) {
+export async function reorderRoles(userId: string, orgId: string, body: unknown, opts: SvcOptions = {}) {
   const perm = await getPermission(userId, { orgId });
   if (!canManageRoles(perm)) return svcFail(403, 'Seuls les administrateurs peuvent modifier les rôles');
 
   const parsed = reorderRolesSchema.safeParse(body);
   if (!parsed.success) return svcFail(400, 'Données invalides', { details: parsed.error.flatten() });
   const { roleIds } = parsed.data;
+
+  if (opts.agent) {
+    // L'agent ne déplace ni OWNER ni ADMIN et ne fait pas monter un rôle personnalisé au niveau d'un rôle système.
+    const all = await prisma.role.findMany({ where: { orgId }, select: { id: true, name: true, isSystem: true, position: true } });
+    const next = simulateReorder(perm.isOwner, perm.isOwner ? 0 : await getMemberRank(orgId, userId), all, roleIds);
+    const moved = (r: { id: string; position: number }) => next.get(r.id) !== r.position;
+    const protectedMoved = all.some(r => (r.name === 'OWNER' || r.name === 'ADMIN') && isSystemRole(r) && moved(r));
+    const system = all.filter(isSystemRole);
+    const climbs = all.some(c => !isSystemRole(c) && system.some(sy => c.position < sy.position && next.get(c.id)! >= next.get(sy.id)!));
+    if (protectedMoved || climbs) {
+      return svcFail(403, TOOL_FORBIDDEN_GRANT, { detail: "L'agent ne déplace ni OWNER ni ADMIN et ne place pas un rôle personnalisé au niveau d'un rôle système." });
+    }
+  }
 
   if (!perm.isOwner) {
     // Un délégué ne fait que permuter, entre eux, les rôles strictement en dessous du sien : ils
@@ -537,11 +646,12 @@ export async function reorderRoles(userId: string, orgId: string, body: unknown)
     );
   }
 
+  await invalidateRoleHolders(orgId, roleIds);
   await emitOrg(orgId, 'roles:updated');
   return svcOk({ message: 'Rôles réordonnés avec succès' });
 }
 
-export async function deleteRole(userId: string, orgId: string, roleId: string) {
+export async function deleteRole(userId: string, orgId: string, roleId: string, opts: SvcOptions = {}) {
   const perm = await getPermission(userId, { orgId });
   if (!canManageRoles(perm)) return svcFail(403, 'Seuls les administrateurs peuvent supprimer des rôles');
 
@@ -556,7 +666,15 @@ export async function deleteRole(userId: string, orgId: string, roleId: string) 
     return svcFail(403, 'Vous ne pouvez pas supprimer un rôle de rang égal ou supérieur au vôtre');
   }
 
+  if (opts.agent) {
+    // Supprimer un rôle qui porte un DENY peut libérer un droit interdit chez ses porteurs.
+    const gained = await forbiddenGains(orgId, { roleId }, { roleValues: new Map([[roleId, null]]) });
+    if (gained.length > 0) return refuseGrant(gained);
+  }
+
+  const holders = await prisma.memberRole.findMany({ where: { roleId }, select: { member: { select: { userId: true } } } });
   await prisma.role.delete({ where: { id: roleId } });
+  holders.forEach(h => invalidateUserPermissions(h.member.userId));
   await emitOrg(orgId, 'roles:updated');
   return svcOk(null);
 }
@@ -637,7 +755,7 @@ export async function assignRoleMember(userId: string, orgId: string, roleId: st
   return svcOk(memberRole);
 }
 
-export async function removeRoleMember(userId: string, orgId: string, roleId: string, memberId: string) {
+export async function removeRoleMember(userId: string, orgId: string, roleId: string, memberId: string, opts: SvcOptions = {}) {
   const perm = await getPermission(userId, { orgId });
   if (!canManageRoles(perm)) return svcFail(403, 'Seuls les administrateurs peuvent retirer des rôles');
 
@@ -656,6 +774,12 @@ export async function removeRoleMember(userId: string, orgId: string, roleId: st
     !(await canActOnMember(userId, orgId, member.userId))
   )) {
     return svcFail(403, 'Vous ne pouvez pas agir sur un rôle ou un membre de rang égal ou supérieur au vôtre');
+  }
+
+  if (opts.agent) {
+    const current = await prisma.memberRole.findMany({ where: { memberId: member.id }, select: { roleId: true } });
+    const gained = await forbiddenGains(orgId, [member.userId], { rolesOf: new Map([[member.userId, current.map(c => c.roleId).filter(id => id !== role.id)]]) });
+    if (gained.length > 0) return refuseGrant(gained);
   }
 
   await prisma.memberRole.deleteMany({ where: { memberId: member.id, roleId: role.id } });
@@ -692,6 +816,9 @@ export async function setMemberRoles(userId: string, orgId: string, memberId: st
       const forbidden = forbiddenGrantsIn(await resolveRoleEffectivePermissions(role.id, role.name));
       if (forbidden.length > 0) return refuseGrant(forbidden);
     }
+    // Retirer un rôle qui portait un DENY est aussi un gain.
+    const gained = await forbiddenGains(orgId, [targetMember.userId], { rolesOf: new Map([[targetMember.userId, roleIds]]) });
+    if (gained.length > 0) return refuseGrant(gained);
   }
 
   // Même borne que l'assignation unitaire (audit P3).
@@ -804,15 +931,18 @@ async function presentOverrides(rows: Array<{ roleId: string | null; userId: str
   return normalized.map(o => ({ ...o, role: o.roleId ? roleById.get(o.roleId) ?? null : null }));
 }
 
-/** Refus d'un agent qui tenterait d'accorder ORG_AI / ORG_ROLES par une surcharge (jamais redéfinissables à ces niveaux, défense en profondeur). */
+/** L'agent ne touche à aucune surcharge portant sur une permission interdite, quelle que soit sa valeur (chaque surcharge est examinée seule). */
 function agentOverrideGuard(body: unknown, opts: SvcOptions): SvcOutcome<never> | null {
   if (!opts.agent) return null;
   const parsed = setPermissionsSchema.safeParse(body);
   if (!parsed.success) return null;
-  const forbidden = forbiddenGrantsIn(expandPermissionInput(
-    Object.fromEntries(parsed.data.overrides.map(o => [o.permission, o.value])),
-  ));
-  return forbidden.length > 0 ? refuseGrant(forbidden) : null;
+  const touched = new Set<Permission>();
+  for (const o of parsed.data.overrides) {
+    for (const key of Object.keys(expandPermissionInput({ [o.permission]: o.value }))) {
+      if ((AGENT_FORBIDDEN_GRANTS as readonly string[]).includes(key)) touched.add(key as Permission);
+    }
+  }
+  return touched.size > 0 ? refuseGrant([...touched]) : null;
 }
 
 export async function getSpaceOverrides(userId: string, orgId: string, spaceId: string) {
@@ -897,9 +1027,14 @@ export async function setFolderOverrides(userId: string, orgId: string, spaceId:
   return svcOk(await presentOverrides(await prisma.folderPermission.findMany({ where: { folderId } }), 'folder'));
 }
 
-export async function getFileOverrides(userId: string, orgId: string, fileId: string) {
+/** `strict` (outils) : exige ORG_ROLES ou l'accès au fichier lui-même ; la route lit les surcharges de tout fichier de l'org. */
+export async function getFileOverrides(userId: string, orgId: string, fileId: string, opts: { strict?: boolean } = {}) {
   const perm = await getPermission(userId, { orgId });
   if (!perm) return svcFail(403, 'Unauthorized');
+  if (opts.strict && !perm.isOwner && !perm.permissions['ORG_ROLES']) {
+    const onFile = await getPermission(userId, { orgId, fileId });
+    if (!onFile || !onFile.permissions['VIEW']) return svcFail(403, 'Unauthorized');
+  }
   const file = await prisma.storedFile.findFirst({ where: { id: fileId, orgId }, select: { id: true } });
   if (!file) return svcFail(404, 'Fichier introuvable dans cette organisation');
   return svcOk(await presentOverrides(await prisma.filePermission.findMany({ where: { fileId } }), 'file'));
