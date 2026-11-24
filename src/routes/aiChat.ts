@@ -6,7 +6,8 @@ import getPermission from '@/utils/getPermission.js';
 import { startTurn, resumeTurn, type TurnContext } from '@/services/ai/aiTurnRunner.js';
 import { loadOrCreateSession, getOwnedSession, makePersistence } from '@/services/aiChatSessionsService.js';
 import { serverRegimeRefusal } from '@/services/aiRuntime/conversationState.js';
-import { buildToolManifest } from '@/services/aiRuntime/conversationTools.js';
+import { buildVersionedManifest, isToolDomain } from '@/services/ai/toolManifest.js';
+import type { ToolDomain } from '@/services/ai/toolSpec.js';
 import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
 import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js';
 import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
@@ -227,9 +228,19 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
 });
 
 // GET /api/orgs/:orgId/ai/tools — manifeste des tools (source unique, utilisé aussi par les modes pilotés client)
-router.get('/tools', async (_req: Request, res: Response): Promise<void> => {
-    // Même construction que le manifeste servi au runtime (GET /api/runtime/v1/conversations/:id/tools).
-    res.json(buildToolManifest(toolRegistry));
+// Rend `{ version, tools }` (version = SHA-256 du manifeste complet canonique). `?domain=` et `?core=1` allègent
+// la réponse pour les clients légers ; la version reste celle du manifeste complet.
+router.get('/tools', async (req: Request, res: Response): Promise<void> => {
+    const domain = req.query.domain;
+    if (domain !== undefined && !isToolDomain(domain)) {
+        res.status(400).json({ error: 'Domaine inconnu.' });
+        return;
+    }
+    const core = req.query.core;
+    res.json(buildVersionedManifest(toolRegistry, {
+        domain: domain as ToolDomain | undefined,
+        core: core === '1' || core === 'true',
+    }));
 });
 
 async function checkAiModuleEnabled(orgId: string): Promise<{ error: string; status: number } | null> {

@@ -1,7 +1,7 @@
 import express, { type NextFunction, type Request, type RequestHandler, type Response, type Router } from 'express';
 import type { Server } from 'http';
 import type { PermissionResult } from '@/utils/getPermission.js';
-import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import type { RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import type { ConversationDeps, FeatureDecision, PolicyFeature, PushType, SessionStatusSocketPayload, ThreadEnvelopeResetPayload, UploadTransferResult } from './conversationDeps.js';
 import type { CreateTransferInput } from '@/cdn/cdnTransfers.js';
 import { createThread, type ThreadCreationDeps } from '@/services/threadCreationService.js';

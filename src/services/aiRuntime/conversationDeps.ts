@@ -5,7 +5,7 @@ import type { AccessResult } from '@/utils/access.js';
 import type { RuntimeStreamEvent } from './runtimeStreamEvents.js';
 import type { PolicyReadDb } from './featurePolicy.js';
 import type { OrgRuntimePolicy } from './runtimePolicyContract.js';
-import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import type { RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import type { CreateThreadBody, CreatedThread, ThreadCreator, ThreadTarget } from '@/services/threadCreationService.js';
 import type { ServiceResult } from '@/services/ai/serviceResult.js';
 import type { CreateTransferInput, TransferTicket } from '@/cdn/cdnTransfers.js';

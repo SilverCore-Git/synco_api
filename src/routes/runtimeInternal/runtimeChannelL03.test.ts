@@ -4,7 +4,7 @@ import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
 import { allowAutonomy, call, makeTestDeps, startChannelApp, type Recorded, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
 import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
-import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import type { RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import { createRuntimeConversationsRouter } from './conversations.js';
 import { createRuntimeDelegationsRouter } from './delegations.js';
 import { createRuntimeE2eeRouter } from './e2ee.js';

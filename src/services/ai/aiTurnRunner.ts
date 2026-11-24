@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { toolRegistry, getToolSpec } from './toolRegistry.js';
+import { messagesForModel } from './untrusted.js';
 import { getAgentSystemPrompt } from '@/utils/aiPrompt.js';
 import type { ProviderAdapter, UsageInfo } from './providerAdapters/types.js';
 import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
@@ -21,6 +22,7 @@ const toolManifest = toolRegistry.map((t) => ({
     description: t.description,
     parameters: z.toJSONSchema(t.parameters as any),
 }));
+
 
 export interface TurnContext {
     orgId: string;
@@ -59,7 +61,7 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
                 apiKey: ctx.apiKey,
                 modelId: ctx.modelId,
                 systemPrompt: getAgentSystemPrompt(ctx.reasoningEffort),
-                messages,
+                messages: messagesForModel(messages),
                 tools: toolManifest,
             })) {
                 if (ev.type === 'text') {
@@ -137,7 +139,7 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             continue;
         }
 
-        if (spec.category === 'server' && !spec.mutating) {
+        if (spec.category === 'server' && (!spec.mutating || spec.defaultPolicy === 'auto')) {
             const result = await spec.execute!({ orgId: ctx.orgId, userId: ctx.userId, args });
             const toolResult = result.ok ? result.data : { error: result.error };
             const toolMsg: StoredMessage = {
