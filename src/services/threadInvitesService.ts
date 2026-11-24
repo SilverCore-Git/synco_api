@@ -94,6 +94,26 @@ export async function revokeThreadInvite(userId: string, inviteId: string): Prom
     const access = await requireThreadAccess(userId, invite.threadId);
     if (!access.ok) return fail(access.status, access.error);
 
+    // Révoquer : le créateur du lien, le propriétaire du salon, ou un porteur de SHARE (comme pour le créer).
+    if (invite.creatorId !== userId && !access.perm.isOwner && !access.perm.permissions['SHARE']) {
+        const thread = await prisma.thread.findUnique({ where: { id: invite.threadId }, select: { ownerId: true } });
+        if (thread?.ownerId !== userId) return fail(403, "Vous n'avez pas la permission de révoquer ce lien.");
+    }
+
     await prisma.threadInvite.delete({ where: { id: inviteId } });
     return ok({ success: true });
+}
+
+/** Liens actifs créés par l'appelant pour les salons d'UNE organisation (outil `list_thread_invites` sans salon) : une seule requête bornée. */
+export async function listMyThreadInvitesInOrg(userId: string, orgId: string, take = 100): Promise<ServiceResult<{ invites: ThreadInvite[] }>> {
+    const invites = await prisma.threadInvite.findMany({
+        where: {
+            creatorId: userId,
+            expiresAt: { gt: new Date() },
+            thread: { OR: [{ organizationId: orgId }, { workspace: { orgId } }] },
+        },
+        orderBy: { createdAt: 'desc' },
+        take,
+    });
+    return ok({ invites });
 }
