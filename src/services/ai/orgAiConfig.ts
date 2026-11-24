@@ -1,3 +1,4 @@
+import { forbiddenAutoTools } from './toolPolicyGuard.js';
 import { normalizeStoredRuntimePolicy, type StoredOrgRuntimePolicy } from '../aiRuntime/runtimePolicy.js';
 
 export const AI_PROVIDER_IDS = ['local', 'custom', 'gateway', 'openai', 'gemini', 'mistral'] as const;
@@ -189,6 +190,11 @@ export function applyAiConfigUpdate(
         if (g && !canonicalGatewayUrl(g)) throw new AiConfigError("URL de passerelle IA refusée (HTTPS requis, origine autorisée, sans identifiants ni paramètres).");
     }
     let cfg = normalizeAiConfig(incoming);
+    // L'org peut durcir un outil mais pas assouplir un outil sensible en `auto` (PC42, PC86).
+    const forbidden = forbiddenAutoTools(cfg.runtime?.toolPolicy);
+    if (forbidden.length > 0) {
+        throw new AiConfigError(`Politique « auto » refusée pour un outil sensible ou inconnu : ${forbidden.slice(0, 5).join(', ')}. Choisissez « ask » ou « deny ».`);
+    }
     const keys = parseProviderKeys(current.aiProviderKeys);
 
     // Un client qui ne connaît pas encore le mode runtime renvoie aiConfig sans `runtime` : on garde

@@ -1,5 +1,4 @@
-import { z } from 'zod';
-import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import { isSensitiveRisk, type RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import { err, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import type { RuntimeToolPolicy } from './runtimePolicyContract.js';
 import { beginAgentAction, finishAgentAction, type ServerCallInput } from './actionPlanExec.js';
@@ -11,25 +10,7 @@ import type { PlanRef } from './actionPlanSchemas.js';
  * donc exactement les permissions de l'utilisateur.
  */
 
-export interface ToolManifestEntry {
-    name: string;
-    description: string;
-    category: ToolSpec['category'];
-    mutating: boolean;
-    interactive: boolean;
-    parameters: unknown;
-}
-
-export function buildToolManifest(tools: readonly ToolSpec[]): ToolManifestEntry[] {
-    return tools.map(({ name, description, category, mutating, interactive, parameters }) => ({
-        name,
-        description,
-        category,
-        mutating,
-        interactive: !!interactive,
-        parameters: z.toJSONSchema(parameters),
-    }));
-}
+export { buildToolManifest, type ToolManifestEntry } from '@/services/ai/toolManifest.js';
 
 export type ToolOutcome = { ok: true; data: unknown } | { ok: false; status: number; message: string };
 
@@ -88,11 +69,15 @@ export async function checkToolGate(
 export function effectiveToolPolicy(
     toolPolicy: Readonly<Record<string, RuntimeToolPolicy>>,
     name: string,
-    spec: Pick<ToolSpec, 'mutating' | 'interactive'> | undefined,
+    spec: Pick<ToolSpec, 'mutating' | 'interactive' | 'risk' | 'defaultPolicy'> | undefined,
 ): RuntimeToolPolicy {
     const configured = toolPolicy[name];
+    // PC86 : un outil sensible n'est jamais `auto`, même si une politique enregistrée avant ce garde-fou le dit.
+    if (configured === 'auto' && spec?.risk !== undefined && isSensitiveRisk(spec.risk)) return 'ask';
     if (configured) return configured;
     if (spec?.interactive) return 'auto';
+    // PC89 : un geste personnel (R2p) est `mutating` mais `auto` par défaut.
+    if (spec?.defaultPolicy === 'auto' && !(spec.risk !== undefined && isSensitiveRisk(spec.risk))) return 'auto';
     return spec === undefined || spec.mutating ? 'ask' : 'auto';
 }
 
