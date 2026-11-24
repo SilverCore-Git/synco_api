@@ -1,6 +1,6 @@
 import { toolRegistry } from './toolRegistry.js';
 import { buildToolManifest, type ToolManifestEntry } from './toolManifest.js';
-import type { RuntimeToolSpec, ToolDomain } from './toolSpec.js';
+import { isHiddenFromRuntime, type RuntimeToolSpec, type ToolDomain } from './toolSpec.js';
 
 /** `find_tools` rend au plus 20 outils (L14 §6.2). */
 export const FIND_TOOLS_MAX = 20;
@@ -23,9 +23,12 @@ export interface FoundTool extends ToolManifestEntry {
 export function findTools(
     input: { query?: string; domain?: ToolDomain; limit?: number },
     tools: readonly RuntimeToolSpec[] = toolRegistry,
+    scope: { denied?: ReadonlySet<string>; runtime?: boolean; excluded?: readonly string[] } = {},
 ): { tools: FoundTool[] } {
     const limit = Math.max(1, Math.min(FIND_TOOLS_MAX, Math.trunc(input.limit ?? FIND_TOOLS_MAX)));
-    const entries = buildToolManifest(tools).filter((e) => input.domain === undefined || e.domain === input.domain);
+    // Un outil que l'org refuse (`deny`) ou que le runtime ne peut pas exécuter (`device_only`) n'est pas proposé.
+    const visible = tools.filter((t) => !scope.denied?.has(t.name) && !(scope.runtime && isHiddenFromRuntime(t)));
+    const entries = buildToolManifest(visible, scope.excluded).filter((e) => input.domain === undefined || e.domain === input.domain);
     const q = words(input.query ?? '');
     let ranked: ToolManifestEntry[];
     if (q.length === 0) {
@@ -50,7 +53,7 @@ export function findTools(
     }
     return {
         tools: ranked.slice(0, limit).map((e) => {
-            const viaPlan = e.mutating && e.defaultPolicy !== 'auto' && !e.interactive;
+            const viaPlan = e.mutating && !e.interactive && (e.defaultPolicy !== 'auto' || (e.sensitive && !e.sensitiveAutoAllowed));
             return viaPlan ? { ...e, note: 'À proposer par propose_actions : cet outil passe par un plan d’action validé par l’utilisateur.' } : e;
         }),
     };

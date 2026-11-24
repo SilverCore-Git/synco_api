@@ -26,7 +26,8 @@ import { agentResult, createPlan, depositInbox, getPlanViewForRuntime } from '@/
 import { agentResultSchema, createPlanSchema, planRefSchema, refsMapSchema } from '@/services/aiRuntime/actionPlanSchemas.js';
 import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
 import { inboxFrameSchema } from '@/services/aiRuntime/conversationValidation.js';
-import { buildToolManifest, executeServerTool } from '@/services/aiRuntime/conversationTools.js';
+import { executeServerTool } from '@/services/aiRuntime/conversationTools.js';
+import { buildVersionedManifest } from '@/services/ai/toolManifest.js';
 import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import { PUSH_STATUS } from '@/services/aiRuntime/conversationState.js';
 
@@ -161,7 +162,8 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
     });
 
     sa('/conversations/:sessionId/tools', 'get', async (_req, res, ctx) => {
-        res.json(buildToolManifest(await ctx.deps.listTools()));
+        // Manifeste versionné `{ version, tools }` (le worker lit aussi l'ancien tableau), sans les outils `device_only`.
+        res.json(buildVersionedManifest(await ctx.deps.listTools(), { forRuntime: true }));
     });
 
     sa('/conversations/:sessionId/tools/:name/execute', 'post', async (req, res, ctx, conv) => {

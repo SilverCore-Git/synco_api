@@ -1,4 +1,4 @@
-import { isSensitiveRisk, type RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
+import { isHiddenFromRuntime, requiresConfirmation, type RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import { err, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import type { RuntimeToolPolicy } from './runtimePolicyContract.js';
 import { beginAgentAction, finishAgentAction, type ServerCallInput } from './actionPlanExec.js';
@@ -69,16 +69,20 @@ export async function checkToolGate(
 export function effectiveToolPolicy(
     toolPolicy: Readonly<Record<string, RuntimeToolPolicy>>,
     name: string,
-    spec: Pick<ToolSpec, 'mutating' | 'interactive' | 'risk' | 'defaultPolicy'> | undefined,
+    spec: Pick<ToolSpec, 'mutating' | 'interactive' | 'risk' | 'defaultPolicy' | 'sensitiveAutoAllowed'> | undefined,
 ): RuntimeToolPolicy {
     const configured = toolPolicy[name];
-    // PC86 : un outil sensible n'est jamais `auto`, même si une politique enregistrée avant ce garde-fou le dit.
-    if (configured === 'auto' && spec?.risk !== undefined && isSensitiveRisk(spec.risk)) return 'ask';
+    // Outil inconnu : jamais `auto` effectif (un `auto` en base pour un outil retiré ou exclu est lu `ask`).
+    if (spec === undefined) return configured === 'deny' ? 'deny' : 'ask';
+    const confirm = requiresConfirmation(spec);
+    // PC86, 12 §4.1 règle 2 : un `auto` sur un outil sensible (écrit avant le garde-fou, ou outil devenu sensible) est lu `ask`.
+    if (configured === 'auto' && confirm) return 'ask';
     if (configured) return configured;
-    if (spec?.interactive) return 'auto';
-    // PC89 : un geste personnel (R2p) est `mutating` mais `auto` par défaut.
-    if (spec?.defaultPolicy === 'auto' && !(spec.risk !== undefined && isSensitiveRisk(spec.risk))) return 'auto';
-    return spec === undefined || spec.mutating ? 'ask' : 'auto';
+    if (spec.interactive) return 'auto';
+    if (confirm) return 'ask';
+    // PC89 : un geste personnel (R2p) est `mutating` mais `auto` par défaut ; web_search/web_fetch : exception explicite.
+    if (spec.defaultPolicy === 'auto') return 'auto';
+    return spec.mutating ? 'ask' : 'auto';
 }
 
 export interface PlanCall {
@@ -114,13 +118,16 @@ export async function executeServerTool(
 
     const spec = await ctx.deps.getToolSpec(name);
     if (!spec || spec.category !== 'server' || !spec.execute) return err('not_found');
+    // EX-13 et outils d'appareil : `device_only` n'existe pas pour le runtime.
+    if (isHiddenFromRuntime(spec)) return err('not_found');
+    const denied = new Set(Object.entries(gate.value.toolPolicy).filter(([, v]) => v === 'deny').map(([k]) => k));
 
     const needsPlan = !spec.interactive && effectiveToolPolicy(gate.value.toolPolicy, name, spec) === 'ask';
     if (!planCall.plan) {
         if (needsPlan) return err('action_not_accepted');
         // `argsRefs` / `refs` n'ont de sens que dans un plan.
         if (planCall.argsRefs !== undefined || planCall.refs !== undefined) return err('invalid_body');
-        const result = await spec.execute({ orgId, userId, args: args ?? {} });
+        const result = await spec.execute({ orgId, userId, args: args ?? {}, runtime: true, denied });
         if (!result.ok) return ok({ ok: false, status: result.status, message: result.error });
         return ok({ ok: true, data: result.data });
     }
@@ -137,7 +144,7 @@ export async function executeServerTool(
 
     let result: Awaited<ReturnType<NonNullable<ToolSpec['execute']>>>;
     try {
-        result = await spec.execute({ orgId, userId, args: locked.value.effectiveArgs });
+        result = await spec.execute({ orgId, userId, args: locked.value.effectiveArgs, runtime: true, denied });
     } catch (error) {
         // Exécution interrompue : issue inconnue, jamais relancée (08 §5).
         await finishAgentAction(ctx, locked.value, { state: 'unknown_outcome' });

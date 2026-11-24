@@ -151,7 +151,10 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         async sendPush(userId, type, data) {
             recorded.pushes.push({ userId, type, data });
         },
-        getToolSpec: async (name) => tools.find((t) => t.name === name),
+        // `create_thread` et `create_file` (outils des routes rt1/CDN) : leur vraie spécification sert de repli, un outil
+        // inconnu n'étant jamais `auto` effectif.
+        getToolSpec: async (name) => tools.find((t) => t.name === name)
+            ?? (name === 'create_thread' || name === 'create_file' ? (await import('@/services/ai/toolRegistry.js')).getToolSpec(name) : undefined),
         listTools: async () => tools,
         sessionAuthorization: options.sessionAuthorization ?? permissiveSessionAuthorization(fake),
         createThread: (creator, target, body) => createThread(creator, target, body, threadDeps),

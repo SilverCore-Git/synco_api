@@ -1,24 +1,27 @@
 import { toolRegistry } from './toolRegistry.js';
-import { isSensitiveTool, type RuntimeToolSpec } from './toolSpec.js';
+import { requiresConfirmation, type RuntimeToolSpec } from './toolSpec.js';
 
 /**
  * L'org peut durcir n'importe quel outil (`ask`, `deny`) mais pas assouplir un outil sensible en `auto`
- * (L14 §1.3, PC42, PC86). Un nom inconnu du registre est refusé en `auto` (échec fermé : un outil exclu ou
- * mal orthographié ne reçoit jamais de passe-droit). Les gestes personnels (R2p, PC89) restent `auto`.
+ * (L14 §1.3, PC42, PC86, 12 §4.1 règle 2). Les gestes personnels (R2p, PC89) et les deux outils web
+ * (exception explicite) restent `auto`.
+ *
+ * Un nom inconnu du registre en `auto` (outil exclu, retiré ou mal orthographié) est **retiré** de la
+ * politique au lieu de refuser toute la requête, et ne reçoit jamais d'`auto` effectif (`effectiveToolPolicy`).
  */
-export function forbiddenAutoTools(
-    toolPolicy: Readonly<Record<string, string>> | undefined,
+export function sanitizeToolPolicy<P extends string>(
+    toolPolicy: Readonly<Record<string, P>> | undefined,
     tools: readonly RuntimeToolSpec[] = toolRegistry,
-): string[] {
-    if (!toolPolicy) return [];
+): { policy: Record<string, P>; sensitiveAuto: string[]; droppedUnknown: string[] } {
     const bySpec = new Map(tools.map((t) => [t.name, t] as const));
-    const refused: string[] = [];
-    for (const [name, policy] of Object.entries(toolPolicy)) {
-        if (policy !== 'auto') continue;
+    const policy: Record<string, P> = {};
+    const sensitiveAuto: string[] = [];
+    const droppedUnknown: string[] = [];
+    for (const [name, value] of Object.entries(toolPolicy ?? {})) {
         const spec = bySpec.get(name);
-        if (!spec || (spec.risk !== undefined && isSensitiveTool({ risk: spec.risk }))) {
-            refused.push(name);
-        }
+        if (value === 'auto' && !spec) { droppedUnknown.push(name); continue; }
+        if (value === 'auto' && requiresConfirmation(spec!)) sensitiveAuto.push(name);
+        policy[name] = value;
     }
-    return refused;
+    return { policy, sensitiveAuto, droppedUnknown };
 }

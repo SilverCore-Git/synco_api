@@ -270,7 +270,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
             aiProviderKeys: stored?.aiProviderKeys,
           });
         } catch (e) {
-          if (e instanceof AiConfigError) { res.status(400).json({ error: e.message }); return; }
+          if (e instanceof AiConfigError) { res.status(400).json({ error: e.message, ...(e.code && { code: e.code }) }); return; }
           throw e;
         }
         activeModules.aiConfig = update.storedConfig;

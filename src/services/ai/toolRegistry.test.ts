@@ -3,18 +3,48 @@ import { z } from 'zod';
 import { registryProblems, toolRegistry, getToolSpec } from './toolRegistry.js';
 import { buildToolManifest, buildVersionedManifest, manifestVersion } from './toolManifest.js';
 import { findTools } from './toolSearch.js';
-import { EXCLUDED_TOOL_NAMES, TOOL_DOMAINS, isSensitiveRisk, type ToolSpec } from './toolSpec.js';
+import { EXCLUDED_TOOL_NAMES, TOOL_DOMAINS, isHiddenFromRuntime, isSensitiveRisk, type ToolSpec } from './toolSpec.js';
 
-const base = { description: 'd', parameters: z.object({}), category: 'server' as const, domain: 'tasks' as const, keywords: [], core: false, runtime: 'yes' as const };
+const base = { description: 'd', parameters: z.object({}), category: 'server' as const, domain: 'tasks' as const, keywords: [], core: false, runtime: 'yes' as const, thirdPartyText: false };
 const personal: ToolSpec = { ...base, name: 'mark_thread_read', risk: 'R2p', mutating: true, defaultPolicy: 'auto' };
-const heavy: ToolSpec = { ...base, name: 'remove_member', domain: 'members', risk: 'R3', mutating: true, defaultPolicy: 'ask' };
 
 describe('registre des outils', () => {
     test('noms uniques et aucun outil exclu', () => {
         expect(registryProblems(toolRegistry)).toEqual([]);
         const dup = [...toolRegistry, toolRegistry[0]!];
         expect(registryProblems(dup).join()).toContain('en double');
-        expect(registryProblems([{ ...toolRegistry[0]!, name: 'delete_account' }]).join()).toContain('exclu');
+        expect(registryProblems([{ ...toolRegistry[0]!, name: 'delete_account' }], ['delete_account']).join()).toContain('exclu');
+    });
+
+    test('sensible en auto refusé au chargement, sauf exception explicite de la liste fermée (12 §4.1)', () => {
+        const sensitiveAuto = { ...toolRegistry[0]!, name: 'remove_member', risk: 'R3' as const, mutating: true, defaultPolicy: 'auto' as const };
+        expect(registryProblems([sensitiveAuto]).join()).toContain('sensible en auto');
+        const web = { ...sensitiveAuto, name: 'web_fetch', risk: 'R4' as const, sensitiveAutoAllowed: true };
+        expect(registryProblems([web])).toEqual([]);
+        expect(registryProblems([{ ...web, name: 'autre_outil' }]).join()).toContain('liste fermée');
+    });
+
+    test('EX-13 : tout le domaine MP est device_only', () => {
+        const dm = { ...toolRegistry[0]!, name: 'read_dm', runtime: 'yes' as const };
+        expect(registryProblems([dm]).join()).toContain('EX-13');
+        expect(registryProblems([{ ...dm, runtime: 'device_only' as const }])).toEqual([]);
+        expect(registryProblems([{ ...dm, name: 'list_recent_dms' }]).join()).toContain('EX-13');
+        expect(registryProblems([{ ...dm, name: 'read_thread_messages' }])).toEqual([]);
+        expect(isHiddenFromRuntime({ runtime: 'device_only' })).toBe(true);
+        expect(isHiddenFromRuntime({ runtime: 'device_only', interactive: true })).toBe(false);
+    });
+
+    test('un outil qui rend du texte de tiers sans untrusted fait échouer le chargement (I1)', () => {
+        const t = { ...toolRegistry[0]!, thirdPartyText: true, untrusted: undefined };
+        expect(registryProblems([t]).join()).toContain('untrusted');
+        expect(registryProblems([{ ...t, untrusted: 'task' }])).toEqual([]);
+        const byName = (n: string) => getToolSpec(n)?.untrusted;
+        for (const n of ['search_messages', 'read_tasks', 'get_task', 'list_threads', 'list_spaces', 'list_members']) expect(byName(n)).toBeTruthy();
+        for (const tool of toolRegistry) expect(tool.thirdPartyText && !tool.untrusted).toBe(false);
+    });
+
+    test('aucun outil exclu : le catalogue n’en nomme aucun (liste vide)', () => {
+        expect(EXCLUDED_TOOL_NAMES).toEqual([]);
     });
 
     test('les 20 outils historiques et find_tools sont présents, comportement inchangé', () => {
@@ -45,9 +75,8 @@ describe('registre des outils', () => {
 
 describe('manifeste', () => {
     test('généré sans erreur (z.toJSONSchema), outils exclus retirés', () => {
-        const entries = buildToolManifest([...toolRegistry, { ...heavy, name: 'delete_org' }]);
+        const entries = buildToolManifest(toolRegistry);
         expect(entries.length).toBe(toolRegistry.length);
-        expect(entries.find((e) => e.name === 'delete_org')).toBeUndefined();
         expect(entries.every((e) => typeof e.parameters === 'object')).toBe(true);
     });
 
@@ -83,10 +112,27 @@ describe('find_tools', () => {
     });
 
     test('un outil exclu n’est jamais rendu (PC87), ni dans le manifeste, ni dans find_tools', () => {
-        expect(EXCLUDED_TOOL_NAMES.length).toBeGreaterThanOrEqual(18);
-        const withExcluded: ToolSpec[] = [...toolRegistry, ...EXCLUDED_TOOL_NAMES.map((name) => ({ ...personal, name, keywords: ['secret'] }))];
-        expect(findTools({ query: 'secret' }, withExcluded).tools).toEqual([]);
-        expect(findTools({}, withExcluded).tools.some((t) => EXCLUDED_TOOL_NAMES.includes(t.name))).toBe(false);
+        const excluded = ['delete_account', 'regenerate_webhook_secret'];
+        const withExcluded: ToolSpec[] = [...toolRegistry, ...excluded.map((name) => ({ ...personal, name, keywords: ['secret'] }))];
+        expect(registryProblems(withExcluded, excluded).length).toBe(2);
+        expect(buildToolManifest(withExcluded, excluded).some((e) => excluded.includes(e.name))).toBe(false);
+        expect(findTools({ query: 'secret' }, withExcluded, { excluded }).tools).toEqual([]);
+    });
+
+    test('find_tools respecte deny de l’org et device_only du runtime (M5)', () => {
+        const denied = new Set(['delete_task']);
+        expect(findTools({ query: 'supprimer tâche' }, undefined, { denied }).tools.map((t) => t.name)).not.toContain('delete_task');
+        expect(findTools({ query: 'dossier' }).tools.map((t) => t.name)).toContain('create_folder');
+        expect(findTools({ query: 'dossier' }, undefined, { runtime: true }).tools.map((t) => t.name)).not.toContain('create_folder');
+    });
+
+    test('manifeste du runtime : sans device_only, interactifs gardés, versionné (M6)', () => {
+        const rt = buildVersionedManifest(toolRegistry, { forRuntime: true });
+        const names = rt.tools.map((t) => t.name);
+        expect(names).not.toContain('create_file');
+        expect(names).not.toContain('list_documentation');
+        expect(names).toContain('request_image_upload');
+        expect(names).toContain('create_task');
     });
 
     test('find_tools est exécutable côté serveur', async () => {
