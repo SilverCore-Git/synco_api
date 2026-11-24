@@ -82,6 +82,20 @@ async function assertCanViewEvent(userId: string, orgId: string, event: { creato
     return assertCanView(userId, orgId, event.creatorId);
 }
 
+/**
+ * Module Agenda activé pour l'org : mêmes contrôles et mêmes messages que le middleware `checkAgendaEnabled`
+ * des routes, pour que les outils de l'agent échouent comme elles quand le module est coupé.
+ */
+export async function checkAgendaModule(orgId: string): Promise<ServiceResult<null>> {
+    const org = await prisma.organization.findUnique({ where: { id: orgId } });
+    if (!org) return fail(404, 'Organisation non trouvée.');
+    const features = (org.features as string[]) || [];
+    if (!features.includes('agenda')) return fail(403, "Le module Agenda a été désactivé par l'administrateur pour cette organisation.");
+    const activeModules = (org.activeModules as Record<string, unknown> | null) || {};
+    if (!activeModules.agenda) return fail(403, "Le module Agenda n'est pas activé pour cette organisation.");
+    return ok(null);
+}
+
 // ─── Lecture des occurrences ────────────────────────────────────────────────
 
 export async function listEvents(userId: string, orgId: string, targetUserId: string, from: Date, to: Date): Promise<ServiceResult<OccurrenceInstance[]>> {
