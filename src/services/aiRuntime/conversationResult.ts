@@ -60,7 +60,11 @@ export type L03ErrorCode =
     | 'plan_not_executing'
     | 'plan_phase_mismatch'
     | 'action_state_conflict'
-    | 'action_output_missing';
+    | 'action_output_missing'
+    // artefacts (13 §5, L03j)
+    | 'artifact_too_large'
+    | 'artifact_exists'
+    | 'artifact_quota';
 
 export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     delegation_invalid: 400,
@@ -107,6 +111,9 @@ export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     plan_phase_mismatch: 409,
     action_state_conflict: 409,
     action_output_missing: 409,
+    artifact_too_large: 413,
+    artifact_exists: 409,
+    artifact_quota: 409,
 };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: L03ErrorCode };

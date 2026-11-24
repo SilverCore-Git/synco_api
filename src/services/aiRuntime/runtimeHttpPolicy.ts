@@ -20,7 +20,7 @@ const CHANNEL_STATIC_SEGMENTS = new Set([
     'register', 'unpair', 'stream', 'llm-policy', 'metrics', 'tickets', 'llm', 'delegations', 'entries', 'status',
     'users', 'sign-key', 'conversations', 'lease', 'transcript', 'inbox', 'tools', 'execute', 'push', 'e2ee',
     'threads', 'messages', 'search-index', 'workspace', 'members', 'keys', 'cdn', 'uploads', 'key-envelope',
-    'authorizations', 'repose', 'envelope-resets', 'plans', 'agent-result',
+    'authorizations', 'repose', 'envelope-resets', 'plans', 'artifacts', 'agent-result',
 ]);
 
 /** Insensible à la casse, comme le routage Express (`/API/Runtime/V1/…` atteint le canal). */
@@ -40,7 +40,7 @@ export function runtimeChannelLogPath(originalUrl: string): string {
 /** Limite par minute et par utilisateur du compteur « mode runtime » d'aiLimiter. */
 export const AI_RUNTIME_USER_LIMIT_PER_MIN = 120;
 
-const RUNTIME_USER_PATH = /^\/(?:runtime(?:\/.*)?|feature-policies(?:\/.*)?|gateway-ticket|sessions\/[^/]+\/(?:key|switch-to-runtime|switch-to-local|inbox|runtime-ticket|plans(?:\/.*)?))\/?$/;
+const RUNTIME_USER_PATH = /^\/(?:runtime(?:\/.*)?|feature-policies(?:\/.*)?|gateway-ticket|sessions\/[^/]+\/(?:key|switch-to-runtime|switch-to-local|inbox|runtime-ticket|plans(?:\/.*)?|artifacts(?:\/.*)?))\/?$/;
 
 /** `path` relatif à `/api/orgs/:orgId/ai` (req.path dans aiLimiter). */
 export const isAiRuntimeUserApiPath = (path: string): boolean => RUNTIME_USER_PATH.test(path);

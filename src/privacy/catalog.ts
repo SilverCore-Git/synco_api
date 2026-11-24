@@ -976,6 +976,17 @@ export const DATA_CATALOG = [
         earlyDeletion: ['déconnexion [À VÉRIFIER : ce qu\'elle efface déjà]'],
         purgeStatus: 'outside', processors: [], export: 'none',
     },
+    {
+        id: 'ai.artifacts', ref: 75, theme: 'ai',
+        label: "Fichiers remis par l'agent IA", purpose: "Remettre à l'utilisateur le fichier produit à sa demande",
+        models: ['AiChatArtifact'],
+        personal: 'pseudonymous', protection: ['e2ee'],
+        legalBasis: 'contract', legalReviewed: false,
+        retention: { kind: 'lifetime', lifetimeOf: 'container', orgOverridable: false, summary: 'Tant que la conversation existe' },
+        earlyDeletion: ['suppression de la conversation (utilisateur, rétention, compte ou organisation)'],
+        purgeStatus: 'cascade', processors: [], export: 'ciphertext_and_metadata',
+        notes: ['Nom, extension, empreinte et contenu chiffrés sous la clé de conversation ; en clair : identifiant, longueur du chiffré, date'],
+    },
 ] as const satisfies readonly DataType[];
 
 export type CatalogEntry = (typeof DATA_CATALOG)[number];

@@ -1574,3 +1574,22 @@ type-check : 3 erreurs (préexistantes). `bun test` avec base : 1486 réussis, 0
 
 ### **À configurer**
 `PRIVACY_TOMBSTONES_TOKEN` (API) et `KEYGUARD_TOMBSTONES_TOKEN` (keyguard) : même valeur, aléatoire (`openssl rand -base64 32`).
+
+---
+
+## 📅 **2026-11-24 - Lot L03j (API) : stockage des fichiers envoyés par l'agent (artefacts)**
+
+**Statut** : ✅ **TERMINÉ** (table à créer : `prisma db push`)
+
+### **Changements**
+- Schéma : modèle `AiChatArtifact` (`ai_chat_artifacts` : `pk`, `sessionId` cascade, `artifactId` unique par conversation, `meta` et `value` chiffrés `gcm1:` jamais lus, `size`, `createdAt`) et `AiChatSession.artifactCount` (défaut 0, ne redescend jamais).
+- Canal runtime : `POST /api/runtime/v1/conversations/:sessionId/artifacts` (S+A, bail, corps ≤ 1 Mio comme `…/plans`, 10 dépôts/min par conversation). Ordre : bail, régime `runtime` + `conv-gcm1-v1`, forme (400), `value` > 349 569 (413 `artifact_too_large`), rejeu identique (200) ou `artifact_exists` (409), quota 20 par `updateMany` conditionné dans la transaction (409 `artifact_quota`). Aucune route de lecture côté runtime.
+- Utilisateur : `GET …/sessions/:sessionId/artifacts` et `…/artifacts/:artifactId`, propriétaire seulement, quel que soit le régime, `Cache-Control: no-store`, 404 uniforme.
+- Catalogue RGPD : type `ai.artifacts` (ref 75, cascade) ; `catalog.test.ts` passe à 75 types. Compteur « mode runtime » étendu à `…/artifacts`.
+- Fichiers : `artifactService.ts`, `aiRuntimeArtifacts.ts`, test `aiRuntimeArtifacts.test.ts` (FakeDb : `aiChatArtifact`).
+
+### **Vérifications**
+Voir le compte rendu du lot. Mutation : retirer `userId` de la recherche de conversation fait échouer « un autre utilisateur de l'org : 404 partout ».
+
+### **Prochaines Étapes**
+1. `prisma db push` (`ai_chat_artifacts`, `ai_chat_sessions.artifactCount`) ; tant qu'il n'est pas fait, tout test avec base qui lit `AiChatSession` en entier échoue.

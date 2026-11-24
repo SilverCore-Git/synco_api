@@ -34,7 +34,7 @@ describe('GET /api/admin/privacy/catalog', () => {
         expect(res.status).toBe(200);
         const body = (await res.json()) as CatalogPayload;
         expect(body.format).toBe('catalog');
-        expect(body.count).toEqual({ total: 74, inDatabase: 58, outside: 16 });
+        expect(body.count).toEqual({ total: 75, inDatabase: 59, outside: 16 });
         expect(body.dataTypes.map((entry) => entry.id)).toEqual(DATA_CATALOG.map((entry) => entry.id));
         expect(body.processors.some((processor) => processor.id === 'fcm')).toBe(true);
     });

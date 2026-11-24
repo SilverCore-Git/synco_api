@@ -31,7 +31,7 @@ const MODELS: Record<string, ModelDef> = {
         defaults: () => ({
             title: 'Nouvelle session', messages: '[]', status: 'idle', pendingToolCall: null, encryptionScheme: null,
             regime: null, runtimeId: null, rev: 0, leaseHolder: null, leaseEpoch: 0, leaseExpiresAt: null,
-            lastErrorCode: null, awaitingKey: null, statusChangedAt: null,
+            lastErrorCode: null, awaitingKey: null, statusChangedAt: null, artifactCount: 0,
         }),
         uniques: [['id']],
     },
@@ -65,6 +65,7 @@ const MODELS: Record<string, ModelDef> = {
         }),
         uniques: [['id']],
     },
+    aiChatArtifact: { defaults: () => ({}), uniques: [['sessionId', 'artifactId']], id: nextCuid },
     aiActionPlanAction: { defaults: () => ({ after: [], accepted: false, state: 'pending', output: null }), uniques: [['planId', 'n']], id: nextCuid },
     aiFeaturePolicy: { defaults: () => ({}), uniques: [['orgId', 'feature']] },
     aiFeaturePolicyMember: { defaults: () => ({}), uniques: [['orgId', 'feature', 'userId']] },
