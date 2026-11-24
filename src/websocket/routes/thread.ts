@@ -5,12 +5,11 @@ import getUserProfile from "@/utils/getUserProfile.js";
 import { StoredFile } from "@/types/types.js";
 import { ensureThreadAttachmentsFolder } from "@/cdn/threadAttachmentFolder.js";
 import { createAndSendNotification, filterUnmutedRecipients } from "../../services/notificationService.js";
-import parsePrismaThread from "@/utils/parsePrismaThread.js";
-import { fileManager } from "@/cdn/FileManager.js";
 import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
 import { validateTransferOrigin, type TransferOriginInput } from "@/services/messageTransferService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
 import { requireThreadAccess } from "@/utils/access.js";
+import { updateThread, deleteThread } from "@/services/threadsService.js";
 import { emitNewMessageNotif } from "@/websocket/newMessageNotif.js";
 
 import { LRUCache } from 'lru-cache';
@@ -110,30 +109,6 @@ const getUser = async (userId: string) => {
     }
 
 };
-
-// Permissions de gestion d'un salon (thread:update / thread:delete). L'orgId
-// vient du client : sans vérifier que le salon lui appartient réellement,
-// n'importe quel propriétaire de SA propre organisation (tout compte peut en
-// créer une) obtenait toutes les permissions et pouvait supprimer, renommer
-// ou verrouiller un salon de n'importe quelle autre organisation dont il
-// connaissait l'id. Les permissions sont résolues sur l'espace du salon
-// (surcharges de rôles comprises).
-async function getThreadManagePermission(userId: string, threadId: string, orgId: string) {
-    const target = await prisma.thread.findUnique({
-        where: { id: threadId },
-        select: { organizationId: true, workspaceId: true, ownerId: true, workspace: { select: { orgId: true } } },
-    });
-    const realOrgId = target?.organizationId ?? target?.workspace?.orgId;
-    if (!target || !realOrgId || realOrgId !== orgId) return null;
-
-    // Accès réel au salon (privé, espace) en plus des droits : un porteur de
-    // THREAD_MANAGE / THREAD_DELETE gérait un salon privé sans en être membre
-    // (audit QA13). requireThreadAccess résout déjà les surcharges d'espace.
-    const access = await requireThreadAccess(userId, threadId);
-    // Le créateur d'un thread le gère et le supprime toujours ; THREAD_MANAGE
-    // et THREAD_DELETE portent sur les threads des autres.
-    return access.ok ? { ...access.perm, isThreadOwner: target.ownerId === userId } : null;
-}
 
 export default (io: Server, socket: Socket) => {
 
@@ -829,27 +804,10 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const perms = await getThreadManagePermission(userId, threadId, orgId);
-            if (!perms || (!perms.isOwner && !perms.isThreadOwner && !perms.permissions['THREAD_DELETE'])) {
-                return socket.emit("error", "Interdit.");
-            }
-
-            // Deleting the thread cascades Message and StoredFile *rows* away
-            // (Thread -> Message -> StoredFile are onDelete: Cascade), but never
-            // touches the encrypted blobs on disk — fileManager.deleteFile() is
-            // what removes those, so it must run first while the file ids
-            // still exist (see the identical fix in tasksService.deleteTask).
-            const attachments = await prisma.storedFile.findMany({
-                where: { message: { threadId } },
-                select: { id: true }
-            });
-            for (const file of attachments) {
-                await fileManager.deleteFile(file.id).catch(err => console.error('[thread:delete] Failed to delete attachment file', file.id, err));
-            }
-
-            await prisma.thread.delete({ where: { id: threadId } });
-            console.log(`[WS] Emitting thread:deleted for threadId=${threadId} in orgId=${orgId}`);
-            io.to(`org:${orgId}`).emit("thread:deleted", { threadId, orgId });
+            // Logique partagée avec DELETE /threads/:threadId et l'outil IA delete_thread (threadsService.ts).
+            const result = await deleteThread(userId, threadId, { expectedOrgId: orgId });
+            if (!result.ok && (result.status === 403 || result.status === 404)) return socket.emit("error", "Interdit.");
+            if (!result.ok) return socket.emit("error", "Erreur envoi.");
 
         } 
         catch (error) {
@@ -866,31 +824,10 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            const perms = await getThreadManagePermission(userId, threadId, orgId);
-            if (!perms || (!perms.isOwner && !perms.isThreadOwner && !perms.permissions['THREAD_MANAGE'])) {
-                return socket.emit("error", "Interdit.");
-            }
-
-            const thread = await prisma.thread.update({ 
-                where: { id: threadId },
-                data: { 
-                    name,
-                    ...(isReadOnly !== undefined && { isReadOnly }),
-                    ...(writersId && { writersId })
-                }
-            });
-
-            const parsedThread = parsePrismaThread(thread);
-
-            const payload = { orgId, thread: parsedThread };
-
-            if (parsedThread.isPrivate) {
-                parsedThread.membersId.forEach(uid => {
-                    io.to(`user:${uid}`).emit("thread:updated", payload);
-                });
-            } else {
-                io.to(`org:${orgId}`).emit("thread:updated", payload);
-            }
+            // Logique partagée avec PATCH /threads/:threadId et l'outil IA update_thread (threadsService.ts).
+            const result = await updateThread(userId, threadId, { name, isReadOnly, writersId }, { expectedOrgId: orgId });
+            if (!result.ok && (result.status === 403 || result.status === 404)) return socket.emit("error", "Interdit.");
+            if (!result.ok) return socket.emit("error", "Erreur envoi.");
 
         } 
         catch (error) {

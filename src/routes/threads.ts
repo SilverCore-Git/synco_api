@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { z } from 'zod';
 import * as validators from '../validators/index.js';
 import { prisma } from '@/lib/prisma.js';
 import { validateRequest } from '../middleware/validation.js';
@@ -6,8 +7,7 @@ import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
-import { io } from '@/websocket/ws.js';
-import { fileManager } from '@/cdn/FileManager.js';
+import { getThread, updateThread, deleteThread, addThreadMembers } from '@/services/threadsService.js';
 import { createThread } from '@/services/threadCreationService.js';
 import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 
@@ -86,26 +86,13 @@ router.get('/:threadId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const threadId = String(req.params.threadId);
-    const userId = req.user!.sub;
-
-    // membersId seul ne prouvait plus rien après une expulsion (audit QA2).
-    const access = await requireThreadAccess(userId, threadId);
-    if (!access.ok) {
-      res.status(404).json({ error: 'Thread not found' });
+    const result = await getThread(req.user!.sub, String(req.params.threadId));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
 
-    const thread = await prisma.thread.findFirst({
-      where: { id: threadId, membersId: { has: userId } },
-    });
-
-    if (!thread) {
-      res.status(404).json({ error: 'Thread not found' });
-      return;
-    }
-
-    const response: Thread = parsePrismaThread(thread);
+    const response: Thread = result.data;
 
     res.json(response);
 
@@ -277,101 +264,20 @@ router.patch(
   validateRequest(validators.updateThreadSchema),
   async (req: Request, res: Response): Promise<void> => {
     try {
-      const threadId = String(req.params.threadId);
       const userId = req.user!.sub;
-      const { name, type, index, categoryId, isReadOnly, writersId, isPrivate } = req.body;
-
       if (!userId) {
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
 
-      const existing = await prisma.thread.findUnique({
-        where: { id: threadId },
-        select: { organizationId: true, workspaceId: true, ownerId: true, isPrivate: true },
-      });
-      if (!existing) {
-        res.status(404).json({ error: 'Thread not found' });
+      const { name, type, index, categoryId, isReadOnly, writersId, isPrivate } = req.body;
+      const result = await updateThread(userId, String(req.params.threadId), { name, type, index, categoryId, isReadOnly, writersId, isPrivate });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
         return;
       }
 
-      // Accès réel au salon (privé, espace) avant toute gestion : un porteur
-      // de THREAD_MANAGE renommait un salon privé dont il n'était pas membre
-      // et en recevait la liste des membres (audit QA13).
-      const access = await requireThreadAccess(userId, threadId);
-      if (!access.ok) {
-        res.status(access.status).json({ error: access.error });
-        return;
-      }
-      const perm = access.perm;
-      // Le créateur gère toujours son thread ; THREAD_MANAGE porte sur ceux des autres.
-      const isThreadOwner = existing.ownerId === userId;
-      if (!perm.isOwner && !isThreadOwner && !perm.permissions['THREAD_MANAGE']) {
-        res.status(403).json({ error: 'Forbidden: You do not have permission to update this thread' });
-        return;
-      }
-
-      // Changer la confidentialité n'est pas une opération de gestion
-      // ordinaire : THREAD_MANAGE ne porte pas sur CE salon. Réservé au
-      // propriétaire du salon et au propriétaire de l'organisation (audit
-      // P19) ; le rendre privé demande en plus THREAD_CREATE_PRIVATE.
-      if (isPrivate !== undefined && isPrivate !== existing.isPrivate) {
-        if (!isThreadOwner && !perm.isOwner) {
-          res.status(403).json({ error: 'Seul le propriétaire du salon peut changer sa confidentialité' });
-          return;
-        }
-        if (isPrivate && !perm.isOwner && !perm.permissions['THREAD_CREATE_PRIVATE']) {
-          res.status(403).json({ error: 'Vous ne pouvez pas rendre ce thread privé' });
-          return;
-        }
-      }
-
-      // Même validation qu'à la création (POST /org/:orgId, POST /space/:spaceId) :
-      // la catégorie doit appartenir au même conteneur que le salon, sinon il
-      // apparaît dans l'arborescence d'un autre espace (audit P19).
-      if (categoryId) {
-        const category = await prisma.category.findFirst({
-          where: existing.workspaceId
-            ? { id: categoryId, workspaceId: existing.workspaceId }
-            : { id: categoryId, organizationId: existing.organizationId ?? undefined },
-          select: { id: true },
-        });
-        if (!category) {
-          res.status(400).json({ error: 'Catégorie invalide pour ce salon' });
-          return;
-        }
-      }
-
-      const thread = await prisma.thread.update({
-        where: { id: threadId },
-        data: {
-          ...(name && { name }),
-          ...(type && { type }),
-          ...(index !== undefined && { index }),
-          ...(categoryId && { categoryId }),
-          ...(isReadOnly !== undefined && { isReadOnly }),
-          ...(isPrivate !== undefined && { isPrivate }),
-          ...(writersId && { writersId }),
-        },
-      });
-
-      const response: Thread = parsePrismaThread(thread);
-
-      const orgIdToEmit = thread.organizationId || 
-        (thread.workspaceId ? (await prisma.workSpace.findUnique({ where: { id: thread.workspaceId } }))?.orgId : null);
-
-      if (orgIdToEmit) {
-        const eventPayload = { orgId: orgIdToEmit, thread: response };
-        if (response.isPrivate) {
-            response.membersId.forEach(uid => {
-                io.to(`user:${uid}`).emit("thread:updated", eventPayload);
-            });
-        } else {
-            io.to(`org:${orgIdToEmit}`).emit("thread:updated", eventPayload);
-        }
-      }
-
-      res.json(response);
+      res.json(result.data);
     } catch (error) {
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error' });
@@ -379,69 +285,60 @@ router.patch(
   }
 );
 
-// DELETE /api/threads/:threadId - Delete thread
-router.delete('/:threadId', async (req: Request, res: Response): Promise<void> => {
+// POST /api/threads/:threadId/members - Donner l'accès à un salon privé (clé du salon scellée par l'appelant)
+const addThreadMembersSchema = z.object({
+  userIds: z.array(z.string().min(1).max(64)).min(1).max(100),
+  keys: z.array(z.object({
+    userId: z.string().min(1).max(64),
+    encryptedKey: z.string().min(1).max(4096),
+    commitment: z.string().max(200).optional(),
+    signature: z.string().max(200).optional(),
+  })).max(100).optional(),
+});
+
+router.post('/:threadId/members', async (req: Request, res: Response): Promise<void> => {
   try {
-
-    const threadId = String(req.params.threadId);
-    const userId = req.user!.sub;
-
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' });
+    const parsed = addThreadMembersSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid payload format' });
       return;
     }
 
-    // Accès réel au salon + surcharges de son espace (audit QA13).
-    const access = await requireThreadAccess(userId, threadId);
-    if (!access.ok) {
-      res.status(access.status).json({ error: access.error });
-      return;
-    }
-    const perm = access.perm;
-
-    const thread = await prisma.thread.findUnique({
-      where: { id: threadId },
-      select: { organizationId: true, workspaceId: true, ownerId: true },
-    });
-
-    // Le créateur supprime toujours son thread ; THREAD_DELETE porte sur ceux des autres.
-    if (thread && !perm.isOwner && thread.ownerId !== userId && !perm.permissions['THREAD_DELETE']) {
-      res.status(403).json({ error: 'Forbidden: You do not have permission to delete this thread' });
-      return;
-    }
-    if (!thread) {
-      res.status(404).json({ error: 'Thread not found' });
+    const result = await addThreadMembers(req.user!.sub, String(req.params.threadId), parsed.data);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
 
-    // Deleting the thread cascades Message and StoredFile *rows* away
-    // (Thread -> Message -> StoredFile are onDelete: Cascade), but never
-    // touches the encrypted blobs on disk — fileManager.deleteFile() is
-    // what removes those, so it must run first while the file ids still
-    // exist (see the identical fix in tasksService.deleteTask).
-    const attachments = await prisma.storedFile.findMany({
-      where: { message: { threadId } },
-      select: { id: true },
-    });
-    for (const file of attachments) {
-      await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /threads] Failed to delete attachment file', file.id, err));
-    }
-
-    await prisma.thread.delete({
-      where: { id: threadId },
-    });
-
-    res.status(204).send();
-
-    const orgIdToEmit = thread.organizationId ||
-      (thread.workspaceId ? (await prisma.workSpace.findUnique({ where: { id: thread.workspaceId } }))?.orgId : null);
-    if (orgIdToEmit) {
-      io.to(`org:${orgIdToEmit}`).emit("thread:deleted", { threadId, orgId: orgIdToEmit });
-    }
+    res.json(result.data);
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
+
+// DELETE /api/threads/:threadId - Delete thread
+router.delete('/:threadId', async (req: Request, res: Response): Promise<void> => {
+  try {
+
+    const userId = req.user!.sub;
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const result = await deleteThread(userId, String(req.params.threadId));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    res.status(204).send();
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 
 export default router;

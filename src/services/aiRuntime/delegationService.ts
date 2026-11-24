@@ -788,3 +788,26 @@ export async function removeEntriesForSpace(
     }
 }
 
+
+/**
+ * Retrait d'accès à un salon (remove_thread_members) : retire des délégations actives de ces utilisateurs
+ * l'entrée `thread:<id>`, puis notifie le runtime (03 §8).
+ */
+export async function removeEntriesForThread(ctx: ServiceCtx, userIds: string[], threadId: string): Promise<void> {
+    if (!userIds.length) return;
+    const delegations = await ctx.db.aiRuntimeDelegation.findMany({
+        where: { userId: { in: userIds }, status: 'active' },
+        select: { id: true, runtimeId: true },
+    });
+    for (const d of delegations) {
+        const where = { delegationId: d.id, kind: 'thread', ref: threadId };
+        const gone = await ctx.db.aiRuntimeDelegationEntry.findMany({ where, select: { kind: true, ref: true, version: true } });
+        if (!gone.length) continue;
+        await ctx.db.aiRuntimeDelegationEntry.deleteMany({ where });
+        await ctx.deps.notifyRuntime(d.runtimeId, {
+            type: 'delegation.entries_removed',
+            delegationId: d.id,
+            entries: gone.map((g) => ({ kind: g.kind as 'thread' | 'space' | 'conv', ref: g.ref, version: g.version })),
+        });
+    }
+}

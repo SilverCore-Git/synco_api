@@ -1615,3 +1615,23 @@ type-check : 4 lignes d'erreur dans 4 fichiers non touchés (préexistantes). `b
 1. Les lots L15a… n'écrivent que leur `tools/<domaine>.ts`. 2. Charger les outils découverts par `find_tools` dans l'ensemble de la conversation (L16).
 
 **Corrections L15-0 après revue** : contrôles du registre au chargement (sensible en auto, exception web fermée, MP `device_only`, `thirdPartyText` ⇒ `untrusted`), neutralisation de tous les chevrons, `400 tool_policy_sensitive_auto`, inconnu en auto retiré, `find_tools` filtré (deny, `device_only`), manifeste du runtime versionné sans `device_only`. `EXCLUDED_TOOL_NAMES` vide : le catalogue ne nomme aucun outil exclu. `bun test` : 1541 réussis.
+
+---
+
+## 📅 **2026-11-24 - Lot L15c (API) : outils espaces, catégories, salons**
+
+**Statut** : ✅ **TERMINÉ**
+
+### **Changements**
+- Extractions route → service, sans changer le comportement des routes : `spacesService` (`getSpace`, `updateSpaceMembers`, `leaveSpace`, `deleteSpace`, `removeSpaceMembers`), nouveaux `categoriesService`, `threadsService` (aussi utilisé par les sockets `thread:update` et `thread:delete`), `threadInvitesService`, `itemAccessService`, `statsService`.
+- 17 outils : `get_space`, `remove_space_members` (RP), `leave_space` (R3), `delete_space` (R3), `get_stats`, `list_categories`, `update_category` (R2), `delete_category` (R3), `get_thread`, `update_thread` (R2), `remove_thread_members` (RP), `delete_thread` (R3), `create_thread_invite` (R4), `list_thread_invites`, `revoke_thread_invite` (R3), `get_item_access`, `set_item_access` (RP). Tous `server`, sensibles en `ask`. `update_space` gagne la garde d'org.
+- Garde d'org (audit QI8) : chaque identifiant venu du modèle est recoupé avec l'org de la conversation avant l'appel au service (`ensure*InOrg`).
+- Résultats compacts : pas de listes de membres (effectifs), codes d'invitation masqués dans la liste, accès aux éléments en effectifs (50 membres individuels au plus).
+- Nouvelle route `POST /threads/:threadId/members` (+ `addThreadMembers`) : partie serveur du kind `thread.add_members` (donner l'accès à un salon privé, clés scellées par l'appareil) ; il n'existait aucune route pour cela.
+- `space.create` (catalogue §5) : non nécessaire. La clé d'espace de version 1 est amorcée par tout membre au premier fichier (`POST /:spaceId/key`) ; `create_space` reste un `server.call`.
+
+### **Vérifications**
+type-check : 4 erreurs préexistantes. Tests : `spacesThreadsTools.db.test.ts` (échec sans permission comme la route pour chaque outil mutant, garde d'org, lectures compactes, cycle propriétaire) et `spacesThreadsTools.test.ts` (risque, politique, manifeste).
+
+### **Écarts**
+`update_org_stats_settings` (route dans `orgs.ts`, lot L15d) et `create_category` (kind client) non faits. `update_thread` sans `description` (le champ n'existe pas). `get_item_access` / `set_item_access` : fichiers et dossiers seulement (la route n'a pas de `thread`). `delete_category` supprime ses salons en cascade (le catalogue disait « les salons restent »). `revoke_thread_invite` suit la route : accès au salon suffit (pas `SHARE`).
