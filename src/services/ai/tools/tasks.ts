@@ -5,8 +5,28 @@ import {
     createTodoList, updateTodoList, deleteTodoList,
     listTags, createTag, updateTag, deleteTag, linkFileToTask, unlinkFileFromTask,
 } from '../../tasksService.js';
-import { fail, type ServiceResult } from '../serviceResult.js';
+import { fail, ok, type ServiceResult } from '../serviceResult.js';
 import type { ToolExecutionContext, ToolSpec } from '../toolSpec.js';
+
+/** Plafond de lecture des outils de liste : au-delà, le résultat est tronqué et signalé (`truncated`). */
+const READ_CAP = 200;
+
+type Collections = { lists?: { tasks?: unknown[] }[]; unlistedTasks?: unknown[] };
+
+/** Applique le plafond aux collections d'un résultat de listes (lu avec `take = READ_CAP + 1`). */
+function capLists(result: ServiceResult<unknown>): ServiceResult<unknown> {
+    if (!result.ok) return result;
+    const data = result.data as Collections;
+    let truncated = false;
+    const cut = <T>(items: T[] | undefined): T[] => {
+        const list = items ?? [];
+        if (list.length > READ_CAP) truncated = true;
+        return list.slice(0, READ_CAP);
+    };
+    const lists = cut(data.lists).map(l => ({ ...l, tasks: cut(l.tasks) }));
+    const unlistedTasks = cut(data.unlistedTasks);
+    return ok({ ...data, lists, unlistedTasks, truncated });
+}
 
 const id = z.string().min(1).max(100);
 const colorHex = z.string().regex(/^#[0-9a-fA-F]{6}$/);
@@ -72,7 +92,8 @@ const taskFileParams = z.object({ taskId: id, fileId: id });
 export const tasksTools: ToolSpec[] = [
     {
         name: 'create_task',
-        thirdPartyText: false,
+        thirdPartyText: true,
+        untrusted: 'task',
         domain: 'tasks',
         risk: 'R1',
         defaultPolicy: 'ask',
@@ -102,7 +123,7 @@ export const tasksTools: ToolSpec[] = [
         parameters: noParams,
         category: 'server',
         mutating: false,
-        execute: run(noParams, ({ orgId, userId }) => listMyTasks(userId, orgId)),
+        execute: run(noParams, async ({ orgId, userId }) => capLists(await listMyTasks(userId, orgId, READ_CAP + 1))),
     },
     {
         name: 'get_task',
@@ -185,8 +206,8 @@ export const tasksTools: ToolSpec[] = [
         parameters: listTaskListsParams,
         category: 'server',
         mutating: false,
-        execute: run(listTaskListsParams, ({ orgId, userId }, a) =>
-            a.spaceId ? listSpaceTodoLists(userId, orgId, a.spaceId) : listMyTasks(userId, orgId)),
+        execute: run(listTaskListsParams, async ({ orgId, userId }, a) =>
+            capLists(a.spaceId ? await listSpaceTodoLists(userId, orgId, a.spaceId, READ_CAP + 1) : await listMyTasks(userId, orgId, READ_CAP + 1))),
     },
     {
         name: 'list_archived_tasks',
@@ -202,9 +223,12 @@ export const tasksTools: ToolSpec[] = [
         parameters: listArchivedParams,
         category: 'server',
         mutating: false,
-        execute: run(listArchivedParams, ({ orgId, userId }, a) => {
-            const take = a.limit ?? 50;
-            return a.spaceId ? listSpaceArchivedTasks(userId, orgId, a.spaceId, take) : listMyArchivedTasks(userId, orgId, take);
+        execute: run(listArchivedParams, async ({ orgId, userId }, a) => {
+            const limit = a.limit ?? 50;
+            const res = a.spaceId ? await listSpaceArchivedTasks(userId, orgId, a.spaceId, limit + 1) : await listMyArchivedTasks(userId, orgId, limit + 1);
+            if (!res.ok) return res;
+            const all: unknown[] = res.data.archivedTasks;
+            return ok({ archivedTasks: all.slice(0, limit), truncated: all.length > limit });
         }),
     },
     {
@@ -224,7 +248,8 @@ export const tasksTools: ToolSpec[] = [
     },
     {
         name: 'create_task_list',
-        thirdPartyText: false,
+        thirdPartyText: true,
+        untrusted: 'task',
         domain: 'tasks',
         risk: 'R1',
         defaultPolicy: 'ask',
@@ -285,7 +310,12 @@ export const tasksTools: ToolSpec[] = [
         parameters: noParams,
         category: 'server',
         mutating: false,
-        execute: run(noParams, ({ orgId, userId }) => listTags(userId, orgId)),
+        execute: run(noParams, async ({ orgId, userId }) => {
+            const res = await listTags(userId, orgId, READ_CAP + 1);
+            if (!res.ok) return res;
+            const all: unknown[] = res.data;
+            return ok({ tags: all.slice(0, READ_CAP), truncated: all.length > READ_CAP });
+        }),
     },
     {
         name: 'create_task_tag',
@@ -341,7 +371,8 @@ export const tasksTools: ToolSpec[] = [
         thirdPartyText: true,
         untrusted: 'task',
         domain: 'tasks',
-        risk: 'R2',
+        // R4 : nom, type et taille d'un fichier (MP, autre espace) deviennent lisibles par tous les lecteurs de la tâche.
+        risk: 'R4',
         defaultPolicy: 'ask',
         keywords: ['fichier', 'joindre', 'pièce jointe', 'lier', 'tâche'],
         core: false,

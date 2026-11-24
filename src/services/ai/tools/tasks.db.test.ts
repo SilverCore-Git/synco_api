@@ -34,6 +34,10 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
     const LIST = `${RUN}-list`;
     const TAG = `${RUN}-tag`;
     const FILE = `${RUN}-file`;
+    const SPACE = `${RUN}-space`;
+    const SPACE_LIST = `${RUN}-slist`;
+    const SPACE_TASK = `${RUN}-stask`;
+    const PEER = `${RUN}-peer`; // membre de l'org, hors espace
     let prisma: typeof import('@/lib/prisma.js').prisma;
     let server: Server;
     let baseUrl = '';
@@ -67,13 +71,16 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
         const address = server.address();
         baseUrl = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
 
-        for (const id of [OWNER, MEMBER, OUTSIDER]) await prisma.user.create({ data: { id, email: `${id}@test.local`, name: id } });
+        for (const id of [OWNER, MEMBER, OUTSIDER, PEER]) await prisma.user.create({ data: { id, email: `${id}@test.local`, name: id } });
         await prisma.organization.create({ data: { id: ORG, ownerId: OWNER, name: 'Org', features: ['todo'], activeModules: { todo: true } } });
         await prisma.organization.create({ data: { id: ORG_OFF, ownerId: OWNER, name: 'Off', features: ['todo'], activeModules: { todo: false } } });
-        for (const userId of [OWNER, MEMBER]) {
+        for (const userId of [OWNER, MEMBER, PEER]) {
             await prisma.orgMember.create({ data: { organizationId: ORG, userId, role: userId === OWNER ? 'OWNER' : 'MEMBER' } });
         }
         await prisma.orgMember.create({ data: { organizationId: ORG_OFF, userId: OWNER, role: 'OWNER' } });
+        await prisma.workSpace.create({ data: { id: SPACE, orgId: ORG, ownerId: OWNER, name: 'S', membersId: [OWNER, MEMBER] } });
+        await prisma.todoList.create({ data: { id: SPACE_LIST, title: 'Liste espace', organizationId: ORG, spaceId: SPACE, creatorId: OWNER } });
+        await prisma.task.create({ data: { id: SPACE_TASK, title: 'Tâche espace', organizationId: ORG, spaceId: SPACE, creatorId: OWNER } });
         await prisma.todoList.create({ data: { id: LIST, title: 'Liste', organizationId: ORG, creatorId: OWNER } });
         await prisma.task.create({ data: { id: TASK, title: 'Tâche', organizationId: ORG, creatorId: OWNER } });
         await prisma.tag.create({ data: { id: TAG, name: 'Étiquette', organizationId: ORG, creatorId: OWNER } });
@@ -90,12 +97,15 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
         const orgs = { in: [ORG, ORG_OFF] };
         await prisma.taskFileLink.deleteMany({ where: { taskId: TASK } });
         await prisma.storedFile.deleteMany({ where: { id: FILE } });
+        await prisma.task.deleteMany({ where: { organizationId: orgs, parentTaskId: { not: null } } });
         await prisma.task.deleteMany({ where: { organizationId: orgs } });
         await prisma.todoList.deleteMany({ where: { organizationId: orgs } });
         await prisma.tag.deleteMany({ where: { organizationId: orgs } });
+        await prisma.spacePermission.deleteMany({ where: { spaceId: SPACE } });
         await prisma.orgMember.deleteMany({ where: { organizationId: orgs } });
+        await prisma.workSpace.deleteMany({ where: { id: SPACE } });
         await prisma.organization.deleteMany({ where: { id: orgs } });
-        await prisma.user.deleteMany({ where: { id: { in: [OWNER, MEMBER, OUTSIDER] } } });
+        await prisma.user.deleteMany({ where: { id: { in: [OWNER, MEMBER, OUTSIDER, PEER] } } });
         await prisma.$disconnect();
     });
 
@@ -182,6 +192,68 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
         }
         const r = await callTool('list_task_lists', OWNER, {});
         expect(r.ok).toBe(true);
+    });
+
+    test('espace : la tâche d\'une liste et la sous-tâche prennent l\'espace de leur parent', async () => {
+        const inList = await callTool('create_task', OWNER, { title: 'Dans la liste d\'espace', listId: SPACE_LIST });
+        expect(inList.ok && (inList.data as { spaceId: string | null }).spaceId).toBe(SPACE);
+        const sub = await callTool('create_task', OWNER, { title: 'Sous-tâche d\'espace', parentId: SPACE_TASK });
+        expect(sub.ok && (sub.data as { spaceId: string | null }).spaceId).toBe(SPACE);
+        // Par la route : même résultat, et un espace déclaré incohérent est refusé.
+        const viaRoute = await route(OWNER, 'POST', `${ORG}/tasks`, { title: 'Sous-tâche route', parentTaskId: SPACE_TASK });
+        expect(((await viaRoute.json()) as { spaceId: string | null }).spaceId).toBe(SPACE);
+        const mismatch = await route(OWNER, 'POST', `${ORG}/tasks`, { title: 'x', parentTaskId: SPACE_TASK, spaceId: null });
+        expect(mismatch.status).toBe(400);
+    });
+
+    test('espace : sans TASK_CREATE dans l\'espace, liste et sous-tâche sont refusées (outil et route)', async () => {
+        await prisma.spacePermission.create({ data: { spaceId: SPACE, userId: MEMBER, permission: 'TASK_CREATE', value: 'DENY' } });
+        const { invalidateUserPermissions } = await import('@/utils/getPermission.js');
+        invalidateUserPermissions(MEMBER);
+        const viaList = await callTool('create_task', MEMBER, { title: 'x', listId: SPACE_LIST });
+        const routeList = await route(MEMBER, 'POST', `${ORG}/lists/${SPACE_LIST}/tasks`, { title: 'x' });
+        expect(viaList.ok).toBe(false);
+        expect(routeList.status).toBe(403);
+        if (!viaList.ok) expect(viaList.status).toBe(403);
+        const routeFree = await route(MEMBER, 'POST', `${ORG}/tasks`, { title: 'x', spaceId: SPACE });
+        expect(routeFree.status).toBe(403);
+        // Une sous-tâche reste permise à qui a les droits de sous-tâche, mais dans l'espace du parent.
+        const sub = await callTool('create_task', MEMBER, { title: 'sub', parentId: SPACE_TASK });
+        if (sub.ok) expect((sub.data as { spaceId: string | null }).spaceId).toBe(SPACE);
+        await prisma.spacePermission.deleteMany({ where: { spaceId: SPACE } });
+        invalidateUserPermissions(MEMBER);
+    });
+
+    test('assignation : pour une tâche ou une liste d\'espace, seuls les membres de l\'espace sont gardés', async () => {
+        const created = await callTool('create_task', OWNER, { title: 'Assignée', listId: SPACE_LIST });
+        expect(created.ok).toBe(true);
+        const taskId = created.ok ? (created.data as { id: string }).id : '';
+        const upd = await callTool('update_task', OWNER, { taskId, assigneeIds: [MEMBER, PEER, OUTSIDER] });
+        expect(upd.ok).toBe(true);
+        if (upd.ok) expect((upd.data as { assignees: { id: string }[] }).assignees.map(a => a.id)).toEqual([MEMBER]);
+        const viaRoute = await route(OWNER, 'POST', `${ORG}/tasks`, { title: 'R', spaceId: SPACE, assigneeIds: [MEMBER, PEER] });
+        expect(((await viaRoute.json()) as { assignees: { id: string }[] }).assignees.map(a => a.id)).toEqual([MEMBER]);
+
+        const list = await callTool('update_task_list', OWNER, { listId: SPACE_LIST, assigneeId: PEER });
+        expect(list.ok && (list.data as { assigneeId: string | null }).assigneeId).toBe(null);
+        const ok = await callTool('update_task_list', OWNER, { listId: SPACE_LIST, assigneeId: MEMBER });
+        expect(ok.ok && (ok.data as { assigneeId: string | null }).assigneeId).toBe(MEMBER);
+    });
+
+    test('réordonnancement : refus d\'une tâche d\'espace dont on n\'est pas membre, ou d\'une tâche privée d\'autrui', async () => {
+        const outOfSpace = await callTool('reorder_my_tasks', PEER, { order: [SPACE_TASK] });
+        expect(outOfSpace.ok).toBe(false);
+        const others = await callTool('reorder_my_tasks', MEMBER, { order: [TASK] });
+        expect(others.ok).toBe(false);
+        expect((await callTool('reorder_my_tasks', MEMBER, { order: [SPACE_TASK] })).ok).toBe(true);
+        expect((await route(PEER, 'PUT', `${ORG}/task-order`, { orderedTaskIds: [SPACE_TASK] })).status).toBe(400);
+    });
+
+    test('lectures bornées : indicateur truncated présent', async () => {
+        const lists = await callTool('list_task_lists', OWNER, {});
+        expect(lists.ok && typeof (lists.data as { truncated: boolean }).truncated).toBe('boolean');
+        const tags = await callTool('list_task_tags', OWNER, {});
+        expect(tags.ok && Array.isArray((tags.data as { tags: unknown[] }).tags)).toBe(true);
     });
 
     test('parcours du propriétaire : liste, tâche dans la liste, étiquette, pièce liée, réordonnancement, nettoyage', async () => {

@@ -13,7 +13,7 @@ describe('catalogue du domaine Tâches (L14 §3.3)', () => {
         ['reorder_my_tasks', 'R2p', 'auto'],
         ['create_task_list', 'R1', 'ask'], ['update_task_list', 'R2', 'ask'], ['delete_task_list', 'R3', 'ask'],
         ['list_task_tags', 'R0', 'auto'], ['create_task_tag', 'R1', 'ask'], ['update_task_tag', 'R2', 'ask'], ['delete_task_tag', 'R3', 'ask'],
-        ['attach_file_to_task', 'R2', 'ask'], ['detach_file_from_task', 'R2', 'ask'],
+        ['attach_file_to_task', 'R4', 'ask'], ['detach_file_from_task', 'R2', 'ask'],
     ];
 
     test('risque et politique de chaque outil', () => {
@@ -25,14 +25,19 @@ describe('catalogue du domaine Tâches (L14 §3.3)', () => {
     });
 
     test('suppressions : jamais exécutées sans plan ; geste personnel R2p exécuté directement', () => {
-        for (const n of ['delete_task', 'delete_task_list', 'delete_task_tag']) expect(shouldAutoExecute(byName(n))).toBe(false);
+        for (const n of ['delete_task', 'delete_task_list', 'delete_task_tag', 'attach_file_to_task']) expect(shouldAutoExecute(byName(n))).toBe(false);
         expect(shouldAutoExecute(byName('reorder_my_tasks'))).toBe(true);
         expect(byName('reorder_my_tasks').mutating).toBe(true);
         for (const n of ['create_task', 'update_task', 'create_task_list', 'attach_file_to_task']) expect(shouldAutoExecute(byName(n))).toBe(false);
     });
 
+    test('sensibles : suppressions et pièce jointe (fuite de métadonnées de fichier)', () => {
+        const manifest = buildToolManifest(tasksTools);
+        expect(manifest.filter(m => m.sensitive).map(m => m.name).sort()).toEqual(['attach_file_to_task', 'delete_task', 'delete_task_list', 'delete_task_tag']);
+    });
+
     test('texte de tiers : tout résultat qui en contient est enveloppé', () => {
-        for (const n of ['read_tasks', 'get_task', 'list_task_lists', 'list_archived_tasks', 'list_task_tags', 'update_task', 'update_task_list']) {
+        for (const n of ['create_task', 'create_task_list', 'read_tasks', 'get_task', 'list_task_lists', 'list_archived_tasks', 'list_task_tags', 'update_task', 'update_task_list']) {
             expect(byName(n).thirdPartyText).toBe(true);
             expect(byName(n).untrusted).toBeTruthy();
         }
