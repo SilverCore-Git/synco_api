@@ -299,6 +299,55 @@ export default (io: Server, socket: Socket) => {
         }
     });
 
+    // Lecture d'une conversation privée SANS changer de salle (outils `read_dm` et `edit_dm` de l'agent, appareil
+    // seulement, EX-13) : mêmes droits que join-dm (org partagée), mêmes champs que son accusé de réception, du plus
+    // ancien au plus récent ; `before` borne la page.
+    socket.on("dm:read-page", async (
+        { recipientId, before, limit = 50 }: { recipientId: string; before?: string; limit?: number },
+        ack?: (res: any) => void
+    ) => {
+        if (typeof ack !== 'function') return;
+        const userId = socket.data.userId;
+        try {
+            if (typeof recipientId !== 'string' || !(await sharesOrgWith(userId, recipientId))) return ack({ error: "Impossible d'accéder à cette conversation." });
+            const take = Math.min(Math.max(Number.isInteger(limit) ? limit : 50, 1), 100);
+            let createdBefore: Date | undefined;
+            if (before !== undefined) {
+                const ref = await prisma.dMMessage.findFirst({ where: { id: String(before), ...dmConversationWhere(userId, recipientId) }, select: { createdAt: true } });
+                if (!ref) return ack({ error: "Message de référence introuvable." });
+                createdBefore = ref.createdAt;
+            }
+            const rows = await prisma.dMMessage.findMany({
+                where: { ...dmConversationWhere(userId, recipientId), ...(createdBefore ? { createdAt: { lt: createdBefore } } : {}) },
+                take: take + 1,
+                orderBy: { createdAt: 'desc' },
+                select: dmHistorySelect,
+            });
+            const hasMore = rows.length > take;
+            ack({ messages: (hasMore ? rows.slice(0, -1) : rows).reverse(), hasMore });
+        } catch (error) {
+            console.error("Erreur dm:read-page:", error);
+            ack({ error: "Impossible de charger l'historique." });
+        }
+    });
+
+    // Un message privé par son identifiant, pour un participant (outil `edit_dm`, appareil seulement).
+    socket.on("dm:get-message", async ({ id }: { id: string }, ack?: (res: any) => void) => {
+        if (typeof ack !== 'function') return;
+        const userId = socket.data.userId;
+        try {
+            const message = await prisma.dMMessage.findFirst({
+                where: { id: String(id), OR: [{ senderId: userId }, { recipientId: userId }] },
+                select: dmHistorySelect,
+            });
+            if (!message) return ack({ error: "Message non trouvé." });
+            ack({ message });
+        } catch (error) {
+            console.error("Erreur dm:get-message:", error);
+            ack({ error: "Message non trouvé." });
+        }
+    });
+
     // Schéma de validation pour les messages DM
     // content peut être vide : un message "fichiers seuls" (sans légende)
     // envoie le texte vide, les fichiers étant liés ensuite via
