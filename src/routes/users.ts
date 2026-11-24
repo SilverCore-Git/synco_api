@@ -1075,8 +1075,15 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
         return;
       }
       if (dbError instanceof IdentityDeletionFailed) throw dbError.cause;
-      // Identité supprimée, nettoyage local incomplet : la tombstone permet de le terminer (rejeu).
-      console.error(`[users/me] Compte Keycloak ${userId} supprimé mais échec du nettoyage local:`, dbError);
+      // Identité supprimée mais nettoyage incomplet (étape externe ou transaction en échec) : la
+      // tombstone et la ligne locale restent, la tâche `privacy.tombstoneReplay` termine le travail.
+      // Pas de 200 silencieux : l'appelant sait que l'effacement n'est pas encore achevé.
+      console.error(`[users/me] Compte Keycloak ${userId} supprimé mais nettoyage local incomplet:`, dbError);
+      res.status(500).json({
+        error: 'Votre compte est désactivé, mais son effacement complet n\'est pas terminé. Il sera achevé automatiquement.',
+        code: 'deletion_incomplete',
+      });
+      return;
     }
 
     res.status(200).json({ success: true });

@@ -24,7 +24,14 @@ const PAGE = 1000;
 export async function replayTombstones(
     db: Pick<Db, 'deletedSubject' | 'user'>,
     erase: (userId: string) => Promise<void>,
-    options: { apply: boolean; isRefusal?: (error: unknown) => string | null },
+    options: {
+        apply: boolean;
+        isRefusal?: (error: unknown) => string | null;
+        /** Borne (tâche périodique) : au plus ce nombre d'effacements par passage. */
+        maxErase?: number;
+        /** Appelée avant chaque effacement : faux = on s'arrête (échéance, bail perdu). */
+        gate?: () => Promise<boolean>;
+    },
 ): Promise<ReplayReport> {
     const hashes = new Set<string>();
     let hashCursor: string | undefined;
@@ -59,7 +66,11 @@ export async function replayTombstones(
 
     report.matched = targets.map((t) => t.hash);
     if (!options.apply) return report;
+    let attempts = 0;
     for (const target of targets) {
+        if (options.maxErase !== undefined && attempts >= options.maxErase) break;
+        if (options.gate && !(await options.gate())) break;
+        attempts += 1;
         try {
             await erase(target.id);
             report.erased.push(target.hash);

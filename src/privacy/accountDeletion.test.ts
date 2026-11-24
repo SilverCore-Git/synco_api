@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb, type Row } from '../services/aiRuntime/conversationTestkit.js';
 import {
+    AccountDeletionIncomplete,
     AccountDeletionRefused,
     IdentityDeletionFailed,
     deleteAccount,
@@ -94,12 +95,24 @@ describe('effacement du compte (R2)', () => {
         expect(rows('user').map((u) => u.id)).toEqual([OTHER]);
     });
 
-    test('une étape en échec n’arrête pas les suivantes ; elle est rapportée', async () => {
-        deps.revokeDelegations = async () => { throw new Error('runtime'); };
+    test('une étape non bloquante en échec n’arrête pas les suivantes ; elle est rapportée', async () => {
+        deps.revokeTickets = async () => { throw new Error('cdn'); };
+        deps.deleteSupportNotifications = async () => { throw new Error('sav'); };
         const report = await deleteAccount(U, { identity: 'required' }, deps);
-        expect(report.failedSteps).toEqual(['delegations']);
-        expect(calls).toContain(`support:${U}`);
+        expect(calls).toContain(`delegations:${U}`);
+        expect(report.failedSteps).toEqual(['cdnTickets', 'supportNotifications']);
         expect(rows('user').map((u) => u.id)).toEqual([OTHER]);
+    });
+
+    test.each(['delegations', 'calendars'])('étape externe « %s » en échec : ni User ni connexions effacés, tombstone gardée, AccountDeletionIncomplete', async (stepName) => {
+        fake.seed('externalCalendarConnection', { id: 'cal1', userId: U, organizationId: 'o1', provider: 'GOOGLE' });
+        if (stepName === 'delegations') deps.revokeDelegations = async () => { throw new Error('runtime'); };
+        else deps.disconnectCalendar = async () => { throw new Error('google'); };
+        const error = await deleteAccount(U, { identity: 'required' }, deps).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(AccountDeletionIncomplete);
+        expect((error as AccountDeletionIncomplete).failedSteps).toEqual([stepName]);
+        expect(rows('user').map((u) => u.id).sort()).toEqual([OTHER, U].sort());
+        expect(rows('deletedSubject').map((r) => r.subjectHash)).toEqual([subjectHash(U)]);
     });
 
     test('restes sans clé étrangère : listes de membres, clés de salon, surcharges, clés IA, OAuth, rôles d’équipe, politiques', async () => {

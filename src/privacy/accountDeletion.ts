@@ -15,7 +15,10 @@ import { subjectHash } from './subjectHash.js';
  *    en cours de route soit rattrapé par le rejeu ;
  * 4. tickets CDN, délégations Synco AI (`account_deleted`, le runtime est prévenu), agendas Google
  *    (canal arrêté, jeton révoqué chez Google), appartenances (`revokeOrgMembership`), invitations
- *    à son adresse, notifications SAV : chaque étape est isolée, une erreur n'arrête pas la suite ;
+ *    à son adresse, notifications SAV : chaque étape est isolée, une erreur n'arrête pas la suite.
+ *    Si `delegations` ou `calendars` échoue, la transaction n'est PAS lancée : le pointeur vers ces
+ *    accès externes (ligne `User`, connexions) et la tombstone restent, `AccountDeletionIncomplete`
+ *    est levée et la tâche périodique `privacy.tombstoneReplay` rejoue l'effacement ;
  * 5. une transaction : restes sans clé étrangère (listes de membres, clés de salon, surcharges de
  *    droits, clés de conversation IA, états OAuth, rôles d'équipe, politiques IA),
  *    pseudonymisation de `TaskEvent`, puis le compte (cascades).
@@ -44,6 +47,20 @@ export class IdentityDeletionFailed extends Error {
 /** `required` : un échec Keycloak arrête tout (rien n'est effacé) ; `best_effort` : journalisé, on continue. */
 export type IdentityMode = 'required' | 'best_effort';
 
+/**
+ * Étapes externes (runtime, Google) en échec : rien de local n'est effacé, pour garder de quoi les
+ * reprendre. L'identité Keycloak peut déjà être supprimée ; la tombstone est écrite.
+ */
+export class AccountDeletionIncomplete extends Error {
+    constructor(readonly failedSteps: readonly string[]) {
+        super('account_deletion_incomplete');
+        this.name = 'AccountDeletionIncomplete';
+    }
+}
+
+/** Étapes dont l'échec bloque la suppression des lignes locales (elles seules savent où révoquer). */
+export const BLOCKING_STEPS: readonly string[] = ['delegations', 'calendars'];
+
 export interface AccountDeletionDeps {
     db: Db;
     now(): Date;
@@ -57,7 +74,7 @@ export interface AccountDeletionDeps {
 }
 
 export interface AccountDeletionReport {
-    /** Étapes isolées qui ont échoué (le rejeu des tombstones les reprendra). */
+    /** Étapes non bloquantes qui ont échoué (journalisées ; les étapes bloquantes lèvent `AccountDeletionIncomplete`). */
     failedSteps: string[];
     invitesDeleted: number;
 }
@@ -198,6 +215,11 @@ export async function deleteAccount(
     }
     // Ses tickets SAV partent en cascade : retirer d'abord les notifications qui les visent chez les modérateurs.
     await step('supportNotifications', () => deps.deleteSupportNotifications(userId));
+
+    // Étapes externes non reprises : on garde le pointeur (User, connexions) et la tombstone ; la
+    // tâche périodique `privacy.tombstoneReplay` rejoue alors l'effacement complet.
+    const blocking = failedSteps.filter((name) => BLOCKING_STEPS.includes(name));
+    if (blocking.length > 0) throw new AccountDeletionIncomplete(blocking);
 
     await deleteLocalRows(db, userId);
     return { failedSteps, invitesDeleted };

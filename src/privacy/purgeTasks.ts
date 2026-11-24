@@ -8,6 +8,8 @@ import {
     purgeOldSessionEvents,
     purgeOldThreadEnvelopeEvents,
 } from '../services/aiRuntime/runtimeMaintenance.js';
+import { AccountDeletionRefused, defaultAccountDeletionDeps, deleteAccount, type AccountDeletionDeps } from './accountDeletion.js';
+import { replayTombstones } from './tombstoneReplay.js';
 import {
     DAY_MS,
     NO_RESULT,
@@ -442,6 +444,40 @@ const tombstonesTask: PurgeTask = {
     },
 };
 
+/** Effacements repris par passage : borne le temps tenu sous le bail (la suite part au passage suivant). */
+const TOMBSTONE_REPLAY_MAX_ERASE = 50;
+
+/**
+ * Termine les effacements incomplets (R2) : une étape externe (runtime, Google) ou la transaction a
+ * échoué, la ligne `User` et la tombstone sont restées. `replayTombstones(apply)` repasse ces comptes
+ * par le service d'effacement. Un compte refusé (propriétaire d'org restauré) reste pour traitement
+ * manuel (script `privacy:replay-tombstones`), il ne bloque pas les autres.
+ */
+export function tombstoneReplayTask(makeDeps: (db: PurgeCtx['db']) => Promise<AccountDeletionDeps> = defaultReplayDeps): PurgeTask {
+    return {
+        id: 'privacy.tombstoneReplay',
+        dataTypeId: 'privacy.tombstones',
+        intervalMs: HOUR_MS,
+        async run(ctx) {
+            let deps: AccountDeletionDeps | null = null;
+            const report = await replayTombstones(ctx.db, async (userId) => {
+                deps ??= await makeDeps(ctx.db);
+                await deleteAccount(userId, { identity: 'best_effort' }, deps);
+            }, {
+                apply: true,
+                maxErase: TOMBSTONE_REPLAY_MAX_ERASE,
+                gate: ctx.gate,
+                isRefusal: (error) => (error instanceof AccountDeletionRefused ? error.code : null),
+            });
+            return { deleted: report.erased.length, backlog: report.matched.length - report.erased.length };
+        },
+    };
+}
+
+async function defaultReplayDeps(db: PurgeCtx['db']): Promise<AccountDeletionDeps> {
+    return { ...(await defaultAccountDeletionDeps()), db };
+}
+
 export const PURGE_TASKS: readonly PurgeTask[] = [
     notificationsTask,
     webhookInboundTask,
@@ -463,6 +499,7 @@ export const PURGE_TASKS: readonly PurgeTask[] = [
     envelopeEventsTask,
     policyEventsTask,
     tombstonesTask,
+    tombstoneReplayTask(),
 ];
 
 /** Pour l'usage de R3 (aperçu, purge manuelle). */
