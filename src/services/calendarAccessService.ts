@@ -151,9 +151,9 @@ export async function respondToGrant(userId: string, orgId: string, grantId: str
     return ok(updated);
 }
 
-export async function revokeGrant(userId: string, grantId: string): Promise<ServiceResult<{ grantId: string }>> {
+export async function revokeGrant(userId: string, orgId: string, grantId: string): Promise<ServiceResult<{ grantId: string }>> {
     const grant = await prisma.calendarAccessGrant.findUnique({ where: { id: grantId } });
-    if (!grant) return fail(404, 'Accès introuvable.');
+    if (!grant || grant.organizationId !== orgId) return fail(404, 'Accès introuvable.');
     if (userId !== grant.ownerId && userId !== grant.granteeId) return fail(403, "Vous n'êtes pas autorisé(e) à modifier cet accès.");
     if (grant.status === 'REVOKED') return ok({ grantId });
 
@@ -200,9 +200,9 @@ export async function listMyGrants(userId: string, orgId: string): Promise<Servi
     return ok({ asOwner, asGrantee });
 }
 
-export async function setGrantColor(userId: string, grantId: string, color: string): Promise<ServiceResult<any>> {
+export async function setGrantColor(userId: string, orgId: string, grantId: string, color: string): Promise<ServiceResult<any>> {
     const grant = await prisma.calendarAccessGrant.findUnique({ where: { id: grantId } });
-    if (!grant) return fail(404, 'Accès introuvable.');
+    if (!grant || grant.organizationId !== orgId) return fail(404, 'Accès introuvable.');
     if (grant.granteeId !== userId) return fail(403, "Vous n'êtes pas autorisé(e) à modifier cet affichage.");
 
     const updated = await prisma.calendarAccessGrant.update({ where: { id: grantId }, data: { color } });
