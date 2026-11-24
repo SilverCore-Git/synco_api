@@ -239,24 +239,25 @@ run('outils members', () => {
 
     test('lectures : listes bornées et paginées, profil sans e-mail, org sans configuration IA', async () => {
         const { orgId, prisma } = f;
-        const page = async (args: Record<string, unknown>) => ((await exec('list_members', f.m1, args)) as { data: { members: Array<{ id: string; name: string }>; next: string | null } }).data;
+        const page = async (args: Record<string, unknown>) => ((await exec('list_members', f.m1, args)) as { data: Array<{ id: string; name: string; cursor: string }> }).data;
+        // Tableau comme avant L15d (rendu historique de l'app) ; la suite se demande avec `after`.
         const first = await page({});
-        expect(first.members).toHaveLength(50);
-        expect(first.next).not.toBeNull();
-        const seen = new Set(first.members.map((m) => m.id));
-        let cursor = first.next;
+        expect(first).toHaveLength(50);
+        const seen = new Set(first.map((m) => m.id));
+        let last = first[first.length - 1]!.cursor;
         let pages = 1;
-        while (cursor) {
-            const p = await page({ after: cursor, limit: 100 });
-            for (const m of p.members) { expect(seen.has(m.id)).toBe(false); seen.add(m.id); }
-            cursor = p.next;
+        for (;;) {
+            const p = await page({ after: last, limit: 100 });
+            for (const m of p) { expect(seen.has(m.id)).toBe(false); seen.add(m.id); }
             pages++;
+            if (p.length < 100) break;
+            last = p[p.length - 1]!.cursor;
         }
         expect(pages).toBe(2);
         expect(seen.size).toBe(await prisma.orgMember.count({ where: { organizationId: orgId } }));
         expect(() => getToolSpec('list_members')!.parameters.parse({ limit: 101 })).toThrow();
-        expect((await page({ query: 'zoé' })).members.map((m) => m.name).sort()).toEqual(['Zoé 0', 'Zoé 1', 'Zoé 2']);
-        expect((await page({ roleId: f.modRoleId })).members.map((m) => m.id)).toEqual([f.mod]);
+        expect((await page({ query: 'zoé' })).map((m) => m.name).sort()).toEqual(['Zoé 0', 'Zoé 1', 'Zoé 2']);
+        expect((await page({ roleId: f.modRoleId })).map((m) => m.id)).toEqual([f.mod]);
         expect(failure(await exec('list_members', f.outsider, {})).status).toBe(403);
 
         const profile = (await exec('get_member', f.m1, { userId: f.admin })) as { data: Record<string, unknown> };

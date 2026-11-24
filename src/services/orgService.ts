@@ -209,7 +209,7 @@ export async function listMembersPage(userId: string, orgId: string, input: Memb
     next = page.length > limit ? rows[rows.length - 1]!.id : null;
   }
   return svcOk({
-    members: rows.map(m => ({ id: m.user.id, name: m.user.name, pseudo: m.user.pseudo, avatarUrl: m.user.avatarUrl })),
+    members: rows.map(m => ({ id: m.user.id, name: m.user.name, pseudo: m.user.pseudo, avatarUrl: m.user.avatarUrl, cursor: m.id })),
     next,
   });
 }

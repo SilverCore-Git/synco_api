@@ -89,10 +89,11 @@ export const membersTools: ToolSpec[] = [
         defaultPolicy: 'auto',
         keywords: ['membres', 'lister', 'personnes', 'équipe', 'members', 'people', 'search member'],
         core: true,
-        description: "Chercher des membres de l'organisation, par pages (jusqu'à 100) : `query` filtre sur le nom ou le pseudo, `roleId` sur un rôle, `after` reprend après `next`.",
+        description: "Chercher des membres de l'organisation, par pages (100 au plus) : `query` filtre sur le nom ou le pseudo, `roleId` sur un rôle. Chaque membre porte un `cursor` ; si la page est pleine, `after` = cursor du dernier membre donne la suite.",
         parameters: z.object({ query: z.string().max(100).optional(), roleId: id.optional(), after: id.optional(), limit: PAGE_LIMIT }),
         mutating: false,
-        execute: async ({ orgId, userId, args }) => toToolResult(await listMembersPage(userId, orgId, args)),
+        // Tableau de membres (format historique de `list_members`, lu par l'app) : la suite se demande avec `after`.
+        execute: async ({ orgId, userId, args }) => toToolResult(await listMembersPage(userId, orgId, args), (page) => page.members),
     },
     {
         ...base,
