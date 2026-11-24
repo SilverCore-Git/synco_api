@@ -990,6 +990,9 @@ model CdnTransfer {
   // existant, dont blobId basculera vers ce transfert.
   fileId  String
   replace Boolean @default(false)
+  // Remplacement : blob que le client a lu (`file.update_text`, baseVersion). Si le fichier a changé avant la
+  // finalisation, rien n'est écrit (409 file_changed).
+  expectedBlobId String?
 
   ownerId      String
   owner        User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
