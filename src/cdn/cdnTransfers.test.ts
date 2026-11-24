@@ -294,8 +294,8 @@ describe('envoi d\'un nouveau fichier', () => {
 
     test('plan d\'action : le remplacement réserve le fichier à l\'ouverture et enregistre la sortie à la finalisation (12 §8.5)', async () => {
         const planHeader = await import('@/services/aiRuntime/actionPlanHeader.js');
-        const recorded: Array<{ id: string; spaceId?: string }> = [];
-        const spy = spyOn(planHeader, 'recordPlanUploadFinalized').mockImplementation(async (_owner: string, out: { id: string; spaceId?: string }) => { recorded.push(out); });
+        const recorded: unknown[] = [];
+        const spy = spyOn(planHeader, 'recordPlanUploadFinalized').mockImplementation(async (_owner, out) => { recorded.push(out); });
         try {
             const t = await (await postJson(OWNER, `/api/cdn/transfers/uploads/replace/${open.fileId}`, replaceBody())).json() as any;
             expect((await cdnFinishes(t, decodeTicket(t.ticket))).status).toBe(200);

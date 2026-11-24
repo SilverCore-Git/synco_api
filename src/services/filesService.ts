@@ -4,6 +4,7 @@ import { filterVisibleFileTree } from '@/utils/resolvePermission.js';
 import { isSpaceMember } from '@/utils/access.js';
 import { emitFileDeleted, emitFolderEvent, emitFolderDeleted } from '@/cdn/fileEvents.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
+import { Prisma } from '@prisma/client';
 import { fileManager } from '@/cdn/FileManager.js';
 import { io } from '@/websocket/ws.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
@@ -223,8 +224,10 @@ function overrideChain(folderId: string | null, byId: Map<string, { parentId: st
     return chain;
 }
 
-async function folderOverrideIndex(spaceId: string) {
-    const rows = await prisma.folder.findMany({
+type Db = Pick<typeof prisma, 'folder' | 'storedFile'>;
+
+async function folderOverrideIndex(spaceId: string, db: Db = prisma) {
+    const rows = await db.folder.findMany({
         where: { workspaceId: spaceId },
         select: { id: true, parentId: true, _count: { select: { folderPermissions: true } } },
     });
@@ -232,6 +235,10 @@ async function folderOverrideIndex(spaceId: string) {
 }
 
 const sameChain = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+/** Conflit d'écriture concurrente d'une transaction sérialisable (P2034) : rien n'a été déplacé, l'appelant réessaie. */
+const isSerializationFailure = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2034';
+const CONCURRENT_MOVE = 'Le contenu a changé pendant le déplacement : réessayez.';
 
 const ACCESS_SCOPE_CHANGE = "Ce déplacement changerait les accès (dossier à droits propres) : à faire depuis l'espace Fichiers.";
 
@@ -253,12 +260,24 @@ export async function moveFiles(userId: string, spaceId: string, fileIds: string
     if (files.length !== unique.length) return fail(404, 'File not found');
 
     if (options.guardAccessScope) {
-        const index = await folderOverrideIndex(spaceId);
-        const destination = overrideChain(target, index);
-        if (files.some(f => !sameChain(overrideChain(f.folderId, index), destination))) return fail(409, ACCESS_SCOPE_CHANGE);
-    }
-
-    if (folderId !== undefined) {
+        // Contrôle et écriture dans une même transaction sérialisable : un changement de droits ou d'arbre entre
+        // les deux ne peut pas faire passer un déplacement qui change les accès.
+        try {
+            const refused = await prisma.$transaction(async tx => {
+                const current = await tx.storedFile.findMany({ where: { id: { in: unique }, workspaceId: spaceId }, select: { id: true, folderId: true } });
+                if (current.length !== unique.length) return fail(404, 'File not found');
+                const index = await folderOverrideIndex(spaceId, tx);
+                const destination = overrideChain(target, index);
+                if (current.some(f => !sameChain(overrideChain(f.folderId, index), destination))) return fail(409, ACCESS_SCOPE_CHANGE);
+                if (folderId !== undefined) await tx.storedFile.updateMany({ where: { id: { in: unique }, workspaceId: spaceId }, data: { folderId: target } });
+                return null;
+            }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+            if (refused) return refused;
+        } catch (e) {
+            if (isSerializationFailure(e)) return fail(409, CONCURRENT_MOVE);
+            throw e;
+        }
+    } else if (folderId !== undefined) {
         await prisma.storedFile.updateMany({ where: { id: { in: unique }, workspaceId: spaceId }, data: { folderId: target } });
     }
     const moved = (await prisma.storedFile.findMany({ where: { id: { in: unique }, workspaceId: spaceId } })).map(withNumberSize);
@@ -296,12 +315,28 @@ export async function moveFolders(userId: string, spaceId: string, folderIds: st
     }
 
     if (options.guardAccessScope) {
-        const destination = overrideChain(target, index);
-        // La chaîne de départ s'arrête au parent : les droits du dossier déplacé lui-même le suivent.
-        if (folders.some(f => !sameChain(overrideChain(f.parentId, index), destination))) return fail(409, ACCESS_SCOPE_CHANGE);
-    }
-
-    if (parentId !== undefined) {
+        try {
+            const refused = await prisma.$transaction(async tx => {
+                const fresh = await folderOverrideIndex(spaceId, tx);
+                const current = await tx.folder.findMany({ where: { id: { in: unique }, workspaceId: spaceId }, select: { id: true, parentId: true } });
+                if (current.length !== unique.length) return fail(404, 'Folder not found in this space');
+                // Boucle revérifiée sur l'arbre lu dans la transaction.
+                for (let at: string | null = target, depth = 0; at && depth < 50; depth++) {
+                    if (unique.includes(at)) return fail(400, 'Cannot move folder into itself');
+                    at = fresh.get(at)?.parentId ?? null;
+                }
+                const destination = overrideChain(target, fresh);
+                // La chaîne de départ s'arrête au parent : les droits du dossier déplacé lui-même le suivent.
+                if (current.some(f => !sameChain(overrideChain(f.parentId, fresh), destination))) return fail(409, ACCESS_SCOPE_CHANGE);
+                if (parentId !== undefined) await tx.folder.updateMany({ where: { id: { in: unique }, workspaceId: spaceId }, data: { parentId: target } });
+                return null;
+            }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+            if (refused) return refused;
+        } catch (e) {
+            if (isSerializationFailure(e)) return fail(409, CONCURRENT_MOVE);
+            throw e;
+        }
+    } else if (parentId !== undefined) {
         await prisma.folder.updateMany({ where: { id: { in: unique }, workspaceId: spaceId }, data: { parentId: target } });
     }
     const moved = await prisma.folder.findMany({ where: { id: { in: unique }, workspaceId: spaceId } });
