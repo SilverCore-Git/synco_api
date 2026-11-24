@@ -1,0 +1,205 @@
+import { prisma } from '@/lib/prisma.js';
+import parsePrismaThread from '@/utils/parsePrismaThread.js';
+import { requireThreadAccess } from '@/utils/access.js';
+import { invalidateUserPermissions } from '@/utils/getPermission.js';
+import { fileManager } from '@/cdn/FileManager.js';
+import { io } from '@/websocket/ws.js';
+import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
+import type { Thread } from '@/types/types.js';
+
+/** Garde des outils IA : le salon doit appartenir à l'org de la conversation (l'identifiant vient du modèle, cf. audit QI8). */
+export async function ensureThreadInOrg(orgId: string, threadId: string): Promise<ServiceResult<null>> {
+    const thread = await prisma.thread.findFirst({
+        where: { id: threadId, OR: [{ organizationId: orgId }, { workspace: { orgId } }] },
+        select: { id: true },
+    });
+    return thread ? ok(null) : fail(404, 'Salon introuvable dans cette organisation.');
+}
+
+/** Organisation réelle d'un salon (accueil ou espace). */
+async function threadOrgId(thread: { organizationId: string | null; workspaceId: string | null }): Promise<string | null> {
+    if (thread.organizationId) return thread.organizationId;
+    if (!thread.workspaceId) return null;
+    return (await prisma.workSpace.findUnique({ where: { id: thread.workspaceId }, select: { orgId: true } }))?.orgId ?? null;
+}
+
+/** Détail d'un salon (GET /threads/:threadId). */
+export async function getThread(userId: string, threadId: string): Promise<ServiceResult<Thread>> {
+    // membersId seul ne prouvait plus rien après une expulsion (audit QA2).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) return fail(404, 'Thread not found');
+
+    const thread = await prisma.thread.findFirst({ where: { id: threadId, membersId: { has: userId } } });
+    if (!thread) return fail(404, 'Thread not found');
+    return ok(parsePrismaThread(thread));
+}
+
+export interface UpdateThreadInput {
+    name?: string;
+    type?: 'text' | 'vocal';
+    index?: number;
+    categoryId?: string;
+    isReadOnly?: boolean;
+    writersId?: string[];
+    isPrivate?: boolean;
+}
+
+function emitThreadUpdated(orgId: string, thread: Thread): void {
+    const payload = { orgId, thread };
+    if (thread.isPrivate) {
+        thread.membersId.forEach(uid => io.to(`user:${uid}`).emit('thread:updated', payload));
+    } else {
+        io.to(`org:${orgId}`).emit('thread:updated', payload);
+    }
+}
+
+/**
+ * Modifie un salon (PATCH /threads/:threadId et socket `thread:update`). `expectedOrgId` : l'org annoncée
+ * par l'appelant (socket, outil IA), qui doit être celle du salon.
+ */
+export async function updateThread(
+    userId: string,
+    threadId: string,
+    input: UpdateThreadInput,
+    options: { expectedOrgId?: string } = {},
+): Promise<ServiceResult<Thread>> {
+    const existing = await prisma.thread.findUnique({
+        where: { id: threadId },
+        select: { organizationId: true, workspaceId: true, ownerId: true, isPrivate: true },
+    });
+    if (!existing) return fail(404, 'Thread not found');
+    if (options.expectedOrgId && (await threadOrgId(existing)) !== options.expectedOrgId) return fail(403, 'Interdit.');
+
+    // Accès réel au salon (privé, espace) avant toute gestion : un porteur
+    // de THREAD_MANAGE renommait un salon privé dont il n'était pas membre
+    // et en recevait la liste des membres (audit QA13).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) return fail(access.status, access.error);
+    const perm = access.perm;
+    // Le créateur gère toujours son thread ; THREAD_MANAGE porte sur ceux des autres.
+    const isThreadOwner = existing.ownerId === userId;
+    if (!perm.isOwner && !isThreadOwner && !perm.permissions['THREAD_MANAGE']) {
+        return fail(403, 'Forbidden: You do not have permission to update this thread');
+    }
+
+    // Changer la confidentialité n'est pas une opération de gestion
+    // ordinaire : réservé au propriétaire du salon et de l'organisation
+    // (audit P19) ; le rendre privé demande en plus THREAD_CREATE_PRIVATE.
+    if (input.isPrivate !== undefined && input.isPrivate !== existing.isPrivate) {
+        if (!isThreadOwner && !perm.isOwner) {
+            return fail(403, 'Seul le propriétaire du salon peut changer sa confidentialité');
+        }
+        if (input.isPrivate && !perm.isOwner && !perm.permissions['THREAD_CREATE_PRIVATE']) {
+            return fail(403, 'Vous ne pouvez pas rendre ce thread privé');
+        }
+    }
+
+    // La catégorie doit appartenir au même conteneur que le salon (audit P19).
+    if (input.categoryId) {
+        const category = await prisma.category.findFirst({
+            where: existing.workspaceId
+                ? { id: input.categoryId, workspaceId: existing.workspaceId }
+                : { id: input.categoryId, organizationId: existing.organizationId ?? undefined },
+            select: { id: true },
+        });
+        if (!category) return fail(400, 'Catégorie invalide pour ce salon');
+    }
+
+    const thread = await prisma.thread.update({
+        where: { id: threadId },
+        data: {
+            ...(input.name && { name: input.name }),
+            ...(input.type && { type: input.type }),
+            ...(input.index !== undefined && { index: input.index }),
+            ...(input.categoryId && { categoryId: input.categoryId }),
+            ...(input.isReadOnly !== undefined && { isReadOnly: input.isReadOnly }),
+            ...(input.isPrivate !== undefined && { isPrivate: input.isPrivate }),
+            ...(input.writersId && { writersId: input.writersId }),
+        },
+    });
+
+    const response = parsePrismaThread(thread);
+    const orgIdToEmit = await threadOrgId(thread);
+    if (orgIdToEmit) emitThreadUpdated(orgIdToEmit, response);
+    return ok(response);
+}
+
+/** Supprime un salon et ses messages (DELETE /threads/:threadId et socket `thread:delete`). */
+export async function deleteThread(userId: string, threadId: string, options: { expectedOrgId?: string } = {}): Promise<ServiceResult<null>> {
+    // Accès réel au salon + surcharges de son espace (audit QA13).
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) return fail(access.status, access.error);
+    const perm = access.perm;
+
+    const thread = await prisma.thread.findUnique({
+        where: { id: threadId },
+        select: { organizationId: true, workspaceId: true, ownerId: true },
+    });
+
+    // Le créateur supprime toujours son thread ; THREAD_DELETE porte sur ceux des autres.
+    if (thread && !perm.isOwner && thread.ownerId !== userId && !perm.permissions['THREAD_DELETE']) {
+        return fail(403, 'Forbidden: You do not have permission to delete this thread');
+    }
+    if (!thread) return fail(404, 'Thread not found');
+    const orgIdToEmit = await threadOrgId(thread);
+    if (options.expectedOrgId && orgIdToEmit !== options.expectedOrgId) return fail(403, 'Interdit.');
+
+    // La cascade supprime les lignes Message et StoredFile, jamais les blobs
+    // chiffrés sur disque : fileManager.deleteFile() d'abord.
+    const attachments = await prisma.storedFile.findMany({ where: { message: { threadId } }, select: { id: true } });
+    for (const file of attachments) {
+        await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /threads] Failed to delete attachment file', file.id, err));
+    }
+
+    await prisma.thread.delete({ where: { id: threadId } });
+
+    if (orgIdToEmit) io.to(`org:${orgIdToEmit}`).emit('thread:deleted', { threadId, orgId: orgIdToEmit });
+    return ok(null);
+}
+
+/**
+ * Retire l'accès de membres à un salon privé (outil `remove_thread_members`) : même droit que la
+ * modification du salon, le propriétaire du salon reste, les clés de salon des retirés sont supprimées.
+ */
+export async function removeThreadMembers(userId: string, threadId: string, userIds: string[]): Promise<ServiceResult<Thread>> {
+    const existing = await prisma.thread.findUnique({
+        where: { id: threadId },
+        select: { ownerId: true, isPrivate: true, membersId: true, writersId: true },
+    });
+    if (!existing) return fail(404, 'Thread not found');
+
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) return fail(access.status, access.error);
+    const perm = access.perm;
+    if (!perm.isOwner && existing.ownerId !== userId && !perm.permissions['THREAD_MANAGE']) {
+        return fail(403, 'Forbidden: You do not have permission to update this thread');
+    }
+    // Dans un salon public, l'accès suit celui de l'espace : il n'y a pas d'accès individuel à retirer.
+    if (!existing.isPrivate) return fail(400, "Seul l'accès à un salon privé peut être retiré");
+    if (userIds.includes(existing.ownerId)) return fail(400, 'Le propriétaire du salon ne peut pas en être retiré');
+
+    const removed = new Set(userIds);
+    const [thread] = await prisma.$transaction([
+        prisma.thread.update({
+            where: { id: threadId },
+            data: {
+                membersId: existing.membersId.filter(id => !removed.has(id)),
+                writersId: existing.writersId.filter(id => !removed.has(id)),
+            },
+        }),
+        prisma.threadKey.deleteMany({ where: { threadId, userId: { in: userIds } } }),
+    ]);
+
+    for (const id of userIds) {
+        invalidateUserPermissions(id);
+        io.in(`user:${id}`).socketsLeave(`thread:${threadId}`);
+    }
+    const response = parsePrismaThread(thread);
+    const orgIdToEmit = await threadOrgId(thread);
+    if (orgIdToEmit) {
+        emitThreadUpdated(orgIdToEmit, response);
+        // Les retirés perdent le salon de leur liste : l'event ne leur est plus adressé par la liste des membres.
+        for (const id of userIds) io.to(`user:${id}`).emit('thread:deleted', { threadId, orgId: orgIdToEmit });
+    }
+    return ok(response);
+}
