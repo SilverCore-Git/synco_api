@@ -106,7 +106,10 @@ describe('find_tools', () => {
         expect(r.tools[0]?.name).toBe('delete_task');
         expect(r.tools[0]?.parameters).toBeDefined();
         expect(r.tools[0]?.note).toContain('propose_actions');
-        expect(findTools({ domain: 'reports' }).tools.map((t) => t.name).sort()).toEqual(['create_email_report', 'list_email_reports']);
+        // Sous-ensemble : chaque lot L15 ajoute des outils à son domaine.
+        const reports = findTools({ domain: 'reports' }).tools;
+        expect(reports.map((t) => t.name)).toEqual(expect.arrayContaining(['create_email_report', 'list_email_reports']));
+        expect(reports.every((t) => getToolSpec(t.name)?.domain === 'reports')).toBe(true);
         expect(findTools({ query: 'zzzzinconnu' }).tools).toEqual([]);
     });
 
@@ -121,7 +124,8 @@ describe('find_tools', () => {
         const withExcluded: ToolSpec[] = [...toolRegistry, ...excluded.map((name) => ({ ...personal, name, keywords: ['secret'] }))];
         expect(registryProblems(withExcluded, excluded).length).toBe(2);
         expect(buildToolManifest(withExcluded, excluded).some((e) => excluded.includes(e.name))).toBe(false);
-        expect(findTools({ query: 'secret' }, withExcluded, { excluded }).tools).toEqual([]);
+        // De vrais outils peuvent parler de « secret » (webhooks) : seuls les exclus doivent être absents.
+        expect(findTools({ query: 'secret' }, withExcluded, { excluded }).tools.some((t) => excluded.includes(t.name))).toBe(false);
     });
 
     test('find_tools respecte deny de l’org et device_only du runtime (M5)', () => {
