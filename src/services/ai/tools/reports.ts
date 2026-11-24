@@ -44,7 +44,7 @@ const createWebhookParams = z.object({
     spaceId: id,
     name: z.string().min(1).max(256),
     description: z.string().max(1024).optional(),
-    targetChannelId: id.optional(),
+    targetChannelId: id,
     permissions: webhookPermissions.optional(),
     e2eeEnabled: z.boolean().optional(),
     requireSignature: z.boolean().optional(),
@@ -281,7 +281,7 @@ export const reportsTools: ToolSpec[] = [
         keywords: ['webhook', 'créer', 'intégration', 'hook', 'salon'],
         core: false,
         runtime: 'yes',
-        description: WEBHOOK_NOTE + "Créer un webhook entrant dans un espace, avec un salon de destination et les droits du webhook "
+        description: WEBHOOK_NOTE + "Créer un webhook entrant dans un espace, avec le salon de destination (obligatoire : le webhook ne publiera que dans ce salon, auquel son créateur doit avoir accès) et les droits du webhook "
             + "(send_messages, send_embeds, send_attachments). La signature HMAC est exigée par défaut ; ne la désactive jamais sans demande explicite. "
             + "Réservé aux porteurs de ORG_WEBHOOKS ; cet outil n'accorde aucun droit.",
         parameters: createWebhookParams,

@@ -120,8 +120,8 @@ run('outils Rapports et Webhooks : refus identiques à ceux des routes', () => {
 
     test('sans ORG_WEBHOOKS (membre, non-membre), create_webhook et list_webhooks échouent comme les routes', async () => {
         for (const userId of [MEMBER, OUTSIDER]) {
-            const viaRoute = await route(userId, 'POST', `space/${SPACE}/webhooks`, { name: 'x' });
-            const viaTool = await callTool('create_webhook', userId, { spaceId: SPACE, name: 'x' });
+            const viaRoute = await route(userId, 'POST', `space/${SPACE}/webhooks`, { name: 'x', targetChannelId: THREAD });
+            const viaTool = await callTool('create_webhook', userId, { spaceId: SPACE, name: 'x', targetChannelId: THREAD });
             expect(viaRoute.status).toBe(403);
             expect(viaTool.ok).toBe(false);
             if (!viaTool.ok) expect(viaTool.status).toBe(403);
@@ -136,7 +136,7 @@ run('outils Rapports et Webhooks : refus identiques à ceux des routes', () => {
     });
 
     test('un espace d’une autre org est inconnu pour create_webhook', async () => {
-        const r = await callTool('create_webhook', OWNER2, { spaceId: SPACE, name: 'x' }, ORG2);
+        const r = await callTool('create_webhook', OWNER2, { spaceId: SPACE, name: 'x', targetChannelId: THREAD }, ORG2);
         expect(r.ok).toBe(false);
         if (!r.ok) expect(r.status).toBe(404);
         expect(await prisma.webhook.count({ where: { workspaceId: SPACE } })).toBe(0);
