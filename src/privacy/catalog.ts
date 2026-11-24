@@ -190,7 +190,7 @@ export const DATA_CATALOG = [
         },
         earlyDeletion: ['acceptation', "expiration ou épuisement d'un lien", "suppression du compte de l'invité"],
         purgeJob: 'org.expiredInvites', purgeStatus: 'running', processors: ['smtp'], export: 'metadata',
-        deletedBy: ["OrgInvite : privacy/accountDeletion.ts (suppression du compte), invitations à son adresse (comparaison en mémoire, champ chiffré) ; les liens qu'elle a créés restent jusqu'à leur expiration"],
+        deletedBy: ["OrgInvite : privacy/accountDeletion.ts (suppression du compte), invitations à son adresse (comparaison en mémoire, champ chiffré) ; les liens qu'elle a créés (OrgInvite.creatorId) sont supprimés avec son compte"],
         gaps: [
             { text: "Pas encore supprimées : invitations sans date d'expiration et invitations épuisées (le plafond de 30 jours des invitations ciblées n'est pas appliqué)", lot: 'R1' },
         ],
@@ -233,6 +233,7 @@ export const DATA_CATALOG = [
         },
         earlyDeletion: ['épuisement du lien'],
         purgeJob: 'org.expiredThreadInvites', purgeStatus: 'running', processors: [], export: 'none',
+        deletedBy: ['ThreadInvite : privacy/accountDeletion.ts, les liens créés par la personne (creatorId) sont supprimés avec son compte'],
     },
 
     // ───────────────────────── 2.3 Contenus ─────────────────────────

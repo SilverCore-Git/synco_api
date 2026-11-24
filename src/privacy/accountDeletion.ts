@@ -152,6 +152,10 @@ async function deleteLocalRows(db: Db, userId: string): Promise<void> {
         await tx.moderatorGrant.deleteMany({ where: { userId } });
         await deleteUserPolicyRows(tx, userId);
 
+        // Liens d'invitation créés par la personne (org et salon) : ils portent son identifiant, ils partent avec elle.
+        await tx.orgInvite.deleteMany({ where: { creatorId: userId } });
+        await tx.threadInvite.deleteMany({ where: { creatorId: userId } });
+
         // Historique des tâches de l'org : gardé (2 ans), sans l'identifiant de la personne (C2 §9 point 8).
         await tx.taskEvent.updateMany({ where: { actorId: userId }, data: { actorId: null } });
         await tx.taskEvent.updateMany({ where: { targetUserId: userId }, data: { targetUserId: null } });

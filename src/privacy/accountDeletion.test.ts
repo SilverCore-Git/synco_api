@@ -158,8 +158,18 @@ describe('effacement du compte (R2)', () => {
         fake.seed('orgInvite', { id: 'i-link', organizationId: 'o', creatorId: U, code: 'c', email: null });
         const report = await deleteAccount(U, { identity: 'required' }, deps);
         expect(report.invitesDeleted).toBe(1);
-        // Le lien sans adresse créé par la personne reste (gardé : encore valable pour l'org).
-        expect(rows('orgInvite').map((i) => i.id).sort()).toEqual(['i-link', 'i-other']);
+        // Le lien créé par la personne part aussi (il porte son identifiant) : voir le test suivant.
+        expect(rows('orgInvite').map((i) => i.id).sort()).toEqual(['i-other']);
+    });
+
+    test('liens d’invitation créés par la personne (org et salon) supprimés, ceux des autres gardés', async () => {
+        fake.seed('orgInvite', { id: 'oi-mine', organizationId: 'o', creatorId: U, code: 'm1', email: null });
+        fake.seed('orgInvite', { id: 'oi-other', organizationId: 'o', creatorId: OTHER, code: 'm2', email: null });
+        fake.seed('threadInvite', { id: 'ti-mine', threadId: 't', creatorId: U, code: 't1', expiresAt: new Date() });
+        fake.seed('threadInvite', { id: 'ti-other', threadId: 't', creatorId: OTHER, code: 't2', expiresAt: new Date() });
+        await deleteAccount(U, { identity: 'required' }, deps);
+        expect(rows('orgInvite').map((i) => i.id)).toEqual(['oi-other']);
+        expect(rows('threadInvite').map((i) => i.id)).toEqual(['ti-other']);
     });
 
     test('pagination des invitations : 1 200 lignes, toutes parcourues', async () => {
