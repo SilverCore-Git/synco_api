@@ -8,6 +8,7 @@ import { acceptOrgInvite, createOrgInviteLink, sendOrgInviteEmail, listOrgInvite
 import { publicProfileFields } from '@/utils/userProfile.js';
 import { setMemberRoles, type SvcOutcome } from '@/services/roleService.js';
 import { kickMember } from '@/services/membershipRevocation.js';
+import { publicUserData } from '@/services/presence.js';
 
 
 const router = Router();
@@ -69,7 +70,8 @@ router.get('/:orgId', async (req: Request, res: Response): Promise<void> => {
     });
 
     // Profil brut jamais renvoyé : seulement les blocs visibles dans cette org.
-    res.json(users.map(({ profile, job, ...u }) => ({ ...u, ...publicProfileFields({ profile, job }, orgId) })));
+    // `data` : liste blanche (statut vivant, message valide), jamais lastStatus ni les clés internes.
+    res.json(users.map(({ profile, job, data, ...u }) => ({ ...u, data: publicUserData(data), ...publicProfileFields({ profile, job }, orgId) })));
 
   } 
   catch (error) {
