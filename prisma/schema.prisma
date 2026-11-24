@@ -1613,6 +1613,10 @@ model AiChatSession {
   events         AiChatSessionEvent[]
   /// Plans d'action proposés dans cette conversation (L03g, 12 §13)
   actionPlans    AiActionPlan[]
+  /// Fichiers texte envoyés par l'agent (L03j, 13 §4)
+  artifacts      AiChatArtifact[]
+  /// Artefacts déposés dans la conversation, orphelins compris ; ne redescend jamais (plafond de 20, 13 §4.2)
+  artifactCount  Int       @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1959,6 +1963,27 @@ model AiActionPlanAction {
   @@id([planId, n])
   @@index([planId, state])
   @@map("ai_action_plan_actions")
+}
+
+/// Fichier texte remis par l'agent (L03j ; synco_ai_runtime/docs/plan/13 §4). Aucune colonne en clair hormis l'identifiant,
+/// la longueur du chiffré et la date : nom, extension, empreinte, contenu sont sous la clé de conversation.
+model AiChatArtifact {
+  pk         String        @id @default(cuid())
+  sessionId  String
+  session    AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// UUID v4 tiré par le worker ; unique dans la conversation seulement
+  artifactId String
+  /// gcm1: sous CK, 1 409 caractères au plus
+  meta       String        /// @encrypted
+  /// gcm1: sous CK, 349 569 caractères au plus
+  value      String        @db.Text /// @encrypted
+  /// longueur de `value` en caractères (pas la taille claire)
+  size       Int
+  createdAt  DateTime      @default(now())
+
+  @@unique([sessionId, artifactId])
+  @@index([sessionId, createdAt])
+  @@map("ai_chat_artifacts")
 }
 
 // ============================================

@@ -98,9 +98,9 @@ export interface RuntimeChannelAuth {
 const AUTH_FAILURE_CODES: ReadonlySet<RuntimeChannelErrorCode> = new Set(['rt_sig_missing', 'rt_clock_skew', 'rt_unknown', 'rt_revoked', 'rt_sig_invalid', 'rt_replay', 'invalid_body']);
 
 const TRANSCRIPT_PATH = /^\/api\/runtime\/v1\/conversations\/[^/?]+\/transcript(?:\?|$)/;
-const PLAN_CREATE_PATH = /^\/api\/runtime\/v1\/conversations\/[^/?]+\/plans(?:\?|$)/;
+const PLAN_CREATE_PATH = /^\/api\/runtime\/v1\/conversations\/[^/?]+\/(?:plans|artifacts)(?:\?|$)/;
 
-/** Plafond de corps de la route (04 §1) : 8 Mio pour PUT …/transcript, 1 Mio pour POST …/plans (PC61), 256 Kio ailleurs. */
+/** Plafond de corps de la route (04 §1) : 8 Mio pour PUT …/transcript, 1 Mio pour POST …/plans (PC61) et POST …/artifacts (13 §4.2), 256 Kio ailleurs. */
 export function runtimeBodyLimit(method: string, path: string): number {
     const m = method.toUpperCase();
     if (m === 'PUT' && TRANSCRIPT_PATH.test(path)) return RUNTIME_TRANSCRIPT_BODY_LIMIT_BYTES;

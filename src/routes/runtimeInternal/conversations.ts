@@ -21,6 +21,7 @@ import {
     releaseBodySchema,
     type AuthorizedConversation,
 } from '@/services/aiRuntime/conversationLease.js';
+import { depositArtifact } from '@/services/aiRuntime/artifactService.js';
 import { agentResult, createPlan, depositInbox, getPlanViewForRuntime } from '@/services/aiRuntime/actionPlanService.js';
 import { agentResultSchema, createPlanSchema, planRefSchema, refsMapSchema } from '@/services/aiRuntime/actionPlanSchemas.js';
 import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
@@ -49,6 +50,7 @@ import { PUSH_STATUS } from '@/services/aiRuntime/conversationState.js';
  *   POST   /conversations/:sessionId/tools/:name/execute    S+A  outil server (04 §5) ; `plan: { planId, n }` : verrou des plans (12 §8.4)
  *   POST   /conversations/:sessionId/plans                  S+A  transcript + plan d'action, une transaction (12 §12.2, corps ≤ 1 Mio)
  *   GET    /conversations/:sessionId/plans/:planId          S+A  PlanView
+ *   POST   /conversations/:sessionId/artifacts              S+A  dépôt d'un fichier chiffré (13 §5.1, corps ≤ 1 Mio) ; 201, rejeu identique 200
  *   POST   /conversations/:sessionId/plans/:planId/agent-result  S+A  résultat de phase d'agent (12 §8.3)
  *   POST   /conversations/:sessionId/push                   S+A  notification sans contenu, une par entrée d'état (≤ 6 / min)
  *
@@ -211,6 +213,13 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
         const r = await agentResult(ctx, getRuntimeContext(req).runtimeId, conv, planId, body.data);
         if (!r.ok) return sendL03Error(res, r.code);
         res.json(r.value);
+    });
+
+    // Artefacts (13 §5.1) : dépôt seulement, aucune lecture côté runtime. Corps ≤ 1 Mio (runtimeBodyLimit).
+    sa('/conversations/:sessionId/artifacts', 'post', async (req, res, ctx, conv) => {
+        const r = await depositArtifact(ctx, getRuntimeContext(req).runtimeId, conv, getRuntimeContext(req).body);
+        if (!r.ok) return sendL03Error(res, r.code);
+        res.status(r.value.created ? 201 : 200).json({ id: r.value.id });
     });
 
     sa('/conversations/:sessionId/push', 'post', async (req, res, ctx, conv) => {

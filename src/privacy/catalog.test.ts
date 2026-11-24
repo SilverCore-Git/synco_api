@@ -47,9 +47,9 @@ function anchorsOf(entry: DataType): RetentionAnchor[] {
 }
 
 describe('catalogue : forme', () => {
-    test('74 types : 58 en base (§2.1 à §2.6), 16 hors base (§2.7)', () => {
-        expect(entries.length).toBe(74);
-        expect(entries.map((entry) => entry.ref)).toEqual(Array.from({ length: 74 }, (_, i) => i + 1));
+    test('75 types : 59 en base (§2.1 à §2.6, puis 75 pour les artefacts), 16 hors base (§2.7)', () => {
+        expect(entries.length).toBe(75);
+        expect(entries.map((entry) => entry.ref)).toEqual(Array.from({ length: 75 }, (_, i) => i + 1));
         expect(entries.filter((entry) => entry.theme === 'outside').map((entry) => entry.ref)).toEqual(
             Array.from({ length: 16 }, (_, i) => i + 59),
         );

@@ -3,6 +3,7 @@ import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.js';
 import { registerPlanRoutes } from './aiRuntimePlans.js';
+import { registerArtifactRoutes } from './aiRuntimeArtifacts.js';
 import { depositInbox } from '@/services/aiRuntime/actionPlanService.js';
 import { switchToLocal, switchToRuntime, switchToRuntimeSchema } from '@/services/aiRuntime/conversationLifecycle.js';
 import { ID_PATTERN, inboxFrameSchema } from '@/services/aiRuntime/conversationValidation.js';
@@ -108,6 +109,9 @@ export function createAiRuntimeSessionsRouter(deps: ConversationDeps = defaultCo
 
     // Plans d'action (12 §12.1) : GET plan, decision, claim, progress, stop.
     registerPlanRoutes(router, deps);
+
+    // Artefacts (13 §5.2) : liste et lecture, propriétaire seulement.
+    registerArtifactRoutes(router, deps);
 
     return router;
 }

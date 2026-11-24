@@ -43,6 +43,8 @@ export const delegationDepositLimiter = new SlidingWindowLimiter(10, 60 * 60 * 1
 export const entriesAddLimiter = new SlidingWindowLimiter(3, 15 * 1000);
 /** 09 §4 : boîte de réception, 20 dépôts / 10 s par conversation. */
 export const inboxDepositLimiter = new SlidingWindowLimiter(20, 10 * 1000);
+/** 13 §5.1 : dépôt d'artefacts, 10 / min par conversation (en plus du limiteur du canal). */
+export const artifactDepositLimiter = new SlidingWindowLimiter(10, 60 * 1000);
 /**
  * Push demandé par le runtime (07 §7). Révisé par L03d (Q19 / PC21 : « quand l'agent pose une question,
  * on a une notification ») : la limite de 09 §4 (1 / 30 s par conversation, tous types confondus)
