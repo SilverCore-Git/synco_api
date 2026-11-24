@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import type { RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import { FakeDb, type Row } from '@/services/aiRuntime/conversationTestkit.js';
 import { allowAutonomy, call, makeTestDeps, startChannelApp, startUserApp, type Recorded, type TestDepsOptions, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, encMessage, gcm1, seedWorld } from '@/services/aiRuntime/conversationFixtures.js';

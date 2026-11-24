@@ -1593,3 +1593,25 @@ Voir le compte rendu du lot. Mutation : retirer `userId` de la recherche de conv
 
 ### **Prochaines Étapes**
 1. `prisma db push` (`ai_chat_artifacts`, `ai_chat_sessions.artifactCount`) ; tant qu'il n'est pas fait, tout test avec base qui lit `AiChatSession` en entier échoue.
+
+---
+
+## 📅 **2026-11-24 - Lot L15-0 (API) : socle des outils de l'agent**
+
+**Statut** : ✅ **TERMINÉ**
+
+### **Changements**
+- `ToolSpec` étendu (`services/ai/toolSpec.ts`) : `domain`, `risk`, `defaultPolicy`, `keywords`, `core`, `runtime`, `untrusted?` ; `RuntimeToolSpec` (champs du catalogue facultatifs) pour le runtime et les tests.
+- `toolRegistry.ts` ne fait que concaténer `services/ai/tools/<domaine>.ts` (13 fichiers, vides sauf les 20 outils existants déplacés à l'identique + `find_tools`) et vérifie l'unicité et l'absence d'outil exclu au chargement.
+- `toolManifest.ts` : manifeste `{ version, tools }` (SHA-256 du manifeste canonique complet), `GET /ai/tools?domain=&core=1`. `toolSearch.ts` : `find_tools` (mots sur nom, description, mots-clés ; 20 résultats au plus ; schémas inclus ; mention « à proposer par propose_actions »).
+- PC87 : `EXCLUDED_TOOL_NAMES` (EX-1 à EX-18) retirés du manifeste, de `find_tools` et de `getToolSpec`.
+- PC86/PC89 : `toolPolicyGuard.ts` refuse `auto` sur un outil R3/R4/RP ou inconnu à l'écriture de la config IA (`applyAiConfigUpdate`, 400) ; `effectiveToolPolicy` retombe sur `ask` pour un `auto` déjà enregistré sur un sensible et rend `auto` par défaut pour un R2p.
+- Enveloppe `<untrusted source="…">` (`untrusted.ts`) : balises du contenu neutralisées ; `messagesForModel` enveloppe les résultats des outils déclarés `untrusted` ; prompt système mis à jour.
+
+### **Vérifications**
+type-check : 4 lignes d'erreur dans 4 fichiers non touchés (préexistantes). `bun test` : 1534 réussis, 0 échec (1516 avant).
+
+### **Prochaines Étapes**
+1. Les lots L15a… n'écrivent que leur `tools/<domaine>.ts`. 2. Charger les outils découverts par `find_tools` dans l'ensemble de la conversation (L16).
+
+**Corrections L15-0 après revue** : contrôles du registre au chargement (sensible en auto, exception web fermée, MP `device_only`, `thirdPartyText` ⇒ `untrusted`), neutralisation de tous les chevrons, `400 tool_policy_sensitive_auto`, inconnu en auto retiré, `find_tools` filtré (deny, `device_only`), manifeste du runtime versionné sans `device_only`. `EXCLUDED_TOOL_NAMES` vide : le catalogue ne nomme aucun outil exclu. `bun test` : 1541 réussis.

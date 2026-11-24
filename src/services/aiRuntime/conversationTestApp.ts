@@ -1,7 +1,7 @@
 import express, { type NextFunction, type Request, type RequestHandler, type Response, type Router } from 'express';
 import type { Server } from 'http';
 import type { PermissionResult } from '@/utils/getPermission.js';
-import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import type { RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import type { ConversationDeps, FeatureDecision, PolicyFeature, PushType, SessionStatusSocketPayload, ThreadEnvelopeResetPayload, UploadTransferResult } from './conversationDeps.js';
 import type { CreateTransferInput } from '@/cdn/cdnTransfers.js';
 import { createThread, type ThreadCreationDeps } from '@/services/threadCreationService.js';
@@ -151,7 +151,10 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         async sendPush(userId, type, data) {
             recorded.pushes.push({ userId, type, data });
         },
-        getToolSpec: async (name) => tools.find((t) => t.name === name),
+        // `create_thread` et `create_file` (outils des routes rt1/CDN) : leur vraie spécification sert de repli, un outil
+        // inconnu n'étant jamais `auto` effectif.
+        getToolSpec: async (name) => tools.find((t) => t.name === name)
+            ?? (name === 'create_thread' || name === 'create_file' ? (await import('@/services/ai/toolRegistry.js')).getToolSpec(name) : undefined),
         listTools: async () => tools,
         sessionAuthorization: options.sessionAuthorization ?? permissiveSessionAuthorization(fake),
         createThread: (creator, target, body) => createThread(creator, target, body, threadDeps),

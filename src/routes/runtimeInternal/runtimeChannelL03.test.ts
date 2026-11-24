@@ -4,7 +4,7 @@ import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
 import { allowAutonomy, call, makeTestDeps, startChannelApp, type Recorded, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, encMessage, gcm1, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
 import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
-import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import type { RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import { createRuntimeConversationsRouter } from './conversations.js';
 import { createRuntimeDelegationsRouter } from './delegations.js';
 import { createRuntimeE2eeRouter } from './e2ee.js';
@@ -27,7 +27,7 @@ const tools: ToolSpec[] = [
     {
         name: 'list_things', description: 'test', parameters: z.object({ q: z.string().optional() }), category: 'server', mutating: false,
         execute: async (ctx) => {
-            executed.push(ctx);
+            executed.push({ orgId: ctx.orgId, userId: ctx.userId, args: ctx.args });
             return { ok: true, data: { items: [] } };
         },
     },
@@ -35,7 +35,7 @@ const tools: ToolSpec[] = [
     {
         name: 'delete_everything', description: 'interdit par la politique', parameters: z.object({}), category: 'server', mutating: true,
         execute: async (ctx) => {
-            executed.push(ctx);
+            executed.push({ orgId: ctx.orgId, userId: ctx.userId, args: ctx.args });
             return { ok: true, data: null };
         },
     },
@@ -591,7 +591,7 @@ describe('outils et push (04 §5, 07 §7)', () => {
 
     test('manifeste et exécution avec l’utilisateur et l’org DE L’AUTORISATION, bail courant exigé', async () => {
         const m = await call(url('/conversations/conv-a/tools'), 'GET', R1A);
-        expect((m.body as Array<{ name: string }>).map((t) => t.name)).toEqual(['list_things', 'search_messages', 'delete_everything']);
+        expect((m.body as { version: string; tools: Array<{ name: string }> }).tools.map((t) => t.name)).toEqual(['list_things', 'search_messages', 'delete_everything']);
         const epoch = await lease();
         const r = await exec('list_things', { leaseEpoch: epoch, args: { q: 'x' } });
         expect(r.body).toEqual({ ok: true, data: { items: [] } });

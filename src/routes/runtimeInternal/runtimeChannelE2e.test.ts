@@ -18,7 +18,7 @@ import {
     type ChannelServer,
 } from '@/services/aiRuntime/runtimeChannelE2eKit.js';
 import type { ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
-import type { ToolSpec } from '@/services/ai/toolRegistry.js';
+import type { RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import { createRuntimeInternalRouter } from './index.js';
 import { createRuntimeChannelRouter } from './runtime.js';
 import { createRuntimeDelegationsRouter } from './delegations.js';
