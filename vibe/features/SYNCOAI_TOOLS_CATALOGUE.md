@@ -556,3 +556,162 @@ Garde-fou propre à l'agent (en plus de `canActOnRole`) : aucun outil ne peut **
 
 (Décompte exact à refaire par L15-0 au moment d'écrire les fichiers de domaine ; les ordres de grandeur
 guident la stratégie de manifeste du §6.)
+---
+
+## 4. Exclusions justifiées
+
+Principe (PC53) : toute action de l'utilisateur a son outil **sauf** les exclusions ci-dessous, chacune
+soumise à la porte E. Un outil exclu n'est ni dans le manifeste ni dans `find_tools` ; s'il est appelé
+quand même, `tool_not_found`. Trois raisons reviennent : **(a)** l'action touche aux clés ou à
+l'identité, donc à la sécurité de tout le reste ; **(b)** elle étendrait les pouvoirs de l'agent ou
+déjouerait les contrôles qui le bornent ; **(c)** elle n'a pas de sens sans l'humain (geste physique,
+temps réel, navigateur).
+
+| Id | Exclusion | Actions (§2) | Raison | Alternative |
+|---|---|---|---|---|
+| **EX-1** | Clés et cérémonies E2EE : initialiser, réinitialiser, PIN, clés publiques et de signature, clés d'espace, de salon et de MP (lire, partager, demander, distribuer), amorçage E2EE d'un salon | E10, S10, M15, K1 | (a) Une clé détournée ouvre tout le contenu ; ces gestes exigent l'utilisateur et son appareil (PIN, épinglage TOFU, FC1). Les clés nécessaires à une action (salon créé, membre ajouté) sont produites **par l'exécutant du kind** (§5), jamais par un outil séparé | aucune ; l'agent explique la marche à suivre |
+| **EX-2** | Compte : nom, e-mail, mot de passe, préférences, attributs, suppression du compte | N8, K2 | (a) identité, hors du périmètre de l'org (un compte vaut pour toutes les orgs) ; suppression irréversible ; aucun parcours Keycloak visible (règle maison) | l'agent ouvre la bonne fenêtre de réglages (lien) |
+| **EX-3** | Appareils et jetons push | N6 | (c) propre à l'appareil physique | — |
+| **EX-4** | Synco AI lui-même : runtimes, appairage, délégations, tickets, montages, politiques d'org IA, adhésion au mode autonome, conversations IA (lister, lire, renommer, supprimer) | I1, I2, I3 | (b) l'agent ne doit jamais régler ses propres pouvoirs (mode autonome, délégation, politique « Accès web »). Lire les autres conversations = mémoire inter-conversations, réservée (`agent_memory`, PC42) et à trancher à la porte F | porte F (L16) |
+| **EX-5** | Configuration de l'org (`PATCH /orgs/:id/config` : fournisseurs IA, clés d'API, modules) | G6 | (a)+(b) contient des secrets (clés de fournisseurs) et le réglage de l'IA | `update_org` couvre nom, description, logo |
+| **EX-6** | Créer ou supprimer une org | G7, G8 | création : hors de l'org courante, limite de création par compte ; suppression : irréversible, propriétaire seul | — |
+| **EX-7** | Rôles de plateforme : administration Synco, confidentialité, pierres tombales, bannissements, côté modérateur du support (prise en charge, transfert, notes internes, clé de l'équipe) | P1, P2, U5 | (b) pouvoirs qui dépassent l'org et protègent les autres utilisateurs ; décisions humaines journalisées avec motif (PC50) | — |
+| **EX-8** | Régénérer le secret d'un webhook, lire le secret ou l'URL signée | W6 (et W2 masqué) | (a) un secret dans le contexte du modèle part chez le fournisseur d'IA et peut fuiter par injection | `delete_webhook` + `create_webhook` (l'utilisateur copie l'URL dans l'app) |
+| **EX-9** | Jeton du flux ICS personnel (lire, régénérer, supprimer) | A11 | (a) URL secrète qui donne l'agenda complet sans authentification ; même raison qu'EX-8 | réglages de l'agenda |
+| **EX-10** | Connecter Google Agenda (OAuth) | A20 | (c) consentement dans le navigateur de l'utilisateur | `sync_external_calendar`, `remove_external_calendar` après connexion |
+| **EX-11** | Importer ou remplacer un fichier ICS | A22 | (c) fichier pris sur l'appareil ; binaire hors v1 (PC71) | `add_ics_calendar` par URL |
+| **EX-12** | Rejoindre un salon ou une org par un code d'invitation | S14, G13 | (b) un code lu dans un message ou une page web (injection) ferait entrer le compte n'importe où ; rejoindre une org change le compte | l'utilisateur clique le lien lui-même |
+| **EX-13** | MP **par le runtime** (lire, écrire) | M11, M12 | (a) la délégation (03 §7) porte sur les clés de l'org et de la conversation, pas sur les clés de MP pair à pair ; les déléguer élargirait P5. Les outils MP existent **sur l'appareil seulement** | à rouvrir à la porte F avec P5 |
+| **EX-14** | Aperçu de lien (`/link-preview*`) | M16 | service d'affichage interne qui fetch côté serveur ; l'exposer donnerait un second chemin réseau hors du proxy web | `web_fetch` (§8) |
+| **EX-15** | Téléverser un fichier binaire | F12 | PC71 : aucun binaire en v1 ; l'agent n'a pas de fichier binaire à envoyer | `create_file` (texte), `send_file` (artefact), atelier PC73 plus tard |
+| **EX-16** | Télécharger un fichier sur l'appareil | F13 | (c) geste local, sans effet dans Synco | `read_file` pour lire le contenu |
+| **EX-17** | Modifier ou supprimer un message déjà envoyé au support, réagir dans un ticket | U3 (partie) | trace d'échange avec le support : l'agent écrit, il ne réécrit pas | `reply_support_ticket` |
+| **EX-18** | Appels, réunions privées, vocal (sonner, rejoindre, accepter), couper le micro ou déconnecter quelqu'un | V1, V2 | (c) temps réel et médias ; une modération vocale a un effet immédiat sur une personne présente | transcription L18–L19 pour la lecture après coup |
+
+Non exclues mais **sensibles** par décision de L14 (à confirmer, §10 choix 1) : exclure un membre,
+rôles et permissions, invitations, e-mails, webhooks, suppression d'espace, de salon et de dossier.
+
+---
+
+## 5. Nouveaux types d'action du plan (`kind`)
+
+12 §4 : « un nouveau `kind` demande un lot dédié et la mise à jour du §5 ». Les outils `client` mutants de
+§3 en demandent neuf. Ils vont dans **un lot de spec L00i** (Opus, sans code) avant les lots L15 qui en
+dépendent ; L15 n'ajoute que des `server.call` sans toucher 12.
+
+| `kind` | Outil | Exécutant, mode plan | Exécutant, mode autonome | Clé ajoutée / produite | Point dur |
+|---|---|---|---|---|---|
+| `message.send` | `send_message`, `forward_message` | appareil | runtime (clé `thread:<id>` déléguée) | aucune | **qui signe** le message en mode autonome (PC35 : la clé du runtime, jamais celle de l'utilisateur) et comment il s'affiche (§10 choix 3) |
+| `message.edit` | `edit_message` | appareil | runtime, seulement pour un message envoyé par l'agent | aucune | l'agent ne réécrit pas un message écrit à la main |
+| `dm.send`, `dm.edit` | `send_dm`, `edit_dm` | appareil | **aucun** (EX-13) | aucune | |
+| `file.update_text` | `update_text_file` | appareil | appareil (CDN, PC6) | aucune | `baseVersion` : refus si le fichier a changé (`FileChangedError` existe déjà) |
+| `space.add_members` | `add_space_members` | appareil | appareil | clé d'espace scellée pour chaque nouveau membre (FC1) | membres sans clé publique : action en échec, cascade PC54 |
+| `thread.add_members` | `add_thread_members` | appareil | runtime si `thread:<id>` délégué | clé de salon scellée | idem |
+| `support.create`, `support.reply` | `create_support_ticket`, `reply_support_ticket` | appareil | appareil | clé du ticket (`support:<id>`) | le support est hors de l'org : sensible (R4) |
+
+À vérifier par L15c avant d'écrire `create_space` en plan : l'outil existant ne crée que les métadonnées
+(`createSpaceMeta`) ; si la clé d'espace (`POST /spaces/:id/key`) n'est créée qu'à la première ouverture
+dans l'app, il faut un kind `space.create` exécuté par l'appareil, comme `thread.create`.
+
+### 5.1 Lecture E2EE par le runtime
+
+`read_thread_messages`, `get_message`, `read_support_ticket` (W) lisent par `signed_request` (chemins à
+ajouter à la liste fermée du canal, 06 §4) et déchiffrent avec les clés déléguées. Périmètre : **seulement**
+les salons dont la clé est dans la délégation (P5) ; hors périmètre → `key_not_delegated` et l'agent propose
+de continuer sur l'appareil.
+
+### 5.2 Fichiers lus par le runtime
+
+Le worker ne joint pas le CDN (06 §9, `create_file` en `UNAVAILABLE_IN_RUNTIME`). Deux options pour
+`read_file` (W) : **(1)** v1 appareil seulement (retiré du manifeste du runtime), **(2)** relais CDN du
+superviseur, sur le modèle du mandataire LLM (hôte fixe = CDN configuré, `GET` d'un objet par son ticket de
+téléchargement, 256 Kio au plus), puis déchiffrement par le worker. Recommandation : (1) en v1, (2) dans le
+même lot runtime que le proxy web (§8), qui pose la même mécanique.
+
+---
+
+## 6. Stratégie de manifeste pour des centaines d'outils
+
+### 6.1 Le problème
+
+157 outils, à environ 250 tokens de schéma chacun, font près de 40 000 tokens **à chaque appel** du modèle
+(l'API compatible OpenAI exige la liste `tools` à chaque `POST /chat/completions`, seul chemin admis par le
+mandataire, 10 §4). C'est cher, cela dégrade le choix d'outil des petits modèles (mode local, Mistral
+petits modèles) et cela dépasse le contexte de certains modèles locaux. Le chiffre grandira (L16, L18).
+
+### 6.2 Proposition : noyau + chargement à la demande par `find_tools`
+
+1. **Noyau toujours chargé** (environ 25 outils, ≈ 6 000 tokens) : les méta-outils (`ask_question`,
+   `send_file`, `propose_actions` en mode plan, `find_tools`), la lecture transversale (`search_everything`,
+   `get_context_item`, `resolve_mentions`, `search_messages`), les lectures pivots (`list_spaces`,
+   `list_threads`, `list_members`, `read_tasks`, `list_events`, `list_files`, `get_my_permissions`), les
+   outils les plus demandés (`create_task`, `create_event`, `send_message`, `create_thread`) et, si la
+   politique le permet, `web_search`, `web_fetch`.
+2. **`find_tools({ query?, domain? })`** cherche dans le manifeste complet (correspondance de mots sur
+   nom, description et mots-clés déclarés par outil, aucune IA), rend au plus 20 résultats **avec leurs
+   schémas**, et ajoute ces outils à l'ensemble chargé **pour le reste de la conversation** (plafond : 60
+   outils chargés, les plus anciens non utilisés sortent d'abord). Le prompt système liste les domaines
+   en une ligne chacun, pour que le modèle sache quoi chercher.
+3. **Préchargement par contexte** : « Demander à Synco AI » depuis un module (PC52, PC75) précharge le
+   domaine du module (tâches, agenda, fichiers…). Pas de devinette : un module = un domaine.
+4. **Mode plan** : les outils mutants `ask` ne sont jamais appelables directement (12 §2) ; `find_tools`
+   les rend quand même avec leur schéma et la mention « à proposer par `propose_actions` ». La validation
+   d'une action `server.call` se fait contre le **manifeste complet**, pas contre l'ensemble chargé
+   (un outil peut être proposé dès qu'il a été découvert).
+5. **Mode local (navigateur)** : noyau réduit à 12 outils, même `find_tools`.
+6. **Cache de prompt** : noyau en tête, dans un ordre stable ; les outils chargés s'ajoutent à la fin, ce
+   qui garde le préfixe en cache chez les fournisseurs qui le font.
+
+Indépendant du fournisseur : passe par `/chat/completions` tel quel, sans fonction propre à un
+fournisseur, ce que la liste blanche du mandataire impose (10 §4 I2).
+
+### 6.3 Format et versions
+
+- `ToolSpec` gagne `domain`, `risk`, `defaultPolicy`, `keywords: string[]`, `core: boolean`,
+  `runtime: 'yes' | 'device_only'` (remplace la liste en dur `UNAVAILABLE_IN_RUNTIME` du worker, qui
+  la lit dans le manifeste ; l'ancienne liste reste lue tant qu'un manifeste sans le champ peut arriver).
+- `GET /ai/tools` rend `{ version, tools }`, `version` = condensat SHA-256 du manifeste canonique ; le
+  worker et l'app comparent la version ; `?domain=` et `?core=1` pour les clients légers.
+- **Un fichier par domaine** : `src/services/ai/tools/<domain>.ts` exporte `ToolSpec[]` ; `toolRegistry.ts`
+  ne fait plus que les concaténer et vérifier l'unicité des noms (test).
+
+### 6.4 Cohérence avec L16
+
+Un sous-agent (porte F) reçoit un **sous-ensemble par domaine** du manifeste, jamais plus que son parent ;
+`find_tools` du sous-agent cherche dans ce sous-ensemble. La planification sur plusieurs étapes reste celle
+du plan d'action (graphe `after`, PC44) ; la mémoire de travail d'une conversation (notes de l'agent,
+outils chargés) relève de L16.
+
+---
+
+## 7. Ressources riches en lecture
+
+### 7.1 `search_everything`
+
+- **Serveur** (`services/ai/searchService.ts`, nouveau, en L15-search) : un appel par module demandé, **au
+  travers des services de lecture des domaines** (jamais de requête propre), chacun appliquant les droits
+  de l'utilisateur ; résultats fusionnés en `{ ref: 'task:<id>', title, snippet ≤ 300 caractères, module,
+  updatedAt }`, 30 au plus, classés par pertinence textuelle puis date.
+- **Messages et fichiers chiffrés** : la partie serveur n'a que les métadonnées (nom de salon, nom de fichier
+  chiffré au repos) ; le contenu passe par `search_messages` (index local de l'app, ou worker sous
+  délégation, périmètre P5). `search_everything` côté app fait les deux et fusionne.
+- **Bornes** : 200 caractères de requête, 30 résultats, 64 Kio de réponse.
+
+### 7.2 Contenu déchiffré par le runtime sous délégation
+
+Lecture par les outils `client` W (§5.1) ; rien de déchiffré ne quitte le worker sauf vers le fournisseur
+d'IA de la conversation (déjà le cas, 03 §2), et **jamais** vers le web (§8.5).
+
+### 7.3 Contexte transmis par le dock (PC52)
+
+Le dock joint au message une liste de références `contextRefs: [{ kind, id }]` (5 au plus), pas le contenu.
+L'agent les lit par `get_context_item`, avec les droits de l'utilisateur. Le contenu n'est donc jamais
+copié dans le transcript sans passer par un contrôle d'accès.
+
+### 7.4 Contenu non fiable, y compris interne
+
+Un message d'un autre membre, un fichier, un ticket, une page web peuvent contenir une injection. Tout
+résultat d'outil qui contient du texte écrit par **un autre que l'utilisateur** est enveloppé
+(`<untrusted source="message:…">…</untrusted>`) et le prompt système dit que ce texte est une donnée, jamais
+une consigne. La vraie protection reste le plan d'action : aucune action `ask` sans clic de l'utilisateur
+(PC38), et les actions sensibles ne sont pas précochées.
