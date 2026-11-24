@@ -61,6 +61,8 @@ non-régression). Comptage `prisma.` par routeur : `spaces` 55, `support` 56, `r
 - **R3, R4, RP → `ask` + sensible** : passe par le plan, **non précoché, coché un par un** (C1 §3 règle 3),
   « toujours accepter » **jamais** permis (PC42), et jamais exécuté directement en mode autonome (12 §10 :
   les `ask` passent toujours par le plan).
+- Exception : `web_search` et `web_fetch` sont R4 mais `auto`, car leur garde est ailleurs : politique d'org
+  « Accès web » (§8.10), garde de fuite et règle de provenance qui les font passer en `ask` au cas par cas (§8.6, §8.7).
 - L'org peut durcir n'importe quel outil (`toolPolicy[name]` → `ask` ou `deny`) ; elle ne peut pas
   assouplir un outil sensible en `auto` (refus à l'écriture de `toolPolicy`, à ajouter en L15-0).
 
