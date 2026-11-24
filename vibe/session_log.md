@@ -1555,3 +1555,22 @@ type-check : 3 erreurs (préexistantes). `bun test` avec base : 1478 réussis, 0
 1. `prisma db push` (`deleted_subjects`).
 2. Générer la paire de clés, renseigner `PRIVACY_TOMBSTONES_SIGNING_KEY` (API) et `KEYGUARD_TOMBSTONES_URL` / `KEYGUARD_TOMBSTONES_PUBLIC_KEY` (keyguard) ; n'exposer la route qu'au réseau interne (R9).
 3. Surcharges de droits à l'expulsion d'une org (`revokeOrgMembership`) : non traitées (hors suppression de compte).
+
+---
+
+## 📅 **2026-11-24 - Lot R2 (API) : corrections de la revue de sécurité (2e passe)**
+
+**Statut** : ✅ **TERMINÉ**
+
+### **Changements**
+- Étapes externes bloquantes : si `delegations` ou `calendars` échoue, `deleteLocalRows` n'est pas lancée (ligne `User`, connexions et tombstone restent), `AccountDeletionIncomplete` est levée. `DELETE /users/me` répond alors 500 `deletion_incomplete` (plus de 200 silencieux) quand Keycloak est déjà supprimé.
+- Nouvelle tâche de maintenance `privacy.tombstoneReplay` (toutes les heures, 50 effacements par passage, sous le bail, `gate` avant chaque effacement) : appelle `replayTombstones(apply)`. Pas une purge de rétention : exemptée du contrôle « purgeJob du catalogue » (`purgeEngine.test.ts`).
+- Liens `OrgInvite` / `ThreadInvite` créés par la personne supprimés dans la transaction ; `Message.webhookCreatorId` mis à null ; `DMConversationKey` : copie de l'autre participant gardée, l'identifiant y reste (catalogue `keys.containers`).
+- `GET /api/internal/privacy/tombstones` : `Authorization: Bearer <PRIVACY_TOMBSTONES_TOKEN>` comparé en temps constant (empreintes SHA-256 + `timingSafeEqual`), 401 sinon, 503 sans secret ; liste signée gardée 5 minutes.
+- Suppression par un admin d'un identifiant inconnu (ni base ni Keycloak) : 404, sans tombstone (`accountKnown`, `identityExists`).
+
+### **Vérifications**
+type-check : 3 erreurs (préexistantes). `bun test` avec base : 1486 réussis, 0 échec, 5 ignorés (`pushTicket > refusé si falsifié ou absent` a échoué une fois sur un passage complet puis réussi 4 fois : test sensible au temps, étranger au lot).
+
+### **À configurer**
+`PRIVACY_TOMBSTONES_TOKEN` (API) et `KEYGUARD_TOMBSTONES_TOKEN` (keyguard) : même valeur, aléatoire (`openssl rand -base64 32`).
