@@ -119,7 +119,7 @@ export const tasksTools: ToolSpec[] = [
         category: 'server',
         mutating: false,
         // getTask(userId, orgId, taskId) : l'ordre des paramètres a déjà causé un échec silencieux (audit P26).
-        execute: run(getTaskParams, ({ orgId, userId }, a) => getTask(userId, orgId, a.taskId)),
+        execute: run(getTaskParams, ({ orgId, userId }, args) => getTask(userId, orgId, args.taskId)),
     },
     {
         name: 'update_task',

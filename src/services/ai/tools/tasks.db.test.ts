@@ -59,7 +59,7 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
         app.use(express.json());
         app.use((req: Request, _res: Response, next: NextFunction) => {
             const sub = req.header('x-test-user');
-            if (sub) (req as Request & { user?: { sub: string } }).user = { sub };
+            if (sub) Object.assign(req, { user: { sub } });
             next();
         });
         app.use('/api/tasks', tasksRouter);
