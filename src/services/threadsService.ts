@@ -203,3 +203,61 @@ export async function removeThreadMembers(userId: string, threadId: string, user
     }
     return ok(response);
 }
+
+export interface AddThreadMembersInput {
+    userIds: string[];
+    /** Clé du salon scellée pour chaque nouveau membre (étape faite par l'appareil, E2EE) ; enveloppe FC4 facultative. */
+    keys?: Array<{ userId: string; encryptedKey: string; commitment?: string; signature?: string }>;
+}
+
+/**
+ * Donne l'accès à un salon privé (POST /threads/:threadId/members, exécutant d'appareil du kind
+ * `thread.add_members`). Même droit que la modification du salon ; les nouveaux membres doivent appartenir
+ * à l'organisation (et à l'espace du salon). Une clé existante n'est jamais remplacée (audit QW5).
+ */
+export async function addThreadMembers(userId: string, threadId: string, input: AddThreadMembersInput): Promise<ServiceResult<Thread>> {
+    const existing = await prisma.thread.findUnique({
+        where: { id: threadId },
+        select: { ownerId: true, isPrivate: true, membersId: true, organizationId: true, workspaceId: true, workspace: { select: { orgId: true, membersId: true } } },
+    });
+    if (!existing) return fail(404, 'Thread not found');
+
+    const access = await requireThreadAccess(userId, threadId);
+    if (!access.ok) return fail(access.status, access.error);
+    const perm = access.perm;
+    if (!perm.isOwner && existing.ownerId !== userId && !perm.permissions['THREAD_MANAGE']) {
+        return fail(403, 'Forbidden: You do not have permission to update this thread');
+    }
+    // Dans un salon public, l'accès suit celui de l'espace : il n'y a pas d'accès individuel à donner.
+    if (!existing.isPrivate) return fail(400, "Seul l'accès à un salon privé peut être donné");
+
+    const userIds = [...new Set(input.userIds)];
+    const keys = input.keys ?? [];
+    if (keys.some(k => !userIds.includes(k.userId))) return fail(400, 'Une clé est destinée à un utilisateur hors de la liste');
+
+    const orgId = existing.organizationId ?? existing.workspace?.orgId;
+    if (!orgId) return fail(500, 'Organisation introuvable pour ce salon.');
+    if ((await prisma.orgMember.count({ where: { userId: { in: userIds }, organizationId: orgId } })) !== userIds.length) {
+        return fail(400, "Un ou plusieurs membres ne font pas partie de l'organisation");
+    }
+    if (existing.workspace && userIds.some(id => !existing.workspace!.membersId.includes(id))) {
+        return fail(400, "Un ou plusieurs membres ne font pas partie de l'espace");
+    }
+
+    const membersId = [...new Set([...existing.membersId, ...userIds])];
+    const [thread] = await prisma.$transaction([
+        prisma.thread.update({ where: { id: threadId }, data: { membersId } }),
+        prisma.threadKey.createMany({
+            data: keys.map(k => ({
+                threadId, userId: k.userId, encryptedKey: k.encryptedKey, creatorId: userId,
+                commitment: k.commitment ?? null, signature: k.signature ?? null,
+            })),
+            skipDuplicates: true,
+        }),
+    ]);
+
+    userIds.forEach(invalidateUserPermissions);
+    const response = parsePrismaThread(thread);
+    emitThreadUpdated(orgId, response);
+    return ok(response);
+}

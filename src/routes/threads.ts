@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { z } from 'zod';
 import * as validators from '../validators/index.js';
 import { prisma } from '@/lib/prisma.js';
 import { validateRequest } from '../middleware/validation.js';
@@ -6,7 +7,7 @@ import { Thread } from '@/types/types.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import getPermission from '@/utils/getPermission.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
-import { getThread, updateThread, deleteThread } from '@/services/threadsService.js';
+import { getThread, updateThread, deleteThread, addThreadMembers } from '@/services/threadsService.js';
 import { createThread } from '@/services/threadCreationService.js';
 import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 
@@ -283,6 +284,38 @@ router.patch(
     }
   }
 );
+
+// POST /api/threads/:threadId/members - Donner l'accès à un salon privé (clé du salon scellée par l'appelant)
+const addThreadMembersSchema = z.object({
+  userIds: z.array(z.string().min(1).max(64)).min(1).max(100),
+  keys: z.array(z.object({
+    userId: z.string().min(1).max(64),
+    encryptedKey: z.string().min(1).max(4096),
+    commitment: z.string().max(200).optional(),
+    signature: z.string().max(200).optional(),
+  })).max(100).optional(),
+});
+
+router.post('/:threadId/members', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const parsed = addThreadMembersSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid payload format' });
+      return;
+    }
+
+    const result = await addThreadMembers(req.user!.sub, String(req.params.threadId), parsed.data);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    res.json(result.data);
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
 
 // DELETE /api/threads/:threadId - Delete thread
 router.delete('/:threadId', async (req: Request, res: Response): Promise<void> => {

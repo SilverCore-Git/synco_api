@@ -116,6 +116,25 @@ run('outils espaces, catégories, salons', () => {
         expect(await prisma.workSpace.count({ where: { id: SPACE } })).toBe(1);
     });
 
+    test('POST /threads/:id/members (exécutant thread.add_members) : même droit que la modification, privé seulement', async () => {
+        const { addThreadMembers } = await import('../../threadsService.js');
+        const keys = [{ userId: OUT, encryptedKey: 'k' }];
+        const r1 = await addThreadMembers(MEM, PRIV, { userIds: [GST] });
+        expect(r1.ok ? 0 : r1.status).toBe(403);
+        const r2 = await addThreadMembers(OWN, VOICE, { userIds: [GST] });
+        expect(r2.ok ? 0 : r2.status).toBe(400);
+        const r3 = await addThreadMembers(OWN, PRIV, { userIds: [OUT] });
+        expect(r3.ok ? 0 : r3.status).toBe(400);
+        const r4 = await addThreadMembers(OWN, PRIV, { userIds: [GST], keys });
+        expect(r4.ok ? 0 : r4.status).toBe(400);
+        await prisma.thread.update({ where: { id: PRIV }, data: { membersId: [OWN, MEM] } });
+        const r5 = await addThreadMembers(OWN, PRIV, { userIds: [GST], keys: [{ userId: GST, encryptedKey: 'k' }] });
+        expect(r5.ok).toBe(true);
+        expect((await prisma.thread.findUniqueOrThrow({ where: { id: PRIV } })).membersId).toContain(GST);
+        expect(await prisma.threadKey.count({ where: { threadId: PRIV, userId: GST } })).toBe(1);
+        await prisma.threadKey.deleteMany({ where: { threadId: PRIV } });
+    });
+
     test('lectures : espace et salon sans listes de membres, codes d\'invitation masqués', async () => {
         const space = await call('get_space', MEM, { spaceId: SPACE });
         expect(space.ok && space.data).toMatchObject({ id: SPACE, memberCount: 3 });
