@@ -1635,3 +1635,21 @@ type-check : 4 erreurs préexistantes. Tests : `spacesThreadsTools.db.test.ts` (
 
 ### **Écarts**
 `update_org_stats_settings` (route dans `orgs.ts`, lot L15d) et `create_category` (kind client) non faits. `update_thread` sans `description` (le champ n'existe pas). `get_item_access` / `set_item_access` : fichiers et dossiers seulement (la route n'a pas de `thread`). `delete_category` supprime ses salons en cascade (le catalogue disait « les salons restent »). `revoke_thread_invite` suit la route : accès au salon suffit (pas `SHARE`).
+## 📅 **2026-11-24 - Lot L15d (API) : outils du domaine membres, rôles, permissions, org**
+
+**Statut** : ✅ **TERMINÉ** (une revue Opus suit)
+
+### **Changements**
+- Extraction route → service, sans changer le comportement : `roleService.ts` (rôles, affectations, surcharges d'espace, de dossier et de fichier, `setMemberRoles`), `orgInvites.ts` (lien, e-mail via `buildOrgInviteEmail`, liste, révocation), `membershipRevocation.ts` (`kickMember`), nouveau `orgService.ts` (PATCH org, mes orgs, résumé d'org, membres paginés, profil). `routes/roles.ts`, `orgs.users.ts`, `orgs.ts` (PATCH) et `users.ts` (`me/organizations`) n'appellent plus que ces services. Tests de non-régression des routes (`routes/rolesOrgs.routes.db.test.ts`), passés avant et après l'extraction.
+- `tools/members.ts` : 22 outils (9 lectures R0 ; `update_org` R2 ; `remove_member`, `revoke_org_invite`, `delete_role` R3 ; `create_org_invite_link`, `send_org_invite_email` R4 ; `create_role`, `update_role`, `reorder_roles`, `add_role_member`, `remove_role_member`, `set_member_role`, `set_permissions` RP), tous `ask`, jamais `auto`. Exclus : config d'org (EX-5), création et suppression d'org (EX-6), compte (EX-2), rôles de plateforme (EX-7), acceptation d'invitation (EX-12).
+- Garde `tool_forbidden_grant` : l'agent n'accorde jamais `ORG_AI` ni `ORG_ROLES` (création et modification de rôle, ajout ou remplacement par un rôle qui les porte, surcharges), même au nom du propriétaire ; en retirer reste permis. Les contrôles des routes (hiérarchie, anti-escalade) restent appliqués.
+- `list_members` : toujours un tableau (rendu historique de l'app), plus `query`, `roleId`, `after` (cursor), `limit` ≤ 100.
+
+### **Écarts au catalogue**
+`update_org` sans `description` (pas de colonne) ; `remove_member` sans `reason` (la route n'en fait rien) ; `create_org_invite_link` sans `roleId` (pas dans `OrgInvite`) ; `update_org_stats_settings` non fait (absent du §3.9, la route n'est qu'un compteur cosmétique) ; `get_org` renvoie un résumé borné, pas la vue complète de la route (membres, Keycloak). `assignRoleMember` invalide maintenant le cache de permissions de la cible (la route ne le faisait pas). Créer un lien d'invitation sans être membre répond 403 (500 avant).
+
+### **Vérifications**
+type-check : 4 erreurs préexistantes, aucune de plus. `bun test` : 1559 réussis, 1 échec (`toolRegistry.test.ts` « sensibles existants », liste codée en dur des outils sensibles : doit être mise à jour à l'intégration des lots).
+
+### **Reste ouvert**
+Test `toolRegistry.test.ts` à adapter par l'orchestrateur ; `ToolResultBody.vue` garde une branche en dur pour `list_members`.
