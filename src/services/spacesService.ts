@@ -6,6 +6,9 @@ import { revokeSpaceMembership } from './membershipRevocation.js';
 import { createAndSendNotification } from './notificationService.js';
 import { fileManager } from '@/cdn/FileManager.js';
 import { io } from '@/websocket/ws.js';
+import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
+import { removeEntriesForSpace } from '@/services/aiRuntime/delegationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 export interface CreateSpaceMetaInput {
@@ -122,6 +125,8 @@ export interface ThreadKeysInput {
 
 export interface UpdateSpaceMembersInput {
     membersId: string[];
+    /** Retrait : la liste finale est calculée dans la transaction, à partir de la ligne relue (pas d'écrasement concurrent). */
+    removeUserIds?: string[];
     keys?: ThreadKeysInput[];
 }
 
@@ -167,13 +172,26 @@ export async function updateSpaceMembers(userId: string, spaceId: string, input:
         }
     }
 
-    await prisma.$transaction([
-        prisma.workSpace.update({ where: { id: spaceId }, data: { membersId } }),
-        prisma.category.updateMany({ where: { workspaceId: spaceId }, data: { membersId } }),
-        prisma.thread.updateMany({ where: { workspaceId: spaceId, isPrivate: false }, data: { membersId } }),
+    // Un compte banni ne peut pas être ajouté.
+    const alreadyIn = new Set(workspace.membersId || []);
+    const addedIds = membersId.filter(id => !alreadyIn.has(id));
+    if (addedIds.length > 0 && (await prisma.user.count({ where: { id: { in: addedIds }, bannedAt: { not: null } } })) > 0) {
+        return fail(400, 'Un ou plusieurs comptes sont suspendus');
+    }
+
+    const finalMembers = await prisma.$transaction(async (tx) => {
+        let next = membersId;
+        if (input.removeUserIds) {
+            const fresh = await tx.workSpace.findUnique({ where: { id: spaceId }, select: { membersId: true } });
+            const gone = new Set(input.removeUserIds);
+            next = (fresh?.membersId ?? []).filter(id => !gone.has(id));
+        }
+        await tx.workSpace.update({ where: { id: spaceId }, data: { membersId: next } });
+        await tx.category.updateMany({ where: { workspaceId: spaceId }, data: { membersId: next } });
+        await tx.thread.updateMany({ where: { workspaceId: spaceId, isPrivate: false }, data: { membersId: next } });
         // Création uniquement : une copie existante n'est jamais remplacée
         // (audit QW5, même règle que /key/share et distribute-thread-keys).
-        prisma.threadKey.createMany({
+        await tx.threadKey.createMany({
             data: submittedKeys.flatMap((threadKeys) =>
                 threadKeys.keys.map((k) => ({
                     userId: k.userId,
@@ -185,12 +203,13 @@ export async function updateSpaceMembers(userId: string, spaceId: string, input:
                 }))
             ),
             skipDuplicates: true,
-        }),
-    ]);
+        });
+        return next;
+    });
 
     // Les membres retirés perdent tout ce que /leave aurait nettoyé : salons
     // privés, clés de salon et d'espace, rooms WebSocket (audit QW3).
-    const nextMemberIds = new Set(membersId);
+    const nextMemberIds = new Set(finalMembers);
     const removedUserIds = (workspace.membersId || []).filter(
         id => !nextMemberIds.has(id) && id !== workspace.ownerId
     );
@@ -199,7 +218,7 @@ export async function updateSpaceMembers(userId: string, spaceId: string, input:
     // Nouveaux membres uniquement : sans ça, chaque simple réédition de la
     // liste aurait renvoyé une notification "ajouté" à tout le monde.
     const previousMemberIds = new Set(workspace.membersId || []);
-    const newlyAddedUserIds = membersId.filter(id => !previousMemberIds.has(id) && id !== userId);
+    const newlyAddedUserIds = finalMembers.filter(id => !previousMemberIds.has(id) && id !== userId);
 
     if (newlyAddedUserIds.length > 0) {
         const adder = await prisma.user.findUnique({ where: { id: userId }, select: { name: true, avatarUrl: true } });
@@ -222,7 +241,7 @@ export async function updateSpaceMembers(userId: string, spaceId: string, input:
         }));
     }
 
-    return ok({ membersId });
+    return ok({ membersId: finalMembers });
 }
 
 /** Retire des membres d'un espace (outil `remove_space_members`) : même droit que PATCH /members, le propriétaire reste. */
@@ -231,8 +250,7 @@ export async function removeSpaceMembers(userId: string, spaceId: string, userId
     if (!workspace) return fail(404, 'WorkSpace not found');
     if (workspace.ownerId !== userId) return fail(403, 'Unauthorized');
     if (userIds.includes(workspace.ownerId)) return fail(400, "Le propriétaire de l'espace ne peut pas en être retiré");
-    const removed = new Set(userIds);
-    return updateSpaceMembers(userId, spaceId, { membersId: workspace.membersId.filter(id => !removed.has(id)) });
+    return updateSpaceMembers(userId, spaceId, { membersId: [], removeUserIds: userIds });
 }
 
 /** L'utilisateur quitte l'espace (POST /spaces/:spaceId/leave). */
@@ -262,6 +280,14 @@ export async function leaveSpace(userId: string, spaceId: string): Promise<Servi
         prisma.threadKey.deleteMany({ where: { userId, thread: { workspaceId: spaceId } } }),
         prisma.workspaceKey.deleteMany({ where: { userId, workspaceId: spaceId } }),
     ]);
+
+    // Synco AI Runtime (03 §8) : l'espace et ses salons sortent des délégations actives de l'utilisateur.
+    try {
+        const spaceThreads = await prisma.thread.findMany({ where: { workspaceId: spaceId }, select: { id: true } });
+        await removeEntriesForSpace(await makeCtx(defaultConversationDeps), [userId], spaceId, spaceThreads.map(t => t.id));
+    } catch (error) {
+        console.error('[spacesService] entrées de délégation non retirées:', errorTag(error));
+    }
 
     // Sortir toutes les sessions de l'utilisateur de la room du space, puis
     // prévenir toute l'org (même room que space:update, cf. websocket/routes/space.ts).
