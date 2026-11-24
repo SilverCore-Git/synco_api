@@ -28,6 +28,7 @@ run('outils espaces, catégories, salons', () => {
     const VOICE = `${RUN}-voice`;
     const PRIV = `${RUN}-priv`;
     const INVITE = `${RUN}-invite`;
+    const PRIV2 = `${RUN}-priv2`;
     const FOLDER = `${RUN}-folder`;
     let prisma: typeof import('@/lib/prisma.js').prisma;
     let tool: (name: string) => NonNullable<ReturnType<typeof import('../toolRegistry.js').getToolSpec>>;
@@ -59,6 +60,9 @@ run('outils espaces, catégories, salons', () => {
         await prisma.category.create({ data: { id: CAT, index: 0, name: 'Cat', workspaceId: SPACE, ownerId: OWN, membersId: [OWN, MEM, GST] } });
         await prisma.thread.create({ data: { id: VOICE, categoryId: CAT, index: 0, name: 'Vocal', type: 'vocal', workspaceId: SPACE, ownerId: OWN, membersId: [OWN, MEM, GST] } });
         await prisma.thread.create({ data: { id: PRIV, categoryId: CAT, index: 1, name: 'Privé', isPrivate: true, workspaceId: SPACE, ownerId: OWN, membersId: [OWN, MEM, GST] } });
+        // Salon privé dont le propriétaire de l'org n'est PAS membre.
+        await prisma.thread.create({ data: { id: PRIV2, categoryId: CAT, index: 2, name: 'Secret', isPrivate: true, workspaceId: SPACE, ownerId: MEM, membersId: [MEM] } });
+        await prisma.threadKey.create({ data: { threadId: PRIV2, userId: MEM, encryptedKey: 'k', creatorId: MEM } });
         await prisma.threadInvite.create({ data: { id: INVITE, code: `${RUN}-secretcode`, threadId: VOICE, creatorId: OWN, expiresAt: new Date(Date.now() + 3600_000) } });
         await prisma.folder.create({ data: { id: FOLDER, name: 'Dossier', orgId: ORG, workspaceId: SPACE, ownerId: OWN } });
     });
@@ -66,6 +70,7 @@ run('outils espaces, catégories, salons', () => {
     afterAll(async () => {
         await prisma.folder.deleteMany({ where: { orgId: ORG } });
         await prisma.threadInvite.deleteMany({ where: { threadId: { in: [VOICE, PRIV] } } });
+        await prisma.threadKey.deleteMany({ where: { threadId: { in: [PRIV, PRIV2] } } });
         await prisma.thread.deleteMany({ where: { workspaceId: SPACE } });
         await prisma.category.deleteMany({ where: { workspaceId: SPACE } });
         await prisma.workSpace.deleteMany({ where: { orgId: ORG } });
@@ -83,6 +88,7 @@ run('outils espaces, catégories, salons', () => {
         denied(await call('update_thread', MEM, { threadId: VOICE, name: 'Piraté' }), 403);
         denied(await call('remove_thread_members', MEM, { threadId: PRIV, userIds: [GST] }), 403);
         denied(await call('delete_thread', MEM, { threadId: VOICE }), 403);
+        denied(await call('revoke_thread_invite', GST, { inviteId: INVITE }), 403);
         denied(await call('create_thread_invite', GST, { threadId: VOICE }), 403);
         denied(await call('set_item_access', MEM, { kind: 'folder', itemId: FOLDER, entries: [{ userId: GST, level: 'write' }] }), 403);
         denied(await call('update_space', MEM, { spaceId: SPACE, name: 'Piraté' }), 403);
@@ -116,20 +122,32 @@ run('outils espaces, catégories, salons', () => {
         expect(await prisma.workSpace.count({ where: { id: SPACE } })).toBe(1);
     });
 
-    test('POST /threads/:id/members (exécutant thread.add_members) : même droit que la modification, privé seulement', async () => {
+    test('POST /threads/:id/members (thread.add_members) : membre détenteur de sa clé seulement, jamais d\'auto-ajout', async () => {
         const { addThreadMembers } = await import('../../threadsService.js');
-        const keys = [{ userId: OUT, encryptedKey: 'k' }];
-        const r1 = await addThreadMembers(MEM, PRIV, { userIds: [GST] });
-        expect(r1.ok ? 0 : r1.status).toBe(403);
-        const r2 = await addThreadMembers(OWN, VOICE, { userIds: [GST] });
-        expect(r2.ok ? 0 : r2.status).toBe(400);
-        const r3 = await addThreadMembers(OWN, PRIV, { userIds: [OUT] });
-        expect(r3.ok ? 0 : r3.status).toBe(400);
-        const r4 = await addThreadMembers(OWN, PRIV, { userIds: [GST], keys });
-        expect(r4.ok ? 0 : r4.status).toBe(400);
+        const status = (r: Awaited<ReturnType<typeof addThreadMembers>>) => (r.ok ? 0 : r.status);
+        // Le propriétaire de l'org n'est pas membre de PRIV2 : il ne peut ni s'y ajouter ni y ajouter quelqu'un.
+        expect(status(await addThreadMembers(OWN, PRIV2, { userIds: [OWN] }))).toBe(403);
+        expect(status(await addThreadMembers(OWN, PRIV2, { userIds: [GST] }))).toBe(403);
+        expect((await prisma.thread.findUniqueOrThrow({ where: { id: PRIV2 } })).membersId).toEqual([MEM]);
+        // Membre sans droit de gestion.
+        expect(status(await addThreadMembers(GST, PRIV, { userIds: [OWN] }))).toBe(403);
+        // Membre propriétaire du salon mais sans clé : refusé.
+        expect(status(await addThreadMembers(OWN, PRIV, { userIds: [GST] }))).toBe(403);
+        await prisma.threadKey.create({ data: { threadId: PRIV, userId: OWN, encryptedKey: 'k', creatorId: OWN } });
+        expect(status(await addThreadMembers(OWN, PRIV, { userIds: [OWN] }))).toBe(400);
+        expect(status(await addThreadMembers(OWN, VOICE, { userIds: [GST] }))).toBe(400);
+        expect(status(await addThreadMembers(OWN, PRIV, { userIds: [OUT] }))).toBe(400);
+        expect(status(await addThreadMembers(OWN, PRIV, { userIds: [GST], keys: [{ userId: OUT, encryptedKey: 'k' }] }))).toBe(400);
+        // Un compte suspendu ne peut pas être ajouté.
         await prisma.thread.update({ where: { id: PRIV }, data: { membersId: [OWN, MEM] } });
-        const r5 = await addThreadMembers(OWN, PRIV, { userIds: [GST], keys: [{ userId: GST, encryptedKey: 'k' }] });
-        expect(r5.ok).toBe(true);
+        await prisma.user.update({ where: { id: GST }, data: { bannedAt: new Date() } });
+        expect(status(await addThreadMembers(OWN, PRIV, { userIds: [GST] }))).toBe(400);
+        await prisma.user.update({ where: { id: GST }, data: { bannedAt: null } });
+        // Enveloppe FC4 obligatoire quand la clé de l'appelant en porte une.
+        await prisma.threadKey.update({ where: { threadId_userId: { threadId: PRIV, userId: OWN } }, data: { commitment: 'c', signature: 's' } });
+        expect(status(await addThreadMembers(OWN, PRIV, { userIds: [GST], keys: [{ userId: GST, encryptedKey: 'k' }] }))).toBe(400);
+        const ok = await addThreadMembers(OWN, PRIV, { userIds: [GST], keys: [{ userId: GST, encryptedKey: 'k', commitment: 'c', signature: 's' }] });
+        expect(ok.ok).toBe(true);
         expect((await prisma.thread.findUniqueOrThrow({ where: { id: PRIV } })).membersId).toContain(GST);
         expect(await prisma.threadKey.count({ where: { threadId: PRIV, userId: GST } })).toBe(1);
         await prisma.threadKey.deleteMany({ where: { threadId: PRIV } });
@@ -171,7 +189,8 @@ run('outils espaces, catégories, salons', () => {
         expect((await call('remove_space_members', OWN, { spaceId: SPACE, userIds: [GST] })).ok).toBe(true);
         denied(await call('remove_space_members', OWN, { spaceId: SPACE, userIds: [OWN] }), 400);
         expect((await call('delete_thread', OWN, { threadId: PRIV })).ok).toBe(true);
-        expect((await call('delete_category', OWN, { categoryId: CAT })).ok).toBe(true);
+        const del = await call('delete_category', OWN, { categoryId: CAT });
+        expect(del.ok && del.data).toEqual({ deleted: true, threadsDeleted: 2 });
         expect(await prisma.thread.count({ where: { workspaceId: SPACE } })).toBe(0);
         expect((await call('delete_space', OWN, { spaceId: SPACE })).ok).toBe(true);
         expect(await prisma.workSpace.count({ where: { id: SPACE } })).toBe(0);
