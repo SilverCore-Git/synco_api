@@ -12,7 +12,7 @@ const { registryProblems, toolRegistry } = await import('../toolRegistry.js');
 const { buildToolManifest } = await import('../toolManifest.js');
 const { shouldAutoExecute } = await import('../toolSpec.js');
 const { cleanStatusMessage, activeStatusMessage } = await import('../../presence.js');
-const { cleanDisplayText } = await import('../../notificationService.js');
+const { cleanDisplayText, neutralizeLinks } = await import('../../notificationService.js');
 
 const byName = (n: string) => notificationsTools.find(t => t.name === n)!;
 
@@ -20,6 +20,7 @@ describe('catalogue du domaine Notifications et statut (L14 §3.10)', () => {
     const table: Array<[string, string, string]> = [
         ['list_notifications', 'R0', 'auto'], ['mark_notifications_read', 'R2p', 'auto'], ['dismiss_notification', 'R2p', 'auto'],
         ['set_mutes', 'R2p', 'auto'], ['notify_me', 'R2p', 'auto'], ['set_my_status', 'R2p', 'auto'],
+        ['set_my_status_message', 'R2', 'ask'],
     ];
 
     test('risque et politique de chaque outil', () => {
@@ -29,6 +30,11 @@ describe('catalogue du domaine Notifications et statut (L14 §3.10)', () => {
             expect(byName(name).domain).toBe('notifications');
             expect(byName(name).category).toBe('server');
         }
+    });
+
+    test('le message de statut (texte vu de l\'org) demande confirmation', () => {
+        expect(shouldAutoExecute(byName('set_my_status_message'))).toBe(false);
+        expect(byName('set_my_status_message').mutating).toBe(true);
     });
 
     test('gestes personnels : mutants mais exécutés directement, aucun sensible', () => {
@@ -85,6 +91,10 @@ describe('texte affiché aux autres : nettoyage', () => {
         expect(cleanStatusMessage('  En \n réunion\t‮evil​  ')).toBe('En réunion evil');
         expect(cleanDisplayText('a\u0000b\r\nc﻿d')).toBe('a b c d');
         expect(cleanStatusMessage('​ \n')).toBe('');
+    });
+
+    test('liens et domaines neutralisés', () => {
+        expect(neutralizeLinks('voir https://a.b/c et www.x.fr, puis exemple.com/p ; v1.2 ok')).toBe('voir [lien retiré] et [lien retiré], puis [lien retiré] ; v1.2 ok');
     });
 
     test('un message échu n\'est plus lu', () => {

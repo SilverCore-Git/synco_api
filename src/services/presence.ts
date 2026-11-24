@@ -146,9 +146,22 @@ export function activeStatusMessage(data: unknown, now: number = Date.now()): st
     return d.statusMessage;
 }
 
+/** Clés de `User.data` que voient les autres membres : le statut vivant et le message encore valide. Rien d'autre. */
+export function publicUserData(data: unknown, now: number = Date.now()): { status?: UserStatus; statusMessage?: string; statusMessageUntil?: string } {
+    const d = (data && typeof data === 'object' ? data : {}) as { status?: unknown; statusMessageUntil?: unknown };
+    const out: { status?: UserStatus; statusMessage?: string; statusMessageUntil?: string } = {};
+    if (typeof d.status === 'string' && ['online', 'idle', 'dnd', 'offline'].includes(d.status)) out.status = d.status as UserStatus;
+    const message = activeStatusMessage(data, now);
+    if (message) {
+        out.statusMessage = message;
+        if (typeof d.statusMessageUntil === 'string') out.statusMessageUntil = d.statusMessageUntil;
+    }
+    return out;
+}
+
 /**
  * Change son propre statut hors socket (outil de l'agent) : même effet que `update-status` (préférence
- * `lastStatus`, diffusion aux organisations de l'utilisateur), plus un message de statut borné et nettoyé.
+ * `lastStatus`, diffusion aux organisations de l'utilisateur). Le message de statut n'est pas touché.
  * Sans connexion en cours, seule la préférence est enregistrée : la reconnexion en déduit le statut réel, et
  * rien n'est diffusé (un « en ligne » sans appareil connecté resterait faux jusqu'au redémarrage).
  */
@@ -156,17 +169,7 @@ export async function setOwnStatus(
     io: Server,
     userId: string,
     status: UserStatus,
-    custom: { message?: string; until?: Date } = {},
-    now: number = Date.now(),
-): Promise<ServiceResult<{ status: UserStatus; message: string | null; until: string | null }>> {
-    const message = custom.message === undefined ? '' : cleanStatusMessage(custom.message).slice(0, STATUS_MESSAGE_MAX_LENGTH);
-    if (custom.message !== undefined && !message) return fail(400, 'Message de statut vide.');
-    if (custom.until && !message) return fail(400, "Une échéance n'a de sens qu'avec un message.");
-    if (custom.until && (custom.until.getTime() <= now || custom.until.getTime() > now + STATUS_MESSAGE_MAX_MS)) {
-        return fail(400, "L'échéance doit être future et dans les 30 jours.");
-    }
-    const until = custom.until ? custom.until.toISOString() : null;
-
+): Promise<ServiceResult<{ status: UserStatus }>> {
     const connected = userSockets.get(userId);
     const anyForeground = !!connected && Array.from(connected.values()).some(s => s.foreground);
     const live: UserStatus = connected && connected.size > 0 ? computeLiveStatus(status, anyForeground) : 'offline';
@@ -174,8 +177,6 @@ export async function setOwnStatus(
     const written = await writeStatus(userId, {
         ...(connected && connected.size > 0 ? { status: live } : {}),
         lastStatus: status,
-        statusMessage: message || null,
-        statusMessageUntil: until,
     });
     if (!written) return fail(404, 'User not found');
 
@@ -183,7 +184,28 @@ export async function setOwnStatus(
         const memberships = await prisma.orgMember.findMany({ where: { userId }, select: { organizationId: true }, take: 200 });
         broadcastStatus(io, memberships.map(m => `org:${m.organizationId}`), userId, live);
     }
-    return ok({ status: live, message: message || null, until });
+    return ok({ status: live });
+}
+
+/**
+ * Pose ou retire son message de statut, texte visible de tous les membres des organisations : nettoyé, borné,
+ * échéance dans les 30 jours. `message` absent = effacer.
+ */
+export async function setOwnStatusMessage(
+    userId: string,
+    custom: { message?: string; until?: Date },
+    now: number = Date.now(),
+): Promise<ServiceResult<{ message: string | null; until: string | null }>> {
+    const message = custom.message === undefined ? '' : cleanStatusMessage(custom.message).slice(0, STATUS_MESSAGE_MAX_LENGTH);
+    if (custom.message !== undefined && !message) return fail(400, 'Message de statut vide.');
+    if (custom.until && !message) return fail(400, "Une échéance n'a de sens qu'avec un message.");
+    if (custom.until && (custom.until.getTime() <= now || custom.until.getTime() > now + STATUS_MESSAGE_MAX_MS)) {
+        return fail(400, "L'échéance doit être future et dans les 30 jours.");
+    }
+    const until = custom.until ? custom.until.toISOString() : null;
+    const written = await writeStatus(userId, { statusMessage: message || null, statusMessageUntil: until });
+    if (!written) return fail(404, 'User not found');
+    return ok({ message: message || null, until });
 }
 
 async function setForegroundState(io: Server, socket: Socket, foreground: boolean) {

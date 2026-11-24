@@ -3,7 +3,7 @@ import {
     listUserNotifications, markOwnNotificationsRead, markNotificationsReadByContext, markAllNotificationsAsRead,
     deleteOwnNotification, applyMutes, createSelfReminder, NOTIFICATIONS_PAGE_MAX, type MuteChange,
 } from '../../notificationService.js';
-import { setOwnStatus, STATUS_MESSAGE_MAX_LENGTH } from '../../presence.js';
+import { setOwnStatus, setOwnStatusMessage, STATUS_MESSAGE_MAX_LENGTH } from '../../presence.js';
 import { ensureThreadInOrg } from '../../threadsService.js';
 import { ensureSpaceInOrg } from '../../spacesService.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
@@ -75,8 +75,15 @@ const notifyMeParams = z.object({
 
 const statusParams = z.object({
     status: z.enum(['online', 'away', 'dnd', 'invisible']),
-    message: z.string().max(STATUS_MESSAGE_MAX_LENGTH * 2).optional(),
+}).strict();
+
+/** Un message de statut, ou `clear: true` pour l'effacer ; jamais les deux. */
+const statusMessageParams = z.object({
+    message: z.string().min(1).max(STATUS_MESSAGE_MAX_LENGTH * 2).optional(),
     until: z.string().datetime().optional(),
+    clear: z.literal(true).optional(),
+}).strict().refine(a => (a.clear === true) !== (a.message !== undefined) && !(a.clear && a.until), {
+    message: 'Un message (avec échéance facultative) ou clear: true.',
 });
 
 /** Statut du catalogue → statut de la plateforme (`away` est `idle`, `invisible` est `offline`). */
@@ -232,15 +239,26 @@ export const notificationsTools: ToolSpec[] = [
         keywords: ['statut', 'status', 'absent', 'ne pas déranger', 'dnd', 'invisible', 'en ligne', 'away'],
         core: false,
         runtime: 'yes',
-        description: `Changer mon statut (online, away, dnd, invisible), avec un message court (${STATUS_MESSAGE_MAX_LENGTH} caractères au plus, vu des autres membres) et une échéance \`until\` du message (30 jours au plus). Sans message, le message précédent est effacé.`,
+        description: 'Changer mon statut (online, away, dnd, invisible). Ne touche pas au message de statut.',
         parameters: statusParams,
         category: 'server',
         mutating: true,
-        execute: run(statusParams, async ({ userId }, a) => {
-            const result = await setOwnStatus(io, userId, STATUS_MAP[a.status], {
-                message: a.message, until: a.until ? new Date(a.until) : undefined,
-            });
-            return result;
-        }),
+        execute: run(statusParams, async ({ userId }, a) => setOwnStatus(io, userId, STATUS_MAP[a.status])),
+    },
+    {
+        name: 'set_my_status_message',
+        thirdPartyText: false,
+        domain: 'notifications',
+        risk: 'R2',
+        defaultPolicy: 'ask',
+        keywords: ['message de statut', 'statut', 'status message', 'absent', 'vacances'],
+        core: false,
+        runtime: 'yes',
+        description: `Poser un message de statut (${STATUS_MESSAGE_MAX_LENGTH} caractères au plus), visible de tous les membres de mes organisations, avec une échéance facultative \`until\` (30 jours au plus) ; ou l'effacer avec clear: true.`,
+        parameters: statusMessageParams,
+        category: 'server',
+        mutating: true,
+        execute: run(statusMessageParams, async ({ userId }, a) =>
+            setOwnStatusMessage(userId, a.clear ? {} : { message: a.message, until: a.until ? new Date(a.until) : undefined })),
     },
 ];

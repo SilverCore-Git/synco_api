@@ -39,6 +39,8 @@ run('outils Notifications et statut', () => {
     const THREAD = `${RUN}-thread`;
     const THREAD_OTHER_ORG = `${RUN}-thread2`;
     const THREAD_PRIVATE = `${RUN}-thread-p`;
+    const THREAD_B = `${RUN}-thread-b`;
+    const SPACE_B = `${RUN}-space-b`;
     const CAT = `${RUN}-cat`;
     const CAT2 = `${RUN}-cat2`;
     let prisma: typeof import('@/lib/prisma.js').prisma;
@@ -88,6 +90,10 @@ run('outils Notifications et statut', () => {
         await prisma.category.create({ data: { id: CAT2, index: 0, name: 'C2', ownerId: OTHER, organizationId: ORG2 } });
         await prisma.thread.create({ data: { id: THREAD, categoryId: CAT, index: 0, name: 'general', ownerId: OTHER, organizationId: ORG, membersId: [ME, OTHER] } });
         await prisma.thread.create({ data: { id: THREAD_PRIVATE, categoryId: CAT, index: 1, name: 'prive', ownerId: OTHER, organizationId: ORG, isPrivate: true, membersId: [OTHER] } });
+        // ME est aussi membre de l'org B, avec accès à un salon et un espace de B.
+        await prisma.orgMember.create({ data: { organizationId: ORG2, userId: ME, role: 'MEMBER' } });
+        await prisma.workSpace.create({ data: { id: SPACE_B, orgId: ORG2, ownerId: OTHER, name: 'SB', membersId: [OTHER, ME] } });
+        await prisma.thread.create({ data: { id: THREAD_B, categoryId: CAT2, index: 1, name: 'b', ownerId: OTHER, organizationId: ORG2, membersId: [ME, OTHER] } });
         await prisma.thread.create({ data: { id: THREAD_OTHER_ORG, categoryId: CAT2, index: 0, name: 'ailleurs', ownerId: OTHER, organizationId: ORG2, membersId: [OTHER] } });
     });
 
@@ -95,9 +101,9 @@ run('outils Notifications et statut', () => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         const users = [ME, OTHER, OUTSIDER];
         await prisma.notification.deleteMany({ where: { userId: { in: users } } });
-        await prisma.thread.deleteMany({ where: { id: { in: [THREAD, THREAD_PRIVATE, THREAD_OTHER_ORG] } } });
+        await prisma.thread.deleteMany({ where: { id: { in: [THREAD, THREAD_PRIVATE, THREAD_OTHER_ORG, THREAD_B] } } });
         await prisma.category.deleteMany({ where: { id: { in: [CAT, CAT2] } } });
-        await prisma.workSpace.deleteMany({ where: { id: { in: [SPACE, SPACE_PRIVATE] } } });
+        await prisma.workSpace.deleteMany({ where: { id: { in: [SPACE, SPACE_PRIVATE, SPACE_B] } } });
         await prisma.orgMember.deleteMany({ where: { organizationId: { in: [ORG, ORG2] } } });
         await prisma.organization.deleteMany({ where: { id: { in: [ORG, ORG2] } } });
         await prisma.user.deleteMany({ where: { id: { in: users } } });
@@ -228,6 +234,19 @@ run('outils Notifications et statut', () => {
         expect(prefs.mutedThreads?.[THREAD_OTHER_ORG]).toBeUndefined();
     });
 
+    test('set_mutes : membre des deux orgs, sourdine depuis l\'org A sur un salon ou un espace de l\'org B : refusée', async () => {
+        for (const t of [{ kind: 'thread', id: THREAD_B }, { kind: 'space', id: SPACE_B }]) {
+            const out = await callTool('set_mutes', ME, { targets: [{ ...t, muted: true }] }, ORG);
+            expect(out.ok).toBe(false);
+            if (!out.ok) expect(out.status).toBe(404);
+        }
+        expect((await mutesOf(ME)).mutedThreads?.[THREAD_B]).toBeUndefined();
+        // Depuis l'org B, le même geste réussit : c'est bien l'org de la conversation qui décide.
+        const ok = await callTool('set_mutes', ME, { targets: [{ kind: 'thread', id: THREAD_B, muted: true }] }, ORG2);
+        expect(ok.ok).toBe(true);
+        await callTool('set_mutes', ME, { targets: [{ kind: 'thread', id: THREAD_B, muted: false }] }, ORG2);
+    });
+
     test('set_mutes : un non-membre de l\'org est refusé', async () => {
         const out = await callTool('set_mutes', OUTSIDER, { targets: [{ kind: 'thread', id: THREAD, muted: true }] });
         expect(out.ok).toBe(false);
@@ -258,7 +277,7 @@ run('outils Notifications et statut', () => {
         expect(row!.userId).toBe(ME);
         expect(row!.senderId).toBe(ME);
         expect(row!.type).toBe('CUSTOM');
-        expect(row!.title).toBe('Appeler Paul');
+        expect(row!.title).toBe('Rappel Synco AI : Appeler Paul');
         expect(row!.body).toBe('ligne1 ligne2');
         expect(await prisma.notification.count({ where: { userId: OTHER } })).toBe(before);
 
@@ -272,24 +291,46 @@ run('outils Notifications et statut', () => {
         const over = await callTool('notify_me', ME, { title: 'trop' });
         expect(over.ok).toBe(false);
         if (!over.ok) expect(over.status).toBe(429);
+        // Supprimer les rappels ne rend pas le quota : le compteur est propre, pas la liste des notifications.
+        await prisma.notification.deleteMany({ where: { userId: ME } });
+        const afterDelete = await callTool('notify_me', ME, { title: 'encore' });
+        expect(afterDelete.ok).toBe(false);
         // Le plafond est par utilisateur.
         expect((await callTool('notify_me', OTHER, { title: 'à moi' })).ok).toBe(true);
     });
 
-    test('set_my_status : sans connexion, seule la préférence est écrite, rien n\'est diffusé ; message nettoyé', async () => {
-        emitted.length = 0;
-        const out = await callTool('set_my_status', ME, { status: 'dnd', message: '  En\nréunion  ', until: new Date(Date.now() + 3600_000).toISOString() });
+    test('notify_me : appels simultanés, jamais plus que le plafond ; liens et domaines neutralisés', async () => {
+        const U = OUTSIDER;
+        const results = await Promise.all(Array.from({ length: 30 }, (_, i) => callTool('notify_me', U, { title: `p${i}` })));
+        expect(results.filter(r => r.ok).length).toBeLessThanOrEqual(20);
+        expect(await prisma.notification.count({ where: { userId: U } })).toBe(results.filter(r => r.ok).length);
+
+        await prisma.user.update({ where: { id: U }, data: { notificationPreferences: {} } });
+        const out = await callTool('notify_me', U, { title: 'Voir https://evil.example/x?a=1', body: 'aller sur www.evil.fr ou evil.com/pay, écrire à a@b.fr' });
         expect(out.ok).toBe(true);
-        if (out.ok) expect(out.data).toMatchObject({ status: 'offline', message: 'En réunion' });
+        if (!out.ok) return;
+        const row = await prisma.notification.findUnique({ where: { id: (out.data as { id: string }).id } });
+        expect(row!.title).toBe('Rappel Synco AI : Voir [lien retiré]');
+        expect(row!.body).not.toMatch(/evil/);
+        expect(row!.body).toContain('[lien retiré]');
+    });
+
+    test('set_my_status : sans connexion, seule la préférence est écrite, rien n\'est diffusé ; le message n\'est pas touché', async () => {
+        emitted.length = 0;
+        const msg = await callTool('set_my_status_message', ME, { message: '  En\nréunion  ', until: new Date(Date.now() + 3600_000).toISOString() });
+        expect(msg.ok && msg.data).toMatchObject({ message: 'En réunion' });
+        const out = await callTool('set_my_status', ME, { status: 'dnd' });
+        expect(out.ok).toBe(true);
+        if (out.ok) expect(out.data).toMatchObject({ status: 'offline' });
         const data = (await prisma.user.findUnique({ where: { id: ME }, select: { data: true } }))!.data as Record<string, unknown>;
         expect(data.lastStatus).toBe('dnd');
         expect(data.statusMessage).toBe('En réunion');
         expect(emitted.length).toBe(0);
-        // Sans message, le précédent est effacé.
-        await callTool('set_my_status', ME, { status: 'online' });
-        const cleared = (await prisma.user.findUnique({ where: { id: ME }, select: { data: true } }))!.data as Record<string, unknown>;
-        expect(cleared.statusMessage).toBeNull();
-        expect(cleared.lastStatus).toBe('online');
+        const cleared = await callTool('set_my_status_message', ME, { clear: true });
+        expect(cleared.ok).toBe(true);
+        expect(((await prisma.user.findUnique({ where: { id: ME }, select: { data: true } }))!.data as Record<string, unknown>).statusMessage).toBeNull();
+        // Un argument de message n'est plus admis par set_my_status.
+        expect((await callTool('set_my_status', ME, { status: 'online', message: 'x' })).ok).toBe(false);
     });
 
     test('set_my_status : connecté, le statut est diffusé aux organisations du membre ; away et invisible traduits', async () => {
@@ -301,7 +342,7 @@ run('outils Notifications et statut', () => {
         const away = await callTool('set_my_status', ME, { status: 'away' });
         expect(away.ok && (away.data as { status: string }).status).toBe('idle');
         expect(emitted).toContainEqual({ room: `org:${ORG}`, event: 'user-status-changed', payload: { userId: ME, status: 'idle' } });
-        expect(emitted.every(e => e.room === `org:${ORG}`)).toBe(true);
+        expect(emitted.every(e => e.room === `org:${ORG}` || e.room === `org:${ORG2}`)).toBe(true);
         const inv = await callTool('set_my_status', ME, { status: 'invisible' });
         expect(inv.ok && (inv.data as { status: string }).status).toBe('offline');
         const prefs = (await prisma.user.findUnique({ where: { id: ME }, select: { data: true } }))!.data as Record<string, unknown>;
@@ -309,22 +350,33 @@ run('outils Notifications et statut', () => {
         await presence.unregisterConnection(io as never, socket as never);
     });
 
-    test('set_my_status : message vide après nettoyage, échéance passée ou sans message, statut inconnu : refusés', async () => {
+    test('set_my_status_message : vide après nettoyage, échéance passée, lointaine ou sans message, deux modes : refusés', async () => {
         const before = (await prisma.user.findUnique({ where: { id: OTHER }, select: { data: true } }))!.data;
         const cases: Array<Record<string, unknown>> = [
-            { status: 'online', message: '​\n ' },
-            { status: 'online', message: 'x', until: new Date(Date.now() - 1000).toISOString() },
-            { status: 'online', until: new Date(Date.now() + 3600_000).toISOString() },
-            { status: 'online', message: 'x', until: new Date(Date.now() + 40 * 86400_000).toISOString() },
-            { status: 'idle' },
-            { status: 'online', message: 'x'.repeat(201) },
+            { message: '\u200b\n ' },
+            { message: 'x', until: new Date(Date.now() - 1000).toISOString() },
+            { until: new Date(Date.now() + 3600_000).toISOString() },
+            { message: 'x', until: new Date(Date.now() + 40 * 86400_000).toISOString() },
+            { message: 'x'.repeat(201) },
+            { message: 'x', clear: true },
+            {},
         ];
-        for (const args of cases) expect((await callTool('set_my_status', OTHER, args)).ok).toBe(false);
+        for (const args of cases) expect((await callTool('set_my_status_message', OTHER, args)).ok).toBe(false);
+        expect((await callTool('set_my_status', OTHER, { status: 'idle' })).ok).toBe(false);
         expect((await prisma.user.findUnique({ where: { id: OTHER }, select: { data: true } }))!.data).toEqual(before);
     });
 
-    test('set_my_status : un message trop long mais valide est tronqué à 100 caractères', async () => {
-        const out = await callTool('set_my_status', OTHER, { status: 'online', message: 'é'.repeat(150) });
+    test('set_my_status_message : un message trop long mais valide est tronqué à 100 caractères', async () => {
+        const out = await callTool('set_my_status_message', OTHER, { message: 'é'.repeat(150) });
         expect(out.ok && (out.data as { message: string }).message.length).toBe(100);
+    });
+
+    test('lecture par les autres membres : liste blanche de User.data, message échu absent', async () => {
+        const { publicUserData } = await import('@/services/presence.js');
+        const past = new Date(Date.now() - 1000).toISOString();
+        const shown = publicUserData({ status: 'offline', lastStatus: 'offline', workspaceOrder: ['x'], statusMessage: 'Absent', statusMessageUntil: past });
+        expect(shown).toEqual({ status: 'offline' });
+        const live = publicUserData({ status: 'online', lastStatus: 'dnd', secret: 1, statusMessage: 'Là' });
+        expect(live).toEqual({ status: 'online', statusMessage: 'Là' });
     });
 });
