@@ -90,6 +90,18 @@ export async function filterOrgTagIds(orgId: string, tagIds: string[]): Promise<
     return tags.map(t => t.id);
 }
 
+/**
+ * Assignés valides : membres de l'organisation et, pour une tâche ou une liste d'espace, membres de cet
+ * espace (sinon l'assigné serait notifié d'un contenu qu'il ne peut pas lire).
+ */
+export async function filterAssigneeIds(orgId: string, spaceId: string | null | undefined, userIds: string[]): Promise<string[]> {
+    const orgMembers = await filterOrgMemberIds(orgId, userIds);
+    if (!spaceId || orgMembers.length === 0) return orgMembers;
+    const space = await prisma.workSpace.findFirst({ where: { id: spaceId, orgId }, select: { membersId: true } });
+    if (!space) return [];
+    return orgMembers.filter(id => space.membersId.includes(id));
+}
+
 /** Position hiérarchique maximale d'un utilisateur dans l'org (owner = 9999, sinon max des rôles). */
 export async function getUserMaxRolePosition(orgId: string, userId: string): Promise<number> {
     return getMemberRank(orgId, userId);
@@ -177,21 +189,32 @@ export interface CreateTaskInput {
 }
 
 export async function createTask(userId: string, orgId: string, input: CreateTaskInput): Promise<ServiceResult<any>> {
-    const { assigneeIds, tagIds, parentTaskId, references, ...taskData } = input;
+    const { assigneeIds, tagIds, parentTaskId, references, ...rest } = input;
 
-    const membership = await canAccessTaskScope(userId, orgId, input.spaceId);
+    // Une sous-tâche vit dans l'espace de sa tâche parente : sans cela, elle partirait hors espace
+    // (permission résolue au niveau de l'org, lisible par toute l'org).
+    let spaceId = input.spaceId ?? null;
+    let parentTask: Awaited<ReturnType<typeof prisma.task.findFirst>> = null;
+    if (parentTaskId) {
+        parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
+        if (!parentTask) return fail(404, 'Parent task not found');
+        if (input.spaceId !== undefined && (input.spaceId ?? null) !== parentTask.spaceId) {
+            return fail(400, "Une sous-tâche reste dans l'espace de sa tâche parente.");
+        }
+        spaceId = parentTask.spaceId;
+    }
+    const taskData = { ...rest, spaceId };
+
+    const membership = await canAccessTaskScope(userId, orgId, spaceId);
     if (!membership) return fail(403, "Vous n'avez pas accès à cet espace.");
 
     // Résolu sur le space de la tâche : ses surcharges comptent.
-    const scopePerm = await getPermission(userId, { orgId, spaceId: input.spaceId ?? undefined });
+    const scopePerm = await getPermission(userId, { orgId, spaceId: spaceId ?? undefined });
     if (!parentTaskId && !scopePerm?.isOwner && !scopePerm?.permissions['TASK_CREATE']) {
         return fail(403, "Vous n'avez pas la permission de créer une tâche.");
     }
 
-    if (parentTaskId) {
-        const parentTask = await prisma.task.findFirst({ where: { id: parentTaskId, organizationId: orgId } });
-        if (!parentTask) return fail(404, 'Parent task not found');
-
+    if (parentTask) {
         const isCreator = await actsAsTaskCreator(userId, parentTask);
         const perm = await getPermission(userId, { orgId, spaceId: parentTask.spaceId ?? undefined });
 
@@ -210,7 +233,7 @@ export async function createTask(userId: string, orgId: string, input: CreateTas
         }
     }
 
-    const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
+    const validAssigneeIds = assigneeIds ? await filterAssigneeIds(orgId, spaceId, assigneeIds) : undefined;
     const validTagIds = tagIds ? await filterOrgTagIds(orgId, tagIds) : undefined;
 
     const task = await prisma.task.create({
@@ -338,7 +361,7 @@ export async function updateTask(userId: string, orgId: string, taskId: string, 
 
     const statusChanged = 'status' in taskData && taskData.status !== existingTask.status;
     const archivedChanged = 'archived' in taskData && taskData.archived !== existingTask.archived;
-    const validAssigneeIds = assigneeIds ? await filterOrgMemberIds(orgId, assigneeIds) : undefined;
+    const validAssigneeIds = assigneeIds ? await filterAssigneeIds(orgId, targetSpaceId, assigneeIds) : undefined;
     const validTagIds = tagIds ? await filterOrgTagIds(orgId, tagIds) : undefined;
 
     if (taskData.todoListId) {
@@ -525,7 +548,8 @@ export async function getTask(userId: string, orgId: string, taskId: string): Pr
     });
 }
 
-export async function listMyTasks(userId: string, orgId: string): Promise<ServiceResult<any>> {
+/** `take` borne chaque collection (listes, tâches de liste, tâches hors liste) : outils de l'agent seulement. */
+export async function listMyTasks(userId: string, orgId: string, take?: number): Promise<ServiceResult<any>> {
     const lists = await prisma.todoList.findMany({
         where: {
             organizationId: orgId,
@@ -553,10 +577,12 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
                     tags: { select: tagSelect },
                     _count: { select: { attachments: true } }
                 },
-                orderBy: { createdAt: 'desc' }
+                orderBy: { createdAt: 'desc' },
+        take
             }
         },
-        orderBy: { createdAt: 'desc' }
+        orderBy: { createdAt: 'desc' },
+        take
     });
 
     const unlistedTasks = await prisma.task.findMany({
@@ -578,7 +604,8 @@ export async function listMyTasks(userId: string, orgId: string): Promise<Servic
             tags: { select: tagSelect },
             _count: { select: { attachments: true } }
         },
-        orderBy: { createdAt: 'desc' }
+        orderBy: { createdAt: 'desc' },
+        take
     });
 
     return ok({ lists, unlistedTasks });
@@ -605,7 +632,7 @@ const orgTagSelect = { id: true, name: true, color: true, creatorId: true } as c
 const NOT_MEMBER = "Vous n'êtes pas membre de cette organisation.";
 const NO_SPACE_ACCESS = "Vous n'avez pas accès à cet espace.";
 
-export async function listSpaceTodoLists(userId: string, orgId: string, spaceId: string): Promise<ServiceResult<any>> {
+export async function listSpaceTodoLists(userId: string, orgId: string, spaceId: string, take?: number): Promise<ServiceResult<any>> {
     // Membre de l'espace, pas seulement de l'org (audit QA8).
     const perm = await canAccessTaskScope(userId, orgId, spaceId);
     if (!perm) return fail(403, NO_SPACE_ACCESS);
@@ -625,15 +652,17 @@ export async function listSpaceTodoLists(userId: string, orgId: string, spaceId:
             assignee: { select: memberSelect },
             creator: { select: memberSelect },
             // Défense en profondeur, même raison que listMyTasks (audit QA15).
-            tasks: { where: { archived: false, organizationId: orgId }, include: taskInclude2, orderBy: { createdAt: 'desc' } }
+            tasks: { where: { archived: false, organizationId: orgId }, include: taskInclude2, orderBy: { createdAt: 'desc' }, take }
         },
-        orderBy: { createdAt: 'asc' }
+        orderBy: { createdAt: 'asc' },
+        take
     });
 
     const unlistedTasks = await prisma.task.findMany({
         where: { organizationId: orgId, spaceId, todoListId: null, archived: false },
         include: taskInclude2,
-        orderBy: { createdAt: 'desc' }
+        orderBy: { createdAt: 'desc' },
+        take
     });
 
     return ok({ lists, unlistedTasks });
@@ -650,7 +679,7 @@ export async function createTodoList(userId: string, orgId: string, input: Creat
     const perm = await canAccessTaskScope(userId, orgId, input.spaceId);
     if (!perm) return fail(403, NO_SPACE_ACCESS);
 
-    const validAssigneeIds = input.assigneeId ? await filterOrgMemberIds(orgId, [input.assigneeId]) : [];
+    const validAssigneeIds = input.assigneeId ? await filterAssigneeIds(orgId, input.spaceId, [input.assigneeId]) : [];
     const assigneeId = validAssigneeIds[0] ?? null;
 
     const list = await prisma.todoList.create({
@@ -700,9 +729,15 @@ export async function updateTodoList(userId: string, orgId: string, listId: stri
         return fail(403, "Vous n'avez pas la permission de modifier cette liste.");
     }
 
+    // Même filtre qu'à la création : membre de l'org et de l'espace de la liste, sinon pas d'assigné.
+    const data = { ...input };
+    if (input.assigneeId) {
+        data.assigneeId = (await filterAssigneeIds(orgId, existingList.spaceId, [input.assigneeId]))[0] ?? null;
+    }
+
     const list = await prisma.todoList.update({
         where: { id: listId },
-        data: input,
+        data,
         include: {
             assignee: { select: memberSelect },
             creator: { select: memberSelect }
@@ -737,7 +772,8 @@ export async function createTaskInList(userId: string, orgId: string, listId: st
     // La liste peut appartenir à un autre espace que celui déclaré.
     if (!(await canAccessTaskScope(userId, orgId, list.spaceId))) return fail(403, NO_SPACE_ACCESS);
 
-    return createTask(userId, orgId, { ...input, todoListId: listId });
+    // La tâche prend l'espace de sa liste : la permission et la lisibilité en dépendent.
+    return createTask(userId, orgId, { ...input, spaceId: list.spaceId, todoListId: listId });
 }
 
 // ── Tâches archivées ──────────────────────────────────────────────────────────
@@ -793,8 +829,20 @@ export async function reorderMyTasks(userId: string, orgId: string, orderedTaskI
     const member = await prisma.orgMember.findFirst({ where: { organizationId: orgId, userId } });
     if (!member) return fail(403, NOT_MEMBER);
 
-    const validCount = await prisma.task.count({ where: { id: { in: orderedTaskIds }, organizationId: orgId } });
-    if (validCount !== orderedTaskIds.length) return fail(400, 'Une ou plusieurs tâches sont invalides.');
+    // Seulement des tâches que l'utilisateur voit : espace dont il est membre, ou tâche hors espace
+    // dont il est créateur ou assigné (sinon l'ordre sert à tester l'existence d'identifiants).
+    const ids = Array.from(new Set(orderedTaskIds));
+    const [tasks, mySpaces, perm] = await Promise.all([
+        prisma.task.findMany({
+            where: { id: { in: ids }, organizationId: orgId },
+            select: { id: true, spaceId: true, creatorId: true, assignees: { where: { id: userId }, select: { id: true } } },
+        }),
+        prisma.workSpace.findMany({ where: { orgId, membersId: { has: userId } }, select: { id: true } }),
+        getPermission(userId, { orgId }),
+    ]);
+    const spaceIds = new Set(mySpaces.map(sp => sp.id));
+    const visible = tasks.filter(t => (t.spaceId ? (perm?.isOwner || spaceIds.has(t.spaceId)) : (t.creatorId === userId || t.assignees.length > 0)));
+    if (ids.length !== orderedTaskIds.length || visible.length !== ids.length) return fail(400, 'Une ou plusieurs tâches sont invalides.');
 
     await prisma.$transaction(
         orderedTaskIds.map((taskId, index) =>
@@ -812,14 +860,15 @@ export async function reorderMyTasks(userId: string, orgId: string, orderedTaskI
 // Tags à l'échelle de l'organisation : n'importe quel membre en crée, seul le créateur ou un admin
 // renomme / supprime un tag partagé.
 
-export async function listTags(userId: string, orgId: string): Promise<ServiceResult<any>> {
+export async function listTags(userId: string, orgId: string, take?: number): Promise<ServiceResult<any>> {
     const perm = await getPermission(userId, { orgId });
     if (!perm) return fail(403, NOT_MEMBER);
 
     const tags = await prisma.tag.findMany({
         where: { organizationId: orgId },
         select: orgTagSelect,
-        orderBy: { name: 'asc' }
+        orderBy: { name: 'asc' },
+        take
     });
     return ok(tags);
 }
