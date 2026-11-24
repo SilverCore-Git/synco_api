@@ -6,7 +6,7 @@ import {
 } from '../../categoriesService.js';
 import { getThread, updateThread, deleteThread, removeThreadMembers, ensureThreadInOrg } from '../../threadsService.js';
 import {
-    createThreadInvite, listThreadInvites, listMyThreadInvites, revokeThreadInvite, ensureInviteInOrg,
+    createThreadInvite, listThreadInvites, listMyThreadInvitesInOrg, revokeThreadInvite, ensureInviteInOrg,
 } from '../../threadInvitesService.js';
 import { getItemAccess, setItemAccess } from '../../itemAccessService.js';
 import { ok, type ServiceResult } from '../serviceResult.js';
@@ -122,19 +122,19 @@ export const threadsTools: ToolSpec[] = [
         name: 'delete_category',
         thirdPartyText: false,
         domain: 'threads',
-        risk: 'R3',
+        risk: 'R4',
         defaultPolicy: 'ask',
         keywords: ['catégorie', 'supprimer', 'effacer', 'delete'],
         core: false,
         runtime: 'yes',
-        description: "Supprimer une catégorie ET tous les salons qu'elle contient, avec leurs messages (la suppression est en cascade).",
+        description: "Supprimer une catégorie ET tous les salons qu'elle contient, avec leurs messages et leurs pièces jointes (suppression en cascade, irréversible). Le résultat donne le nombre de salons supprimés.",
         parameters: z.object({ categoryId: id }),
         category: 'server',
         mutating: true,
         execute: async ({ orgId, userId, args }) =>
             guarded(ensureCategoryInOrg(orgId, args.categoryId), async () => {
                 const result = await deleteCategory(userId, args.categoryId);
-                return result.ok ? ok({ deleted: true }) : result;
+                return result.ok ? ok({ deleted: true, threadsDeleted: result.data.threadsDeleted }) : result;
             }),
     },
     {
@@ -159,7 +159,8 @@ export const threadsTools: ToolSpec[] = [
     },
     {
         name: 'update_thread',
-        thirdPartyText: false,
+        thirdPartyText: true,
+        untrusted: 'thread',
         domain: 'threads',
         risk: 'R2',
         defaultPolicy: 'ask',
@@ -181,14 +182,15 @@ export const threadsTools: ToolSpec[] = [
     },
     {
         name: 'remove_thread_members',
-        thirdPartyText: false,
+        thirdPartyText: true,
+        untrusted: 'thread',
         domain: 'threads',
         risk: 'RP',
         defaultPolicy: 'ask',
         keywords: ['salon', 'privé', 'retirer', 'accès', 'membres', 'exclure'],
         core: false,
         runtime: 'yes',
-        description: "Retirer l'accès de membres à un salon privé (leurs clés du salon sont supprimées). Le propriétaire du salon ne peut pas être retiré.",
+        description: "Retirer l'accès de membres à un salon privé (leurs clés du salon sont supprimées côté serveur). Limite : le retiré garde la clé déjà déchiffrée, seul l'accès serveur est coupé ; aucune rotation de clé n'est faite. Le propriétaire du salon ne peut pas être retiré.",
         parameters: z.object({ threadId: id, userIds: z.array(id).min(1).max(100) }),
         category: 'server',
         mutating: true,
@@ -226,7 +228,7 @@ export const threadsTools: ToolSpec[] = [
         keywords: ['salon', 'vocal', 'invitation', 'lien', 'inviter', 'partager'],
         core: false,
         runtime: 'yes',
-        description: "Créer un lien d'invitation (24 h par défaut, 30 jours au plus) vers un salon vocal : toute personne qui reçoit le lien peut rejoindre l'appel.",
+        description: "Créer un lien d'invitation (24 h par défaut, 30 jours au plus) vers un salon vocal : toute personne qui reçoit le lien peut rejoindre l'appel. Le code complet est renvoyé dans le résultat : il sera donc visible du modèle.",
         parameters: z.object({ threadId: id, expiresInHours: z.number().int().min(1).max(720).optional(), maxUses: z.number().int().min(1).max(1000).optional() }),
         category: 'server',
         mutating: true,
@@ -254,14 +256,8 @@ export const threadsTools: ToolSpec[] = [
         execute: async ({ orgId, userId, args }) => {
             const result = args.threadId
                 ? await guarded(ensureThreadInOrg(orgId, args.threadId), () => listThreadInvites(userId, args.threadId))
-                : await listMyThreadInvites(userId);
-            if (!result.ok) return result;
-            // « mes liens » couvre toutes les orgs de l'utilisateur : seuls ceux des salons de cette org sont rendus.
-            const invites = [];
-            for (const invite of result.data.invites) {
-                if (args.threadId || (await ensureThreadInOrg(orgId, invite.threadId)).ok) invites.push(compactInvite(invite));
-            }
-            return ok({ invites });
+                : await listMyThreadInvitesInOrg(userId, orgId);
+            return result.ok ? ok({ invites: result.data.invites.map(compactInvite) }) : result;
         },
     },
     {
@@ -273,7 +269,7 @@ export const threadsTools: ToolSpec[] = [
         keywords: ['salon', 'invitation', 'révoquer', 'supprimer', 'lien'],
         core: false,
         runtime: 'yes',
-        description: "Révoquer un lien d'invitation à un salon : il cesse de fonctionner immédiatement.",
+        description: "Révoquer un lien d'invitation à un salon : il cesse de fonctionner immédiatement. Réservé au créateur du lien, au propriétaire du salon ou à un porteur de SHARE.",
         parameters: z.object({ inviteId: id }),
         category: 'server',
         mutating: true,

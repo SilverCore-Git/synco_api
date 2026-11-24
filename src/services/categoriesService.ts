@@ -68,7 +68,7 @@ export async function updateCategory(userId: string, catId: string, input: Updat
 }
 
 /** Supprime une catégorie ET ses salons, en cascade (DELETE /categories/:catId). */
-export async function deleteCategory(userId: string, catId: string): Promise<ServiceResult<null>> {
+export async function deleteCategory(userId: string, catId: string): Promise<ServiceResult<{ threadsDeleted: number }>> {
     const { cat, perm } = await resolveCategoryPermission(userId, catId);
     if (!cat) return fail(404, 'Category not found');
     if (!perm || !perm.permissions['CATEGORY_MANAGE']) return fail(403, 'Forbidden');
@@ -92,7 +92,7 @@ export async function deleteCategory(userId: string, catId: string): Promise<Ser
     }
 
     await prisma.category.delete({ where: { id: catId } });
-    return ok(null);
+    return ok({ threadsDeleted: threads.length });
 }
 
 /** Garde des outils IA : la catégorie doit appartenir à l'org de la conversation (l'identifiant vient du modèle, cf. audit QI8). */

@@ -15,6 +15,23 @@ async function inSpace<T>(orgId: string, spaceId: string, run: () => Promise<Ser
     return guard.ok ? run() : guard;
 }
 
+/** Listes plafonnées (une org compte des centaines de membres) : détail par membre limité, le reste signalé par `<clé>Truncated`. */
+const STATS_LIST_MAX: Record<string, number> = { members: 20 };
+const STATS_LIST_DEFAULT_MAX = 50;
+
+export function truncateStats(data: unknown): unknown {
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) return data;
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(data)) {
+        const max = STATS_LIST_MAX[key] ?? STATS_LIST_DEFAULT_MAX;
+        if (Array.isArray(value) && value.length > max) {
+            out[key] = value.slice(0, max);
+            out[`${key}Truncated`] = true;
+        } else out[key] = value;
+    }
+    return out;
+}
+
 interface SpaceLike {
     id: string; orgId: string; name: string; logo: string; ownerId: string; membersId: string[];
     categories: Array<{ id: string; index: number; name: string }>;
@@ -74,7 +91,8 @@ export const spacesTools: ToolSpec[] = [
     },
     {
         name: 'update_space',
-        thirdPartyText: false,
+        thirdPartyText: true,
+        untrusted: 'space',
         domain: 'spaces',
         risk: 'R2',
         defaultPolicy: 'ask',
@@ -93,7 +111,10 @@ export const spacesTools: ToolSpec[] = [
         category: 'server',
         mutating: true,
         execute: async ({ orgId, userId, args }) =>
-            inSpace(orgId, args.spaceId, () => updateSpaceMeta(userId, args.spaceId, { name: args.name, logo: args.logo })),
+            inSpace(orgId, args.spaceId, async () => {
+                const result = await updateSpaceMeta(userId, args.spaceId, { name: args.name, logo: args.logo });
+                return result.ok ? ok(compactSpace(result.data as SpaceLike)) : result;
+            }),
     },
     {
         name: 'get_space',
@@ -124,7 +145,7 @@ export const spacesTools: ToolSpec[] = [
         keywords: ['espace', 'retirer', 'exclure', 'membres', 'accès', 'remove'],
         core: false,
         runtime: 'yes',
-        description: "Retirer des membres d'un espace (ils perdent l'accès à ses salons et ses clés). Réservé au propriétaire de l'espace.",
+        description: "Retirer des membres d'un espace (ils perdent l'accès à ses salons et ses clés côté serveur). Limite : le retiré garde les clés déjà déchiffrées, seul l'accès serveur est coupé ; aucune rotation de clé n'est faite. Réservé au propriétaire de l'espace.",
         parameters: z.object({ spaceId: id, userIds: z.array(id).min(1).max(100) }),
         category: 'server',
         mutating: true,
@@ -192,6 +213,9 @@ export const spacesTools: ToolSpec[] = [
         }),
         category: 'server',
         mutating: false,
-        execute: async ({ orgId, userId, args }) => getStats(userId, orgId, args),
+        execute: async ({ orgId, userId, args }) => {
+            const result = await getStats(userId, orgId, args);
+            return result.ok ? ok(truncateStats(result.data)) : result;
+        },
     },
 ];
