@@ -83,6 +83,8 @@ async function resolveManager(userId: string, item: Item) {
 }
 
 
+const MEMBER_BATCH = 10;
+
 export interface ItemAccessMember {
   userId: string;
   override: AccessLevel | null;
@@ -114,7 +116,7 @@ export async function getItemAccess(userId: string, orgId: string, kind: ItemKin
   const overrides = normalizeOverrides(await loadRows(item), kind);
   const actorRank = manager ? (await getMemberRank(orgId, userId)) + (manager.allowEqualRank ? 1 : 0) : -1;
 
-  const members = await Promise.all(memberIds.map(async (memberId): Promise<ItemAccessMember> => {
+  const resolveMember = async (memberId: string): Promise<ItemAccessMember> => {
     const values = new Map(overrides.filter(o => o.userId === memberId).map(o => [o.permission, o.value]));
     const override = levelFromOverrides(values);
     const inheritedFull = await resolvePermissionsFull(memberId, target(item), {
@@ -129,7 +131,13 @@ export async function getItemAccess(userId: string, orgId: string, kind: ItemKin
 
     const effective: AccessLevel = locked === 'owner' || locked === 'org-owner' ? 'write' : (override ?? inherited);
     return { userId: memberId, override, inherited, effective, locked };
-  }));
+  };
+
+  // Par lots : une org compte des centaines de membres, jamais une rafale de requêtes simultanées.
+  const members: ItemAccessMember[] = [];
+  for (let i = 0; i < memberIds.length; i += MEMBER_BATCH) {
+    members.push(...await Promise.all(memberIds.slice(i, i + MEMBER_BATCH).map(resolveMember)));
+  }
 
   return ok({ canManage: !!manager, members });
 }
