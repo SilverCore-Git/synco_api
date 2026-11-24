@@ -11,19 +11,19 @@ const SOURCE_MAX = 120;
 
 /** Source nettoyée : jamais de guillemet, de chevron ni d'espace dans l'attribut. */
 export function sanitizeUntrustedSource(source: string): string {
+    // Liste blanche ASCII : ni guillemet, ni chevron, ni espace, ni caractère de contrôle dans l'attribut.
     const clean = source.replace(/[^A-Za-z0-9:_.\-/]/g, '_').slice(0, SOURCE_MAX);
     return clean === '' ? 'unknown' : clean;
 }
 
 /**
- * Neutralise toute balise `<untrusted…>` ou `</untrusted…>` du texte (casse, espaces, retours à la ligne
- * tolérés après le chevron) pour que le contenu ne puisse ni fermer l'enveloppe ni en ouvrir une fausse.
- * Le texte reste lisible : seul le chevron d'ouverture est remplacé par son entité.
+ * Neutralise TOUS les chevrons du contenu (`<`, `>` et leurs formes pleine chasse `＜` `＞`), sans chercher de
+ * motif : aucune balise ne peut donc se former, quel que soit le camouflage (espace, trait d'union
+ * conditionnel, marque bidirectionnelle, lettre cyrillique, entité). Le texte reste lisible : `<` devient
+ * `&lt;`, `>` devient `&gt;`.
  */
-const UNTRUSTED_TAG = /<(?=[\s\u200b-\u200d\ufeff]*\/?[\s\u200b-\u200d\ufeff]*untrusted)/gi;
-
 export function neutralizeUntrustedTags(text: string): string {
-    return text.replace(UNTRUSTED_TAG, '&lt;');
+    return text.replace(/[<\uFF1C]/g, '&lt;').replace(/[>\uFF1E]/g, '&gt;');
 }
 
 export function wrapUntrusted(source: string, text: string): string {
