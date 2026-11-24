@@ -335,7 +335,7 @@ export async function deleteFolder(userId: string, spaceId: string, folderId: st
     const allFolders = await prisma.folder.findMany({ where: { workspaceId: spaceId } });
     if (!allFolders.some(f => f.id === folderId)) return fail(404, 'Folder not found in this space');
     const childrenOf = (parentId: string): string[] =>
-        allFolders.filter(f => f.parentId === parentId).flatMap(child => childrenOf(child.id));
+        allFolders.filter(f => f.parentId === parentId).flatMap(child => [child.id, ...childrenOf(child.id)]);
     const targetFolderIds = [folderId, ...childrenOf(folderId)];
 
     const filesToDelete = await prisma.storedFile.findMany({
