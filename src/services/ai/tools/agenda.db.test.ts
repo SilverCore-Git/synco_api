@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { Server } from 'http';
-import { bound } from './agenda.js';
+import { bound, normalizeIcsUrl, resetSyncGuard, MAX_ATTENDEES_PER_CALL } from './agenda.js';
 
 /**
  * Outils du domaine Agenda (L15b) contre une vraie base : sans la permission, l'outil échoue exactement
@@ -29,6 +29,28 @@ test('bound plafonne et signale la troncature', () => {
     expect(bound([1], 3).truncated).toBe(false);
 });
 
+test('URL ICS : webcal devient https, seul le port 443 passe en production', () => {
+    expect(normalizeIcsUrl('webcal://exemple.org/a.ics?k=1')).toEqual({ ok: true, url: 'https://exemple.org/a.ics?k=1' });
+    expect(normalizeIcsUrl('WEBCAL://exemple.org:443/a.ics', true)).toEqual({ ok: true, url: 'https://exemple.org/a.ics' });
+    expect(normalizeIcsUrl('https://exemple.org:443/a.ics', true).ok).toBe(true);
+    expect(normalizeIcsUrl('https://exemple.org/a.ics', true).ok).toBe(true);
+    for (const bad of ['https://exemple.org:8443/a.ics', 'https://exemple.org:22/a.ics', 'webcal://exemple.org:6379/a.ics', 'http://exemple.org:8080/a.ics']) {
+        const r = normalizeIcsUrl(bad, true);
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.error).toContain('443');
+    }
+    expect(normalizeIcsUrl('https://exemple.org:8443/a.ics', false).ok).toBe(true);
+    expect(normalizeIcsUrl('ftp://exemple.org/a.ics').ok).toBe(false);
+    expect(normalizeIcsUrl('pas une url').ok).toBe(false);
+});
+
+test('manifeste : agendas externes et évènements marqués texte de tiers', async () => {
+    const { getToolSpec } = await import('@/services/ai/toolRegistry.js');
+    const spec = getToolSpec('list_external_calendars');
+    expect(spec?.thirdPartyText).toBe(true);
+    expect(spec?.untrusted).toBe('external_calendar');
+});
+
 const run = process.env.DATABASE_URL ? describe : describe.skip;
 
 run('outils Agenda : refus identiques à ceux des routes', () => {
@@ -41,6 +63,11 @@ run('outils Agenda : refus identiques à ceux des routes', () => {
     const ORG_OFF = `${RUN}-off`;
     const EVENT = `${RUN}-event`;
     const GRANT = `${RUN}-grant`;
+    const ORG2 = `${RUN}-org2`;
+    const NR_EVENT = `${RUN}-nr`;
+    const EVENT2 = `${RUN}-event2`;
+    const GRANT2 = `${RUN}-grant2`;
+    const REM2 = `${RUN}-rem2`;
     const CONN = `${RUN}-conn`;
     const OCC = '2030-01-01T10:00:00.000Z';
     let prisma: typeof import('@/lib/prisma.js').prisma;
@@ -99,6 +126,12 @@ run('outils Agenda : refus identiques à ceux des routes', () => {
         await prisma.calendarAccessGrant.create({
             data: { id: GRANT, organizationId: ORG, ownerId: OWNER, granteeId: OTHER, level: 'READ', status: 'PENDING', initiatedBy: 'OWNER' },
         });
+        await prisma.organization.create({ data: { id: ORG2, ownerId: OWNER, name: 'Autre', features: ['agenda'], activeModules: { agenda: true } } });
+        for (const userId of [OWNER, OTHER]) await prisma.orgMember.create({ data: { organizationId: ORG2, userId, role: userId === OWNER ? 'OWNER' : 'MEMBER' } });
+        await prisma.calendarEvent.create({ data: { id: NR_EVENT, title: 'Ponctuel', startAt: new Date('2030-03-01T10:00:00Z'), endAt: new Date('2030-03-01T11:00:00Z'), creatorId: OWNER, organizationId: ORG } });
+        await prisma.calendarEvent.create({ data: { id: EVENT2, title: 'Ailleurs', startAt: new Date('2030-03-01T10:00:00Z'), endAt: new Date('2030-03-01T11:00:00Z'), creatorId: OWNER, organizationId: ORG2 } });
+        await prisma.eventReminder.create({ data: { id: REM2, eventId: EVENT2, userId: OWNER, minutesBefore: 5, remindAt: new Date('2030-03-01T09:55:00Z') } });
+        await prisma.calendarAccessGrant.create({ data: { id: GRANT2, organizationId: ORG2, ownerId: OWNER, granteeId: OTHER, level: 'READ', status: 'ACCEPTED', initiatedBy: 'OWNER' } });
         await prisma.externalCalendarConnection.create({
             data: {
                 id: CONN, userId: OWNER, organizationId: ORG, provider: 'ICS_URL', externalCalendarId: `${RUN}-ext`,
@@ -109,7 +142,7 @@ run('outils Agenda : refus identiques à ceux des routes', () => {
 
     afterAll(async () => {
         await new Promise<void>((resolve) => server.close(() => resolve()));
-        const orgs = { in: [ORG, ORG_OFF] };
+        const orgs = { in: [ORG, ORG_OFF, ORG2] };
         await prisma.eventReminder.deleteMany({ where: { event: { organizationId: orgs } } });
         await prisma.calendarEvent.deleteMany({ where: { organizationId: orgs } });
         await prisma.calendarAccessGrant.deleteMany({ where: { organizationId: orgs } });
@@ -277,5 +310,99 @@ run('outils Agenda : refus identiques à ceux des routes', () => {
         expect(mine.ok && (mine.data as { total: number }).total).toBe(1);
         const theirs = await callTool('list_external_calendars', MEMBER, {});
         expect(theirs.ok && (theirs.data as { total: number }).total).toBe(0);
+    });
+
+    test('update_event : ni retrait d\'invité ni suppression de récurrence', async () => {
+        const withAttendees = await callTool('update_event', OWNER, { eventId: EVENT, attendeeIds: [] });
+        expect(withAttendees.ok).toBe(false);
+        if (!withAttendees.ok) { expect(withAttendees.status).toBe(400); expect(withAttendees.error).toContain('remove_event_attendee'); }
+        const noRecurrence = await callTool('update_event', OWNER, { eventId: EVENT, recurrence: null });
+        expect(noRecurrence.ok).toBe(false);
+        if (!noRecurrence.ok) expect(noRecurrence.status).toBe(400);
+        const ev = await prisma.calendarEvent.findUnique({ where: { id: EVENT }, include: { attendees: true } });
+        expect(ev?.recurrenceRule).not.toBeNull();
+        expect(ev?.attendees.map(a => a.userId)).toEqual([OTHER]);
+        expect((await callTool('update_event', OWNER, { eventId: EVENT, recurrence: { freq: 'DAILY', interval: 1, count: 4 } })).ok).toBe(true);
+    });
+
+    test(`au plus ${MAX_ATTENDEES_PER_CALL} invités par appel (create_event, add_event_attendees)`, async () => {
+        const many = Array.from({ length: MAX_ATTENDEES_PER_CALL + 1 }, (_, i) => `u${i}`);
+        const created = await callTool('create_event', OWNER, { title: 'x', start: OCC, end: OCC, attendeeIds: many });
+        const added = await callTool('add_event_attendees', OWNER, { eventId: EVENT, userIds: many });
+        for (const out of [created, added]) {
+            expect(out.ok).toBe(false);
+            if (!out.ok) { expect(out.status).toBe(400); expect(out.error).toContain('Au plus 10 invités par appel'); }
+        }
+        const count = await prisma.calendarEvent.count({ where: { organizationId: ORG, title: 'x' } });
+        expect(count).toBe(0);
+    });
+
+    test('occurrence d\'un évènement non récurrent : le droit d\'écriture est contrôlé avant (403 comme la route)', async () => {
+        const occ = encodeURIComponent(OCC);
+        for (const [tool, method, body] of [['update_event_occurrence', 'PATCH', { title: 'y' }], ['delete_event_occurrence', 'DELETE', undefined]] as const) {
+            for (const user of [MEMBER, OUTSIDER]) {
+                const res = await route(user, method, `${ORG}/agenda/events/${NR_EVENT}/occurrences/${occ}`, body);
+                const out = await callTool(tool, user, { eventId: NR_EVENT, occurrenceStartAt: OCC, ...(body ?? {}) });
+                expect(res.status).toBe(403);
+                expect(out.ok).toBe(false);
+                if (!out.ok) expect(out.status).toBe(403);
+            }
+            // Le propriétaire apprend, lui, que l'évènement n'est pas récurrent.
+            const own = await callTool(tool, OWNER, { eventId: NR_EVENT, occurrenceStartAt: OCC, ...(body ?? {}) });
+            expect(own.ok).toBe(false);
+            if (!own.ok) expect(own.status).toBe(400);
+        }
+    });
+
+    test('inter-org : rappel, couleur et révocation d\'un autre org sont introuvables (outil et route)', async () => {
+        const reminder = await callTool('delete_event_reminder', OWNER, { eventId: EVENT2, reminderId: REM2 });
+        const routeReminder = await route(OWNER, 'DELETE', `${ORG}/agenda/events/${EVENT2}/reminders/${REM2}`);
+        const color = await callTool('set_calendar_color', OTHER, { grantId: GRANT2, color: '#112233' });
+        const routeColor = await route(OTHER, 'PATCH', `${ORG}/agenda/access/${GRANT2}/color`, { color: '#112233' });
+        const revoke = await callTool('revoke_calendar_access', OWNER, { grantId: GRANT2 });
+        const routeRevoke = await route(OWNER, 'DELETE', `${ORG}/agenda/access/${GRANT2}`);
+        for (const [out, res] of [[reminder, routeReminder], [color, routeColor], [revoke, routeRevoke]] as const) {
+            expect(out.ok).toBe(false);
+            expect(res.status).toBe(404);
+            if (!out.ok) expect(out.status).toBe(404);
+        }
+        expect(await prisma.eventReminder.count({ where: { id: REM2 } })).toBe(1);
+        const grant = await prisma.calendarAccessGrant.findUnique({ where: { id: GRANT2 } });
+        expect(grant?.status).toBe('ACCEPTED');
+        expect(grant?.color).toBeNull();
+        // Dans la bonne org, les mêmes gestes passent.
+        expect((await callTool('set_calendar_color', OTHER, { grantId: GRANT2, color: '#112233' }, ORG2)).ok).toBe(true);
+        expect((await callTool('delete_event_reminder', OWNER, { eventId: EVENT2, reminderId: REM2 }, ORG2)).ok).toBe(true);
+        expect((await callTool('revoke_calendar_access', OWNER, { grantId: GRANT2 }, ORG2)).ok).toBe(true);
+    });
+
+    test('sync_external_calendar : une fois toutes les 5 minutes par connexion, refus explicite sinon', async () => {
+        resetSyncGuard();
+        const first = await callTool('sync_external_calendar', OWNER, { connectionId: CONN });
+        if (!first.ok) expect(first.status).not.toBe(429);
+        const second = await callTool('sync_external_calendar', OWNER, { connectionId: CONN });
+        expect(second.ok).toBe(false);
+        if (!second.ok) { expect(second.status).toBe(429); expect(second.error).toContain('5 minutes'); }
+        resetSyncGuard();
+        // Un refus de droit ne pose pas de verrou : le tiers ne peut pas bloquer le propriétaire.
+        const denied = await callTool('sync_external_calendar', MEMBER, { connectionId: CONN });
+        expect(denied.ok).toBe(false);
+        if (!denied.ok) expect(denied.status).toBe(403);
+        const again = await callTool('sync_external_calendar', MEMBER, { connectionId: CONN });
+        if (!again.ok) expect(again.status).toBe(403);
+        const owner = await callTool('sync_external_calendar', OWNER, { connectionId: CONN });
+        if (!owner.ok) expect(owner.status).not.toBe(429);
+    });
+
+    test('rappels : plafonnés en base et triés par date d\'évènement', async () => {
+        const created = await Promise.all([3, 1, 2].map(async (d) => prisma.calendarEvent.create({
+            data: { title: `R${d}`, startAt: new Date(`2031-01-0${d}T10:00:00Z`), endAt: new Date(`2031-01-0${d}T11:00:00Z`), creatorId: OWNER, organizationId: ORG },
+        })));
+        for (const e of created) await prisma.eventReminder.create({ data: { eventId: e.id, userId: OWNER, minutesBefore: 5, remindAt: new Date('2031-01-01T00:00:00Z') } });
+        const out = await callTool('list_my_reminders', OWNER, {});
+        expect(out.ok).toBe(true);
+        if (!out.ok) return;
+        const titles = (out.data as { reminders: { event: { title: string } }[] }).reminders.map(r => r.event.title).filter(t => /^R\d$/.test(t));
+        expect(titles).toEqual(['R1', 'R2', 'R3']);
     });
 });
