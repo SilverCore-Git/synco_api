@@ -1,32 +1,11 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
-import { requireThreadAccess } from '@/utils/access.js';
+// Contrôles d'accès partagés avec le socket et les outils de l'agent (reactionsService.ts, L15f).
+import { canAccessDmMessage, canAccessMessageThread } from '@/services/reactionsService.js';
 import { validateRequest } from '@/middleware/validation.js';
 import { reactionSchema } from '@/validators/index.js';
 
 const router = Router();
-
-async function canAccessMessageThread(userId: string, messageId: string): Promise<boolean> {
-  const message = await prisma.message.findUnique({
-    where: { id: messageId },
-    select: { threadId: true },
-  });
-  if (!message) return false;
-  // Se réduisait à `!!perm`, donc à l'appartenance à l'organisation : un
-  // non-membre pouvait réagir à un message de salon privé, et révéler ainsi
-  // sa présence dans le salon (audit P6).
-  const access = await requireThreadAccess(userId, message.threadId);
-  return access.ok;
-}
-
-async function canAccessDmMessage(userId: string, dmMessageId: string): Promise<boolean> {
-  const dm = await prisma.dMMessage.findUnique({
-    where: { id: dmMessageId },
-    select: { senderId: true, recipientId: true },
-  });
-  if (!dm) return false;
-  return dm.senderId === userId || dm.recipientId === userId;
-}
 
 // POST /api/messages/:messageId/reactions - Add reaction to a thread message
 router.post('/messages/:messageId/reactions', validateRequest(reactionSchema), async (req: Request, res: Response): Promise<void> => {
