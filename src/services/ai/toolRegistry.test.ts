@@ -68,8 +68,13 @@ describe('registre des outils', () => {
         }
     });
 
-    test('sensibles existants : suppression de tâche et rapport e-mail', () => {
-        expect(buildToolManifest(toolRegistry).filter((e) => e.sensitive).map((e) => e.name).sort()).toEqual(['create_email_report', 'delete_task']);
+    test('sensibles existants : suppression de tâche et rapport e-mail ; toute suppression non personnelle est sensible', () => {
+        // Sous-ensemble et non liste exacte : chaque lot L15 ajoute ses propres outils sensibles.
+        const entries = buildToolManifest(toolRegistry);
+        const sensitive = entries.filter((e) => e.sensitive).map((e) => e.name);
+        expect(sensitive).toEqual(expect.arrayContaining(['create_email_report', 'delete_task']));
+        // Toute suppression est sensible, sauf un geste personnel (R2p, PC89 : ex. son propre rappel).
+        for (const t of toolRegistry) if (t.name.startsWith('delete_') && t.risk !== 'R2p') expect(isSensitiveRisk(t.risk)).toBe(true);
     });
 });
 
