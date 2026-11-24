@@ -337,6 +337,7 @@ describe('reprise des effacements incomplets (R2)', () => {
         db,
         now: () => new Date(),
         deleteIdentity: async () => {},
+        identityExists: async () => false,
         revokeTickets: async () => {},
         revokeDelegations: async (id) => { if (delegationsDown()) throw new Error('runtime'); calls.push(`delegations:${id}`); },
         disconnectCalendar: async () => {},

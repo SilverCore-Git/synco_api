@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { deleteOrganizationWithPolicies } from '@/services/aiRuntime/featurePolicyCleanup.js';
-import { accountDeletionRefusal, defaultAccountDeletionDeps, deleteAccount } from '@/privacy/accountDeletion.js';
+import { accountDeletionRefusal, accountKnown, defaultAccountDeletionDeps, deleteAccount } from '@/privacy/accountDeletion.js';
 import { prisma } from '@/lib/prisma.js';
 import { invalidateBanState } from '@/services/banService.js';
 import { invalidateOrgBanState } from '@/services/orgBanService.js';
@@ -376,6 +376,11 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
         // Service unique d'effacement (R2, privacy/accountDeletion.ts) : même ordre et mêmes
         // trous comblés que DELETE /api/users/me ; ici Keycloak au mieux (peut-être déjà supprimé).
         const deps = await defaultAccountDeletionDeps();
+        // Identifiant inconnu (ni base ni Keycloak) : 404, sans tombstone.
+        if (!(await accountKnown(deps, userId))) {
+            res.status(404).json({ error: 'Utilisateur introuvable.' });
+            return;
+        }
         if (await accountDeletionRefusal(deps.db, userId) === 'org_owner') {
             res.status(409).json({
                 error: 'Cet utilisateur est propriétaire d\'au moins une organisation. Transférez-en la propriété avant de le supprimer.'

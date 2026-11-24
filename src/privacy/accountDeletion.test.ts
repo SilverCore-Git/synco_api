@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb, type Row } from '../services/aiRuntime/conversationTestkit.js';
 import {
     AccountDeletionIncomplete,
     AccountDeletionRefused,
+    accountKnown,
     IdentityDeletionFailed,
     deleteAccount,
     deleteInvitesForEmail,
@@ -20,14 +22,17 @@ const OTHER = 'user-stays';
 let fake: FakeDb;
 let calls: string[];
 let deps: AccountDeletionDeps;
+let keycloak: Set<string>;
 
 beforeEach(() => {
     fake = new FakeDb();
     calls = [];
+    keycloak = new Set();
     deps = {
         db: fake.asDb(),
         now: () => fake.now(),
         deleteIdentity: async (id) => { calls.push(`identity:${id}`); },
+        identityExists: async (id) => keycloak.has(id),
         revokeTickets: async (id) => { calls.push(`tickets:${id}`); },
         revokeDelegations: async (id) => { calls.push(`delegations:${id}`); },
         disconnectCalendar: async (c) => { calls.push(`calendar:${c.id}`); },
@@ -167,6 +172,23 @@ describe('effacement du compte (R2)', () => {
         fake.seed('message', { id: 'm-other', webhookCreatorId: OTHER, senderId: null });
         await deleteAccount(U, { identity: 'required' }, deps);
         expect(rows('message').map((m) => [m.id, m.webhookCreatorId])).toEqual([['m-hook', null], ['m-other', OTHER]]);
+    });
+
+    test('suppression par un admin : identifiant inconnu de la base et de Keycloak refusé (pas de tombstone), connu d’un seul des deux accepté', async () => {
+        expect(await accountKnown(deps, 'ghost')).toBe(false);
+        expect(rows('deletedSubject')).toHaveLength(0);
+        expect(await accountKnown(deps, U)).toBe(true);
+        keycloak.add('kc-only');
+        expect(await accountKnown(deps, 'kc-only')).toBe(true);
+    });
+
+    test('la route admin répond 404 avant d’écrire une tombstone', () => {
+        const admin = readFileSync(new URL('../routes/admin.ts', import.meta.url), 'utf8');
+        const route = admin.slice(admin.indexOf("router.delete('/users/:id'"));
+        const known = route.indexOf('accountKnown(deps, userId)');
+        expect(known).toBeGreaterThan(0);
+        expect(route.indexOf('status(404)')).toBeGreaterThan(known);
+        expect(route.indexOf('await deleteAccount(')).toBeGreaterThan(route.indexOf('status(404)'));
     });
 
     test('liens d’invitation créés par la personne (org et salon) supprimés, ceux des autres gardés', async () => {

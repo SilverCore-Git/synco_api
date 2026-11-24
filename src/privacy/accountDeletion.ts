@@ -65,6 +65,8 @@ export interface AccountDeletionDeps {
     db: Db;
     now(): Date;
     deleteIdentity(userId: string): Promise<void>;
+    /** Le compte existe-t-il dans Keycloak ? (suppression par un admin : un identifiant inconnu partout est refusé). */
+    identityExists(userId: string): Promise<boolean>;
     revokeTickets(userId: string): Promise<unknown>;
     revokeDelegations(userId: string): Promise<unknown>;
     disconnectCalendar(connection: { id: string; userId: string; organizationId: string }): Promise<unknown>;
@@ -168,6 +170,16 @@ async function deleteLocalRows(db: Db, userId: string): Promise<void> {
     });
 }
 
+/**
+ * Suppression par un admin : un identifiant connu ni de la base ni de Keycloak n'écrit pas de
+ * tombstone (elle polluerait la liste signée et l'empreinte d'un identifiant inventé). Une erreur
+ * Keycloak se propage : dans le doute, on n'efface rien.
+ */
+export async function accountKnown(deps: Pick<AccountDeletionDeps, 'db' | 'identityExists'>, userId: string): Promise<boolean> {
+    if (await deps.db.user.findUnique({ where: { id: userId }, select: { id: true } })) return true;
+    return deps.identityExists(userId);
+}
+
 export async function deleteAccount(
     userId: string,
     options: { identity: IdentityMode },
@@ -251,6 +263,10 @@ export async function defaultAccountDeletionDeps(): Promise<AccountDeletionDeps>
         async deleteIdentity(userId) {
             const admin = await keycloak.getAdminClient();
             await admin.users.del({ id: userId });
+        },
+        async identityExists(userId) {
+            const admin = await keycloak.getAdminClient();
+            return Boolean(await admin.users.findOne({ id: userId }));
         },
         revokeTickets: (userId) => cdn.revokeUserTickets(userId),
         async revokeDelegations(userId) {
