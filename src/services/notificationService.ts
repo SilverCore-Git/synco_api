@@ -623,6 +623,10 @@ export async function applyMutes(userId: string, changes: MuteChange[]): Promise
 /** Rappels à soi créés par l'agent, par heure et par utilisateur (chacun déclenche un push). */
 export const SELF_REMINDERS_PER_HOUR = 20;
 export const SELF_REMINDER_SOURCE = 'synco_ai';
+/** Préfixe fixe du titre : un rappel de l'agent ne peut pas se faire passer pour une notification du système ou d'un tiers. */
+export const SELF_REMINDER_PREFIX = 'Rappel Synco AI : ';
+const SELF_REMINDER_WINDOW_MS = 60 * 60 * 1000;
+const LINK_REMOVED = '[lien retiré]';
 
 /** Texte destiné à l'affichage : sans caractères de contrôle ni de direction/largeur nulle, espaces ramenés à un. */
 export function cleanDisplayText(text: string): string {
@@ -632,32 +636,64 @@ export function cleanDisplayText(text: string): string {
     .trim();
 }
 
+/** Remplace URL, adresses « www. » et noms de domaine (« exemple.fr/x ») : un push n'est pas un moyen d'envoyer un lien. */
+export function neutralizeLinks(text: string): string {
+  return text
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s,;)>"']*/gi, LINK_REMOVED)
+    .replace(/\bwww\.[^\s,;)>"']*/gi, LINK_REMOVED)
+    .replace(/(?<![\w@.-])(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?::\d+)?(?:\/[^\s,;)>"']*)?/gu, LINK_REMOVED);
+}
+
+const cleanReminderText = (text: string): string => cleanDisplayText(neutralizeLinks(cleanDisplayText(text)));
+
 /**
  * Crée une notification pour soi-même (rappel) et envoie le push à ses appareils. Jamais d'e-mail, jamais à un
- * autre utilisateur. Limitée par heure : le push est un appel sortant déclenché sans confirmation.
+ * autre utilisateur. Plafond par heure tenu par un compteur propre (dans les préférences), que la suppression de
+ * la notification n'efface pas, et vérifié puis incrémenté dans une même transaction sérialisable : deux appels
+ * simultanés ne passent pas tous les deux sous le plafond (le perdant reçoit 429).
  */
 export async function createSelfReminder(
   userId: string,
   input: { title: string; body?: string },
   now: Date = new Date()
 ): Promise<ServiceResult<Notification>> {
-  const title = cleanDisplayText(input.title);
-  if (!title) return fail(400, 'Titre invalide.');
-  const body = cleanDisplayText(input.body ?? '') || title;
+  const title = cleanReminderText(input.title);
+  if (!title || title === LINK_REMOVED) return fail(400, 'Titre invalide.');
+  const fullTitle = (SELF_REMINDER_PREFIX + title).slice(0, 200);
+  const body = cleanReminderText(input.body ?? '') || title;
 
-  const recent = await prisma.notification.count({
-    where: {
-      userId,
-      senderId: userId,
-      createdAt: { gt: new Date(now.getTime() - 60 * 60 * 1000) },
-      metadata: { path: ['source'], equals: SELF_REMINDER_SOURCE }
+  let notification: Notification;
+  try {
+    const created = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({ where: { id: userId }, select: { notificationPreferences: true } });
+      if (!user) return null;
+      const raw = typeof user.notificationPreferences === 'object' && user.notificationPreferences
+        ? user.notificationPreferences as Record<string, unknown>
+        : {};
+      const prev = (raw.selfReminders ?? {}) as { windowStart?: unknown; count?: unknown };
+      const start = typeof prev.windowStart === 'string' ? Date.parse(prev.windowStart) : NaN;
+      const inWindow = Number.isFinite(start) && now.getTime() - start < SELF_REMINDER_WINDOW_MS && now.getTime() >= start;
+      const count = inWindow && typeof prev.count === 'number' ? prev.count : 0;
+      if (count >= SELF_REMINDERS_PER_HOUR) return 'limit' as const;
+      const windowStart = inWindow ? new Date(start).toISOString() : now.toISOString();
+      await tx.user.update({
+        where: { id: userId },
+        data: { notificationPreferences: { ...raw, selfReminders: { windowStart, count: count + 1 } } },
+      });
+      return tx.notification.create({
+        data: { userId, senderId: userId, type: 'CUSTOM', title: fullTitle, body, metadata: { source: SELF_REMINDER_SOURCE } }
+      });
+    }, { isolationLevel: 'Serializable' });
+    if (created === null) return fail(404, 'User not found');
+    if (created === 'limit') return fail(429, 'Trop de rappels créés, réessayez plus tard.');
+    notification = created;
+  } catch (error) {
+    // Conflit de sérialisation : une autre création est en cours pour ce compte.
+    if (typeof error === 'object' && error && (error as { code?: unknown }).code === 'P2034') {
+      return fail(429, 'Trop de rappels créés, réessayez plus tard.');
     }
-  });
-  if (recent >= SELF_REMINDERS_PER_HOUR) return fail(429, 'Trop de rappels créés, réessayez plus tard.');
-
-  const notification = await prisma.notification.create({
-    data: { userId, senderId: userId, type: 'CUSTOM', title, body, metadata: { source: SELF_REMINDER_SOURCE } }
-  });
+    throw error;
+  }
   sendPushNotification(userId, notification).catch(error => {
     console.error('Failed to send push notification:', error);
   });
