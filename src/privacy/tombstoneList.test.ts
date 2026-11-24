@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import express from 'express';
 import type { Server } from 'http';
 import { FakeDb } from '../services/aiRuntime/conversationTestkit.js';
-import { privacyTombstonesRouter } from '../routes/privacyTombstones.js';
+import { TOMBSTONE_CACHE_MS, bearerMatches, privacyTombstonesRouter } from '../routes/privacyTombstones.js';
 import { subjectHash } from './subjectHash.js';
 import {
     TOMBSTONE_LIST_PURPOSE,
@@ -21,6 +21,22 @@ const vector = JSON.parse(readFileSync(new URL('../../tests/vectors/privacy/tomb
 };
 const decode = (list: SignedTombstoneList): TombstonePayload => JSON.parse(Buffer.from(list.payload, 'base64url').toString('utf8')) as TombstonePayload;
 const keypair = () => generateKeyPairSync('ed25519').privateKey;
+
+const TOKEN = 'secret-de-test-0123456789'; // check-secrets:allow valeur factice de test
+const AUTH = { Authorization: `Bearer ${TOKEN}` };
+
+async function serve(
+    fake: FakeDb,
+    options: { key: () => KeyObject | null; token?: () => string | null; now?: () => Date },
+): Promise<{ url: string; close: () => Promise<void> }> {
+    const app = express();
+    app.use('/api/internal/privacy', privacyTombstonesRouter({ db: async () => fake.asDb(), token: () => TOKEN, ...options }));
+    const server: Server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+    return {
+        url: `http://127.0.0.1:${(server.address() as { port: number }).port}/api/internal/privacy/tombstones`,
+        close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    };
+}
 
 describe('liste signée des tombstones (R2)', () => {
     test('vecteur partagé avec synco_keyguard : empreintes, signature et contenu', () => {
@@ -63,21 +79,68 @@ describe('liste signée des tombstones (R2)', () => {
         fake.seed('deletedSubject', { subjectHash: subjectHash('u2'), deletedAt: fake.now() });
         const key = keypair();
         let configured = true;
-        const app = express();
-        app.use('/api/internal/privacy', privacyTombstonesRouter({ db: async () => fake.asDb(), key: () => (configured ? key : null), now: () => fake.now() }));
-        const server: Server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
-        const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/internal/privacy/tombstones`;
+        const { url, close } = await serve(fake, { key: () => (configured ? key : null), now: () => fake.now() });
         try {
-            const res = await fetch(url);
+            const res = await fetch(url, { headers: AUTH });
             expect(res.status).toBe(200);
             expect(res.headers.get('cache-control')).toBe('no-store');
             const list = (await res.json()) as SignedTombstoneList;
             expect(verifyTombstoneSignature(list, publicKeyOf(key))).toBe(true);
             expect(decode(list)).toEqual({ v: 1, purpose: TOMBSTONE_LIST_PURPOSE, issuedAt: fake.now().toISOString(), hashes: [subjectHash('u1'), subjectHash('u2')].sort() });
             configured = false;
-            expect((await fetch(url)).status).toBe(503);
+            // Liste en cache : la clé n'est relue qu'à l'expiration, la route reste 200 dans la fenêtre.
+            expect((await fetch(url, { headers: AUTH })).status).toBe(200);
         } finally {
-            await new Promise<void>((resolve) => server.close(() => resolve()));
+            await close();
+        }
+        const noKey = await serve(fake, { key: () => null });
+        try {
+            expect((await fetch(noKey.url, { headers: AUTH })).status).toBe(503);
+        } finally {
+            await noKey.close();
+        }
+    });
+
+    test('route : sans secret partagé, ou avec un autre, 401 ; secret non configuré, 503', async () => {
+        const fake = new FakeDb();
+        const key = keypair();
+        const served = await serve(fake, { key: () => key });
+        try {
+            expect((await fetch(served.url)).status).toBe(401);
+            expect((await fetch(served.url, { headers: { Authorization: `Bearer ${TOKEN}x` } })).status).toBe(401);
+            expect((await fetch(served.url, { headers: { Authorization: TOKEN } })).status).toBe(401);
+            expect((await fetch(served.url, { headers: { Authorization: `Basic ${TOKEN}` } })).status).toBe(401);
+            expect((await fetch(served.url, { headers: AUTH })).status).toBe(200);
+        } finally {
+            await served.close();
+        }
+        const open = await serve(fake, { key: () => key, token: () => null });
+        try {
+            expect((await fetch(open.url, { headers: AUTH })).status).toBe(503);
+        } finally {
+            await open.close();
+        }
+        expect(bearerMatches(`Bearer ${TOKEN}`, TOKEN)).toBe(true);
+        expect(bearerMatches(`Bearer ${TOKEN.slice(1)}`, TOKEN)).toBe(false);
+        expect(bearerMatches(undefined, TOKEN)).toBe(false);
+    });
+
+    test('route : liste signée gardée 5 minutes, recalculée ensuite', async () => {
+        const fake = new FakeDb();
+        fake.seed('deletedSubject', { subjectHash: subjectHash('u1'), deletedAt: fake.now() });
+        const key = keypair();
+        let clock = fake.now().getTime();
+        const served = await serve(fake, { key: () => key, now: () => new Date(clock) });
+        const hashesOf = async () => decode((await (await fetch(served.url, { headers: AUTH })).json()) as SignedTombstoneList).hashes;
+        try {
+            expect(await hashesOf()).toHaveLength(1);
+            fake.seed('deletedSubject', { subjectHash: subjectHash('u2'), deletedAt: fake.now() });
+            clock += TOMBSTONE_CACHE_MS - 1;
+            expect(await hashesOf()).toHaveLength(1);
+            clock += 1;
+            expect(await hashesOf()).toHaveLength(2);
+        } finally {
+            await served.close();
         }
     });
 });
