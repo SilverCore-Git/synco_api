@@ -4,6 +4,7 @@ import { AccountDeletionRefused, IdentityDeletionFailed, accountDeletionRefusal,
 import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { listMyOrganizations } from '@/services/orgService.js';
+import { listRecentDms } from '@/services/messagesService.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
 import { parseStoredProfile, profileForOrg, profileForOrgs, profileHeadline, publicProfileFields, sanitizeProfile } from '@/utils/userProfile.js';
@@ -484,35 +485,8 @@ router.get('/me/dms/recent', async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    // No single groupBy can group by "the other participant" (it's
-    // senderId or recipientId depending on direction), so aggregate each
-    // direction separately and merge the two max(createdAt) per
-    // counterpart in JS.
-    const [sent, received] = await Promise.all([
-      prisma.dMMessage.groupBy({
-        by: ['recipientId'],
-        where: { senderId: userId },
-        _max: { createdAt: true },
-      }),
-      prisma.dMMessage.groupBy({
-        by: ['senderId'],
-        where: { recipientId: userId },
-        _max: { createdAt: true },
-      }),
-    ]);
-
-    const lastInteractionByUserId = new Map<string, Date>();
-    for (const { recipientId, _max } of sent) {
-      if (_max.createdAt) lastInteractionByUserId.set(recipientId, _max.createdAt);
-    }
-    for (const { senderId, _max } of received) {
-      if (!_max.createdAt) continue;
-      const existing = lastInteractionByUserId.get(senderId);
-      if (!existing || _max.createdAt > existing) lastInteractionByUserId.set(senderId, _max.createdAt);
-    }
-
-    const recentInteractions = Array.from(lastInteractionByUserId, ([userId, lastInteraction]) => ({ userId, lastInteraction }))
-      .sort((a, b) => b.lastInteraction.getTime() - a.lastInteraction.getTime());
+    // Logique partagée avec l'outil `list_recent_dms` de l'agent (messagesService.ts, L15f).
+    const recentInteractions = await listRecentDms(userId);
 
     res.json(recentInteractions);
   } catch (error) {

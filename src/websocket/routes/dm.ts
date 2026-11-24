@@ -8,6 +8,8 @@ import { validateReferences, persistReferences, replaceReferences, notifyMention
 import { validateTransferOrigin } from "@/services/messageTransferService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
 import { requireThreadAccess } from "@/utils/access.js";
+import { userDmNonceAllowed } from "@/services/aiRuntime/textDeclaration.js";
+import { recordDmPlanOutput } from "@/services/messagesService.js";
 
 // Reusable select fragments — only fetch fields needed for display
 // Avoids prisma-field-encryption decrypting heavy fields (encryptedPrivateKey, keyIv, pinSalt, etc.)
@@ -310,13 +312,21 @@ export default (io: Server, socket: Socket) => {
       selfEncryptedAesKey: z.string().optional(),
       replyToId: z.string().optional(),
       references: z.array(z.object({ type: z.enum(['user', 'thread', 'task', 'file', 'folder', 'role']), id: z.string().min(1) })).max(50).optional(),
-      transferOrigin: z.object({ kind: z.enum(['thread', 'dm']), id: z.string().min(1) }).optional()
+      transferOrigin: z.object({ kind: z.enum(['thread', 'dm']), id: z.string().min(1) }).optional(),
+      // Plan d'action (12 §4.2) : `"<planId>/<n>"`, même sens que l'en-tête X-Synco-Plan, aucun effet sur les droits.
+      plan: z.string().max(100).optional()
     });
 
     socket.on("dm:send-message", async (payload, callback?: (res: any) => void) => {
         try {
             const validated = dmMessageSchema.parse(payload);
             const userId = socket.data.userId;
+
+            // 12 §4.3 : un MP `d3` n'a qu'un auteur, `ai` (aucune MP en mode autonome, EX-13).
+            if (!userDmNonceAllowed(validated.nonce)) {
+                if (callback) callback({ error: "Format de message refusé." });
+                return socket.emit("error", "Format de message refusé.");
+            }
 
             if (!(await sharesOrgWith(userId, validated.recipientId))) {
                 if (callback) callback({ error: "Impossible d'envoyer un message à cet utilisateur." });
@@ -363,6 +373,8 @@ export default (io: Server, socket: Socket) => {
 
             io.to(dmRoomId).emit("dm:new-message", newMessage);
             io.to(`user:${validated.recipientId}`).emit("notif:dm:new-message", newMessage);
+
+            await recordDmPlanOutput(userId, validated.plan, validated.recipientId, { id: newMessage.id });
 
             // Une DM n'a pas d'orgId propre (contrairement à un salon) — on le
             // résout via l'org partagée entre les deux participants, seule
@@ -623,12 +635,15 @@ export default (io: Server, socket: Socket) => {
         encryptedAesKey: string,
         selfEncryptedAesKey: string,
         nonce: string,
-        references?: RawReference[]
+        references?: RawReference[],
+        plan?: string
     }) => {
 
         const userId = socket.data.userId;
 
         try {
+
+            if (!userDmNonceAllowed(payload?.nonce)) return socket.emit("error", "Format de message refusé.");
 
             const message = await prisma.dMMessage.findUnique({ where: { id: payload.id } });
             if (!message) return socket.emit("error", "Message non trouvé.");
@@ -649,6 +664,8 @@ export default (io: Server, socket: Socket) => {
             });
 
             io.to(dmRoomId).emit("dm:edit-message", updatedMessage);
+
+            await recordDmPlanOutput(userId, payload.plan, message.recipientId, { id: payload.id });
 
             if (payload.references?.length) {
                 const parsedRefs = referencesSidecarSchema.safeParse(payload.references);
