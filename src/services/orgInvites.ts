@@ -1,7 +1,13 @@
-import type { prisma } from '@/lib/prisma.js';
+import crypto from 'crypto';
+import { prisma } from '@/lib/prisma.js';
+import getPermission from '@/utils/getPermission.js';
+import { sendEmail } from '@/services/emailService.js';
+import { buildOrgInviteEmail } from '@/services/emailTemplates.js';
+import { appDomain } from '@/services/emailLayout.js';
+import { svcOk, svcFail } from '@/services/roleService.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 import { ORG_MEMBER_LIMIT } from '@/config/orgLimits.js';
-import { countOrgSeats, runSerializable } from '@/services/orgMemberLimit.js';
+import { countOrgSeats, isOrgFull, orgMemberLimitBody, runSerializable } from '@/services/orgMemberLimit.js';
 
 /**
  * Ajouts de membres / d'invitations nominatives soumis à la limite PC30 (`ORG_MEMBER_LIMIT`).
@@ -96,4 +102,109 @@ export async function createEmailInvite(client: Client, input: EmailInviteInput,
         });
         return { ok: true as const, invite };
     });
+}
+
+// ============================================
+// Création, liste et révocation des invitations (routes `orgs.users.ts` et outils de l'agent, L15d)
+// ============================================
+
+export const INVITES_PAGE_MAX = 100;
+
+async function canManageMembers(userId: string, orgId: string): Promise<boolean> {
+    const perm = await getPermission(userId, { orgId });
+    return !!perm && (perm.isOwner || !!perm.permissions['ORG_MEMBERS']);
+}
+
+/** Lien d'invitation réutilisable (`POST /inviteLink/create`). */
+export async function createOrgInviteLink(
+    userId: string,
+    orgId: string,
+    input: { maxUses?: number | null; expiresInHours: number },
+) {
+    if (!(await canManageMembers(userId, orgId))) return svcFail(403, 'Unauthorized');
+
+    // Un lien réutilisable ne prend de place qu'à l'acceptation (PC30) ; inutile d'en créer un tant que l'org est pleine.
+    if (await isOrgFull(prisma, orgId)) return { ok: false as const, status: 409, body: { ...orgMemberLimitBody() } };
+
+    const invite = await prisma.orgInvite.create({
+        data: {
+            code: crypto.randomUUID().replace(/-/g, ''),
+            organizationId: orgId,
+            maxUses: input.maxUses,
+            expiresAt: new Date(Date.now() + input.expiresInHours * 3600000),
+            creatorId: userId,
+        },
+    });
+    return svcOk(invite);
+}
+
+/** Invitation nominative par e-mail (`POST /inviteLink/email`) : un seul usage, 7 jours, e-mail via `buildOrgInviteEmail` (`buildEmail`). */
+export async function sendOrgInviteEmail(userId: string, orgId: string, email: string) {
+    if (!(await canManageMembers(userId, orgId))) return svcFail(403, 'Unauthorized');
+
+    const expiresAt = new Date(Date.now() + 7 * 24 * 3600000);
+    const [requester, org] = await Promise.all([
+        prisma.user.findUnique({ where: { id: userId }, select: { name: true } }),
+        prisma.organization.findUnique({ where: { id: orgId }, select: { name: true } }),
+    ]);
+    if (!org) return svcFail(404, 'Organisation introuvable');
+
+    const normalizedEmail = email.toLowerCase();
+
+    // `email` est chiffré (non déterministe) : impossible de filtrer en base, on compare en mémoire une fois déchiffré.
+    const [members, pendingInvites] = await Promise.all([
+        prisma.orgMember.findMany({ where: { organizationId: orgId }, select: { user: { select: { email: true } } } }),
+        prisma.orgInvite.findMany({ where: { organizationId: orgId, email: { not: null } }, select: { id: true, email: true } }),
+    ]);
+
+    // Déjà membre : une invitation n'a pas de sens, et accept() la refuserait de toute façon (409).
+    if (members.some(m => m.user.email.toLowerCase() === normalizedEmail)) {
+        return svcFail(409, 'Cette personne est déjà membre de l\'organisation.');
+    }
+
+    // Une invitation déjà en attente pour cette adresse est remplacée (le même bouton sert à « renvoyer »).
+    const duplicateIds = pendingInvites.filter(inv => inv.email?.toLowerCase() === normalizedEmail).map(inv => inv.id);
+    const code = crypto.randomUUID().replace(/-/g, '');
+
+    const created = await createEmailInvite(prisma, { organizationId: orgId, email, code, creatorId: userId, expiresAt, duplicateIds });
+    if (!created.ok) return { ok: false as const, status: 409, body: { ...orgMemberLimitBody() } };
+    const invite = created.invite;
+
+    const { subject, html, text } = buildOrgInviteEmail({
+        organizationName: org.name,
+        inviterName: requester?.name,
+        inviteUrl: `${appDomain()}/invite/${code}`,
+    });
+    const sent = await sendEmail({ to: email, subject, html, text });
+    if (!sent) {
+        // L'invitation existe déjà en base (utile pour « renvoyer » ensuite) : on prévient que l'e-mail n'est pas parti.
+        return svcFail(502, "L'invitation a été créée mais l'e-mail n'a pas pu être envoyé.", { invite });
+    }
+    return svcOk(invite);
+}
+
+/** Invitations de l'org, plus récentes d'abord. Sans `page` : toutes (route) ; avec `page` : une tranche bornée (outil). */
+export async function listOrgInvites(userId: string, orgId: string, page?: { limit: number; after?: string }) {
+    if (!(await canManageMembers(userId, orgId))) return svcFail(403, 'Unauthorized');
+
+    const limit = page ? Math.min(Math.max(page.limit, 1), INVITES_PAGE_MAX) : undefined;
+    const rows = await prisma.orgInvite.findMany({
+        where: { organizationId: orgId },
+        orderBy: limit ? [{ createdAt: 'desc' }, { id: 'desc' }] : { createdAt: 'desc' },
+        ...(limit ? { take: limit + 1, ...(page?.after ? { cursor: { id: page.after }, skip: 1 } : {}) } : {}),
+    });
+    const items = limit ? rows.slice(0, limit) : rows;
+    return svcOk({ items, next: limit && rows.length > limit ? items[items.length - 1]!.id : null });
+}
+
+/**
+ * Révocation (`DELETE /inviteLink/:code`). L'outil désigne l'invitation par son `id` et l'org courante ;
+ * une invitation d'une autre org est « introuvable » (l'autorisation porte sur `orgId`, l'effet aussi).
+ */
+export async function revokeOrgInvite(userId: string, ref: { code: string } | { id: string }, orgId?: string) {
+    const invite = await prisma.orgInvite.findUnique({ where: 'code' in ref ? { code: ref.code } : { id: ref.id } });
+    if (!invite || (orgId !== undefined && invite.organizationId !== orgId)) return svcFail(404, 'Invite not found');
+    if (!(await canManageMembers(userId, invite.organizationId))) return svcFail(403, 'Unauthorized');
+    await prisma.orgInvite.delete({ where: { id: invite.id } });
+    return svcOk({ success: true });
 }

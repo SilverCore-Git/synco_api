@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma.js';
 import { AccountDeletionRefused, IdentityDeletionFailed, accountDeletionRefusal, defaultAccountDeletionDeps, deleteAccount } from '@/privacy/accountDeletion.js';
 import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
+import { listMyOrganizations } from '@/services/orgService.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
 import { parseStoredProfile, profileForOrg, profileForOrgs, profileHeadline, publicProfileFields, sanitizeProfile } from '@/utils/userProfile.js';
@@ -51,33 +52,13 @@ router.get('/me/organizations', async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    // On cherche l'utilisateur et on inclut ses memberships + les détails de chaque org
-    const userWithOrgs = await prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        orgMembers: {
-          include: {
-            organization: true // On récupère les détails de l'organisation liée
-          }
-        }
-      }
-    });
-
-    if (!userWithOrgs) {
-      res.status(404).json({ error: 'User not found' });
+    const result = await listMyOrganizations(userId);
+    if (!result.ok) {
+      res.status(result.status).json(result.body);
       return;
     }
 
-    // On transforme le résultat pour ne renvoyer qu'une liste d'organisations propre
-    const organizations = userWithOrgs.orgMembers.map((membership: any) => ({
-      id: membership.organization.id,
-      name: membership.organization.name,
-      logo: membership.organization.logo,
-      role: membership.role, // On inclut son rôle (admin/member) dans cette org
-      memberCount: membership.organization.memberCount,
-    }));
-
-    res.json(organizations);
+    res.json(result.data);
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
