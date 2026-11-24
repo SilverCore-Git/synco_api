@@ -4,6 +4,7 @@ import { isSpaceMember } from '@/utils/access.js';
 import { computeNextRunAt, type ReportSchedule } from './activityReport/schedule.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import { CreateReportSchema, UpdateReportSchema, type CreateReportInput, type UpdateReportInput } from '../schemas/activityReports.js';
+import { takeTestSlot } from './outboundTestLimit.js';
 import { generateReport, generateAndSend, loadReport } from './activityReport/generate.js';
 
 /**
@@ -294,9 +295,11 @@ export async function previewActivityReportForAgent(userId: string, orgId: strin
 }
 
 /** Envoi de test (POST /:id/test et 'send_test_email_report') : toujours à l'adresse du compte de l'auteur. */
-export async function sendTestActivityReport(userId: string, orgId: string | undefined, reportId: string): Promise<ServiceResult<{ outcome: string; totalItems: number }>> {
+export async function sendTestActivityReport(userId: string, orgId: string | undefined, reportId: string, opts: { rateLimited?: boolean } = {}): Promise<ServiceResult<{ outcome: string; totalItems: number }>> {
     const owned = await ownedReport(reportId, userId, orgId);
     if (!owned) return NOT_FOUND();
+    // Limite de débit pour l'agent (pas pour la route) : posée après le contrôle de propriété.
+    if (opts.rateLimited && !takeTestSlot(userId)) return fail(429, 'Trop de tests envoyés : réessayez dans une minute.');
     // `force` : un test doit partir même quand il n'y a rien à dire.
     const { outcome, totalItems } = await generateAndSend(owned.id, { force: true });
     if (outcome === 'SKIPPED_NO_EMAIL') return fail(409, 'Aucune adresse e-mail sur votre compte.');

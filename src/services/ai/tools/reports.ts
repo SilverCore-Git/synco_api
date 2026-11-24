@@ -238,7 +238,7 @@ export const reportsTools: ToolSpec[] = [
         parameters: reportIdParams,
         category: 'server',
         mutating: true,
-        execute: run(reportIdParams, ({ orgId, userId }, a) => sendTestActivityReport(userId, orgId, a.reportId)),
+        execute: run(reportIdParams, ({ orgId, userId }, a) => sendTestActivityReport(userId, orgId, a.reportId, { rateLimited: true })),
     },
     {
         name: 'list_webhooks',
