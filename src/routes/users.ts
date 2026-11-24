@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
-import { deleteUserPolicyRows } from '@/services/aiRuntime/featurePolicyCleanup.js';
+import { AccountDeletionRefused, IdentityDeletionFailed, accountDeletionRefusal, defaultAccountDeletionDeps, deleteAccount } from '@/privacy/accountDeletion.js';
 import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { User } from '@/types/types.js';
@@ -13,11 +13,8 @@ import { safeEquals } from '@/utils/safeCompare.js';
 import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinResetDoneNotice, syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
 import { buildEmailChangedEmail } from '@/services/securityEmails.js';
-import { revokeUserTickets } from '@/cdn/cdnClient.js';
-import { deleteSupportNotificationsForCreator } from '@/services/supportService.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
-import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 import { signPeerTicket } from '@/utils/peerTicket.js';
 
 const router = Router();
@@ -1055,46 +1052,39 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    if (userId === SUPER_ADMIN_ID) {
+    // Service unique d'effacement (R2, privacy/accountDeletion.ts). Keycloak d'abord, obligatoire :
+    // c'est lui qui rend le compte inutilisable ; s'il échoue, rien n'est effacé (500).
+    const deps = await defaultAccountDeletionDeps();
+    const refusal = await accountDeletionRefusal(deps.db, userId);
+    if (refusal === 'super_admin') {
       res.status(403).json({ error: 'Le super-administrateur ne peut pas supprimer son propre compte.' });
       return;
     }
-
-    // Une organisation dont `ownerId` pointe vers ce compte n'a pas de contrainte
-    // de clé étrangère (cf. prisma/schema.prisma) : la supprimer sans prévenir
-    // laisserait l'organisation orpheline pour ses autres membres.
-    const ownedOrgsCount = await prisma.organization.count({ where: { ownerId: userId } });
-    if (ownedOrgsCount > 0) {
+    if (refusal === 'org_owner') {
       res.status(409).json({
         error: 'Vous êtes propriétaire d\'au moins une organisation. Transférez-en la propriété ou supprimez-la avant de supprimer votre compte.'
       });
       return;
     }
 
-    // On supprime d'abord l'identité Keycloak : c'est elle qui garantit que le
-    // compte est réellement inutilisable après coup. Si elle échoue, on
-    // n'entame pas la suppression des données locales.
-    const kcAdminClient = await getAdminClient();
-    await kcAdminClient.users.del({ id: userId });
-
-    void revokeUserTickets(userId);
-
-    // Ses tickets SAV partent en cascade : retirer d'abord les notifications
-    // qui les visent, sinon elles restent non lues chez les modérateurs.
-    await deleteSupportNotificationsForCreator(userId).catch((err) =>
-      console.error('[users/me] Nettoyage des notifications SAV:', err));
-
     try {
-      // Les lignes des politiques IA (07 §10, sans @relation : RGPD) partent dans la même transaction que le compte.
-      await prisma.$transaction(async (tx) => {
-        await tx.user.delete({ where: { id: userId } });
-        await deleteUserPolicyRows(tx, userId);
-      });
+      await deleteAccount(userId, { identity: 'required' }, deps);
     } catch (dbError) {
-      console.error(`[users/me] Compte Keycloak ${userId} supprimé mais échec du nettoyage local:`, dbError);
+      if (dbError instanceof AccountDeletionRefused) {
+        res.status(409).json({ error: 'Suppression impossible pour le moment.' });
+        return;
+      }
+      if (dbError instanceof IdentityDeletionFailed) throw dbError.cause;
+      // Identité supprimée mais nettoyage incomplet (étape externe ou transaction en échec) : la
+      // tombstone et la ligne locale restent, la tâche `privacy.tombstoneReplay` termine le travail.
+      // Pas de 200 silencieux : l'appelant sait que l'effacement n'est pas encore achevé.
+      console.error(`[users/me] Compte Keycloak ${userId} supprimé mais nettoyage local incomplet:`, dbError);
+      res.status(500).json({
+        error: 'Votre compte est désactivé, mais son effacement complet n\'est pas terminé. Il sera achevé automatiquement.',
+        code: 'deletion_incomplete',
+      });
+      return;
     }
-
-    await prisma.adminGrant.deleteMany({ where: { userId } }).catch(() => {});
 
     res.status(200).json({ success: true });
 

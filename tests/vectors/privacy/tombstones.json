@@ -1,0 +1,19 @@
+{
+  "description": "Liste signée des tombstones (R2). Générée par synco_api (src/privacy/tombstoneList.ts) avec une clé jetable dont seule la partie publique est gardée ; rejouée par synco_keyguard (src/tombstones.test.ts). Ne pas régénérer sans recopier le fichier dans les deux dépôts.",
+  "publicKey": "MCowBQYDK2VwAyEAy8M4mRxASHaVd/ZRQDs/lrIXp8wO3lCb9Leluwl5FPM=",
+  "issuedAt": "2026-11-23T12:00:00.000Z",
+  "subjects": [
+    {
+      "userId": "3f2c9a1e-5b7d-4c8e-9f01-a2b3c4d5e6f7",
+      "hash": "443c7e0b6a0f3aa1dadab36d297bfdd942edbfffb702f494e3ad899e2134611c"
+    },
+    {
+      "userId": "00000000-0000-4000-8000-000000000001",
+      "hash": "9e3851079bb32fed280cbd04b505418ea6b4667f052acf99765b6b8655432dee"
+    }
+  ],
+  "list": {
+    "payload": "eyJ2IjoxLCJwdXJwb3NlIjoic3luY28ta2V5Z3VhcmQtdG9tYnN0b25lcyIsImlzc3VlZEF0IjoiMjAyNi0xMS0yM1QxMjowMDowMC4wMDBaIiwiaGFzaGVzIjpbIjQ0M2M3ZTBiNmEwZjNhYTFkYWRhYjM2ZDI5N2JmZGQ5NDJlZGJmZmZiNzAyZjQ5NGUzYWQ4OTllMjEzNDYxMWMiLCI5ZTM4NTEwNzliYjMyZmVkMjgwY2JkMDRiNTA1NDE4ZWE2YjQ2NjdmMDUyYWNmOTk3NjViNmI4NjU1NDMyZGVlIl19",
+    "signature": "9j0-OCujL-XAn_Jb94vAOK8ghyxYNQ2nWVAZv9WtjjWsUXZ9DPrOYk1PaR9xUczCjwCu4I-0g_3VeDxRYWspDA"
+  }
+}

@@ -2812,3 +2812,15 @@ model PrivacyRetentionOverride {
   @@index([orgId])
   @@map("privacy_retention_overrides")
 }
+
+/// Tombstone d'un compte effacé (R2, C2 §9 point 9 et §12) : SEULEMENT l'empreinte de l'identifiant
+/// (`privacy/subjectHash.ts`), aucune donnée en clair. Sert à rejouer les effacements après une
+/// restauration de sauvegarde (`bun run privacy:replay-tombstones`) et à la liste signée lue par le
+/// keyguard. Purgée 60 jours après `deletedAt` (catalogue `privacy.tombstones`).
+model DeletedSubject {
+  subjectHash String   @id
+  deletedAt   DateTime @default(now())
+
+  @@index([deletedAt])
+  @@map("deleted_subjects")
+}

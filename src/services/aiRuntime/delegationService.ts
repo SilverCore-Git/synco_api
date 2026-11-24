@@ -399,7 +399,7 @@ export async function wakeAwaitingDelegation(ctx: ServiceCtx, userId: string, ru
  */
 export type PolicyRevokeReason = 'org_banned' | 'ai_disabled' | 'runtime_disabled' | 'member_not_allowed';
 
-export type RevokeReason = 'user_revoked' | 'admin_revoked' | 'member_left' | 'runtime_unpaired' | 'expired' | 'user_banned' | PolicyRevokeReason;
+export type RevokeReason = 'user_revoked' | 'admin_revoked' | 'member_left' | 'runtime_unpaired' | 'expired' | 'user_banned' | 'account_deleted' | PolicyRevokeReason;
 // `autonomy_withdrawn` n'est pas dans `RevokeReason` : le retrait du mode autonome (featurePolicyWithdrawal.ts) révoque dans la transaction
 // de l'écriture qui le provoque et garde les conversations en pause (12 §11.4), il n'emprunte pas `revokeDelegations`.
 
@@ -411,6 +411,8 @@ const EXIT_REASON: Record<RevokeReason, ExitReason> = {
     runtime_disabled: 'delegation_revoked',
     member_not_allowed: 'delegation_revoked',
     user_banned: 'delegation_revoked',
+    // Suppression du compte (R2, C2 §9 point 2) : le runtime efface les clés de la personne.
+    account_deleted: 'delegation_revoked',
     member_left: 'member_left',
     runtime_unpaired: 'runtime_unpaired',
     expired: 'delegation_expired',
@@ -481,7 +483,7 @@ async function revokeOne(
  */
 const USER_REVOKED_REASONS: ReadonlySet<RevokeReason> = new Set<RevokeReason>([
     'user_revoked', 'admin_revoked', 'member_left', 'member_not_allowed', 'user_banned',
-    'org_banned', 'ai_disabled', 'runtime_disabled',
+    'org_banned', 'ai_disabled', 'runtime_disabled', 'account_deleted',
 ]);
 
 /**

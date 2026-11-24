@@ -5,7 +5,9 @@ import { makeCtx } from '../services/aiRuntime/conversationResult.js';
 import type { ConversationDeps } from '../services/aiRuntime/conversationDeps.js';
 import { DAY_MS, runDuePurges, runPurgeTask, type PurgeOutcome } from './purgeEngine.js';
 import { markTokensUsed } from '../services/pushTokenUsage.js';
-import { PURGE_TASKS } from './purgeTasks.js';
+import { PURGE_TASKS, tombstoneReplayTask } from './purgeTasks.js';
+import { deleteAccount, type AccountDeletionDeps } from './accountDeletion.js';
+import { subjectHash } from './subjectHash.js';
 
 /**
  * Chaque purge : ce qui est échu part, ce qui ne l'est pas (ou ce qui est en doute) reste. FakeDb :
@@ -318,5 +320,56 @@ describe('moteur complet', () => {
         const task = PURGE_TASKS.find((candidate) => candidate.id === 'notifications')!;
         const outcome = await runPurgeTask(task, await makeCtx(deps), { batchSize: 1000, maxBatches: 2 });
         expect(outcome).toEqual({ status: 'ran', deleted: 2000, backlog: 300 });
+    });
+});
+
+describe('tombstones des comptes effacés (R2)', () => {
+    test('60 jours après l\'effacement ; plus récentes gardées', async () => {
+        fake.seed('deletedSubject', { subjectHash: 'a'.repeat(64), deletedAt: ago(61) });
+        fake.seed('deletedSubject', { subjectHash: 'b'.repeat(64), deletedAt: ago(59) });
+        await run('privacy.tombstones');
+        expect(fake.rows('deletedSubject').map((row: Row) => row.subjectHash)).toEqual(['b'.repeat(64)]);
+    });
+});
+
+describe('reprise des effacements incomplets (R2)', () => {
+    const accountDeps = (db: AccountDeletionDeps['db'], calls: string[], delegationsDown: () => boolean): AccountDeletionDeps => ({
+        db,
+        now: () => new Date(),
+        deleteIdentity: async () => {},
+        identityExists: async () => false,
+        revokeTickets: async () => {},
+        revokeDelegations: async (id) => { if (delegationsDown()) throw new Error('runtime'); calls.push(`delegations:${id}`); },
+        disconnectCalendar: async () => {},
+        revokeMembership: async () => {},
+        deleteSupportNotifications: async () => {},
+        log: () => {},
+    });
+
+    test('la tâche périodique termine un effacement resté en plan (User + tombstone) une fois le runtime revenu', async () => {
+        fake.seed('user', { id: 'gone', email: 'g@example.org' });
+        fake.seed('user', { id: 'stays', email: 's@example.org' });
+        const calls: string[] = [];
+        let down = true;
+        const svc = await makeCtx(deps);
+        const first = await deleteAccount('gone', { identity: 'best_effort' }, accountDeps(svc.db, calls, () => down)).catch((e: unknown) => e);
+        expect((first as Error).name).toBe('AccountDeletionIncomplete');
+        expect(fake.rows('user').length).toBe(2);
+
+        down = false;
+        const task = tombstoneReplayTask(async (db) => accountDeps(db, calls, () => down));
+        const outcome = await runPurgeTask(task, svc);
+        expect(outcome).toEqual({ status: 'ran', deleted: 1, backlog: 0 });
+        expect(fake.rows('user').map((u: Row) => u.id)).toEqual(['stays']);
+        expect(calls).toEqual(['delegations:gone']);
+    });
+
+    test('bornée : au plus 50 effacements par passage, le reste au passage suivant', async () => {
+        for (let i = 0; i < 60; i++) {
+            fake.seed('user', { id: `g${i}`, email: null });
+            fake.seed('deletedSubject', { subjectHash: subjectHash(`g${i}`), deletedAt: new Date() });
+        }
+        const task = tombstoneReplayTask(async (db) => accountDeps(db, [], () => false));
+        expect(await runPurgeTask(task, await makeCtx(deps))).toEqual({ status: 'ran', deleted: 50, backlog: 10 });
     });
 });

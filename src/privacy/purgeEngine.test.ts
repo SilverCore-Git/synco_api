@@ -297,6 +297,8 @@ describe('registre et catalogue', () => {
         for (const task of PURGE_TASKS) {
             const entry = entries.find((candidate) => candidate.id === task.dataTypeId);
             expect(entry, task.id).toBeDefined();
+            // Tâche d'entretien (reprise des effacements incomplets, R2) : pas une purge de durée, donc pas de `purgeJob`.
+            if (task.id === 'privacy.tombstoneReplay') continue;
             expect(entry?.purgeJob, task.id).toBe(task.id);
             expect(entry?.purgeStatus, task.id).toBe('running');
         }

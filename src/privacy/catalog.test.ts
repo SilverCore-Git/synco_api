@@ -36,7 +36,6 @@ const AWAITING_PARALLEL_LOTS: Readonly<Record<string, { readonly entry: string; 
     PrivacyRequest: { entry: 'privacy.requests', lot: 'R4' },
     PrivacyAdminLog: { entry: 'privacy.adminLog', lot: 'R3' },
     PrivacyExport: { entry: 'privacy.exports', lot: 'R4' },
-    DeletedSubject: { entry: 'privacy.tombstones', lot: 'R2' },
     PrivacySizeSnapshot: { entry: 'privacy.settings', lot: 'R3' },
 };
 
