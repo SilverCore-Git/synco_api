@@ -8,6 +8,7 @@ import { svcOk, svcFail } from '@/services/roleService.js';
 import { PUBLIC_USER_SELECT } from '@/utils/userSelect.js';
 import { ORG_MEMBER_LIMIT } from '@/config/orgLimits.js';
 import { countOrgSeats, isOrgFull, orgMemberLimitBody, runSerializable } from '@/services/orgMemberLimit.js';
+import { publicUserData } from '@/services/presence.js';
 
 /**
  * Ajouts de membres / d'invitations nominatives soumis à la limite PC30 (`ORG_MEMBER_LIMIT`).
@@ -67,7 +68,7 @@ export async function acceptOrgInvite(client: Client, { code, invite, userId }: 
             data: { membersId: { push: userId } },
         });
 
-        return { ok: true as const, member };
+        return { ok: true as const, member: { ...member, user: { ...member.user, data: publicUserData(member.user.data) } } };
     });
 }
 

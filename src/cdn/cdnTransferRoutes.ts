@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import express from 'express';
 import { z } from 'zod';
+import { prisma } from '@/lib/prisma.js';
 import { reservePlanUploadFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 import { cancelTransfer, openCreateTransfer, openReplaceTransfer, renewTransfer, TransferError } from './cdnTransfers.js';
 
@@ -48,7 +49,8 @@ const createSchema = z.object({
     ...contentSchema,
 }).strict();
 
-const replaceSchema = z.object(contentSchema).strict();
+/** `expectedBlobId` : contenu lu par le client (`baseVersion` de `file.update_text`) ; écart à la finalisation = 409. */
+const replaceSchema = z.object({ ...contentSchema, expectedBlobId: z.string().min(1).max(100).optional() }).strict();
 
 const uuid = z.string().uuid();
 
@@ -88,7 +90,11 @@ router.post('/uploads/replace/:fileId', json, async (req: Request, res: Response
         return;
     }
     try {
-        res.status(201).json(await openReplaceTransfer(req.user!.sub, fileId, parsed.data));
+        const ticket = await openReplaceTransfer(req.user!.sub, fileId, parsed.data);
+        // Plan d'action (12 §8.5) : `fileId` réservé sur l'action ; la sortie n'est enregistrée qu'à la finalisation.
+        const file = await prisma.storedFile.findUnique({ where: { id: fileId }, select: { orgId: true, workspaceId: true } });
+        if (file?.orgId) await reservePlanUploadFromRequest(req, { id: fileId, spaceId: file.workspaceId ?? undefined }, file.orgId);
+        res.status(201).json(ticket);
     } catch (error) {
         sendError(res, error, 'remplacement');
     }

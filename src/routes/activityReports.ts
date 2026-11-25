@@ -14,13 +14,14 @@ import {
     UpdateReportSchema,
     ToggleReportSchema,
 } from '../schemas/activityReports.js';
-import { computeNextRunAt } from '../services/activityReport/schedule.js';
-import { generateReport, generateAndSend, loadReport } from '../services/activityReport/generate.js';
+import { generateReport, loadReport } from '../services/activityReport/generate.js';
 import {
     reportInclude,
-    scheduleOf,
-    canUseScope,
     createActivityReport,
+    updateActivityReport,
+    setActivityReportEnabled,
+    deleteActivityReport,
+    sendTestActivityReport,
 } from '../services/activityReportService.js';
 
 const router = express.Router();
@@ -99,42 +100,12 @@ router.put('/:id', authMiddleware, async (req: Request, res: Response): Promise<
 
         const validated = UpdateReportSchema.parse(req.body);
 
-        if (validated.spaceId !== undefined
-            && !(await canUseScope(userId, existing.organizationId, validated.spaceId))) {
-            res.status(403).json({ error: "Vous n'avez pas accès à cette portée." });
+        const result = await updateActivityReport(existing, validated);
+        if (!result.ok) {
+            res.status(result.status).json({ error: result.error });
             return;
         }
-
-        const { sections, ...reportData } = validated;
-
-        // Les sections sont remplacées en bloc : le client renvoie l'ordre
-        // complet, et un diff par id compliquerait le réordonnancement sans
-        // rien apporter sur des listes de vingt entrées au plus.
-        const report = await prisma.$transaction(async tx => {
-            await tx.activityReportSection.deleteMany({ where: { reportId: existing.id } });
-            return tx.activityReport.update({
-                where: { id: existing.id },
-                data: {
-                    ...reportData,
-                    nextRunAt: validated.enabled
-                        ? computeNextRunAt(scheduleOf(validated), new Date())
-                        : null,
-                    sections: {
-                        create: sections.map(s => ({
-                            type: s.type,
-                            position: s.position,
-                            enabled: s.enabled,
-                            customTitle: s.customTitle ?? null,
-                            displayMode: s.displayMode,
-                            itemLimit: s.itemLimit,
-                            hideWhenEmpty: s.hideWhenEmpty,
-                            filters: s.filters,
-                        })),
-                    },
-                },
-                include: reportInclude,
-            });
-        });
+        const report = result.data;
 
         res.status(200).json(report);
     } catch (error) {
@@ -159,17 +130,7 @@ router.patch('/:id/enabled', authMiddleware, async (req: Request, res: Response)
 
         const { enabled } = ToggleReportSchema.parse(req.body);
 
-        const report = await prisma.activityReport.update({
-            where: { id: existing.id },
-            data: {
-                enabled,
-                // Réactiver repart de maintenant : on ne rattrape pas les
-                // envois de la période de suspension.
-                nextRunAt: enabled ? computeNextRunAt(scheduleOf(existing), new Date()) : null,
-                ...(enabled ? { lastSentAt: new Date() } : {}),
-            },
-            include: reportInclude,
-        });
+        const report = await setActivityReportEnabled(existing, enabled);
 
         res.status(200).json(report);
     } catch (error) {
@@ -185,13 +146,12 @@ router.patch('/:id/enabled', authMiddleware, async (req: Request, res: Response)
 // DELETE /api/activity-reports/:id
 router.delete('/:id', authMiddleware, async (req: Request, res: Response): Promise<void> => {
     try {
-        const existing = await ownedReport(String(req.params.id), req.user!.sub);
-        if (!existing) {
-            res.status(404).json({ error: 'Rapport introuvable.' });
+        const result = await deleteActivityReport(req.user!.sub, undefined, String(req.params.id));
+        if (!result.ok) {
+            res.status(result.status).json({ error: result.error });
             return;
         }
 
-        await prisma.activityReport.delete({ where: { id: existing.id } });
         res.status(204).send();
     } catch (error) {
         console.error('[DELETE /activity-reports/:id]', error);
@@ -230,24 +190,12 @@ router.post('/:id/preview', authMiddleware, async (req: Request, res: Response):
 // POST /api/activity-reports/:id/test — envoie maintenant
 router.post('/:id/test', authMiddleware, async (req: Request, res: Response): Promise<void> => {
     try {
-        const owned = await ownedReport(String(req.params.id), req.user!.sub);
-        if (!owned) {
-            res.status(404).json({ error: 'Rapport introuvable.' });
+        const result = await sendTestActivityReport(req.user!.sub, undefined, String(req.params.id));
+        if (!result.ok) {
+            res.status(result.status).json({ error: result.error });
             return;
         }
-
-        // `force` : un test doit partir même quand il n'y a rien à dire,
-        // sinon l'utilisateur conclut que la fonctionnalité ne marche pas.
-        const { outcome, totalItems } = await generateAndSend(owned.id, { force: true });
-
-        if (outcome === 'SKIPPED_NO_EMAIL') {
-            res.status(409).json({ error: 'Aucune adresse e-mail sur votre compte.' });
-            return;
-        }
-        if (outcome === 'FAILED') {
-            res.status(502).json({ error: "L'envoi a échoué." });
-            return;
-        }
+        const { outcome, totalItems } = result.data;
 
         res.status(200).json({ outcome, totalItems });
     } catch (error) {
