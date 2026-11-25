@@ -171,6 +171,32 @@ run('outils support (demandeur)', () => {
         if (!r.ok) expect(r.status).toBe(400);
     });
 
+    test('support:load-more sans before : page la plus récente du canal PUBLIC, sans rejoindre la salle', async () => {
+        const { default: register } = await import('@/websocket/routes/support.js');
+        const handlers = new Map<string, (...a: any[]) => Promise<void>>();
+        const joined: string[] = [];
+        const fake = (userId: string) => ({
+            data: { userId }, rooms: new Set<string>(),
+            on: (e: string, h: (...a: any[]) => Promise<void>) => { handlers.set(e, h); },
+            join: (r: string) => { joined.push(r); }, leave: () => {},
+        });
+        const t = await ticket(ME);
+        const call = async (userId: string, payload: Record<string, unknown>) => {
+            handlers.clear();
+            register({} as never, fake(userId) as never);
+            let out: any;
+            await handlers.get('support:load-more')!(payload, (r: unknown) => { out = r; });
+            return out;
+        };
+        const page = await call(ME, { ticketId: t.id, channel: 'PUBLIC' });
+        expect(page.messages.map((m: { content: string }) => m.content)).toEqual(['public']);
+        expect(JSON.stringify(page)).not.toContain('NOTE-INTERNE');
+        expect(joined).toEqual([]);
+        expect((await call(OTHER, { ticketId: t.id, channel: 'PUBLIC' })).error).toBeDefined();
+        expect((await call(ME, { ticketId: t.id, channel: 'INTERNAL' })).error).toBeDefined();
+        expect((await call(ME, { ticketId: t.id, channel: 'PUBLIC', before: 42 })).error).toBe('Payload invalide.');
+    });
+
     test('recordSupportPlanOutput : en-tête mal formé, plan inconnu ou ticket d\'un autre ne lèvent rien', async () => {
         const { recordSupportPlanOutput } = await import('@/services/supportService.js');
         const t = await ticket(OTHER);

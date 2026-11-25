@@ -124,7 +124,8 @@ export default (io: Server, socket: Socket) => {
         const reply = typeof ack === 'function' ? ack : () => {};
         const userId = socket.data.userId;
         if (!userId) return reply({ error: 'Non autorisé.' });
-        if (typeof ticketId !== 'string' || (channel !== 'PUBLIC' && channel !== 'INTERNAL') || typeof before !== 'string') {
+        // `before` facultatif : sans lui, la page la plus récente (lecture d'un ticket sans rejoindre sa salle, L15j).
+        if (typeof ticketId !== 'string' || (channel !== 'PUBLIC' && channel !== 'INTERNAL') || (before !== undefined && typeof before !== 'string')) {
             return reply({ error: 'Payload invalide.' });
         }
         try {
@@ -134,8 +135,7 @@ export default (io: Server, socket: Socket) => {
             const messages = await prisma.supportMessage.findMany({
                 where: { ticketId, channel },
                 take: HISTORY_PAGE_SIZE,
-                skip: 1,
-                cursor: { id: before },
+                ...(before !== undefined ? { skip: 1, cursor: { id: before } } : {}),
                 orderBy: { createdAt: 'desc' },
                 include: messageInclude,
             });
