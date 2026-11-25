@@ -130,9 +130,9 @@ describe('isFeatureAllowed : défauts et lignes (12 §11.1, §11.2)', () => {
 
     test('runtime_mode activé = délégation active et non expirée', async () => {
         org(W.O1).activeModules = aiConfig({ enabled: true, members: 'all' });
-        expect((await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'runtime_mode')).enabled).toBe(false);
+        expect((await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'runtime_mode', fake.now())).enabled).toBe(false);
         delegate('d-b', W.B, 'plan');
-        expect((await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'runtime_mode')).enabled).toBe(true);
+        expect((await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'runtime_mode', fake.now())).enabled).toBe(true);
         fake.advance(8 * DAY);
         expect((await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'runtime_mode', fake.now())).enabled).toBe(false);
     });
