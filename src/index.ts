@@ -61,6 +61,7 @@ import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
 import systemRouter from './routes/system.js';
+import appMinVersionRouter from './routes/appMinVersion.js';
 import webhookReceptionRouter from './routes/webhookReception.js';
 import { redactWebhookPath } from './middleware/webhookAuth.js';
 import { isWebhookReceptionPath } from './utils/webhookRouting.js';
@@ -371,6 +372,9 @@ app.use(express.json({ limit: '1mb' }));
 app.get('/health', (_req, res) => {
   res.json({ status: 'OK' });
 });
+
+// Version minimale de l'app (PC107) : publique, lecture seule, avant authMiddleware.
+app.use('/api/app', appMinVersionRouter);
 
 // Auth middleware for all /api routes
 app.use('/api', authMiddleware);
