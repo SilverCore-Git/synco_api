@@ -61,9 +61,11 @@ describe('registre des outils', () => {
         for (const t of toolRegistry) {
             expect(TOOL_DOMAINS).toContain(t.domain);
             if (t.interactive) { expect(t.defaultPolicy).toBe('interactive'); continue; }
-            if (isSensitiveRisk(t.risk)) expect(t.defaultPolicy).toBe('ask');
+            // Seule exception (12 §4.1, PC96) : web_search / web_fetch, sensibles mais auto, en liste fermée.
+            if (isSensitiveRisk(t.risk) && !t.sensitiveAutoAllowed) expect(t.defaultPolicy).toBe('ask');
+            if (t.sensitiveAutoAllowed) expect(['web_search', 'web_fetch']).toContain(t.name);
             if (t.risk === 'R0') { expect(t.mutating).toBe(false); expect(t.defaultPolicy).toBe('auto'); }
-            if (t.risk === 'R1' || t.risk === 'R2' || isSensitiveRisk(t.risk)) { expect(t.mutating).toBe(true); expect(t.defaultPolicy).toBe('ask'); }
+            if (t.risk === 'R1' || t.risk === 'R2' || (isSensitiveRisk(t.risk) && !t.sensitiveAutoAllowed)) { expect(t.mutating).toBe(true); expect(t.defaultPolicy).toBe('ask'); }
             if (t.risk === 'R2p') { expect(t.mutating).toBe(true); expect(t.defaultPolicy).toBe('auto'); }
         }
     });
