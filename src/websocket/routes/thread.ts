@@ -8,7 +8,7 @@ import type { TransferOriginInput } from "@/services/messageTransferService.js";
 import { requireThreadAccess } from "@/utils/access.js";
 import { updateThread, deleteThread } from "@/services/threadsService.js";
 import { sendThreadMessage, editThreadMessage } from "@/services/messagesService.js";
-import { userIvAllowed } from "@/services/aiRuntime/textDeclaration.js";
+import { threadNonceAllowed, userIvAllowed } from "@/services/aiRuntime/textDeclaration.js";
 
 import { LRUCache } from 'lru-cache';
 
@@ -446,7 +446,7 @@ export default (io: Server, socket: Socket) => {
 
         try {
 
-            if (!userIvAllowed(payload?.iv)) {
+            if (!userIvAllowed(payload?.iv) || !threadNonceAllowed(payload?.nonce)) {
                 if (callback) callback({ error: "Format de message refusé." });
                 return socket.emit("error", "Format de message refusé.");
             }

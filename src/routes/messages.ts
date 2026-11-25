@@ -8,6 +8,7 @@ import getPermission from '@/utils/getPermission.js';
 import { requireThreadAccess } from '@/utils/access.js';
 import { z } from 'zod';
 import { deleteThreadMessage } from '@/services/messagesService.js';
+import { threadNonceAllowed } from '@/services/aiRuntime/textDeclaration.js';
 
 
 const router = Router();
@@ -90,6 +91,12 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
 
       if (!senderId) {
         res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      // Le nonce est libre côté expéditeur : jamais un m3/d3 d'auteur non permis.
+      if (!threadNonceAllowed(nonce)) {
+        res.status(400).json({ error: 'Format de message refusé.' });
         return;
       }
 
@@ -227,6 +234,11 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
 
       if (!userId) {
         res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      if (!threadNonceAllowed(nonce)) {
+        res.status(400).json({ error: 'Format de message refusé.' });
         return;
       }
 

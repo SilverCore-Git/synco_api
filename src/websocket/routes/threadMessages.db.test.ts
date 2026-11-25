@@ -100,6 +100,23 @@ run('sockets send-message / edit-message', () => {
         expect(ack.id).toBeTruthy();
     });
 
+    test('nonce m3/d3 d\'auteur non permis : refusé, rien n\'est écrit ; nonce ai ou ordinaire accepté', async () => {
+        await attach(OWN);
+        const before = await prisma.message.count({ where: { threadId: T } });
+        const send2 = (nonce: string) => new Promise<any>(async (resolve) => {
+            await handlers.get('send-message')!({ threadId: T, content: 'x', iv: 'iv-ancien', nonce, context: 'workspace' }, resolve);
+            setTimeout(() => resolve(undefined), 200);
+        });
+        const RT = 'rt1:7d3f2c1e-8a4b-4c6d-9e0f-1a2b3c4d5e6f';
+        for (const nonce of [m3(RT), 'm3.mal', `d3.AAAA.c1.${RT}..1`]) {
+            const ack = await send2(nonce);
+            expect(ack.error).toBe('Format de message refusé.');
+        }
+        expect(await prisma.message.count({ where: { threadId: T } })).toBe(before);
+        expect((await send2(m3('ai'))).id).toBeTruthy();
+        expect((await send2('n_123')).id).toBeTruthy();
+    });
+
     test('modification : l\'auteur modifie, un autre membre est refusé, un iv rt1 est refusé', async () => {
         await attach(OWN);
         emitted.length = 0;

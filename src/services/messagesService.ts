@@ -12,6 +12,7 @@ import { validateTransferOrigin, type TransferOriginInput } from './messageTrans
 import { parsePlanHeader } from './aiRuntime/actionPlanSchemas.js';
 import { defaultConversationDeps } from './aiRuntime/conversationDeps.js';
 import { errorTag, makeCtx } from './aiRuntime/conversationResult.js';
+import { threadNonceAllowed } from './aiRuntime/textDeclaration.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 /**
@@ -27,6 +28,9 @@ import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 export async function deleteThreadMessage(userId: string, messageId: string, options: { broadcast?: boolean } = {}): Promise<ServiceResult<{ id: string; threadId: string }>> {
     const message = await prisma.message.findUnique({ where: { id: messageId }, select: { id: true, threadId: true, senderId: true, isWebhook: true, webhookCreatorId: true } });
     if (!message) return fail(404, 'Message not found');
+    // Accès au salon d'abord : un ex-membre (même auteur) ne supprime plus rien, et n'apprend pas si l'objet existe.
+    const access = await requireThreadAccess(userId, message.threadId);
+    if (!access.ok) return fail(403, 'Forbidden: You do not have permission to delete this message');
     const isOwner = message.isWebhook ? message.webhookCreatorId === userId : message.senderId === userId;
     const perm = await getPermission(userId, { threadId: message.threadId });
     if (!perm || (!isOwner && !perm.permissions['MESSAGE_DELETE'])) return fail(403, 'Forbidden: You do not have permission to delete this message');
@@ -145,6 +149,8 @@ export async function sendThreadMessage(
     // Même règle que la lecture (join-thread) : getPermission({ threadId })
     // n'évaluait que l'organisation, si bien que tout membre de l'org
     // pouvait écrire dans les salons d'espaces auxquels il n'a aucun lien.
+    // Le nonce est libre côté expéditeur : jamais un m3/d3 d'auteur non permis (l'app ne les lit que dans `iv`).
+    if (!threadNonceAllowed(payload.nonce)) return writeFail(400, 'Format de message refusé.', 'Format de message refusé.');
     const access = await requireThreadAccess(userId, payload.threadId);
     if (!access.ok) return writeFail(403, 'Accès refusé', 'Accès refusé au salon.');
     const perms = access.perm;

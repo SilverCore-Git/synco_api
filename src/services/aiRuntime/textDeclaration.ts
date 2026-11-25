@@ -175,6 +175,15 @@ export function userIvAllowed(iv: unknown): boolean {
     return h !== null && h.author === 'ai';
 }
 
+/**
+ * Champ `nonce` d'un message de salon (socket, REST, service) : l'app ne lit m3/d3 QUE dans `iv` (salons) ou dans le
+ * nonce d'un MP, mais le champ est libre côté expéditeur ; tout `m3.` ou `d3.` d'auteur non permis y est refusé
+ * (pas de contournement de `userIvAllowed` par le nonce).
+ */
+export function threadNonceAllowed(nonce: unknown): boolean {
+    return userIvAllowed(nonce) && userDmNonceAllowed(nonce);
+}
+
 /** Sockets MP : un nonce `d3` doit être d'auteur `ai` (aucune MP en mode autonome, EX-13). */
 export function userDmNonceAllowed(nonce: unknown): boolean {
     if (typeof nonce !== 'string' || !nonce.startsWith('d3.')) return true;
