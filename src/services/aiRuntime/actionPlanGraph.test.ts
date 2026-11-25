@@ -110,6 +110,20 @@ describe('verrou des refs (executeCases, 12 §8.4)', () => {
     test('pas de condensat connu pour l’action : refusé', () => {
         expect(checkServerCall({ ...base, expectedDigest: undefined, states: new Map(), outputs: new Map(), call })).toEqual({ ok: false });
     });
+    test('sorties message.* / dm.* : $m.threadId et $m.peerId sont des références valides, vérifiées contre la sortie enregistrée', () => {
+        const states = new Map<number, ActionState>([[1, 'done']]);
+        for (const [field, ref] of [['threadId', '$1.threadId'], ['peerId', '$1.peerId']] as const) {
+            const argsRefs = { [field]: ref };
+            const args = { title: 't' };
+            const expectedDigest = serverCallDigest({ tool: 'x', args, argsRefs });
+            const outputs = new Map([[1, { id: 'm1', threadId: 'th1', peerId: 'p1' }]]);
+            const good = { tool: 'x', args, argsRefs, refs: { [field]: field === 'threadId' ? 'th1' : 'p1' } };
+            expect(checkServerCall({ expectedDigest, after: [1], states, outputs, call: good }).ok).toBe(true);
+            const bad = { ...good, refs: { [field]: 'autre' } };
+            expect(checkServerCall({ expectedDigest, after: [1], states, outputs, call: bad })).toEqual({ ok: false });
+            expect(checkServerCall({ expectedDigest, after: [1], states, outputs: new Map([[1, { id: 'm1' }]]), call: good })).toEqual({ ok: false });
+        }
+    });
     test('args décimaux : refusé sans lever', () => {
         expect(checkServerCall({ ...base, states: new Map(), outputs: new Map(), call: { tool: 'create_task', args: { title: 1.5 } } })).toEqual({ ok: false });
     });

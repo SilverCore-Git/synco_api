@@ -31,6 +31,7 @@ import { MAX_TRANSCRIPT_BYTES, MAX_UNCONSUMED_INBOX, serializedSize, type InboxF
 import { afterWorkerWrite, classifyConflict, workerEventRows, type AuthorizedConversation } from './conversationLease.js';
 import { depositInboxItem, findActiveAuthorization, pushApiTransition, recordStatusChange, type InboxDepositResult } from './conversationLifecycle.js';
 import { orgWaitLimits } from './orgWaitLimits.js';
+import { checkTextDeclarations } from './textDeclaration.js';
 
 /**
  * Plans d'action côté API (synco_ai_runtime/docs/plan/12 §7 à §9, §12) : création par le runtime, lecture, décision
@@ -270,6 +271,7 @@ export async function decidePlan(ctx: ServiceCtx, scope: UserScope, planId: stri
 
     let accepted: number[] = [];
     let skipped: number[] = [];
+    let declarations = new Map<number, string>();
     if (body.decision === 'accept') {
         const unique = new Set(body.accepted);
         if (unique.size !== body.accepted.length || body.accepted.some((n) => n > plan.actionCount)) return err('invalid_body');
@@ -282,6 +284,14 @@ export async function decidePlan(ctx: ServiceCtx, scope: UserScope, planId: stri
         // PC69 : l'app a recalculé chaque empreinte depuis le plan DÉCHIFFRÉ ; un runtime qui a déposé l'empreinte
         // d'une autre action que celle du plan est bloqué ici, avant toute exécution.
         if (!digestsMatch(readServerDigests(plan.serverDigests), accepted, body.serverDigests)) return err('plan_digest_mismatch');
+        // PC94 (12 §10.7, étape 3) : forme et cohérence des déclarations du texte, jamais la signature (vérifiée par les lecteurs).
+        const executorByN = new Map(actions.map((a) => [a.n, a.executor]));
+        const checked = checkTextDeclarations(body.textDeclarations ?? [], {
+            orgId: scope.orgId, userId: scope.userId, planId: plan.id, accepted: new Set(accepted),
+            executorOf: (n) => executorByN.get(n), serverDigests: readServerDigests(plan.serverDigests),
+        });
+        if (!checked.ok) return err(checked.code);
+        declarations = checked.byN;
     }
 
     // Même décision rejouée : 200, rien n'est rejoué.
@@ -303,6 +313,9 @@ export async function decidePlan(ctx: ServiceCtx, scope: UserScope, planId: stri
             if (upd.count !== 1) throw new AbortTx('plan_not_pending');
             if (body.decision === 'accept') {
                 await tx.aiActionPlanAction.updateMany({ where: { planId: plan.id, n: { in: accepted } }, data: { accepted: true } });
+                for (const [n, value] of declarations) {
+                    await tx.aiActionPlanAction.updateMany({ where: { planId: plan.id, n, accepted: true }, data: { textDeclaration: value } });
+                }
                 if (skipped.length) await tx.aiActionPlanAction.updateMany({ where: { planId: plan.id, n: { in: skipped } }, data: { state: 'skipped' } });
             } else {
                 await tx.aiActionPlanAction.updateMany({ where: { planId: plan.id }, data: { state: 'skipped' } });

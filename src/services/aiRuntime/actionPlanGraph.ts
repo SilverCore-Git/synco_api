@@ -180,9 +180,9 @@ export function checkPlanShape(
 // Verrou des refs (12 §8.4, point 4)
 // ---------------------------------------------------------------------------
 
-const ARGS_REF = /^\$([1-9][0-9]{0,2})\.(id|spaceId)$/;
+const ARGS_REF = /^\$([1-9][0-9]{0,2})\.(id|spaceId|threadId|peerId)$/;
 
-export type RecordedOutputs = ReadonlyMap<number, { id?: string; spaceId?: string } | null>;
+export type RecordedOutputs = ReadonlyMap<number, { id?: string; spaceId?: string; threadId?: string; peerId?: string } | null>;
 
 export type ServerCallCheck = { ok: true; effectiveArgs: Record<string, unknown> } | { ok: false };
 
@@ -224,7 +224,7 @@ export function checkServerCall(input: {
         const match = ARGS_REF.exec(argsRefs[f] ?? '');
         if (!match) return { ok: false };
         const m = Number(match[1]);
-        const exported = match[2] as 'id' | 'spaceId';
+        const exported = match[2] as 'id' | 'spaceId' | 'threadId' | 'peerId';
         if (!after.includes(m) || states.get(m) !== 'done') return { ok: false };
         const recorded = outputs.get(m)?.[exported];
         if (typeof recorded !== 'string' || refs[f] !== recorded) return { ok: false };

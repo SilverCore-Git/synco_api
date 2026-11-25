@@ -1345,6 +1345,16 @@ describe('en-tête X-Synco-Plan : sortie d’une action d’appareil (12 §8.5)'
         expect(events('plan_duplicate_create')).toHaveLength(0);
     });
 
+    test('message.* / dm.* : threadId et peerId sont enregistrés (12 §4.2), une valeur libre ne l\u2019est pas', async () => {
+        await record({ planId: PLAN, n: 1 }, W.A, { id: ID1, threadId: 'thread-1', peerId: 'user:espace libre', extra: 'x' });
+        expect(actionRow(1).output).toEqual({ id: ID1, threadId: 'thread-1' });
+    });
+
+    test('dm : { id, peerId } enregistrés', async () => {
+        await record({ planId: PLAN, n: 1 }, W.A, { id: ID1, peerId: 'peer-1' });
+        expect(actionRow(1).output).toEqual({ id: ID1, peerId: 'peer-1' });
+    });
+
     test('jamais de levée : erreur de base avalée', async () => {
         const ctx = await makeCtx(deps);
         const broken = { ...ctx, db: new Proxy(ctx.db, { get: () => { throw new Error('base indisponible'); } }) };

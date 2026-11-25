@@ -7,6 +7,8 @@ import parsePrismaMessage from '@/utils/parsePrismaMessage.js';
 import getPermission from '@/utils/getPermission.js';
 import { requireThreadAccess } from '@/utils/access.js';
 import { z } from 'zod';
+import { deleteThreadMessage } from '@/services/messagesService.js';
+import { threadNonceAllowed } from '@/services/aiRuntime/textDeclaration.js';
 
 
 const router = Router();
@@ -89,6 +91,12 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
 
       if (!senderId) {
         res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      // Le nonce est libre côté expéditeur : jamais un m3/d3 d'auteur non permis.
+      if (!threadNonceAllowed(nonce)) {
+        res.status(400).json({ error: 'Format de message refusé.' });
         return;
       }
 
@@ -229,6 +237,11 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
         return;
       }
 
+      if (!threadNonceAllowed(nonce)) {
+        res.status(400).json({ error: 'Format de message refusé.' });
+        return;
+      }
+
       const message = await prisma.message.findUnique({
         where: { id: messageId },
         // `sender` n'est jamais lu ci-dessous (seul `senderId`/`isWebhook`
@@ -348,31 +361,12 @@ router.delete('/message/:messageId', async (req: Request, res: Response): Promis
       return;
     }
 
-    const message = await prisma.message.findUnique({
-      where: { id: messageId },
-      include: { thread: true },
-    });
-
-    if (!message) {
-      res.status(404).json({ error: 'Message not found' });
+    // Logique partagée avec l'outil `delete_message` de l'agent (messagesService.ts, L15f) ; la route ne diffuse pas.
+    const result = await deleteThreadMessage(userId, messageId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
-
-    // Vérifier que l'utilisateur est le propriétaire du message (le créateur du
-    // webhook pour un message webhook) OU a la permission MESSAGE_DELETE sur le thread
-    const isOwner = message.isWebhook
-      ? message.webhookCreatorId === userId
-      : message.senderId === userId;
-
-    const perm = await getPermission(userId, { threadId: message.threadId });
-    if (!perm || (!isOwner && !perm.permissions['MESSAGE_DELETE'])) {
-      res.status(403).json({ error: 'Forbidden: You do not have permission to delete this message' });
-      return;
-    }
-
-    await prisma.message.delete({
-      where: { id: messageId },
-    });
 
     res.status(204).send();
 

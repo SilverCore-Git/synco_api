@@ -1,16 +1,14 @@
 import { Server, Socket } from "socket.io";
-import getPermission from "@/utils/getPermission.js";
 import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
 import { StoredFile } from "@/types/types.js";
 import { ensureThreadAttachmentsFolder } from "@/cdn/threadAttachmentFolder.js";
-import { createAndSendNotification, filterUnmutedRecipients } from "../../services/notificationService.js";
-import { validateReferences, persistReferences, replaceReferences, notifyMentionedUsers, type RawReference } from "@/services/referencesService.js";
-import { validateTransferOrigin, type TransferOriginInput } from "@/services/messageTransferService.js";
-import { referencesSidecarSchema } from "@/validators/index.js";
+import type { RawReference } from "@/services/referencesService.js";
+import type { TransferOriginInput } from "@/services/messageTransferService.js";
 import { requireThreadAccess } from "@/utils/access.js";
 import { updateThread, deleteThread } from "@/services/threadsService.js";
-import { emitNewMessageNotif } from "@/websocket/newMessageNotif.js";
+import { sendThreadMessage, editThreadMessage } from "@/services/messagesService.js";
+import { threadNonceAllowed, userIvAllowed } from "@/services/aiRuntime/textDeclaration.js";
 
 import { LRUCache } from 'lru-cache';
 
@@ -430,6 +428,8 @@ export default (io: Server, socket: Socket) => {
 
     });
 
+    // Logique partagée avec le canal du runtime (messagesService.ts) : un seul chemin d'envoi, de modification et de
+    // contrôle des droits. Un `iv` m3 d'auteur `rt1:` est refusé : seul le runtime écrit au nom de sa délégation.
     socket.on("send-message", async (payload: {
         threadId: string,
         content: string,
@@ -438,206 +438,28 @@ export default (io: Server, socket: Socket) => {
         replyToId?: string,
         context: 'home' | 'workspace' | 'dm',
         references?: RawReference[],
-        transferOrigin?: TransferOriginInput
+        transferOrigin?: TransferOriginInput,
+        plan?: unknown
     }, callback?: (res: any) => void) => {
 
         const userId = socket.data.userId;
 
         try {
 
-            // Même règle que la lecture (join-thread) : getPermission({ threadId })
-            // n'évaluait que l'organisation, si bien que tout membre de l'org
-            // pouvait écrire dans les salons d'espaces auxquels il n'a aucun lien.
-            const access = await requireThreadAccess(userId, payload.threadId);
-            if (!access.ok) {
-                if (callback) callback({ error: "Accès refusé" });
-                return socket.emit("error", "Accès refusé au salon.");
+            if (!userIvAllowed(payload?.iv) || !threadNonceAllowed(payload?.nonce)) {
+                if (callback) callback({ error: "Format de message refusé." });
+                return socket.emit("error", "Format de message refusé.");
             }
-            const perms = access.perm;
 
-            const thread = await prisma.thread.findUnique({
-                where: { id: payload.threadId },
-                select: { isReadOnly: true, ownerId: true, writersId: true }
+            const result = await sendThreadMessage(userId, payload, (message) => {
+                if (callback) callback(message);
             });
-            if (!thread) {
-                if (callback) callback({ error: "Accès refusé" });
-                return socket.emit("error", "Accès refusé au salon.");
+            if (!result.ok) {
+                if (callback) callback({ error: result.error });
+                return socket.emit("error", result.socketError);
             }
 
-            if (thread.isReadOnly) {
-                const canWrite = thread.ownerId === userId ||
-                                 thread.writersId.includes(userId) ||
-                                 perms.isOwner ||
-                                 perms.permissions['THREAD_MANAGE'];
-                if (!canWrite) {
-                    if (callback) callback({ error: "Ce salon est en lecture seule" });
-                    return socket.emit("error", "Ce salon est en lecture seule.");
-                }
-            }
-
-            // POST /api/messages refuse l'envoi sans WRITE ; ce chemin (le
-            // seul réellement utilisé par synco_app) ne regardait que
-            // isReadOnly — un rôle/une surcharge d'espace qui retire WRITE
-            // n'avait donc aucun effet (audit QW10).
-            if (!perms.permissions['WRITE']) {
-                if (callback) callback({ error: "Vous n'avez pas la permission d'écrire ici." });
-                return socket.emit("error", "Vous n'avez pas la permission d'écrire ici.");
-            }
-
-            if (payload.replyToId) {
-                // Le message cité doit appartenir à CE salon : sans ce
-                // contrôle, connaître l'id (cuid) d'un message d'un salon
-                // privé tiers suffisait à en obtenir le contenu complet via
-                // l'accusé de réception puis l'historique (audit QW10).
-                const replied = await prisma.message.findFirst({
-                    where: { id: payload.replyToId, threadId: payload.threadId },
-                    select: { id: true },
-                });
-                if (!replied) {
-                    if (callback) callback({ error: "Message cité introuvable." });
-                    return socket.emit("error", "Message cité introuvable.");
-                }
-            }
-
-            const transferOrigin = await validateTransferOrigin(userId, payload.transferOrigin);
-
-            const newMessage = await prisma.message.create({
-                data: {
-                    threadId: payload.threadId,
-                    senderId: userId,
-                    content: payload.content,
-                    iv: payload.iv,
-                    replyToId: payload.replyToId,
-                    nonce: payload.nonce,
-                    transferId: transferOrigin?.kind === 'thread' ? transferOrigin.id : undefined,
-                    transferOriginDmMessageId: transferOrigin?.kind === 'dm' ? transferOrigin.id : undefined,
-                },
-                include: {
-                    replyMessage: {
-                        include: {
-                            sender: {
-                                select: {
-                                    id: true,
-                                    name: true,
-                                    avatarUrl: true
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-
-            const sender = await getUser(userId);
-            const messageWithSender = {
-                id: newMessage.id,
-                threadId: newMessage.threadId,
-                senderId: newMessage.senderId,
-                content: newMessage.content,
-                iv: newMessage.iv,
-                nonce: newMessage.nonce,
-                replyToId: newMessage.replyToId,
-                replyMessage: newMessage.replyMessage,
-                createdAt: newMessage.createdAt,
-                sender
-            };
-
-            if (callback) {
-                callback(messageWithSender);
-            }
-
-            const threadData = await prisma.thread.findUnique({
-                where: { id: payload.threadId },
-                select: { workspaceId: true, organizationId: true, membersId: true, name: true }
-            });
-
-            io.to(`thread:${payload.threadId}`).emit("new-message", messageWithSender);
-            
-            let orgId = threadData?.organizationId;
-            if (threadData?.workspaceId && !orgId) {
-                const space = await prisma.workSpace.findUnique({ where: { id: threadData.workspaceId }, select: { orgId: true } });
-                orgId = space?.orgId || null;
-            }
-
-            let validatedReferences: RawReference[] = [];
-            if (orgId && payload.references?.length) {
-                const parsedRefs = referencesSidecarSchema.safeParse(payload.references);
-                if (parsedRefs.success) {
-                    validatedReferences = await validateReferences(userId, { orgId, spaceId: threadData?.workspaceId || undefined }, parsedRefs.data);
-                    await persistReferences({ messageId: newMessage.id }, validatedReferences);
-                }
-            }
-
-            // threadName voyage à part du message : le client l'affiche dans le
-            // toast de notification (nom de l'expéditeur + salon), qui ne doit
-            // jamais montrer le contenu du message, chiffré E2EE ou non.
-            await emitNewMessageNotif(payload.threadId, messageWithSender, { threadName: threadData?.name });
-
-            // Un membre mentionné reçoit MENTION (via notifyMentionedUsers, qui
-            // revérifie son accès au salon) au lieu de MESSAGE, jamais les deux —
-            // sinon double notification pour le même envoi.
-            const mentionedMemberIds = new Set(validatedReferences.filter(r => r.type === 'user').map(r => r.id));
-            if (mentionedMemberIds.size > 0) {
-                notifyMentionedUsers({
-                    senderId: userId,
-                    scope: { orgId: orgId || '', spaceId: threadData?.workspaceId || undefined, threadId: payload.threadId },
-                    references: validatedReferences,
-                    notify: {
-                        title: `Vous avez été mentionné dans ${threadData?.name}`,
-                        body: `${sender.name} vous a mentionné`,
-                        route: orgId
-                            ? `/${orgId}/${threadData?.workspaceId || 'home'}/${payload.threadId}?type=text&select=${messageWithSender.id}`
-                            : undefined,
-                        metadata: { senderName: sender.name, senderAvatar: sender.avatarUrl, spaceName: threadData?.name },
-                    },
-                }).catch(err => console.error("[WS] Error notifying mentions", err));
-            }
-
-            // Create notification for other members (async, no await to not block WS)
-            if (threadData && threadData.membersId.length > 0) {
-                const otherMembers = threadData.membersId.filter(id => id !== userId && !mentionedMemberIds.has(id));
-
-                filterUnmutedRecipients(otherMembers, { threadId: payload.threadId, spaceId: threadData.workspaceId })
-                .then(recipients => Promise.all(recipients.map(async (memberId) => {
-                    try {
-                        // `/chat/thread/:threadId` n'a jamais été une route valide
-                        // (les salons vivent sous `/:orgId/:spaceId/:threadId`, ou
-                        // `/:orgId/home/:threadId` hors espace) et `orgId` ci-dessous
-                        // reprenait threadData.organizationId, null pour un thread
-                        // d'espace — jamais le fallback résolu via le workspace
-                        // calculé plus haut. Les deux faisaient qu'un clic
-                        // n'ouvrait jamais le bon salon (ni même un salon existant).
-                        const notification = await createAndSendNotification({
-                            userId: memberId,
-                            senderId: userId,
-                            type: 'MESSAGE',
-                            title: `Nouveau message dans ${threadData.name}`,
-                            body: `${sender.name} vous a écrit`, // We don't send content to avoid leak
-                            data: {
-                                threadId: payload.threadId,
-                                spaceId: threadData.workspaceId || undefined,
-                                orgId: orgId || undefined,
-                                route: orgId
-                                    ? `/${orgId}/${threadData.workspaceId || 'home'}/${payload.threadId}?type=text&select=${messageWithSender.id}`
-                                    : undefined
-                            },
-                            metadata: {
-                                senderName: sender.name,
-                                senderAvatar: sender.avatarUrl,
-                                spaceName: threadData.name
-                            }
-                        });
-                        
-                        if (notification) {
-                            io.to(`user:${memberId}`).emit('notification:push', notification);
-                        }
-                    } catch (err) {
-                        console.error("[WS] Error sending notification to member", memberId, err);
-                    }
-                })))
-                .catch(err => console.error("[WS] Error filtering muted members", err));
-            }
-
-        } 
+        }
         catch (error) {
             console.error("[Socket] SendMessage Error:", error);
             if (callback) callback({ error: "Erreur lors de la création en base." });
@@ -648,63 +470,16 @@ export default (io: Server, socket: Socket) => {
 
     });
 
-    socket.on("edit-message", async ({ id, content, iv, references }: { id: string, content: string, iv: string, references?: RawReference[] }) => {
+    socket.on("edit-message", async (payload: { id: string, content: string, iv: string, references?: RawReference[], plan?: unknown }) => {
 
         const userId = socket.data.userId;
 
         try {
 
-            const message = await prisma.message.findUnique({ where: { id } });
-            if (!message) return socket.emit("error", "Message non trouvé.");
-            if (message.senderId !== userId) return socket.emit("error", "Interdit.");
-            // Un ex-membre réécrivait encore ses anciens messages (audit QA2).
-            const editAccess = await requireThreadAccess(userId, message.threadId);
-            if (!editAccess.ok) return socket.emit("error", "Interdit.");
+            if (!userIvAllowed(payload?.iv)) return socket.emit("error", "Format de message refusé.");
 
-            const updatedMessage = await prisma.message.update({
-                where: { id },
-                data: { content, iv, edited: true },
-                include: {
-                    sender: { select: userSelectMinimal },
-                    reactions: {
-                        include: {
-                            user: { select: userSelectMinimal }
-                        }
-                    }
-                }
-            });
-
-            io.to(`thread:${message.threadId}`).emit("edit-message", updatedMessage);
-
-            const perms = await getPermission(userId, { threadId: message.threadId });
-            if (perms && references?.length) {
-                const parsedRefs = referencesSidecarSchema.safeParse(references);
-                if (parsedRefs.success) {
-                    const threadData = await prisma.thread.findUnique({
-                        where: { id: message.threadId },
-                        select: { workspaceId: true, organizationId: true, name: true },
-                    });
-                    const orgId = threadData?.organizationId
-                        ?? (threadData?.workspaceId ? (await prisma.workSpace.findUnique({ where: { id: threadData.workspaceId }, select: { orgId: true } }))?.orgId : undefined);
-                    if (orgId) {
-                        const validated = await validateReferences(userId, { orgId, spaceId: threadData?.workspaceId || undefined }, parsedRefs.data);
-                        const { added } = await replaceReferences({ messageId: id }, validated);
-                        if (added.some(r => r.type === 'user')) {
-                            notifyMentionedUsers({
-                                senderId: userId,
-                                scope: { orgId, spaceId: threadData?.workspaceId || undefined, threadId: message.threadId },
-                                references: added,
-                                notify: {
-                                    title: `Vous avez été mentionné dans ${threadData?.name}`,
-                                    body: `${updatedMessage.sender?.name} vous a mentionné`,
-                                    route: `/${orgId}/${threadData?.workspaceId || 'home'}/${message.threadId}?type=text&select=${id}`,
-                                    metadata: { senderName: updatedMessage.sender?.name, senderAvatar: updatedMessage.sender?.avatarUrl, spaceName: threadData?.name },
-                                },
-                            }).catch(err => console.error("[WS] Error notifying mentions on edit", err));
-                        }
-                    }
-                }
-            }
+            const result = await editThreadMessage(userId, payload);
+            if (!result.ok) return socket.emit("error", result.socketError);
 
         }
         catch (e) {

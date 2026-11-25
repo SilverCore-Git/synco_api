@@ -151,12 +151,13 @@ export async function purgeClosedPlanLinks(
     { batchSize = PLAN_LINK_PURGE_BATCH, maxBatches = PLAN_LINK_PURGE_MAX_BATCHES, gate }: { batchSize?: number; maxBatches?: number; gate?: BatchGate } = {},
 ): Promise<number> {
     let purged = 0;
-    // Les lignes purgées sortent du filtre « output non nul » : on ne saute que celles qui y restent (plans en cours).
+    // Les lignes purgées sortent du filtre « output ou déclaration non nuls » : on ne saute que celles qui y restent (plans en cours).
     let kept = 0;
     for (let i = 0; i < maxBatches; i++) {
         if (gate && !(await gate())) break;
         const rows = await ctx.db.aiActionPlanAction.findMany({
-            where: { output: { not: Prisma.DbNull } },
+            // `textDeclaration` (L00j, PC94) suit la même règle que `output` : effacée à la clôture, même rattrapage (07 §10).
+            where: { OR: [{ output: { not: Prisma.DbNull } }, { textDeclaration: { not: null } }] },
             orderBy: [{ updatedAt: 'asc' }, { planId: 'asc' }, { n: 'asc' }],
             skip: kept,
             take: batchSize,

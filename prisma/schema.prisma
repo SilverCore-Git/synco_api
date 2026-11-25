@@ -1961,6 +1961,8 @@ model AiActionPlanAction {
   output    Json?
   /// Identifiant du fichier d'un envoi CDN ouvert sous cette action (12 §8.5) ; la sortie n'est écrite qu'à la finalisation. Effacé à la clôture.
   pendingUploadId String?
+  /// L00j, PC94 : segment td1:… de la décision (12 §10.7) ; cible + empreinte salée du texte, aucun texte. Effacé à la clôture du plan, comme `output`.
+  textDeclaration String?
   updatedAt DateTime     @updatedAt
 
   @@id([planId, n])
