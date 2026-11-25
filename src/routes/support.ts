@@ -3,7 +3,11 @@ import { z } from 'zod';
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
 import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
-import { deleteSupportTicketNotifications, getSupportRole, getSupportStaffIds, isSupportStaff, type SupportRole } from '@/services/supportService.js';
+import {
+    broadcastEvent, broadcastTicketUpdated, closeOwnTicket, deleteSupportTicketNotifications, getSupportRole, getSupportStaffIds, isSupportStaff,
+    listOwnTickets, loadTicket, recordEvent, recordSupportPlanOutput, reopenOwnTicket, toClientDTO, toEventDTO, toStaffDTO,
+    ticketWithRelationsInclude, userLiteSelect, type SupportRole, type TicketWithRelations,
+} from '@/services/supportService.js';
 import { createAndSendNotification } from '@/services/notificationService.js';
 import type { Prisma, SupportTicketPriority, SupportTicketStatus } from '@prisma/client';
 import { supportMessageInclude, toSupportMessageDTO } from '@/services/supportMessageDto.js';
@@ -74,140 +78,6 @@ const createTagSchema = z.object({
 }).strict();
 
 const updateTagSchema = createTagSchema.partial().strict();
-
-// ---------------------------------------------------------------------------
-// DTO — projection serveur (SUPPORT_FEATURE.md §4)
-// ---------------------------------------------------------------------------
-
-type LiteUser = { id: string; name: string; avatarUrl: string | null };
-
-const userLiteSelect = { id: true, name: true, avatarUrl: true } as const;
-
-function toUserLite(user: LiteUser | null | undefined): LiteUser | null {
-    if (!user) return null;
-    return { id: user.id, name: user.name, avatarUrl: user.avatarUrl };
-}
-
-type KeyRow = {
-    kind: string;
-    encryptedKey: string;
-    staffKeyVersion: number | null;
-    creatorId: string | null;
-    commitment: string | null;
-    signature: string | null;
-};
-
-function toKeyDTO(key: KeyRow | null | undefined) {
-    if (!key) return null;
-    return {
-        kind: key.kind as 'PUBLIC' | 'INTERNAL',
-        encryptedKey: key.encryptedKey,
-        staffKeyVersion: key.staffKeyVersion,
-        creatorId: key.creatorId,
-        commitment: key.commitment,
-        signature: key.signature,
-    };
-}
-
-const ticketWithRelationsInclude = {
-    organization: { select: { id: true, name: true } },
-    assignee: { select: userLiteSelect },
-    // publicSignKey : nécessaire à l'équipe pour vérifier l'enveloppe FC4
-    // d'une clé de ticket créée par ce client (SUPPORT_FEATURE.md §2.2).
-    creator: { select: { ...userLiteSelect, email: true, publicSignKey: true } },
-    keys: true,
-    tags: { include: { tag: { select: { id: true, name: true, color: true } } } },
-} satisfies Prisma.SupportTicketInclude;
-
-type TicketWithRelations = Prisma.SupportTicketGetPayload<{ include: typeof ticketWithRelationsInclude }>;
-
-/** Vue client (§4 SupportTicketClientDTO) : jamais INTERNAL, jamais les tags. */
-function toClientDTO(ticket: TicketWithRelations, viewerId: string) {
-    const myKey = ticket.keys.find((k) => k.kind === 'PUBLIC' && k.userId === viewerId) ?? null;
-    return {
-        id: ticket.id,
-        number: ticket.number,
-        titleCipher: ticket.titleCipher,
-        titleIv: ticket.titleIv,
-        organization: ticket.organization,
-        status: ticket.status,
-        priority: ticket.priority,
-        assignee: toUserLite(ticket.assignee),
-        createdAt: ticket.createdAt.toISOString(),
-        updatedAt: ticket.updatedAt.toISOString(),
-        lastMessageAt: ticket.lastMessageAt.toISOString(),
-        closedAt: ticket.closedAt ? ticket.closedAt.toISOString() : null,
-        myKey: toKeyDTO(myKey),
-    };
-}
-
-/** Vue équipe (§4 SupportTicketStaffDTO) : jamais exposée au client. */
-function toStaffDTO(ticket: TicketWithRelations) {
-    const publicStaffKey = ticket.keys.find((k) => k.kind === 'PUBLIC' && k.staffKeyVersion != null) ?? null;
-    const internalStaffKey = ticket.keys.find((k) => k.kind === 'INTERNAL' && k.staffKeyVersion != null) ?? null;
-    return {
-        id: ticket.id,
-        number: ticket.number,
-        titleCipher: ticket.titleCipher,
-        titleIv: ticket.titleIv,
-        organization: ticket.organization,
-        status: ticket.status,
-        priority: ticket.priority,
-        assignee: toUserLite(ticket.assignee),
-        createdAt: ticket.createdAt.toISOString(),
-        updatedAt: ticket.updatedAt.toISOString(),
-        lastMessageAt: ticket.lastMessageAt.toISOString(),
-        closedAt: ticket.closedAt ? ticket.closedAt.toISOString() : null,
-        creator: {
-            id: ticket.creator.id, name: ticket.creator.name, avatarUrl: ticket.creator.avatarUrl,
-            email: ticket.creator.email, publicSignKey: ticket.creator.publicSignKey,
-        },
-        tags: ticket.tags.map((t) => t.tag),
-        publicStaffKey: toKeyDTO(publicStaffKey),
-        internalStaffKey: toKeyDTO(internalStaffKey),
-    };
-}
-
-async function loadTicket(id: string): Promise<TicketWithRelations | null> {
-    return prisma.supportTicket.findUnique({ where: { id }, include: ticketWithRelationsInclude });
-}
-
-type EventRow = { id: string; ticketId: string; type: string; actorId: string | null; data: unknown; createdAt: Date };
-
-async function toEventDTO(event: EventRow) {
-    const actor = event.actorId ? await prisma.user.findUnique({ where: { id: event.actorId }, select: userLiteSelect }) : null;
-    return {
-        id: event.id,
-        ticketId: event.ticketId,
-        type: event.type,
-        actor: toUserLite(actor),
-        data: (event.data as Record<string, unknown> | null) ?? null,
-        createdAt: event.createdAt.toISOString(),
-    };
-}
-
-/**
- * Journalise un événement de ticket (§5/§6) — toujours en base, émission WS
- * côté appelant. `actorId` n'est pas une relation Prisma (pas de FK formelle,
- * même convention que Message.webhookCreatorId) : l'auteur est résolu à la
- * lecture (toEventDTO), pas via `include`.
- */
-async function recordEvent(ticketId: string, type: Prisma.SupportTicketEventCreateInput['type'], actorId: string | null, data?: Record<string, unknown>): Promise<EventRow> {
-    return prisma.supportTicketEvent.create({ data: { ticketId, type, actorId, data: data ?? undefined } });
-}
-
-/** Diffuse le ticket mis à jour selon le destinataire (§6 "support:ticket-updated"). */
-async function broadcastTicketUpdated(ticket: TicketWithRelations) {
-    io.to(`user:${ticket.creatorId}`).emit('support:ticket-updated', { scope: 'client', ticket: toClientDTO(ticket, ticket.creatorId) });
-    io.to('support-staff').emit('support:ticket-updated', { scope: 'staff', ticket: toStaffDTO(ticket) });
-}
-
-async function broadcastEvent(ticketId: string, event: EventRow): Promise<void> {
-    const dto = await toEventDTO(event);
-    io.to(`support:${ticketId}`).emit('support:event', dto);
-    io.to(`support:${ticketId}:internal`).emit('support:event', dto);
-    io.to('support-staff').emit('support:event', dto);
-}
 
 // ---------------------------------------------------------------------------
 // Rôle
@@ -540,6 +410,9 @@ router.post('/tickets', async (req: Request, res: Response): Promise<void> => {
             }).catch((err) => console.error('[SUPPORT] Notification ticket créé:', err))
         ));
 
+        // Plan d'action (12 §4.2, `support.create`) : en-tête facultatif, sans effet sur les droits ni sur la réponse.
+        await recordSupportPlanOutput(userId, req.header('X-Synco-Plan'), { ticketId: id, id });
+
         res.status(201).json({ ...toClientDTO(ticket, userId), firstMessageId });
     } catch (error) {
         console.error('[SUPPORT] Erreur création ticket:', error);
@@ -548,13 +421,7 @@ router.post('/tickets', async (req: Request, res: Response): Promise<void> => {
 });
 
 router.get('/tickets', async (req: Request, res: Response): Promise<void> => {
-    const userId = req.user!.sub;
-    const tickets = await prisma.supportTicket.findMany({
-        where: { creatorId: userId },
-        include: ticketWithRelationsInclude,
-        orderBy: { lastMessageAt: 'desc' },
-    });
-    res.json(tickets.map((t) => toClientDTO(t, userId)));
+    res.json(await listOwnTickets(req.user!.sub));
 });
 
 router.get('/tickets/:id', async (req: Request, res: Response): Promise<void> => {
@@ -616,42 +483,21 @@ router.get('/tickets/:id/pinned-message', async (req: Request, res: Response): P
 });
 
 router.post('/tickets/:id/close', async (req: Request, res: Response): Promise<void> => {
-    const userId = req.user!.sub;
-    const ticketId = String(req.params.id);
-    const { count } = await prisma.supportTicket.updateMany({
-        where: { id: ticketId, creatorId: userId, status: { not: 'CLOSED' } },
-        data: { status: 'CLOSED', closedAt: new Date() },
-    });
-    if (count === 0) {
-        res.status(404).json({ error: 'Ticket introuvable ou déjà clos' });
+    const result = await closeOwnTicket(req.user!.sub, String(req.params.id));
+    if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
         return;
     }
-    const event = await recordEvent(ticketId, 'CLOSED_BY_CLIENT', userId);
-    const ticket = await loadTicket(ticketId);
-    if (ticket) await broadcastTicketUpdated(ticket);
-    void broadcastEvent(ticketId, event);
-    res.json(ticket ? toClientDTO(ticket, userId) : { success: true });
+    res.json(result.data);
 });
 
 router.post('/tickets/:id/reopen', async (req: Request, res: Response): Promise<void> => {
-    const userId = req.user!.sub;
-    const ticketId = String(req.params.id);
-    const ticket = await prisma.supportTicket.findUnique({ where: { id: ticketId }, select: { creatorId: true, status: true, assigneeId: true } });
-    if (!ticket || ticket.creatorId !== userId) {
-        res.status(404).json({ error: 'Ticket introuvable' });
+    const result = await reopenOwnTicket(req.user!.sub, String(req.params.id));
+    if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
         return;
     }
-    if (ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED') {
-        res.status(409).json({ error: 'Ce ticket ne peut pas être réouvert.' });
-        return;
-    }
-    const newStatus: SupportTicketStatus = ticket.assigneeId ? 'IN_PROGRESS' : 'PENDING';
-    await prisma.supportTicket.update({ where: { id: ticketId }, data: { status: newStatus, closedAt: null } });
-    const event = await recordEvent(ticketId, 'REOPENED_BY_CLIENT', userId);
-    const updated = await loadTicket(ticketId);
-    if (updated) await broadcastTicketUpdated(updated);
-    void broadcastEvent(ticketId, event);
-    res.json(updated ? toClientDTO(updated, userId) : { success: true });
+    res.json(result.data);
 });
 
 // ---------------------------------------------------------------------------
