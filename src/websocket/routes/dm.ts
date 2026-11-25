@@ -423,7 +423,7 @@ export default (io: Server, socket: Socket) => {
             io.to(dmRoomId).emit("dm:new-message", newMessage);
             io.to(`user:${validated.recipientId}`).emit("notif:dm:new-message", newMessage);
 
-            await recordDmPlanOutput(userId, validated.plan, validated.recipientId, { id: newMessage.id });
+            await recordDmPlanOutput(userId, validated.plan, validated.recipientId, { id: newMessage.id, peerId: validated.recipientId });
 
             // Une DM n'a pas d'orgId propre (contrairement à un salon) — on le
             // résout via l'org partagée entre les deux participants, seule

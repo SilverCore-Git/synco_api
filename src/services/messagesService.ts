@@ -398,13 +398,13 @@ export async function recordSocketPlanOutput(userId: string, plan: unknown, outp
  * Champ `plan` des sockets MP (12 §4.2, `dm.send`, `dm.edit`) : un MP n'a pas d'org ; la sortie n'est enregistrée que
  * si l'interlocuteur est membre de l'org du plan (un plan ne rattache jamais un objet hors de son org).
  */
-export async function recordDmPlanOutput(userId: string, plan: unknown, peerId: string, output: { id: string }): Promise<void> {
+export async function recordDmPlanOutput(userId: string, plan: unknown, peerId: string, output: { id: string; peerId?: string }): Promise<void> {
     const ref = typeof plan === 'string' ? parsePlanHeader(plan) : null;
     if (!ref) return;
     try {
         const row = await prisma.aiActionPlan.findFirst({ where: { id: ref.planId, userId }, select: { orgId: true } });
         if (!row || !(await prisma.orgMember.findFirst({ where: { organizationId: row.orgId, userId: peerId }, select: { userId: true } }))) return;
-        await recordSocketPlanOutput(userId, plan, { ...output, peerId }, row.orgId);
+        await recordSocketPlanOutput(userId, plan, output, row.orgId);
     } catch (error) {
         console.error('[aiRuntime] champ plan du socket MP ignoré:', errorTag(error));
     }
