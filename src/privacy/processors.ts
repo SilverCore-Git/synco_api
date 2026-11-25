@@ -98,6 +98,17 @@ export const PROCESSORS = {
         location: `${TO_VALIDATE} hébergement à préciser`,
         publicListed: false,
     },
+    // Recherche en ligne de Synco AI (catalogue L14 §8.9, L15-web) : le runtime de l'org appelle le service qu'elle a
+    // choisi (Staan par défaut, PC91 ; Mojeek, SearXNG auto-hébergé, Brave). L'org signe son contrat (DPA) ; la page
+    // « Mes données » nomme le service déclaré par le runtime. Les sites lus voient l'adresse IP du runtime de l'org.
+    web_search: {
+        id: 'web_search',
+        name: 'Service de recherche web (choisi par votre organisation)',
+        purpose: 'Recherche en ligne de Synco AI, quand votre organisation l\'active et que vous l\'acceptez',
+        receives: 'Le texte des recherches de l\'agent et les adresses des pages lues, sans votre identité',
+        location: `${TO_VALIDATE} celle du service configuré par votre organisation`,
+        publicListed: true,
+    },
     keyguard: {
         id: 'keyguard',
         name: 'Synco Keyguard (composant de Synco)',

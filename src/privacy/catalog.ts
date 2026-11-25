@@ -518,8 +518,11 @@ export const DATA_CATALOG = [
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'container', decision: 'PC65', minDays: 30, orgOverridable: false, summary: 'Tant que vous les gardez' },
         earlyDeletion: ["suppression par l'utilisateur", 'suppression du compte'],
-        purgeStatus: 'cascade', processors: ['openai', 'mistral', 'gemini'], export: 'ciphertext_and_metadata',
-        notes: ['Régime server : le fournisseur choisi par l\'org reçoit le texte de la conversation'],
+        purgeStatus: 'cascade', processors: ['openai', 'mistral', 'gemini', 'web_search'], export: 'ciphertext_and_metadata',
+        notes: [
+            'Régime server : le fournisseur choisi par l\'org reçoit le texte de la conversation',
+            'Accès web (régime runtime, L15-web) : requêtes, adresses et résultats ne vivent que dans la conversation chiffrée ; le service de recherche de l\'org reçoit le texte des recherches',
+        ],
     },
     {
         id: 'ai.convKeys', ref: 38, theme: 'ai',

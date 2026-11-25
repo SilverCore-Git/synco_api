@@ -143,7 +143,9 @@ export type ProcessorId =
     | 'livekit'
     | 'ui_avatars'
     | 'cdn'
-    | 'keyguard';
+    | 'keyguard'
+    /** Service de recherche web de Synco AI, choisi par l'org et configuré dans son runtime (L15-web, PC91). */
+    | 'web_search';
 
 export interface Processor {
     readonly id: ProcessorId;
