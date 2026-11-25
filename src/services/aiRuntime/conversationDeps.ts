@@ -30,7 +30,8 @@ export type PushType =
     | 'AI_AWAITING_KEY'
     | 'AI_AWAITING_USER'
     | 'AI_FAILED'
-    | 'AI_AUTONOMY_WITHDRAWN';
+    | 'AI_AUTONOMY_WITHDRAWN'
+    | 'AI_WEB_ACCESS_WITHDRAWN';
 
 export interface ThreadEnvelopeResetPayload {
     orgId: string;
@@ -100,6 +101,7 @@ const PUSH_TEXT: Record<PushType, { title: string; body: string }> = {
     AI_AWAITING_USER: { title: 'Synco AI', body: 'Synco AI attend votre réponse.' },
     AI_FAILED: { title: 'Synco AI', body: "Synco AI n'a pas pu terminer." },
     AI_AUTONOMY_WITHDRAWN: { title: 'Synco AI', body: 'Votre organisation a désactivé le mode autonome.' },
+    AI_WEB_ACCESS_WITHDRAWN: { title: 'Synco AI', body: "Votre organisation a désactivé l'accès web de Synco AI." },
 };
 
 export function pushText(type: PushType): { title: string; body: string } {

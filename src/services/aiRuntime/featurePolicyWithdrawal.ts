@@ -178,3 +178,74 @@ export async function runWithdrawalEffects(
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Retrait de l'accès web (L00i, 12 §11.4)
+// ---------------------------------------------------------------------------
+
+/** Personnes dont l'accès web vient d'être retiré (opt-in supprimé) : trame `feature.revoked` à chacune. */
+export interface WebAccessWithdrawal {
+    userIds: string[];
+}
+
+export const EMPTY_WEB_WITHDRAWAL: WebAccessWithdrawal = { userIds: [] };
+
+/**
+ * Retrait de `web_access`, DANS la transaction de l'écriture qui le provoque : opt-in supprimés (sauf `DELETE` de
+ * l'opt-in lui-même, fait par l'appelant), lignes `AiFeaturePolicyEvent` `revoked`. Aucune délégation ni
+ * conversation n'est touchée. Seules les personnes qui l'avaient activé perdent un accès effectif : ce sont elles
+ * que vise la trame `feature.revoked` (les autres n'avaient pas de socket `web`).
+ */
+export async function withdrawWebAccess(
+    tx: Pick<WithdrawalDb, 'aiFeatureOptIn' | 'aiFeaturePolicyEvent'>,
+    orgId: string,
+    actorId: string,
+    scope: Omit<WithdrawalScope, 'removeOptIns'>,
+): Promise<WebAccessWithdrawal> {
+    const feature = 'web_access';
+    const userFilter = scope.userIds
+        ? { userId: { in: [...scope.userIds] } }
+        : scope.exceptUserIds ? { userId: { notIn: [...scope.exceptUserIds] } } : {};
+    const where = { orgId, feature, ...userFilter };
+    const optIns = await tx.aiFeatureOptIn.findMany({ where, select: { userId: true } });
+    if (!optIns.length) return EMPTY_WEB_WITHDRAWAL;
+    await tx.aiFeatureOptIn.deleteMany({ where });
+    const userIds = [...new Set(optIns.map((o) => o.userId))];
+    await tx.aiFeaturePolicyEvent.createMany({ data: userIds.map((userId) => ({ orgId, feature, type: 'revoked', actorId, userId })) });
+    return { userIds };
+}
+
+/**
+ * Effets du retrait de l'accès web, APRÈS la validation : `feature.revoked { userId, feature: "web_access" }` au
+ * runtime actif de l'org (le superviseur ferme le socket `web` des workers de la personne), puis notification
+ * `AI_WEB_ACCESS_WITHDRAWN` (sauf `skipNotify` : `DELETE` fait par l'utilisateur lui-même). Ne lève jamais.
+ */
+export async function runWebAccessEffects(
+    ctx: ServiceCtx,
+    orgId: string,
+    withdrawal: WebAccessWithdrawal,
+    options: { skipNotify?: boolean } = {},
+): Promise<void> {
+    if (!withdrawal.userIds.length) return;
+    let runtimeId: string | null = null;
+    try {
+        runtimeId = (await ctx.db.aiRuntime.findFirst({ where: { activeOrgId: orgId, status: 'active' }, select: { id: true } }))?.id ?? null;
+    } catch (error) {
+        console.error('[aiRuntime] runtime de l\'org illisible:', errorTag(error));
+    }
+    for (const userId of withdrawal.userIds) {
+        if (runtimeId) {
+            try {
+                await ctx.deps.notifyRuntime(runtimeId, { type: 'feature.revoked', userId, feature: 'web_access' });
+            } catch (error) {
+                console.error('[aiRuntime] feature.revoked non émis:', errorTag(error));
+            }
+        }
+        if (options.skipNotify) continue;
+        try {
+            await ctx.deps.sendPush(userId, 'AI_WEB_ACCESS_WITHDRAWN', { orgId });
+        } catch (error) {
+            console.error('[aiRuntime] notification de retrait de l\'accès web non envoyée:', errorTag(error));
+        }
+    }
+}

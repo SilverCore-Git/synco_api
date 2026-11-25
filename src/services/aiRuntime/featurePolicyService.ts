@@ -1,20 +1,26 @@
 import { AbortTx, err, errorTag, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import {
     ACTIVE_FEATURES,
-    AUTONOMY_WARNING_VERSION,
     FEATURE_LIST_MAX_MEMBERS,
+    isOptInFeature,
+    warningVersionOf,
     type ActiveFeature,
     type PolicyFeature,
     type PolicyMode,
 } from './featurePolicyContract.js';
 import { isFeatureAllowed, readEffectivePolicy, type EffectivePolicy, type PolicyReadDb } from './featurePolicy.js';
 import {
+    EMPTY_WEB_WITHDRAWAL,
     EMPTY_WITHDRAWAL,
+    runWebAccessEffects,
     runWithdrawalEffects,
     withdrawAutonomy,
+    withdrawWebAccess,
+    type WebAccessWithdrawal,
     type WithdrawalDb,
     type WithdrawalEffects,
 } from './featurePolicyWithdrawal.js';
+import { orgWebProvider, type WebProvider } from './webAccessService.js';
 import { enforceOrgRuntimePolicy } from './delegationService.js';
 import type { Db } from './conversationDeps.js';
 
@@ -24,6 +30,8 @@ import type { Db } from './conversationDeps.js';
  * - Chaque écriture qui peut retirer le mode autonome le fait DANS sa transaction (`withdrawAutonomy`) ; les
  *   effets externes (runtime, sockets, notifications) ne partent qu'après la validation.
  * - Retrait de `runtime_mode` : révocation existante `member_not_allowed` (`enforceOrgRuntimePolicy`), inchangée.
+ * - Retrait de `web_access` (L00i) : opt-in supprimés et journal DANS la transaction (`withdrawWebAccess`), puis
+ *   `feature.revoked` au runtime et notification `AI_WEB_ACCESS_WITHDRAWN` après la validation.
  * - Première écriture sur `runtime_mode` : la ligne est créée à partir de `aiConfig.runtime` (12 §11.5), avec ses
  *   membres ; ensuite la ligne fait foi.
  * - Orgs de 1 000 membres et plus : aucune requête ni réponse par membre non bornée (liste `list` ≤ 1 000, pages ≤ 100,
@@ -55,7 +63,8 @@ export interface PolicySummary {
 async function enabledCountOf(db: PolicyReadDb, ctx: ServiceCtx, orgId: string, feature: ActiveFeature, memberCount: number): Promise<number> {
     switch (feature) {
         case 'autonomous_mode':
-            return db.aiFeatureOptIn.count({ where: { orgId, feature, warningVersion: AUTONOMY_WARNING_VERSION } });
+        case 'web_access':
+            return db.aiFeatureOptIn.count({ where: { orgId, feature, warningVersion: warningVersionOf(feature) ?? 0 } });
         case 'runtime_mode':
             // Une délégation active par (utilisateur, runtime) et un runtime actif par org : une par personne.
             return db.aiRuntimeDelegation.count({ where: { orgId, status: 'active', expiresAt: { gt: ctx.now } } });
@@ -97,9 +106,9 @@ export interface MemberView {
 /** `enabled` de la page seulement (≤ 100 identifiants). */
 async function enabledAmong(ctx: ServiceCtx, orgId: string, feature: ActiveFeature, userIds: string[]): Promise<Set<string>> {
     if (!userIds.length) return new Set();
-    if (feature === 'autonomous_mode') {
+    if (feature === 'autonomous_mode' || feature === 'web_access') {
         const rows = await ctx.db.aiFeatureOptIn.findMany({
-            where: { orgId, feature, userId: { in: userIds }, warningVersion: AUTONOMY_WARNING_VERSION },
+            where: { orgId, feature, userId: { in: userIds }, warningVersion: warningVersionOf(feature) ?? 0 },
             select: { userId: true },
         });
         return new Set(rows.map((r) => r.userId));
@@ -215,13 +224,17 @@ export interface MyFeature {
     enabled: boolean;
     /** Version courante de l'avertissement ; `null` pour une fonctionnalité sans opt-in. */
     warningVersion: number | null;
+    /** `web_access` seulement : service de recherche déclaré par le runtime de l'org (avertissement, 12 §11.3). */
+    provider?: WebProvider | null;
 }
 
 export async function myFeatures(ctx: ServiceCtx, orgId: string, userId: string): Promise<MyFeature[]> {
     const out: MyFeature[] = [];
     for (const feature of ACTIVE_FEATURES) {
         const d = await isFeatureAllowed(ctx.db, orgId, userId, feature, ctx.now);
-        out.push({ feature, allowed: d.allowed, enabled: d.enabled, warningVersion: feature === 'autonomous_mode' ? AUTONOMY_WARNING_VERSION : null });
+        const entry: MyFeature = { feature, allowed: d.allowed, enabled: d.enabled, warningVersion: warningVersionOf(feature) };
+        if (feature === 'web_access') entry.provider = await orgWebProvider(ctx, orgId);
+        out.push(entry);
     }
     return out;
 }
@@ -256,6 +269,7 @@ export async function setMode(
     actorId: string,
 ): Promise<Result<{ feature: ActiveFeature; mode: PolicyMode; revoked: number }>> {
     let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
+    let web: WebAccessWithdrawal = EMPTY_WEB_WITHDRAWAL;
     let changed = false;
     await ctx.db.$transaction(async (tx) => {
         const eff = await readEffectivePolicy(tx, orgId, feature);
@@ -270,9 +284,11 @@ export async function setMode(
         if (feature === 'autonomous_mode' && shrinks(eff.mode, mode)) {
             effects = await withdrawAutonomy(tx, ctx.now, orgId, actorId, { removeOptIns: true });
         }
+        if (feature === 'web_access' && shrinks(eff.mode, mode)) web = await withdrawWebAccess(tx, orgId, actorId, {});
     }, TX_OPTIONS);
     await runWithdrawalEffects(ctx, orgId, effects);
-    let revoked = effects.delegations.length;
+    await runWebAccessEffects(ctx, orgId, web);
+    let revoked = effects.delegations.length + web.userIds.length;
     if (feature === 'runtime_mode' && changed) revoked = await enforceRuntime(ctx, orgId);
     return ok({ feature, mode, revoked });
 }
@@ -291,6 +307,7 @@ export async function setModeList(
 ): Promise<Result<{ feature: ActiveFeature; mode: 'list'; revoked: number; added: number }>> {
     const ids = unique(userIds);
     let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
+    let web: WebAccessWithdrawal = EMPTY_WEB_WITHDRAWAL;
     let changed = false;
     let added = 0;
     try {
@@ -320,13 +337,17 @@ export async function setModeList(
             if (changed && feature === 'autonomous_mode' && eff.mode === 'all') {
                 effects = await withdrawAutonomy(tx, ctx.now, orgId, actorId, { exceptUserIds: ids, removeOptIns: true });
             }
+            if (changed && feature === 'web_access' && eff.mode === 'all') {
+                web = await withdrawWebAccess(tx, orgId, actorId, { exceptUserIds: ids });
+            }
         }, TX_OPTIONS);
     } catch (error) {
         if (error instanceof AbortTx) return err(error.code);
         throw error;
     }
     await runWithdrawalEffects(ctx, orgId, effects);
-    let revoked = effects.delegations.length;
+    await runWebAccessEffects(ctx, orgId, web);
+    let revoked = effects.delegations.length + web.userIds.length;
     if (feature === 'runtime_mode' && changed) revoked = await enforceRuntime(ctx, orgId);
     return ok({ feature, mode: 'list', revoked, added });
 }
@@ -395,6 +416,7 @@ export async function removeMembers(
 ): Promise<Result<{ removed: number; revoked: number }>> {
     const ids = unique(userIds);
     let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
+    let web: WebAccessWithdrawal = EMPTY_WEB_WITHDRAWAL;
     let removed: string[] = [];
     await ctx.db.$transaction(async (tx) => {
         const eff = await readEffectivePolicy(tx, orgId, feature);
@@ -406,14 +428,19 @@ export async function removeMembers(
         await tx.aiFeaturePolicyEvent.createMany({ data: removed.map((userId) => ({ orgId, feature, type: 'member_removed', actorId, userId })) });
         await tx.aiFeaturePolicy.updateMany({ where: { orgId, feature }, data: { updatedBy: actorId } });
         if (feature === 'autonomous_mode') effects = await withdrawAutonomy(tx, ctx.now, orgId, actorId, { userIds: removed, removeOptIns: true });
+        if (feature === 'web_access') web = await withdrawWebAccess(tx, orgId, actorId, { userIds: removed });
     }, TX_OPTIONS);
     await runWithdrawalEffects(ctx, orgId, effects);
-    let revoked = effects.delegations.length;
+    await runWebAccessEffects(ctx, orgId, web);
+    let revoked = effects.delegations.length + web.userIds.length;
     if (feature === 'runtime_mode' && removed.length) revoked = await enforceRuntime(ctx, orgId);
     return ok({ removed: removed.length, revoked });
 }
 
-/** `PUT …/me/autonomous_mode/opt-in` : autorisé requis (sinon `feature_not_allowed`) ; `warningVersion` = version courante. */
+/**
+ * `PUT …/me/:feature/opt-in` (`autonomous_mode`, `web_access`) : autorisé requis (sinon `feature_not_allowed`) ;
+ * `warningVersion` = version courante de l'avertissement de CETTE fonctionnalité.
+ */
 export async function optIn(
     ctx: ServiceCtx,
     orgId: string,
@@ -421,8 +448,8 @@ export async function optIn(
     feature: ActiveFeature,
     warningVersion: number,
 ): Promise<Result<{ feature: ActiveFeature; enabled: true }>> {
-    if (feature !== 'autonomous_mode') return err('not_found');
-    if (warningVersion !== AUTONOMY_WARNING_VERSION) return err('invalid_body');
+    if (!isOptInFeature(feature)) return err('not_found');
+    if (warningVersion !== warningVersionOf(feature)) return err('invalid_body');
     try {
         await ctx.db.$transaction(async (tx) => {
             const eff = await readEffectivePolicy(tx, orgId, feature);
@@ -447,6 +474,8 @@ export async function optIn(
 /**
  * `DELETE …/me/autonomous_mode/opt-in` : l'opt-in est supprimé, puis le §11.4 s'applique aux délégations `auto` qui
  * resteraient (pas de notification : l'utilisateur est l'auteur du geste).
+ * `DELETE …/me/web_access/opt-in` : opt-in supprimé, `feature.revoked` au runtime (socket `web` fermé), aucune
+ * notification ; `revoked` toujours vide (aucune délégation touchée).
  */
 export async function optOut(
     ctx: ServiceCtx,
@@ -454,6 +483,16 @@ export async function optOut(
     userId: string,
     feature: ActiveFeature,
 ): Promise<Result<{ feature: ActiveFeature; enabled: false; revoked: string[] }>> {
+    if (feature === 'web_access') {
+        let removedOptIn = false;
+        await ctx.db.$transaction(async (tx) => {
+            const { count } = await tx.aiFeatureOptIn.deleteMany({ where: { orgId, userId, feature } });
+            removedOptIn = count > 0;
+            if (removedOptIn) await tx.aiFeaturePolicyEvent.create({ data: { orgId, feature, type: 'opt_out', actorId: userId, userId } });
+        }, TX_OPTIONS);
+        if (removedOptIn) await runWebAccessEffects(ctx, orgId, { userIds: [userId] }, { skipNotify: true });
+        return ok({ feature, enabled: false, revoked: [] });
+    }
     if (feature !== 'autonomous_mode') return err('not_found');
     let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
     await ctx.db.$transaction(async (tx) => {

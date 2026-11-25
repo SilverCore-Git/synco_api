@@ -2,6 +2,7 @@ import type { Db, FeatureDecision } from './conversationDeps.js';
 import {
     AUTONOMY_WARNING_VERSION,
     FEATURE_LIST_MAX_MEMBERS,
+    WEB_ACCESS_WARNING_VERSION,
     type PolicyFeature,
     type PolicyMode,
 } from './featurePolicyContract.js';
@@ -20,6 +21,8 @@ import type { OrgRuntimePolicy } from './runtimePolicyContract.js';
  *     lecture tolérante de `readOrgRuntimePolicy`, illisible → liste vide) ; activé = délégation active ;
  *   - `tool_auto_accept` : défaut `all` ; le réglage est local à l'app (jamais pour une action sensible, §4),
  *     le serveur ne le connaît pas : « activé » suit « autorisé » ;
+ *   - `web_access` (L00i, PC92) : défaut `none`, administrateurs compris ; activé = `AiFeatureOptIn` à la
+ *     `warningVersion` courante de l'accès web ;
  *   - fonctionnalités réservées (PC42) : jamais autorisées ni activées.
  */
 
@@ -46,6 +49,7 @@ const DEFAULT_MODE: Record<PolicyFeature, PolicyMode> = {
     autonomous_mode: 'none',
     runtime_mode: 'none',
     tool_auto_accept: 'all',
+    web_access: 'none',
     subagents: 'none',
     agent_memory: 'none',
     runtime_transcription: 'none',
@@ -138,6 +142,12 @@ export async function isFeatureAllowed(
             const eff = await readEffectivePolicy(db, orgId, feature);
             const allowed = await isMemberAllowed(db, orgId, userId, feature, eff);
             return { allowed, enabled: allowed };
+        }
+        case 'web_access': {
+            const eff = await readEffectivePolicy(db, orgId, feature);
+            const allowed = await isMemberAllowed(db, orgId, userId, feature, eff);
+            const optIn = await db.aiFeatureOptIn.findFirst({ where: { orgId, userId, feature }, select: { warningVersion: true } });
+            return { allowed, enabled: allowed && !!optIn && optIn.warningVersion === WEB_ACCESS_WARNING_VERSION };
         }
         default:
             return { allowed: false, enabled: false };

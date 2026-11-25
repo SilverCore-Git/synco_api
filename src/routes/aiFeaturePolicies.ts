@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { errorTag, makeCtx, sendL03Error, type ServiceCtx } from '@/services/aiRuntime/conversationResult.js';
-import { isActiveFeature, isPolicyFeature, POLICY_MODES, type ActiveFeature } from '@/services/aiRuntime/featurePolicyContract.js';
+import { isActiveFeature, isOptInFeature, isPolicyFeature, POLICY_MODES, type ActiveFeature } from '@/services/aiRuntime/featurePolicyContract.js';
 import {
     addMembers,
     listEvents,
@@ -31,8 +31,10 @@ import type { PermissionResult } from '@/utils/getPermission.js';
  *   POST   /:feature/members                  [admin]  { userIds: [1..100] } (membres de l'org) → { added }  409 policy_not_list (mode ≠ list)
  *   POST   /:feature/members/remove           [admin]  { userIds: [1..100] } → { removed, revoked }
  *   GET    /:feature/events                   [admin]  ?before=&limit=1..100 → { events, next }
- *   GET    /me                                [membre] { features: [{ feature, allowed, enabled, warningVersion }] }
+ *   GET    /me                                [membre] { features: [{ feature, allowed, enabled, warningVersion, provider? }] }
+ *                                                       (`provider` : web_access seulement, service déclaré par le runtime)
  *   PUT    /me/:feature/opt-in                [membre] { warningVersion } → { feature, enabled: true }  403 feature_not_allowed · 404
+ *                                                       (autonomous_mode et web_access)
  *   DELETE /me/:feature/opt-in                [membre] → { feature, enabled: false, revoked: [delegationId…] }  404
  *
  * Admin = propriétaire de l'org ou `ORG_AI` (même règle que le registre du runtime). Aucune réponse par membre non
@@ -134,7 +136,7 @@ export function createAiFeaturePoliciesRouter(deps: ConversationDeps = defaultCo
             if (!m) return;
             const feature = activeFeature(req, res);
             if (!feature) return;
-            if (feature !== 'autonomous_mode') return sendL03Error(res, 'not_found');
+            if (!isOptInFeature(feature)) return sendL03Error(res, 'not_found');
             const body = optInBody.safeParse(req.body);
             if (!body.success) return sendL03Error(res, 'invalid_body');
             const r = await optIn(m.ctx, orgOf(req), userOf(req), feature, body.data.warningVersion);
