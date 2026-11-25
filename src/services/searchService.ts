@@ -7,9 +7,9 @@ import { ensureSpaceInOrg, getSpace } from './spacesService.js';
 import { listSpaces, listThreads } from './orgInfoService.js';
 import { ensureThreadInOrg, getThread } from './threadsService.js';
 import { listMembersPage, getMemberProfile } from './orgService.js';
-import { ensureFilesEnabled, listSpaceFiles } from './filesService.js';
+import { ensureFilesEnabled, scanSpaceFiles, scanOrgLevelFiles, FILE_SCAN_DEFAULT, type ScannedFile, type ScannedFolder } from './filesService.js';
 import { listActivityReportsForAgent } from './activityReportService.js';
-import { getMentionFile, getMentionFolder } from './mentionsService.js';
+import { getMentionFile, getMentionFolder, searchMentionsDetailed, mapBatches } from './mentionsService.js';
 import { SEARCH_MODULES, SEARCH_MAX_RESULTS, SEARCH_DEFAULT_RESULTS, CONTEXT_KINDS, type SearchModule, type ContextKind } from './searchConstants.js';
 
 /**
@@ -29,6 +29,14 @@ export const SEARCH_MAX_SPACES = 20;
 export const SNIPPET_MAX = 300;
 const TITLE_MAX = 200;
 const TASK_TAKE = 200;
+/** Contrôles de droit de conteneur (fichiers, dossiers) au plus par appel, et taille des lots concurrents. */
+export const SEARCH_MAX_CHECKS = 60;
+const CHECK_BATCH = 10;
+/** Fichiers lus au plus par appel, tous espaces confondus. */
+const FILE_SCAN_TOTAL = 3000;
+/** Membres lus au plus par appel (pages de 100 au curseur). */
+const MEMBER_SCAN_MAX = 2000;
+const MEMBER_PAGE = 100;
 /** Fenêtre d'agenda parcourue : de 30 jours avant à 120 jours après aujourd'hui. */
 const EVENT_PAST_DAYS = 30;
 const EVENT_FUTURE_DAYS = 120;
@@ -199,35 +207,85 @@ async function searchSpaces(s: Scope): Promise<ModuleRun> {
     return finish(r.data.map(sp => candidate(s.needle, 'spaces', `space:${sp.id}`, sp.name, null)));
 }
 
-async function searchMembers(s: Scope): Promise<ModuleRun> {
-    const r = await listMembersPage(s.userId, s.orgId, { query: s.needle, limit: SEARCH_PER_MODULE + 1 });
-    if (!r.ok) return { skipped: r.status === 403 ? 'no_access' : 'error' };
-    const found = r.data.members.map(m => candidate(s.needle, 'members', `member:${m.id}`, m.name || m.pseudo || m.id, null, [m.pseudo], [m.pseudo]));
-    return finish(found, r.data.next !== null);
+interface MemberRow { id: string; name: string; pseudo: string | null }
+
+/**
+ * Membres dont le nom ou le pseudo contient `needle` (déjà passé par `fold`, donc insensible aux accents des
+ * DEUX côtés : « Hélène » est trouvée par « helene »). `listMembersPage` filtre sans plier les accents : on lit
+ * donc les pages au curseur, sans requête, jusqu'à `MEMBER_SCAN_MAX` membres ; au-delà, `truncated`.
+ */
+async function scanMembers(userId: string, orgId: string, needle: string): Promise<ServiceResult<{ members: MemberRow[]; truncated: boolean }>> {
+    const found: MemberRow[] = [];
+    let after: string | undefined;
+    let scanned = 0;
+    for (;;) {
+        const r = await listMembersPage(userId, orgId, { limit: MEMBER_PAGE, ...(after ? { after } : {}) });
+        if (!r.ok) return fail(r.status === 403 ? 403 : 500, r.status === 403 ? "Vous n'êtes pas membre de cette organisation." : 'Erreur.');
+        scanned += r.data.members.length;
+        for (const m of r.data.members) {
+            if (fold(m.name).includes(needle) || fold(m.pseudo ?? '').includes(needle)) found.push({ id: m.id, name: m.name, pseudo: m.pseudo });
+        }
+        if (r.data.next === null) return ok({ members: found, truncated: false });
+        if (scanned >= MEMBER_SCAN_MAX) return ok({ members: found, truncated: true });
+        after = r.data.next;
+    }
 }
+
+async function searchMembers(s: Scope): Promise<ModuleRun> {
+    const r = await scanMembers(s.userId, s.orgId, s.needle);
+    if (!r.ok) return { skipped: r.status === 403 ? 'no_access' : 'error' };
+    return finish(r.data.members.map(m => candidate(s.needle, 'members', `member:${m.id}`, m.name || m.pseudo || m.id, null, [m.pseudo], [m.pseudo])), r.data.truncated);
+}
+
+type FileCandidate =
+    | { kind: 'file'; row: ScannedFile; cand: Candidate }
+    | { kind: 'folder'; row: ScannedFolder; cand: Candidate };
 
 async function searchFiles(s: Scope): Promise<ModuleRun> {
     const enabled = await ensureFilesEnabled(s.orgId);
     if (!enabled.ok) return { skipped: 'module_disabled' };
-    const found: Array<Candidate | null> = [];
+    const match = (name: string): boolean => fold(name).includes(s.needle);
+    const pool: FileCandidate[] = [];
+    let truncated = s.spacesTruncated;
+    let scanBudget = FILE_SCAN_TOTAL;
+    const collect = (files: ScannedFile[], folders: ScannedFolder[]): void => {
+        for (const f of files) {
+            const cand = candidate(s.needle, 'files', `file:${f.id}`, f.originalName, f.createdAt, [], [f.mimeType]);
+            if (cand) pool.push({ kind: 'file', row: f, cand });
+        }
+        for (const f of folders) {
+            const cand = candidate(s.needle, 'files', `folder:${f.id}`, f.name, f.createdAt, [], ['Dossier']);
+            if (cand) pool.push({ kind: 'folder', row: f, cand });
+        }
+    };
+
     for (const spaceId of s.spaceIds) {
-        // listSpaceFiles applique le droit sur l'espace et les « Aucun accès » posés sur dossiers et fichiers.
-        const r = await listSpaceFiles(s.userId, spaceId);
+        // Lecture bornée et visibilité (droit d'espace, « Aucun accès » de dossier et de fichier) : filesService.
+        const r = await scanSpaceFiles(s.userId, spaceId, match, Math.min(FILE_SCAN_DEFAULT, scanBudget));
         if (!r.ok) {
             if (s.spaceId) return { skipped: skipReason(r.status) };
             continue;
         }
-        const files = r.data.files.filter(f => fold(f.originalName).includes(s.needle)).slice(0, SEARCH_PER_MODULE * 3);
-        const folders = r.data.folders.filter(f => fold(f.name).includes(s.needle)).slice(0, SEARCH_PER_MODULE * 3);
-        // Contrôle du conteneur réel du fichier (pièce jointe d'un salon privé, d'un MP, d'une tâche) en plus du droit d'espace.
-        const [fileOk, folderOk] = await Promise.all([
-            Promise.all(files.map(f => canAccessStoredFile(s.userId, f, 'READ'))),
-            Promise.all(folders.map(f => canAccessFolder(s.userId, f, 'READ'))),
-        ]);
-        files.forEach((f, i) => { if (fileOk[i]) found.push(candidate(s.needle, 'files', `file:${f.id}`, f.originalName, f.createdAt, [], [f.mimeType])); });
-        folders.forEach((f, i) => { if (folderOk[i]) found.push(candidate(s.needle, 'files', `folder:${f.id}`, f.name, f.createdAt, [], ['Dossier'])); });
+        scanBudget -= r.data.scanned;
+        if (r.data.truncated || scanBudget <= 0) truncated = true;
+        collect(r.data.files, r.data.folders);
     }
-    return finish(found, s.spacesTruncated);
+    // Fichiers et dossiers d'organisation (hors espace) : seulement sans `spaceId`.
+    if (!s.spaceId) {
+        const org = await scanOrgLevelFiles(s.userId, s.orgId, match, Math.min(FILE_SCAN_DEFAULT, Math.max(scanBudget, 0)));
+        if (org.ok) {
+            if (org.data.truncated) truncated = true;
+            collect(org.data.files, org.data.folders);
+        }
+    }
+
+    // Le meilleur d'abord, puis au plus SEARCH_MAX_CHECKS contrôles de conteneur, par lots de 10.
+    pool.sort((a, b) => byRank(a.cand, b.cand));
+    if (pool.length > SEARCH_MAX_CHECKS) truncated = true;
+    const toCheck = pool.slice(0, SEARCH_MAX_CHECKS);
+    const allowed = await mapBatches(toCheck, CHECK_BATCH, (c) =>
+        c.kind === 'file' ? canAccessStoredFile(s.userId, c.row, 'READ') : canAccessFolder(s.userId, c.row, 'READ'));
+    return finish(toCheck.filter((_, i) => allowed[i]).map(c => c.cand), truncated);
 }
 
 async function searchReports(s: Scope): Promise<ModuleRun> {
@@ -268,7 +326,8 @@ export async function searchEverything(userId: string, orgId: string, input: Sea
     let spaceIds: string[];
     let spacesTruncated = false;
     if (input.spaceId) {
-        // Sans accès à cet espace, aucun module par espace ne lit rien (les services refusent aussi).
+        // Espace de l'org mais sans accès : même 404 qu'un identifiant inexistant (l'existence n'est pas confirmée).
+        if (!accessibleSpaces.has(input.spaceId)) return fail(404, 'Espace introuvable dans cette organisation.');
         spaceIds = [input.spaceId];
     } else {
         spaceIds = spacesResult.data.map(sp => sp.id).slice(0, SEARCH_MAX_SPACES);
@@ -410,4 +469,62 @@ export async function getContextItem(userId: string, orgId: string, ref: string)
             return ok({ ref, kind, id, name: rep.name, enabled: rep.enabled, rhythm: rep.rhythm, nextRunAt: isoOrNull(rep.nextRunAt), lastSentAt: isoOrNull(rep.lastSentAt), space: rep.space });
         }
     }
+}
+
+// ── Résolution de noms (resolve_mentions) ───────────────────────────────────
+
+export type NameKind = 'member' | 'file' | 'folder' | 'thread';
+export interface NameMatch { ref: string; kind: NameKind; label: string }
+
+const NAME_MAX = 15;
+
+/**
+ * Membre, fichier, dossier ou salon par son nom. Membres : lecture au curseur (accents pliés). Fichiers,
+ * dossiers, salons : lectures bornées de `searchMentions` (org entière, donc fichiers et dossiers d'organisation
+ * et salons privés de niveau org) puis salons de chaque espace accessible, chaque candidat passant par
+ * `canAccessStoredFile` / `canAccessFolder` / le droit de salon, contrôles plafonnés et par lots.
+ */
+export async function resolveNames(userId: string, orgId: string, query: string, kinds: NameKind[]): Promise<ServiceResult<{ matches: NameMatch[]; truncated: boolean }>> {
+    if (!(await getPermission(userId, { orgId }))) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+    const matches: NameMatch[] = [];
+    let truncated = false;
+
+    if (kinds.includes('member')) {
+        const r = await scanMembers(userId, orgId, fold(query.trim()));
+        if (!r.ok) return fail(r.status, r.error);
+        truncated ||= r.data.truncated;
+        for (const m of r.data.members) matches.push({ ref: `member:${m.id}`, kind: 'member', label: m.name || m.pseudo || m.id });
+    }
+
+    const types = new Set<string>(kinds.filter(k => k !== 'member').map(k => (k === 'thread' ? 'thread' : k)));
+    if (types.size > 0) {
+        const org = await searchMentionsDetailed(userId, { q: query, orgId, types, maxChecks: SEARCH_MAX_CHECKS / 2 });
+        if (!org.ok) return fail(org.status, org.error);
+        for (const k of org.data.saturated) if (types.has(k)) truncated = true;
+        const seen = new Set<string>();
+        const add = (kind: 'thread' | 'file' | 'folder', entries: Array<{ id: string; label: string }>): void => {
+            for (const e of entries) {
+                const ref = `${kind}:${e.id}`;
+                if (!seen.has(ref)) { seen.add(ref); matches.push({ ref, kind, label: e.label }); }
+            }
+        };
+        add('file', org.data.result.file);
+        add('folder', org.data.result.folder);
+        add('thread', org.data.result.thread);
+        if (types.has('thread')) {
+            // Salons des espaces dont l'utilisateur est membre (droit d'espace vérifié par searchMentions).
+            const spaces: ServiceResult<Array<{ id: string }>> = await listSpaces(userId, orgId);
+            if (spaces.ok) {
+                if (spaces.data.length > SEARCH_MAX_SPACES) truncated = true;
+                for (const sp of spaces.data.slice(0, SEARCH_MAX_SPACES)) {
+                    const r = await searchMentionsDetailed(userId, { q: query, orgId, spaceId: sp.id, types: new Set(['thread']) });
+                    if (!r.ok) continue;
+                    if (r.data.saturated.has('thread')) truncated = true;
+                    add('thread', r.data.result.thread);
+                }
+            }
+        }
+    }
+    if (matches.length > NAME_MAX) truncated = true;
+    return ok({ matches: matches.slice(0, NAME_MAX), truncated });
 }

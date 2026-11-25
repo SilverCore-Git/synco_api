@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { searchEverything, getContextItem } from '../../searchService.js';
+import { searchEverything, getContextItem, resolveNames } from '../../searchService.js';
 import { SEARCH_MODULES, SEARCH_MAX_RESULTS } from '../../searchConstants.js';
-import { fail, ok, type ServiceResult } from '../serviceResult.js';
+import { fail, type ServiceResult } from '../serviceResult.js';
 import type { ToolExecutionContext, ToolSpec } from '../toolSpec.js';
 
 const id = z.string().min(1).max(64);
@@ -29,9 +29,6 @@ function run<S extends z.ZodTypeAny>(
         return fn({ orgId, userId }, parsed.data);
     };
 }
-
-const RESOLVE_LIMIT = 15;
-const KIND_OF_MODULE = { member: 'members', file: 'files', folder: 'files', thread: 'threads' } as const;
 
 export const searchTools: ToolSpec[] = [
     {
@@ -86,17 +83,8 @@ export const searchTools: ToolSpec[] = [
         parameters: resolveMentionsParams,
         category: 'server',
         mutating: false,
-        execute: run(resolveMentionsParams, async ({ orgId, userId }, a) => {
-            const kinds = a.kinds ?? ['member', 'file', 'folder', 'thread'];
-            const modules = [...new Set(kinds.map(k => KIND_OF_MODULE[k]))];
-            // Mêmes services de lecture que search_everything : droits, salons privés et « Aucun accès » respectés.
-            const r = await searchEverything(userId, orgId, { query: a.query, modules, limit: SEARCH_MAX_RESULTS });
-            if (!r.ok) return r;
-            const matches = r.data.hits
-                .map(h => ({ ref: h.ref, kind: h.ref.slice(0, h.ref.indexOf(':')), label: h.title }))
-                .filter(m => (kinds as string[]).includes(m.kind));
-            return ok({ matches: matches.slice(0, RESOLVE_LIMIT), truncated: r.data.truncated || matches.length > RESOLVE_LIMIT });
-        }),
+        execute: run(resolveMentionsParams, ({ orgId, userId }, a) =>
+            resolveNames(userId, orgId, a.query, a.kinds ?? ['member', 'file', 'folder', 'thread'])),
     },
     {
         name: 'search_messages',
