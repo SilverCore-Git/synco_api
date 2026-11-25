@@ -84,6 +84,83 @@ export async function listSpaceFiles(userId: string, spaceId: string, options: L
     return ok({ folders, files: files.map(withNumberSize) });
 }
 
+// ---------------------------------------------------------------------------
+// Recherche bornée par nom (outils de l'agent : coût plafonné, jamais la liste entière)
+// ---------------------------------------------------------------------------
+
+/** Fichiers lus au plus par espace (les plus récents) ; au-delà, `truncated`. */
+export const FILE_SCAN_DEFAULT = 1000;
+/** Dossiers lus au plus par espace : sans eux l'héritage des « Aucun accès » ne se calcule pas, donc refus total au-delà. */
+export const FOLDER_SCAN_MAX = 2000;
+
+const SCAN_FILE_SELECT = {
+    id: true, originalName: true, mimeType: true, createdAt: true, ownerId: true, orgId: true, workspaceId: true,
+    messageId: true, dmMessageId: true, taskId: true, supportMessageId: true, folderId: true,
+} as const;
+const SCAN_FOLDER_SELECT = { id: true, name: true, parentId: true, ownerId: true, orgId: true, workspaceId: true, createdAt: true } as const;
+
+export type ScannedFile = Prisma.StoredFileGetPayload<{ select: typeof SCAN_FILE_SELECT }>;
+export type ScannedFolder = Prisma.FolderGetPayload<{ select: typeof SCAN_FOLDER_SELECT }>;
+export interface ScannedFiles { files: ScannedFile[]; folders: ScannedFolder[]; truncated: boolean; scanned: number }
+
+/**
+ * Fichiers et dossiers d'un espace dont le nom correspond (`match`), visibles de l'utilisateur. Les noms sont
+ * chiffrés au repos : lecture bornée (`scan` fichiers les plus récents, select minimal), filtre par nom en mémoire,
+ * puis le même `filterVisibleFileTree` que `listSpaceFiles` sur les seuls candidats (« Aucun accès » compris).
+ * Le contrôle du conteneur (salon privé, MP, tâche) reste à faire par l'appelant (`canAccessStoredFile`).
+ */
+export async function scanSpaceFiles(userId: string, spaceId: string, match: (name: string) => boolean, scan: number = FILE_SCAN_DEFAULT): Promise<ServiceResult<ScannedFiles>> {
+    const base = await spacePerm(userId, spaceId);
+    if (!base.ok) return base;
+    const perm = base.data;
+    if (!perm.permissions['VIEW']) return fail(403, UNAUTHORIZED);
+    const space = await prisma.workSpace.findUnique({ where: { id: spaceId }, select: { orgId: true } });
+    if (!space) return fail(404, 'WorkSpace not found');
+
+    const [allFolders, rows] = await Promise.all([
+        prisma.folder.findMany({ where: { workspaceId: spaceId }, select: SCAN_FOLDER_SELECT, take: FOLDER_SCAN_MAX + 1 }),
+        scan > 0
+            ? prisma.storedFile.findMany({ where: { workspaceId: spaceId }, select: SCAN_FILE_SELECT, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: scan + 1 })
+            : Promise.resolve([] as ScannedFile[]),
+    ]);
+    // Arbre incomplet : un ancêtre manquant ferait perdre un « Aucun accès » hérité. On refuse de répondre.
+    if (allFolders.length > FOLDER_SCAN_MAX) return ok({ files: [], folders: [], truncated: true, scanned: 0 });
+    const files = rows.slice(0, scan);
+    const matched = files.filter(f => match(f.originalName));
+    const visible = await filterVisibleFileTree(userId, space.orgId, perm, allFolders, matched);
+    return ok({
+        files: visible.files,
+        folders: visible.folders.filter(f => match(f.name)),
+        truncated: rows.length > scan,
+        scanned: files.length,
+    });
+}
+
+/**
+ * Fichiers et dossiers d'ORGANISATION (hors espace) dont le nom correspond : fichiers rangés dans un dossier
+ * d'org (jamais une pièce jointe de message, de MP, de tâche ou de ticket) et dossiers d'org. Lecture bornée ;
+ * aucun contrôle de droit ici : l'appelant applique `canAccessStoredFile` / `canAccessFolder` à chaque candidat.
+ */
+export async function scanOrgLevelFiles(userId: string, orgId: string, match: (name: string) => boolean, scan: number = FILE_SCAN_DEFAULT): Promise<ServiceResult<ScannedFiles>> {
+    if (!(await getPermission(userId, { orgId }))) return fail(403, "Vous n'êtes pas membre de cette organisation.");
+    const [folders, rows] = await Promise.all([
+        prisma.folder.findMany({ where: { orgId, workspaceId: null }, select: SCAN_FOLDER_SELECT, orderBy: { createdAt: 'desc' }, take: FOLDER_SCAN_MAX + 1 }),
+        scan > 0
+            ? prisma.storedFile.findMany({
+                where: { orgId, workspaceId: null, folderId: { not: null }, messageId: null, dmMessageId: null, taskId: null, supportMessageId: null },
+                select: SCAN_FILE_SELECT, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: scan + 1,
+            })
+            : Promise.resolve([] as ScannedFile[]),
+    ]);
+    const files = rows.slice(0, scan);
+    return ok({
+        files: files.filter(f => match(f.originalName)),
+        folders: folders.slice(0, FOLDER_SCAN_MAX).filter(f => match(f.name)),
+        truncated: rows.length > scan || folders.length > FOLDER_SCAN_MAX,
+        scanned: files.length,
+    });
+}
+
 export interface ListFoldersOptions {
     /** Sous-dossiers de ce dossier ; absent : dossiers de la racine (comportement de la route). */
     parentId?: string;
