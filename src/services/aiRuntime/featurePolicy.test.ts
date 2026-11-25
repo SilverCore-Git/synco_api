@@ -137,9 +137,10 @@ describe('isFeatureAllowed : défauts et lignes (12 §11.1, §11.2)', () => {
         expect((await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'runtime_mode', fake.now())).enabled).toBe(false);
     });
 
-    test('myFeatures : une entrée par fonctionnalité active, warningVersion pour l autonome seulement', async () => {
+    test('myFeatures : une entrée par fonctionnalité active, warningVersion pour les fonctionnalités à opt-in seulement', async () => {
         const r = await myFeatures(ctx, W.O1, W.B);
-        expect(r.map((f) => f.feature)).toEqual(['autonomous_mode', 'runtime_mode', 'tool_auto_accept']);
+        expect(r.map((f) => f.feature)).toEqual(['autonomous_mode', 'runtime_mode', 'tool_auto_accept', 'web_access']);
+        expect(r.find((f) => f.feature === 'web_access')).toEqual({ feature: 'web_access', allowed: false, enabled: false, warningVersion: 1, provider: null });
         expect(r.find((f) => f.feature === 'autonomous_mode')).toMatchObject({ allowed: false, enabled: false, warningVersion: AUTONOMY_WARNING_VERSION });
         expect(r.find((f) => f.feature === 'tool_auto_accept')?.warningVersion).toBeNull();
     });

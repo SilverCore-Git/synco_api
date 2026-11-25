@@ -4,7 +4,7 @@
  */
 
 /** Fonctionnalités actives en v1 : seules celles-ci ont une politique lisible et modifiable. */
-export const ACTIVE_FEATURES = ['autonomous_mode', 'runtime_mode', 'tool_auto_accept'] as const;
+export const ACTIVE_FEATURES = ['autonomous_mode', 'runtime_mode', 'tool_auto_accept', 'web_access'] as const;
 
 /** Réservées (PC42) : ni écran ni écriture, `PUT` → `409 feature_reserved`. */
 export const RESERVED_FEATURES = ['subagents', 'agent_memory', 'runtime_transcription', 'rich_push'] as const;
@@ -24,6 +24,24 @@ export const AUTONOMY_WITHDRAWN = 'autonomy_withdrawn';
  * inférieure ne vaut plus « activé » : l'app redemande l'acceptation (12 §11.3, point 5).
  */
 export const AUTONOMY_WARNING_VERSION = 1;
+
+/**
+ * Version courante de l'avertissement de l'accès web (12 §11.3, L00i, PC92). Même règle que le mode autonome :
+ * une version inférieure ne vaut plus « activé ».
+ */
+export const WEB_ACCESS_WARNING_VERSION = 1;
+
+/** Fonctionnalités activées par l'utilisateur lui-même (`AiFeatureOptIn`, `PUT …/me/:feature/opt-in`). */
+export const OPT_IN_FEATURES = ['autonomous_mode', 'web_access'] as const;
+export type OptInFeature = (typeof OPT_IN_FEATURES)[number];
+export const isOptInFeature = (v: unknown): v is OptInFeature => typeof v === 'string' && (OPT_IN_FEATURES as readonly string[]).includes(v);
+
+/** Version courante de l'avertissement d'une fonctionnalité à opt-in ; `null` pour les autres. */
+export const warningVersionOf = (feature: string): number | null =>
+    feature === 'autonomous_mode' ? AUTONOMY_WARNING_VERSION : feature === 'web_access' ? WEB_ACCESS_WARNING_VERSION : null;
+
+/** Retrait de l'accès web (12 §11.4) : trame du flux et notification. */
+export const WEB_ACCESS_FEATURE = 'web_access';
 
 /** Liste `list` : au plus 1 000 membres par politique (PC30). */
 export const FEATURE_LIST_MAX_MEMBERS = 1000;

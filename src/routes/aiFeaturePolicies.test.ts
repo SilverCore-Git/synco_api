@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
 import { call, makeTestDeps, startUserApp, type Recorded, type TestServer } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, seedWorld } from '@/services/aiRuntime/conversationFixtures.js';
-import { AUTONOMY_WARNING_VERSION } from '@/services/aiRuntime/featurePolicyContract.js';
+import { AUTONOMY_WARNING_VERSION, WEB_ACCESS_WARNING_VERSION } from '@/services/aiRuntime/featurePolicyContract.js';
 import { createAiFeaturePoliciesRouter } from './aiFeaturePolicies.js';
 
 // Routes de 12 §12.3 : chaque route, chaque refus, filtres d'org, droits. Sans base (FakeDb).
@@ -74,6 +74,7 @@ describe('GET /feature-policies', () => {
             ['autonomous_mode', 'none', 0, 0, null, null],
             ['runtime_mode', 'all', 3, 0, null, null], // aiConfig {} : « tous » (members absent), sans ligne
             ['tool_auto_accept', 'all', 3, 3, null, null],
+            ['web_access', 'none', 0, 0, null, null], // L00i, PC92 : fermé par défaut
         ]);
     });
 
@@ -293,6 +294,7 @@ describe('/me et opt-in', () => {
             { feature: 'autonomous_mode', allowed: false, enabled: false, warningVersion: AUTONOMY_WARNING_VERSION },
             { feature: 'runtime_mode', allowed: false, enabled: false, warningVersion: null },
             { feature: 'tool_auto_accept', allowed: true, enabled: true, warningVersion: null },
+            { feature: 'web_access', allowed: false, enabled: false, warningVersion: WEB_ACCESS_WARNING_VERSION, provider: null },
         ]);
     });
 

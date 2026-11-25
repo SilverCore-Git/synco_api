@@ -5,6 +5,7 @@ import { readOrgRuntimePolicy } from '@/services/aiRuntime/runtimePolicy.js';
 import { unpairAndNotify } from '@/services/aiRuntime/runtimeRegistry.js';
 import { configuredGatewayUrl, defaultAiRuntimeRouteDeps, type AiRuntimeRouteDeps } from '@/services/aiRuntime/runtimeRouteDeps.js';
 import type { RequestHandler } from 'express';
+import { declareWebProvider, isWebProvider, type WebProvider } from '@/services/aiRuntime/webAccessService.js';
 
 /**
  * Canal interne `/api/runtime/v1` — Routes du runtime sans utilisateur (enregistrement, politique, métriques) et ticket LLM.
@@ -24,6 +25,7 @@ import type { RequestHandler } from 'express';
  *                             est traitée par services/aiRuntime/runtimeStream.ts avant Express)
  *   GET    /llm-policy   S    politique IA de l'org, AUCUN secret (D1 : pas de route llm-credentials)
  *   POST   /metrics      S    { workers, queued, version? } sans contenu, ≤ 1 / min (429 rt_rate_limited)
+ *   PUT    /web-provider S    { provider: staan | mojeek | searxng | brave | null } → 204 (L00i, 10 §4.2) ; 400 invalid_body
  *   POST   /tickets/llm  S+A  ticket sgt1 pour l'utilisateur de l'autorisation, rt renseigné (02 §4)
  *                             → { ticket, expiresAt (ms), url } ; 409 gateway_not_configured
  *
@@ -34,9 +36,13 @@ import type { RequestHandler } from 'express';
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
 
+/** Service de recherche déclaré par un runtime (`PUT /web-provider`) ; injectable pour les tests. */
+export type WebProviderSink = (runtimeId: string, provider: WebProvider | null) => void;
+
 export function createRuntimeChannelRouter(
     deps: AiRuntimeRouteDeps = defaultAiRuntimeRouteDeps,
     sessionGuard: RequestHandler = requireSessionAuthorization,
+    webProviders: WebProviderSink = declareWebProvider,
 ): Router {
     const router = Router({ mergeParams: true });
 
@@ -123,6 +129,18 @@ export function createRuntimeChannelRouter(
             return;
         }
         res.json({ ok: true });
+    });
+
+    router.put('/web-provider', (req: Request, res: Response): void => {
+        const { runtimeId, body } = getRuntimeContext(req);
+        const keys = isRecord(body) ? Object.keys(body) : [];
+        const provider = isRecord(body) ? body.provider : undefined;
+        if (keys.length !== 1 || keys[0] !== 'provider' || (provider !== null && !isWebProvider(provider))) {
+            sendRuntimeError(res, 'invalid_body');
+            return;
+        }
+        webProviders(runtimeId, provider);
+        res.status(204).end();
     });
 
     router.post('/tickets/llm', sessionGuard, async (req: Request, res: Response): Promise<void> => {

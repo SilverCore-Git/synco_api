@@ -85,8 +85,14 @@ export interface VersionedManifest {
     tools: ToolManifestEntry[];
 }
 
+/**
+ * Outils propres au runtime (domaine `web`, L15-web) : le proxy `web` du superviseur est leur seul chemin ; ni
+ * l'appareil ni le mode navigateur ne les exécutent (12 §11.3, v1).
+ */
+export const isRuntimeOnlyTool = (spec: { domain?: string }): boolean => spec.domain === 'web';
+
 export function buildVersionedManifest(tools: readonly RuntimeToolSpec[], filter: ManifestFilter = {}): VersionedManifest {
-    const all = buildToolManifest(filter.forRuntime ? tools.filter((t) => !isHiddenFromRuntime(t)) : tools);
+    const all = buildToolManifest(filter.forRuntime ? tools.filter((t) => !isHiddenFromRuntime(t)) : tools.filter((t) => !isRuntimeOnlyTool(t)));
     const selected = all.filter((e) => (filter.domain === undefined || e.domain === filter.domain) && (!filter.core || e.core));
     return { version: manifestVersion(all), tools: selected };
 }

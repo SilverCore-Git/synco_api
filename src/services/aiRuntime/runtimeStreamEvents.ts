@@ -28,6 +28,9 @@ export type RuntimeStreamEvent =
     // `delegationId` (délégation ACTIVE du délégant vers ce runtime). Ignorée par un runtime
     // qui ne la connaît pas (type inconnu → ignoré, runtime-protocol/src/stream.rs).
     | { type: 'thread.envelope_reset'; threadId: string; userId: string; delegationId: string }
+    // L00i (12 §11.4) : fonctionnalité retirée à un utilisateur ; `web_access` en v1, le superviseur ferme le
+    // socket `web` de ses workers. Ignorée par un runtime qui ne la connaît pas.
+    | { type: 'feature.revoked'; userId: string; feature: 'web_access' }
     | { type: 'runtime.unpaired' }
     | { type: 'ping' };
 
