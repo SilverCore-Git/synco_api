@@ -121,6 +121,9 @@ export const encryptedStoredMessageSchema = z
 /** Outil interne du plan d'action (12 §2). */
 export const PROPOSE_ACTIONS_TOOL = 'propose_actions';
 
+/** Outils dont l'appel en attente peut porter un champ `guard` (10 §4.4). */
+export const WEB_GUARD_TOOLS: readonly string[] = ['web_search', 'web_fetch'];
+
 export const encryptedPendingToolCallSchema = z
     .object({
         id: idSchema,
@@ -131,9 +134,15 @@ export const encryptedPendingToolCallSchema = z
         interactive: z.boolean(),
         /** `propose_actions` seulement (12 §3.4) : identifiant du plan, en clair ; `args` est alors le plan chiffré. */
         planId: idSchema.optional(),
+        /**
+         * `web_search` / `web_fetch` seulement (L00i, 10 §4.4) : motifs de la garde de fuite et de la provenance,
+         * chiffrés (`gcm1:`, AAD `sessionId:<toolCallId>:web_guard`). Absent : confirmation classique.
+         */
+        guard: gcm1Schema.optional(),
     })
     .strict()
-    .refine((c) => c.planId === undefined || c.name === PROPOSE_ACTIONS_TOOL, { message: 'planId réservé à propose_actions' });
+    .refine((c) => c.planId === undefined || c.name === PROPOSE_ACTIONS_TOOL, { message: 'planId réservé à propose_actions' })
+    .refine((c) => c.guard === undefined || WEB_GUARD_TOOLS.includes(c.name), { message: 'guard réservé aux outils web' });
 
 /** 09 §4 : historique sérialisé ≤ 8 Mio. */
 export const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;

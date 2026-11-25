@@ -5,6 +5,7 @@ import { shouldAutoExecute } from './toolSpec.js';
 import { getAgentSystemPrompt } from '@/utils/aiPrompt.js';
 import type { ProviderAdapter, UsageInfo } from './providerAdapters/types.js';
 import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
+import { isRuntimeOnlyTool } from './toolManifest.js';
 
 function newId(prefix: string) {
     return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -18,7 +19,8 @@ function safeJsonParse(text: string): any {
     }
 }
 
-const toolManifest = toolRegistry.map((t) => ({
+// Mode navigateur (fournisseurs pilotés par le serveur) : jamais d'outil propre au runtime (domaine `web`).
+const toolManifest = toolRegistry.filter((t) => !isRuntimeOnlyTool(t)).map((t) => ({
     name: t.name,
     description: t.description,
     parameters: z.toJSONSchema(t.parameters as any),

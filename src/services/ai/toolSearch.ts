@@ -1,5 +1,5 @@
 import { toolRegistry } from './toolRegistry.js';
-import { buildToolManifest, type ToolManifestEntry } from './toolManifest.js';
+import { buildToolManifest, isRuntimeOnlyTool, type ToolManifestEntry } from './toolManifest.js';
 import { isHiddenFromRuntime, type RuntimeToolSpec, type ToolDomain } from './toolSpec.js';
 
 /** `find_tools` rend au plus 20 outils (L14 §6.2). */
@@ -27,7 +27,8 @@ export function findTools(
 ): { tools: FoundTool[] } {
     const limit = Math.max(1, Math.min(FIND_TOOLS_MAX, Math.trunc(input.limit ?? FIND_TOOLS_MAX)));
     // Un outil que l'org refuse (`deny`) ou que le runtime ne peut pas exécuter (`device_only`) n'est pas proposé.
-    const visible = tools.filter((t) => !scope.denied?.has(t.name) && !(scope.runtime && isHiddenFromRuntime(t)));
+    // Hors runtime, jamais d'outil propre au runtime (domaine `web`).
+    const visible = tools.filter((t) => !scope.denied?.has(t.name) && !(scope.runtime && isHiddenFromRuntime(t)) && !(!scope.runtime && isRuntimeOnlyTool(t)));
     const entries = buildToolManifest(visible, scope.excluded).filter((e) => input.domain === undefined || e.domain === input.domain);
     const q = words(input.query ?? '');
     let ranked: ToolManifestEntry[];
