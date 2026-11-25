@@ -5,6 +5,8 @@ import type { RuntimeToolSpec as ToolSpec } from '@/services/ai/toolSpec.js';
 import type { ConversationDeps, FeatureDecision, PolicyFeature, PushType, SessionStatusSocketPayload, ThreadEnvelopeResetPayload, UploadTransferResult } from './conversationDeps.js';
 import type { CreateTransferInput } from '@/cdn/cdnTransfers.js';
 import { createThread, type ThreadCreationDeps } from '@/services/threadCreationService.js';
+import type { AddThreadMembersInput } from '@/services/threadsService.js';
+import type { Thread } from '@/types/types.js';
 import { listSpaceMemberKeys } from '@/services/spaceMemberKeysService.js';
 import type { RuntimeStreamEvent } from './runtimeStreamEvents.js';
 import { DEFAULT_ORG_RUNTIME_LIMITS, type OrgRuntimePolicy } from './runtimePolicyContract.js';
@@ -33,6 +35,10 @@ export interface Recorded {
     threadEvents: Array<{ rooms: string[]; orgId: string; threadId: string }>;
     /** `thread:key-envelope-reset` (Q21, L03d). */
     envelopeResets: Array<{ rooms: string[]; payload: ThreadEnvelopeResetPayload }>;
+    /** Envois et modifications de messages de salon (services du socket remplacés, L15-rt). */
+    messageWrites: Array<{ op: 'send' | 'edit'; userId: string; input: Record<string, unknown> }>;
+    /** Accès à un salon privé (`addThreadMembers` remplacé, L15-rt). */
+    memberAdds: Array<{ userId: string; threadId: string; input: AddThreadMembersInput }>;
 }
 
 export interface TestDepsOptions {
@@ -45,6 +51,8 @@ export interface TestDepsOptions {
     featurePolicy?: (orgId: string, userId: string, feature: PolicyFeature) => FeatureDecision;
     /** Politiques lues dans la base en mémoire par la VRAIE `isFeatureAllowed` (L03h), à la place de `featurePolicy`. */
     realFeaturePolicy?: boolean;
+    /** Statut d'échec imposé aux services d'écriture de messages et de membres (L15-rt). */
+    writeFailureStatus?: number;
 }
 
 function permission(role: string, isOwner: boolean): PermissionResult {
@@ -80,7 +88,7 @@ export function permissiveSessionAuthorization(fake: FakeDb): RequestHandler {
 }
 
 export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { deps: ConversationDeps; recorded: Recorded } {
-    const recorded: Recorded = { notifications: [], statuses: [], pushes: [], uploads: [], threadEvents: [], envelopeResets: [] };
+    const recorded: Recorded = { notifications: [], statuses: [], pushes: [], uploads: [], threadEvents: [], envelopeResets: [], messageWrites: [], memberAdds: [] };
     const memberOf = (userId: string, orgId: string) =>
         fake.rows('orgMember').find((m) => m.userId === userId && m.organizationId === orgId);
     const orgOwner = (orgId: string) => fake.rows('organization').find((o) => o.id === orgId)?.ownerId;
@@ -167,6 +175,32 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
         },
         // Le VRAI service de GET /api/spaces/:spaceId/members-keys, sur la base en mémoire.
         listSpaceMemberKeys: (userId, spaceId) => listSpaceMemberKeys(userId, spaceId, { db: threadDeps.db, getPermission: threadDeps.getPermission }),
+        // Services du socket `send-message` / `edit-message` et de `POST /api/threads/:id/members` remplacés (ils
+        // exigent Prisma et Socket.IO) : la base en mémoire reçoit le message, l'écriture est enregistrée.
+        async sendThreadMessage(userId, input) {
+            recorded.messageWrites.push({ op: 'send', userId, input: { ...input } });
+            if (options.writeFailureStatus) return { ok: false, status: options.writeFailureStatus, error: 'refus', socketError: 'refus' };
+            const row = fake.seed('message', {
+                threadId: input.threadId, senderId: userId, content: input.content, nonce: input.nonce, iv: input.iv,
+                replyToId: input.replyToId ?? null, edited: false,
+            });
+            return { ok: true, data: { id: row.id, threadId: input.threadId } };
+        },
+        async editThreadMessage(userId, input) {
+            recorded.messageWrites.push({ op: 'edit', userId, input: { ...input } });
+            if (options.writeFailureStatus) return { ok: false, status: options.writeFailureStatus, error: 'refus', socketError: 'refus' };
+            const row = fake.rows('message').find((m) => m.id === input.id);
+            if (!row || row.senderId !== userId) return { ok: false, status: 403, error: 'Interdit.', socketError: 'Interdit.' };
+            Object.assign(row, { content: input.content, iv: input.iv, edited: true });
+            return { ok: true, data: { id: input.id, threadId: String(row.threadId) } };
+        },
+        async addThreadMembers(userId, threadId, input) {
+            recorded.memberAdds.push({ userId, threadId, input });
+            if (options.writeFailureStatus) return { ok: false, status: options.writeFailureStatus, error: 'refus' };
+            const t = fake.rows('thread').find((r) => r.id === threadId);
+            if (t) t.membersId = [...new Set([...((t.membersId as string[]) ?? []), ...input.userIds])];
+            return { ok: true, data: { id: threadId } as unknown as Thread };
+        },
         async openUploadTransfer(userId, input) {
             recorded.uploads.push({ userId, input });
             return options.uploadResult ?? {

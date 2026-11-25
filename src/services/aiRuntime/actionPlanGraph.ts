@@ -180,7 +180,7 @@ export function checkPlanShape(
 // Verrou des refs (12 §8.4, point 4)
 // ---------------------------------------------------------------------------
 
-const ARGS_REF = /^\$([1-9][0-9]{0,2})\.(id|spaceId|threadId|peerId)$/;
+export const ARGS_REF = /^\$([1-9][0-9]{0,2})\.(id|spaceId|threadId|peerId)$/;
 
 export type RecordedOutputs = ReadonlyMap<number, { id?: string; spaceId?: string; threadId?: string; peerId?: string } | null>;
 
