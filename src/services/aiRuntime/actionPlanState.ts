@@ -86,19 +86,25 @@ export async function loadActions(db: Pick<PlanDb, 'aiActionPlanAction'>, planId
     return rows.map(toActionRow);
 }
 
+/** Champs exportables d'une sortie (12 §4, §4.2) : identifiants seulement. */
+export const OUTPUT_KEYS = ['id', 'spaceId', 'threadId', 'peerId'] as const;
+
 export interface RecordedOutput {
     id?: string;
     spaceId?: string;
+    /** `message.send` / `message.edit` (12 §4.2) : salon du message. */
+    threadId?: string;
+    /** `dm.send` / `dm.edit` (12 §4.2) : interlocuteur de la conversation privée. */
+    peerId?: string;
 }
 
 /** Sortie enregistrée lue défensivement : identifiants (chaînes) seulement. */
 export function readOutput(raw: unknown): RecordedOutput | null {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-    const { id, spaceId } = raw as Record<string, unknown>;
+    const rec = raw as Record<string, unknown>;
     const out: RecordedOutput = {};
-    if (typeof id === 'string') out.id = id;
-    if (typeof spaceId === 'string') out.spaceId = spaceId;
-    return out.id === undefined && out.spaceId === undefined ? null : out;
+    for (const key of OUTPUT_KEYS) if (typeof rec[key] === 'string') out[key] = rec[key] as string;
+    return Object.keys(out).length === 0 ? null : out;
 }
 
 // ---------------------------------------------------------------------------

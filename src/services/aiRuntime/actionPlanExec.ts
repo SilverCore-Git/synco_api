@@ -11,6 +11,7 @@ import {
     skipDependents,
     transitionAction,
     type PlanRow,
+    OUTPUT_KEYS,
     type RecordedOutput,
 } from './actionPlanState.js';
 import type { PlanRef } from './actionPlanSchemas.js';
@@ -136,9 +137,11 @@ export async function finishAgentAction(
 function sanitizeOutput(output: RecordedOutput | null | undefined): RecordedOutput | null {
     if (!output) return null;
     const out: RecordedOutput = {};
-    if (OUTPUT_ID(output.id)) out.id = output.id;
-    if (OUTPUT_ID(output.spaceId)) out.spaceId = output.spaceId;
-    return out.id === undefined && out.spaceId === undefined ? null : out;
+    for (const key of OUTPUT_KEYS) {
+        const value = output[key];
+        if (OUTPUT_ID(value)) out[key] = value;
+    }
+    return Object.keys(out).length === 0 ? null : out;
 }
 
 // ---------------------------------------------------------------------------

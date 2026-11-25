@@ -135,8 +135,7 @@ export interface SendThreadMessageInput {
  * du runtime (L15-rt, 04 §4.3 « même service que le socket »). `onCreated` est appelé juste après la création, AVANT
  * la diffusion (place de l'accusé de réception du socket).
  *
- * À BRANCHER : websocket/routes/thread.ts (fichier de L15c, hors du périmètre de L15f) garde sa propre copie ; le
- * socket doit appeler cette fonction, refuser un `iv` `m3` d'auteur `rt1:` (`userIvAllowed`) et transmettre `plan`.
+ * Le socket `send-message` (websocket/routes/thread.ts) appelle cette fonction, refuse un `iv` m3 d'auteur `rt1:` (`userIvAllowed`) et transmet `plan`.
  */
 export async function sendThreadMessage(
     userId: string,
@@ -232,7 +231,7 @@ export async function sendThreadMessage(
     }
 
     // Plan d'action (12 §4.2, §8.5) : lien message ↔ action, sans effet sur les droits ni sur l'envoi.
-    if (orgId) await recordSocketPlanOutput(userId, payload.plan, { id: newMessage.id }, orgId);
+    if (orgId) await recordSocketPlanOutput(userId, payload.plan, { id: newMessage.id, threadId: payload.threadId }, orgId);
 
     let validatedReferences: RawReference[] = [];
     if (orgId && payload.references?.length) {
@@ -322,8 +321,7 @@ export interface EditThreadMessageInput {
 
 /**
  * Modification d'un message de salon, copie de la logique du socket `edit-message` : seul l'expéditeur, encore membre
- * du salon ; diffusion `edit-message`, références ajoutées notifiées. Pour le canal du runtime (L15-rt) ; même
- * remarque « à brancher » que `sendThreadMessage`.
+ * du salon ; diffusion `edit-message`, références ajoutées notifiées. Appelée par le socket `edit-message` (qui refuse un `iv` `rt1:`) et par le canal du runtime (L15-rt).
  */
 export async function editThreadMessage(userId: string, payload: EditThreadMessageInput): Promise<MessageWriteResult<{ id: string; threadId: string }>> {
     const { id, content, iv, references } = payload;
@@ -355,7 +353,7 @@ export async function editThreadMessage(userId: string, payload: EditThreadMessa
     });
     const orgId = threadData?.organizationId
         ?? (threadData?.workspaceId ? (await prisma.workSpace.findUnique({ where: { id: threadData.workspaceId }, select: { orgId: true } }))?.orgId : undefined);
-    if (orgId) await recordSocketPlanOutput(userId, payload.plan, { id }, orgId);
+    if (orgId) await recordSocketPlanOutput(userId, payload.plan, { id, threadId: message.threadId }, orgId);
 
     if (perms && references?.length) {
         const parsedRefs = referencesSidecarSchema.safeParse(references);
@@ -384,7 +382,7 @@ export async function editThreadMessage(userId: string, payload: EditThreadMessa
  * Champ facultatif `plan: "<planId>/<n>"` des sockets (12 §4.2) : même sens que `X-Synco-Plan` (§8.5). Enregistre la
  * sortie `{ id }` de l'action d'appareil ; n'altère jamais l'envoi (erreurs journalisées sans contenu).
  */
-export async function recordSocketPlanOutput(userId: string, plan: unknown, output: { id: string }, orgId: string): Promise<void> {
+export async function recordSocketPlanOutput(userId: string, plan: unknown, output: { id: string; threadId?: string; peerId?: string }, orgId: string): Promise<void> {
     const ref = typeof plan === 'string' ? parsePlanHeader(plan) : null;
     if (!ref) return;
     try {
@@ -406,7 +404,7 @@ export async function recordDmPlanOutput(userId: string, plan: unknown, peerId: 
     try {
         const row = await prisma.aiActionPlan.findFirst({ where: { id: ref.planId, userId }, select: { orgId: true } });
         if (!row || !(await prisma.orgMember.findFirst({ where: { organizationId: row.orgId, userId: peerId }, select: { userId: true } }))) return;
-        await recordSocketPlanOutput(userId, plan, output, row.orgId);
+        await recordSocketPlanOutput(userId, plan, { ...output, peerId }, row.orgId);
     } catch (error) {
         console.error('[aiRuntime] champ plan du socket MP ignoré:', errorTag(error));
     }

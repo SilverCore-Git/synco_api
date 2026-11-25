@@ -16,7 +16,7 @@ import { ID_PATTERN } from './conversationValidation.js';
 const TD_SEGMENT = /^td1:([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ARG_REF = /^\$([1-9][0-9]{0,2})\.(id|spaceId)$/;
+const ARG_REF = /^\$([1-9][0-9]{0,2})\.(id|spaceId|threadId|peerId)$/;
 /** Longueur maximale d'un segment `td` (déclaration de quelques centaines d'octets) : borne avant tout décodage. */
 export const MAX_TD_LENGTH = 2048;
 
