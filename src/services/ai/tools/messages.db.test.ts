@@ -132,6 +132,15 @@ run('outils messages, réactions, MP', () => {
         expect(await exists(M_OWN)).toBe(true);
     });
 
+    test('delete_message : ex-membre du salon, même auteur du message : refusé (accès au salon avant la permission)', async () => {
+        const ID = `${RUN}-m-former`;
+        // MEM n'est pas membre du salon privé : il en a été retiré après y avoir écrit.
+        await prisma.message.create({ data: { id: ID, threadId: PRIV, senderId: MEM, content: 'c', iv: 'iv', nonce: '' } });
+        const r = await svc.deleteThreadMessage(MEM, ID);
+        denied(r, 403);
+        expect(await exists(ID)).toBe(true);
+    });
+
     test('delete_message : message d’une autre org refusé, même pour son auteur', async () => {
         denied(await call('delete_message', OWN, { messageId: M_OTHER }), 403);
         expect(await exists(M_OTHER)).toBe(true);
