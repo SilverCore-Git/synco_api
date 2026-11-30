@@ -353,6 +353,14 @@ describe('POST /e2ee/threads/:threadId/members — accès à un salon, clés sce
         expect(action(1).state).toBe('failed');
     });
 
+    test('enveloppe réinitialisée puis reposée (PC110) : recopiée normalement', async () => {
+        Object.assign(own(), { creatorId: `rt1:${DA}`, commitment: 'Y29tbWl0', signature: 'c2lnbg==', envelopeDelegationId: DA, envelopeResetAt: fake.now(), envelopeResetBy: W.B });
+        const r = await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, await seedAdd());
+        expect(r.status).toBe(200);
+        const envelope = { creatorId: `rt1:${DA}`, commitment: 'Y29tbWl0', signature: 'c2lnbg==', envelopeDelegationId: DA };
+        expect(recorded.memberAdds[0]!.input.keys).toEqual(members.map((m) => ({ ...m, ...envelope })));
+    });
+
     test('enveloppe signée sans créateur connu : envelope_not_set, rien n’est ajouté', async () => {
         Object.assign(own(), { creatorId: null, commitment: 'Y29tbWl0', signature: 'c2lnbg==', envelopeResetAt: null, envelopeResetBy: null });
         expect((await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, await seedAdd())).body).toEqual({ error: 'envelope_not_set' });

@@ -214,7 +214,7 @@ const clientMsgIdOf = (iv: string): string | undefined => iv.slice(3).split('.')
  * membre ; enveloppe FC4 COMPLÈTE (`creatorId`, `commitment`, `signature`, `envelopeDelegationId`) RECOPIÉE par l'API
  * depuis la `ThreadKey` de l'utilisateur (PC109 ; le runtime ne la fournit pas) : la signature reste celle de son vrai
  * créateur (un membre, ou `rt1:<d>` pour un salon créé par le runtime), jamais attribuée à l'utilisateur. Une
- * enveloppe `rt1` réinitialisée (`envelopeResetAt` non nul, en attente de la nouvelle pose) n'est pas recopiée :
+ * enveloppe réinitialisée et pas encore reposée (`envelopeResetAt` non nul, `commitment` et `signature` nuls) n'est pas recopiée :
  * `envelope_not_set`. Ajout et clés en une transaction (service `addThreadMembers`, tout ou rien).
  */
 export async function addRuntimeThreadMembers(s: Scope, threadId: string, body: RuntimeAddMembersBody): Promise<Result<{ threadId: string; added: number }>> {
@@ -233,7 +233,8 @@ export async function addRuntimeThreadMembers(s: Scope, threadId: string, body: 
             where: { threadId, userId },
             select: { creatorId: true, commitment: true, signature: true, envelopeResetAt: true, envelopeDelegationId: true },
         });
-        if (own?.envelopeResetAt) return { ok: false, code: 'envelope_not_set' };
+        // Réinitialisée et pas encore reposée (PC110) : rien à recopier. Une enveloppe reposée se recopie normalement.
+        if (own?.envelopeResetAt && !own.commitment && !own.signature) return { ok: false, code: 'envelope_not_set' };
         let envelope: { creatorId?: string; commitment?: string; signature?: string; envelopeDelegationId?: string } = {};
         if (own && (own.commitment || own.signature)) {
             // Enveloppe incomplète ou sans créateur connu : rien à recopier fidèlement, refus.
