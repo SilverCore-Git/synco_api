@@ -211,8 +211,11 @@ const clientMsgIdOf = (iv: string): string | undefined => iv.slice(3).split('.')
 
 /**
  * `POST /e2ee/threads/:threadId/members` : accès à un salon privé, clé du salon scellée par le worker pour chaque
- * membre ; `commitment` / `signature` RECOPIÉS par l'API depuis la `ThreadKey` de l'utilisateur (le runtime ne les
- * fournit pas) ; ajout et clés en une transaction (service `addThreadMembers`, tout ou rien).
+ * membre ; enveloppe FC4 COMPLÈTE (`creatorId`, `commitment`, `signature`, `envelopeDelegationId`) RECOPIÉE par l'API
+ * depuis la `ThreadKey` de l'utilisateur (PC109 ; le runtime ne la fournit pas) : la signature reste celle de son vrai
+ * créateur (un membre, ou `rt1:<d>` pour un salon créé par le runtime), jamais attribuée à l'utilisateur. Une
+ * enveloppe `rt1` réinitialisée (`envelopeResetAt` non nul, en attente de la nouvelle pose) n'est pas recopiée :
+ * `envelope_not_set`. Ajout et clés en une transaction (service `addThreadMembers`, tout ou rien).
  */
 export async function addRuntimeThreadMembers(s: Scope, threadId: string, body: RuntimeAddMembersBody): Promise<Result<{ threadId: string; added: number }>> {
     const g = await gate(s, RUNTIME_MEMBERS_TOOL, body.leaseEpoch);
@@ -226,8 +229,20 @@ export async function addRuntimeThreadMembers(s: Scope, threadId: string, body: 
     if (!locked.ok) return locked;
     const userId = s.conv.session.userId;
     return settle(s, locked.value, async () => {
-        const own = await s.ctx.db.threadKey.findFirst({ where: { threadId, userId }, select: { commitment: true, signature: true } });
-        const envelope = own?.commitment && own.signature ? { commitment: own.commitment, signature: own.signature } : {};
+        const own = await s.ctx.db.threadKey.findFirst({
+            where: { threadId, userId },
+            select: { creatorId: true, commitment: true, signature: true, envelopeResetAt: true, envelopeDelegationId: true },
+        });
+        if (own?.envelopeResetAt) return { ok: false, code: 'envelope_not_set' };
+        let envelope: { creatorId?: string; commitment?: string; signature?: string; envelopeDelegationId?: string } = {};
+        if (own && (own.commitment || own.signature)) {
+            // Enveloppe incomplète ou sans créateur connu : rien à recopier fidèlement, refus.
+            if (!own.commitment || !own.signature || !own.creatorId) return { ok: false, code: 'envelope_not_set' };
+            envelope = {
+                creatorId: own.creatorId, commitment: own.commitment, signature: own.signature,
+                ...(own.envelopeDelegationId ? { envelopeDelegationId: own.envelopeDelegationId } : {}),
+            };
+        }
         const r = await s.ctx.deps.addThreadMembers(userId, threadId, {
             userIds,
             keys: body.members.map((m) => ({ userId: m.userId, encryptedKey: m.encryptedKey, ...envelope })),

@@ -299,27 +299,72 @@ describe('PATCH /e2ee/messages/:messageId — révision rt1: d’un message de l
 });
 
 describe('POST /e2ee/threads/:threadId/members — accès à un salon, clés scellées par le worker', () => {
-    test('membres égaux à la cible (ensemble) : service appelé, enveloppe FC4 recopiée de la ThreadKey de l’utilisateur', async () => {
-        const own = fake.rows('threadKey').find((k) => k.threadId === W.T1 && k.userId === W.A)!;
-        Object.assign(own, { commitment: 'Y29tbWl0', signature: 'c2lnbg==' });
-        seedPlan([{ n: 1, digest: targetDigest('thread.add_members', { threadId: W.T1, userIds: [W.B, W.C].sort() }), td: null }, { n: 2, executor: 'device', td: null }]);
-        const epoch = await lease();
-        const members = [{ userId: W.C, encryptedKey: 'k-c' }, { userId: W.B, encryptedKey: 'k-b' }];
-        const body = { leaseEpoch: epoch, members, plan: plan(), target: { threadId: W.T1, userIds: [W.B, W.C].sort() } };
+    const USERS = [W.B, W.C].sort();
+    const members = [{ userId: W.C, encryptedKey: 'k-c' }, { userId: W.B, encryptedKey: 'k-b' }];
+    const own = () => fake.rows('threadKey').find((k) => k.threadId === W.T1 && k.userId === W.A)!;
+    async function seedAdd(): Promise<{ leaseEpoch: number; members: typeof members; plan: { planId: string; n: number }; target: Record<string, unknown> }> {
+        seedPlan([{ n: 1, digest: targetDigest('thread.add_members', { threadId: W.T1, userIds: USERS }), td: null }, { n: 2, executor: 'device', td: null }]);
+        return { leaseEpoch: await lease(), members, plan: plan(), target: { threadId: W.T1, userIds: USERS } };
+    }
+
+    test('membres égaux à la cible (ensemble) : enveloppe FC4 COMPLÈTE recopiée, creatorId d’un AUTRE créateur compris (PC109)', async () => {
+        Object.assign(own(), { creatorId: W.C, commitment: 'Y29tbWl0', signature: 'c2lnbg==' });
+        const body = await seedAdd();
         // Membre ajouté en plus par le runtime : refusé.
         const extra = { ...body, members: [...members, { userId: W.A, encryptedKey: 'k-a' }] };
         expect((await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, extra)).body).toEqual({ error: 'action_not_accepted' });
         const r = await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, body);
         expect(r.status).toBe(200);
         expect(r.body).toEqual({ threadId: W.T1, added: 2 });
+        // La signature reste attribuée à son vrai créateur, jamais à l'utilisateur.
         expect(recorded.memberAdds[0]!.input.keys).toEqual([
-            { userId: W.C, encryptedKey: 'k-c', commitment: 'Y29tbWl0', signature: 'c2lnbg==' },
-            { userId: W.B, encryptedKey: 'k-b', commitment: 'Y29tbWl0', signature: 'c2lnbg==' },
+            { userId: W.C, encryptedKey: 'k-c', creatorId: W.C, commitment: 'Y29tbWl0', signature: 'c2lnbg==' },
+            { userId: W.B, encryptedKey: 'k-b', creatorId: W.C, commitment: 'Y29tbWl0', signature: 'c2lnbg==' },
         ]);
         expect(action(1).output).toEqual({ threadId: W.T1 });
-        // `commitment` / `signature` venus du runtime : champ inconnu.
-        const forged = { ...body, members: [{ userId: W.B, encryptedKey: 'k', commitment: 'x' }] };
-        expect((await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, forged)).body).toEqual({ error: 'invalid_body' });
+        // `commitment` / `signature` / `creatorId` venus du runtime : champs inconnus.
+        for (const forged of [{ commitment: 'x' }, { creatorId: W.A }]) {
+            const b = { ...body, members: [{ userId: W.B, encryptedKey: 'k', ...forged }] };
+            expect((await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, b)).body).toEqual({ error: 'invalid_body' });
+        }
+    });
+
+    test('ThreadKey de l’utilisateur signée par rt1:<d> (salon créé par le runtime) : creatorId rt1 et envelopeDelegationId recopiés', async () => {
+        Object.assign(own(), { creatorId: `rt1:${DA}`, commitment: 'Y29tbWl0', signature: 'c2lnbg==', envelopeDelegationId: DA });
+        const r = await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, await seedAdd());
+        expect(r.status).toBe(200);
+        const envelope = { creatorId: `rt1:${DA}`, commitment: 'Y29tbWl0', signature: 'c2lnbg==', envelopeDelegationId: DA };
+        expect(recorded.memberAdds[0]!.input.keys).toEqual([
+            { userId: W.C, encryptedKey: 'k-c', ...envelope },
+            { userId: W.B, encryptedKey: 'k-b', ...envelope },
+        ]);
+    });
+
+    test('sans enveloppe : clés sans enveloppe (creatorId laissé au service)', async () => {
+        const r = await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, await seedAdd());
+        expect(r.status).toBe(200);
+        expect(recorded.memberAdds[0]!.input.keys).toEqual(members);
+    });
+
+    test('enveloppe réinitialisée (envelopeResetAt) : envelope_not_set, rien n’est ajouté, action failed', async () => {
+        Object.assign(own(), { creatorId: `rt1:${DA}`, commitment: null, signature: null, envelopeResetAt: fake.now(), envelopeResetBy: W.B });
+        expect((await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, await seedAdd())).body).toEqual({ error: 'envelope_not_set' });
+        expect(recorded.memberAdds).toHaveLength(0);
+        expect(action(1).state).toBe('failed');
+    });
+
+    test('enveloppe signée sans créateur connu : envelope_not_set, rien n’est ajouté', async () => {
+        Object.assign(own(), { creatorId: null, commitment: 'Y29tbWl0', signature: 'c2lnbg==', envelopeResetAt: null, envelopeResetBy: null });
+        expect((await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, await seedAdd())).body).toEqual({ error: 'envelope_not_set' });
+        expect(recorded.memberAdds).toHaveLength(0);
+    });
+
+    test('M6 : une action ciblée qui porte une déclaration de texte n’est pas un thread.add_members', async () => {
+        const body = await seedAdd();
+        action(1).textDeclaration = TD;
+        expect((await call(url(`/e2ee/threads/${W.T1}/members`), 'POST', A, body)).body).toEqual({ error: 'action_not_accepted' });
+        expect(recorded.memberAdds).toHaveLength(0);
+        expect(action(1).state).toBe('pending');
     });
 });
 
