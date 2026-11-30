@@ -4,6 +4,7 @@ import {
     DELEGATION_MIN_SECS,
     MAX_ENTRIES_PER_DELEGATION,
     checkEntryKind,
+    parseAwaitingKey,
     type DelegableKind,
     type DelegationEntryInput,
     type RawEntry,
@@ -56,7 +57,7 @@ export async function listHeldKeys(ctx: ServiceCtx, userId: string, orgId: strin
     const threadIds = threads.map((t) => t.id);
     const [threadKeys, spaceKeys, sessions] = await Promise.all([
         threadIds.length
-            ? ctx.db.threadKey.findMany({ where: { userId, threadId: { in: threadIds } }, select: { threadId: true } })
+            ? ctx.db.threadKey.findMany({ where: { userId, threadId: { in: threadIds } }, select: { threadId: true, version: true } })
             : Promise.resolve([]),
         spaceIds.length
             ? ctx.db.workspaceKey.findMany({
@@ -73,7 +74,7 @@ export async function listHeldKeys(ctx: ServiceCtx, userId: string, orgId: strin
           })
         : [];
     return [
-        ...threadKeys.map((k) => ({ kind: 'thread' as const, ref: k.threadId, version: 1 })),
+        ...threadKeys.map((k) => ({ kind: 'thread' as const, ref: k.threadId, version: k.version })),
         ...spaceKeys.map((k) => ({ kind: 'space' as const, ref: k.workspaceId, version: k.version })),
         ...convKeys.map((k) => ({ kind: 'conv' as const, ref: k.sessionId, version: k.version })),
     ];
@@ -339,13 +340,18 @@ export async function wakeAwaitingKey(
     entries: DelegationEntryInput[],
 ): Promise<void> {
     if (!entries.length) return;
-    const keys = new Set(entries.map((e) => `${e.kind}:${e.ref}`));
+    // `awaitingKey` = `<kind>:<ref>` ou `<kind>:<ref>@<minVersion>` (14 §7) : réveil quand une entrée de version ≥ min arrive.
+    const highest = new Map<string, number>();
+    for (const e of entries) highest.set(`${e.kind}:${e.ref}`, Math.max(highest.get(`${e.kind}:${e.ref}`) ?? 0, e.version));
     const waiting = await ctx.db.aiChatSession.findMany({
         where: { userId, runtimeId, regime: 'runtime', status: 'awaiting_key' },
         select: { id: true, orgId: true, awaitingKey: true },
     });
     for (const s of waiting) {
-        if (!s.awaitingKey || !keys.has(s.awaitingKey)) continue;
+        if (!s.awaitingKey) continue;
+        const wanted = parseAwaitingKey(s.awaitingKey);
+        const got = wanted ? highest.get(`${wanted.kind}:${wanted.ref}`) : undefined;
+        if (!wanted || got === undefined || got < wanted.minVersion) continue;
         const moved = await ctx.db.aiChatSession.updateMany({
             where: { id: s.id, status: 'awaiting_key', awaitingKey: s.awaitingKey },
             data: { status: 'queued', awaitingKey: null, statusChangedAt: ctx.now },

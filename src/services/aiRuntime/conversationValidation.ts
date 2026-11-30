@@ -209,8 +209,16 @@ export function checkEntryKind(entry: RawEntry): DelegationEntryInput | null {
     if (!(DELEGABLE_KINDS as readonly string[]).includes(entry.kind)) return null;
     if (!ID_PATTERN.test(entry.ref)) return null;
     const kind = entry.kind as DelegableKind;
-    if ((kind === 'thread' || kind === 'conv') && entry.version !== 1) return null;
+    // Rotation des clés (14 §7) : une clé de salon a une version ≥ 1 (celle de la copie détenue) ; la `CK` reste en version 1.
+    if (kind === 'conv' && entry.version !== 1) return null;
+    if (kind === 'thread' && !(Number.isSafeInteger(entry.version) && entry.version >= 1)) return null;
     return { kind, ref: entry.ref, version: entry.version, ciphertext: entry.ciphertext };
+}
+
+/** `awaitingKey` : `<kind>:<ref>` (version minimale 1) ou `<kind>:<ref>@<minVersion>`. */
+export function parseAwaitingKey(value: string): { kind: string; ref: string; minVersion: number } | null {
+    const m = /^(thread|space):([^@]+)(?:@([1-9][0-9]{0,8}))?$/.exec(value);
+    return m ? { kind: m[1]!, ref: m[2]!, minVersion: m[3] ? Number(m[3]) : 1 } : null;
 }
 
 /** Mandat v2 (03 §4.1, 12 §12.1) : empreinte SPKI de la clé RSA du propriétaire, 64 caractères hexadécimaux minuscules. */

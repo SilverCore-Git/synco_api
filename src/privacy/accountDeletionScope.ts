@@ -54,6 +54,11 @@ export const SUBJECT_COLUMNS: Readonly<Partial<Record<ModelName, Readonly<Record
     ThreadInvite: { creatorId: explicit },
     ThreadKey: { userId: explicit, creatorId: kept(KEY_AUTHOR), envelopeResetBy: kept("Auteur de la réinitialisation d'une enveloppe de salon (Q21) ; part avec la copie") },
     OrgKey: { userId: cascade },
+    // Rotation des clés (14 §9) : sans @relation, `accountDeletion.ts` vide ou supprime ; le maillon lui-même est gardé
+    // (sans lui les membres restants perdraient l'historique).
+    E2eeKeyRotation: { claimedBy: explicit },
+    E2eeKeyRotationCopy: { userId: explicit },
+    E2eeKeyChainLink: { createdBy: explicit },
     WorkspaceKey: { userId: cascade, creatorId: kept(KEY_AUTHOR) },
     // Le schéma lie la copie de clé aux deux participants (userOneId/userTwoId) : on garde la copie de
     // l'autre personne, donc l'identifiant de la personne effacée y reste (documenté dans le catalogue).

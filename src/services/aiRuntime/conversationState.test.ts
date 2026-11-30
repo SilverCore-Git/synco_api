@@ -83,7 +83,11 @@ describe('formats', () => {
         const e = (kind: string, ref: string, version = 1) => checkEntryKind({ kind, ref, version, ciphertext: sre1() });
         expect(e('thread', 't1')).not.toBeNull();
         expect(e('space', 's1', 3)).not.toBeNull();
-        expect(e('thread', 't1', 2)).toBeNull();
+        // Rotation des clés (14 §7) : une clé de salon a une version ≥ 1 ; la CK reste en version 1.
+        expect(e('thread', 't1', 2)).not.toBeNull();
+        expect(e('thread', 't1', 0)).toBeNull();
+        expect(e('thread', 't1', 1.5)).toBeNull();
+        expect(e('conv', 'c1', 2)).toBeNull();
         expect(e('thread', 'a|b')).toBeNull();
         expect(e('thread', 'a:b')).toBeNull();
         for (const k of ['org', 'ai', 'dm', 'support', 'identity']) expect(e(k, 'x')).toBeNull();
