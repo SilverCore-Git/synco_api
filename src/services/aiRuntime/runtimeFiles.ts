@@ -49,7 +49,9 @@ export interface RuntimeFileDownload {
     originalName: string;
 }
 
-/** Octets chiffrés par morceau de 16 octets d'étiquette ; un fichier lu ici tient en un seul morceau. */
+/** Marge admise entre la taille stockée et la taille en clair (étiquettes GCM, 4 Kio : même borne que le relais cdn). */
+export const MAX_STORED_OVERHEAD_BYTES = 4096;
+/** Étiquette GCM de 16 octets ajoutée à CHAQUE morceau chiffré (la taille d'un morceau vient de l'IV `v2:<taille>:…`). */
 const TAG_BYTES = 16;
 const IV_V2 = /^v2:(\d{1,9}):[A-Za-z0-9+/]{11}=$/;
 
@@ -100,6 +102,8 @@ export async function openRuntimeFileDownload(
     });
     if (!entry) return err('key_not_delegated');
 
+    // Borne sur la taille stockée avant tout calcul et toute signature : contenu max + marge (étiquettes, en-têtes).
+    if (Number(file.size) > MAX_RUNTIME_FILE_PLAIN_BYTES + MAX_STORED_OVERHEAD_BYTES) return err('file_too_large');
     const plain = plainSizeOfStored(file.iv, Number(file.size));
     if (plain === null) return err('invalid_body');
     if (plain > MAX_RUNTIME_FILE_PLAIN_BYTES) return err('file_too_large');

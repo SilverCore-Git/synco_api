@@ -116,6 +116,14 @@ describe('POST /e2ee/files/:fileId/download', () => {
         expect(recorded.downloads).toEqual([]);
     });
 
+    test('taille stockée au-delà de 256 Kio + 4 Kio : file_too_large même si le calcul en clair passerait', async () => {
+        // Morceaux de 16 octets : 500 000 octets stockés ≈ 250 000 en clair (≤ 256 Kio), mais le stockage est démesuré.
+        seedFile('file-padded', { size: 500_000n, iv: 'v2:16:AAECAwQFBgc=' });
+        const r = await download('file-padded');
+        expect({ status: r.status, body: r.body }).toEqual({ status: 413, body: { error: 'file_too_large' } });
+        expect(recorded.downloads).toEqual([]);
+    });
+
     test('espace non délégué ou autre version de clé : key_not_delegated, aucun ticket', async () => {
         seedFile('file-v2', { keyVersion: 2 });
         fake.seed('workSpace', { id: 'space-3', orgId: W.O1, membersId: [W.A] });
