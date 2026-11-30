@@ -194,7 +194,8 @@ export const threadsTools: ToolSpec[] = [
         runtime: 'yes',
         description: "Donner accès à un salon privé à des membres de l'organisation (la clé du salon est scellée pour chacun). "
             + "1 à 100 membres ; un membre sans clé de chiffrement publiée fait échouer l'action. Utilise list_members pour connaître les identifiants.",
-        parameters: z.object({ threadId: id, userIds: z.array(id).min(1).max(100) }),
+        parameters: z.object({ threadId: id, userIds: z.array(id).min(1).max(100) })
+            .refine(a => new Set(a.userIds).size === a.userIds.length, { message: 'userIds : identifiants uniques', path: ['userIds'] }),
         category: 'client',
         mutating: true,
     },

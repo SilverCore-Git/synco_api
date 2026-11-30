@@ -56,6 +56,12 @@ describe('add_thread_members', () => {
         expect(p.safeParse({ threadId: 't1', userIds: Array.from({ length: 101 }, (_, i) => `u${i}`) }).success).toBe(false);
         expect(p.safeParse({ userIds: ['u1'] }).success).toBe(false);
     });
+
+    test('paramètres : un identifiant en double est refusé', () => {
+        const p = spec().parameters;
+        expect(p.safeParse({ threadId: 't1', userIds: ['u1', 'u2'] }).success).toBe(true);
+        expect(p.safeParse({ threadId: 't1', userIds: ['u1', 'u2', 'u1'] }).success).toBe(false);
+    });
 });
 
 describe('outils espaces et salons : métadonnées', () => {
