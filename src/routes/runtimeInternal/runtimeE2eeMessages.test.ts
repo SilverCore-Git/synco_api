@@ -269,6 +269,19 @@ describe('PATCH /e2ee/messages/:messageId — révision rt1: d’un message de l
         expect(action(1).state).toBe('failed');
     });
 
+    test('M4 : message d’un salon de l’org sans accès → out_of_scope, comme un message inconnu (aucun oracle)', async () => {
+        const hidden = String(fake.rows('message').find((m) => m.threadId === W.TP)!.id);
+        seedPlan([{ n: 1, digest: targetDigest('message.edit', { messageId: hidden }), td: TD_EDIT }]);
+        const epoch = await lease();
+        const patch = (id: string) => call(url(`/e2ee/messages/${id}`), 'PATCH', A, editBody(epoch, { messageId: id }));
+        const unknown = await patch('cm3inconnu000000000000001');
+        const noAccess = await patch(hidden);
+        expect(noAccess.status).toBe(unknown.status);
+        expect(noAccess.body).toEqual(unknown.body);
+        expect(noAccess.body).toEqual({ error: 'out_of_scope' });
+        expect(recorded.messageWrites).toHaveLength(0);
+    });
+
     test('message venu par argsRefs : refs = sortie enregistrée, sinon 403', async () => {
         const id = seedAgentMessage();
         const refsDigest = targetDigest('message.edit', {}, { messageId: '$1.id' });
@@ -330,6 +343,15 @@ describe('Lectures W (catalogue §5.1)', () => {
         const foreign = String(fake.rows('message').find((m) => m.threadId === W.T3)!.id);
         expect((await call(url(`/e2ee/messages/${foreign}`), 'GET', A)).body).toEqual({ error: 'out_of_scope' });
         expect((await call(url(`/e2ee/messages/${agent}?limit=51`), 'GET', A)).body).toEqual({ error: 'invalid_body' });
+    });
+
+    test('M4 : GET d’un message d’un salon de l’org sans accès → out_of_scope, comme un message inconnu', async () => {
+        await lease();
+        const hidden = String(fake.rows('message').find((m) => m.threadId === W.TP)!.id);
+        const noAccess = await call(url(`/e2ee/messages/${hidden}`), 'GET', A);
+        const unknown = await call(url('/e2ee/messages/cm3inconnu000000000000001'), 'GET', A);
+        expect({ status: noAccess.status, body: noAccess.body }).toEqual({ status: unknown.status, body: unknown.body });
+        expect(noAccess.body).toEqual({ error: 'out_of_scope' });
     });
 
     test('GET /e2ee/threads/:id/messages?after= : les suivants, dans l’ordre ; before et after exclusifs', async () => {

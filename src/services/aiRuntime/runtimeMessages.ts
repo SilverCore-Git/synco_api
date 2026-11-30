@@ -92,6 +92,15 @@ async function threadInScope(s: Scope, threadId: string, permission: 'READ' | 'W
     return ok(null);
 }
 
+/**
+ * Portée d'un salon atteint par un message (`PATCH`, lecture W) : un salon de l'org sans accès répond comme un message
+ * inconnu ou d'une autre org (`out_of_scope`), sans oracle d'existence (relecture M4).
+ */
+async function messageThreadInScope(s: Scope, threadId: string, permission: 'READ' | 'WRITE' | null): Promise<Result<null>> {
+    const r = await threadInScope(s, threadId, permission);
+    return !r.ok && r.code === 'forbidden' ? err('out_of_scope') : r;
+}
+
 /** Porte de l'outil puis mode autonome (12 §10.4) : avant toute lecture de l'objet visé. */
 async function gate(s: Scope, tool: string, leaseEpoch: number): Promise<Result<null>> {
     const { userId, orgId } = s.conv.session;
@@ -173,7 +182,7 @@ export async function editRuntimeThreadMessage(s: Scope, messageId: string, body
     const message = await s.ctx.db.message.findUnique({ where: { id: messageId }, select: { id: true, threadId: true, senderId: true, iv: true } });
     // Message inconnu ou d'un salon d'une autre org : même réponse (aucun oracle d'existence).
     if (!message || (await threadOrg(s.ctx, message.threadId)) !== orgId) return err('out_of_scope');
-    const scope = await threadInScope(s, message.threadId, null);
+    const scope = await messageThreadInScope(s, message.threadId, null);
     if (!scope.ok) return scope;
     const locked = await lock(s, body.plan, {
         kind: 'message.edit', target: body.target, argsRefs: body.argsRefs, refs: body.refs, routeTarget: { messageId },
@@ -238,7 +247,7 @@ export async function readRuntimeMessage(
     const select = { id: true, threadId: true, senderId: true, content: true, nonce: true, iv: true, replyToId: true, edited: true, createdAt: true, updatedAt: true } as const;
     const message = await s.ctx.db.message.findUnique({ where: { id: messageId }, select });
     if (!message || (await threadOrg(s.ctx, message.threadId)) !== orgId) return err('out_of_scope');
-    const scope = await threadInScope(s, message.threadId, 'READ');
+    const scope = await messageThreadInScope(s, message.threadId, 'READ');
     if (!scope.ok) return scope;
     const replies = limit === 0 ? [] : await s.ctx.db.message.findMany({
         where: { threadId: message.threadId, replyToId: messageId },
