@@ -53,6 +53,8 @@ export interface TestDepsOptions {
     realFeaturePolicy?: boolean;
     /** Statut d'échec imposé aux services d'écriture de messages et de membres (L15-rt). */
     writeFailureStatus?: number;
+    /** Appelé au début de la modification remplacée, avant l'écriture (révision concurrente simulée, relecture M1). */
+    beforeEdit?: (input: { id: string }) => void;
 }
 
 function permission(role: string, isOwner: boolean): PermissionResult {
@@ -187,10 +189,15 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
             return { ok: true, data: { id: row.id, threadId: input.threadId } };
         },
         async editThreadMessage(userId, input) {
+            options.beforeEdit?.(input);
             recorded.messageWrites.push({ op: 'edit', userId, input: { ...input } });
             if (options.writeFailureStatus) return { ok: false, status: options.writeFailureStatus, error: 'refus', socketError: 'refus' };
             const row = fake.rows('message').find((m) => m.id === input.id);
             if (!row || row.senderId !== userId) return { ok: false, status: 403, error: 'Interdit.', socketError: 'Interdit.' };
+            // Comme le VRAI service : écriture conditionnée à l'`iv` attendu (`updateMany`).
+            if (input.expectedIv !== undefined && (row.iv ?? null) !== input.expectedIv) {
+                return { ok: false, status: 409, error: 'Message modifié entre-temps.', socketError: 'Message modifié entre-temps.' };
+            }
             Object.assign(row, { content: input.content, iv: input.iv, edited: true });
             return { ok: true, data: { id: input.id, threadId: String(row.threadId) } };
         },

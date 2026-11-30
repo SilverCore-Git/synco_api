@@ -256,6 +256,19 @@ describe('PATCH /e2ee/messages/:messageId — révision rt1: d’un message de l
         expect(action(1).state).toBe('pending');
     });
 
+    test('M1 : révision concurrente écrite entre la lecture et l’écriture → rev_conflict, la première reste, action failed', async () => {
+        const id = seedAgentMessage();
+        seedPlan([{ n: 1, digest: targetDigest('message.edit', { messageId: id }), td: TD_EDIT }]);
+        const concurrent = ivOf({ rev: 1, cmid: CMID, td: TD_EDIT }).replace('AAECAwQFBgcICQoL', 'CwoJCAcGBQQDAgEA');
+        await server.close();
+        await start({ beforeEdit: (input) => { fake.rows('message').find((m) => m.id === input.id)!.iv = concurrent; } });
+        const epoch = await lease();
+        expect((await call(url(`/e2ee/messages/${id}`), 'PATCH', A, editBody(epoch, { messageId: id }))).body).toEqual({ error: 'rev_conflict' });
+        expect(fake.rows('message').find((m) => m.id === id)!.iv).toBe(concurrent);
+        expect(recorded.messageWrites[0]!.input.expectedIv).toBe(ivOf());
+        expect(action(1).state).toBe('failed');
+    });
+
     test('message venu par argsRefs : refs = sortie enregistrée, sinon 403', async () => {
         const id = seedAgentMessage();
         const refsDigest = targetDigest('message.edit', {}, { messageId: '$1.id' });

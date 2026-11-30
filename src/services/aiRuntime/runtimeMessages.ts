@@ -189,8 +189,11 @@ export async function editRuntimeThreadMessage(s: Scope, messageId: string, body
         const next = readM3Header(body.iv);
         const sameMessage = current && next && clientMsgIdOf(message.iv ?? '') === clientMsgIdOf(body.iv) && next.rev === current.rev + 1;
         if (!sameMessage) return { ok: false, code: 'invalid_body' };
-        const r = await s.ctx.deps.editThreadMessage(userId, { id: messageId, content: body.content, iv: body.iv, references: body.references });
-        if (!r.ok) return { ok: false, code: channelCodeForStatus(r.status) };
+        // Écriture conditionnée à l'`iv` lu (relecture M1) : une révision concurrente déjà écrite fait échouer celle-ci.
+        const r = await s.ctx.deps.editThreadMessage(userId, {
+            id: messageId, content: body.content, iv: body.iv, references: body.references, expectedIv: message.iv ?? null,
+        });
+        if (!r.ok) return { ok: false, code: r.status === 409 ? 'rev_conflict' : channelCodeForStatus(r.status) };
         return { ok: true, value: r.data, output: { id: messageId, threadId: r.data.threadId } };
     });
 }
