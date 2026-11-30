@@ -218,6 +218,10 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
             const space = fake.rows('workSpace').find((s) => s.id === file.workspaceId);
             return !!space && ((space.membersId as string[]) ?? []).includes(userId);
         },
+        async isCurrentSpaceMember(userId, spaceId) {
+            const space = fake.rows('workSpace').find((s) => s.id === spaceId);
+            return !!space && ((space.membersId as string[]) ?? []).includes(userId);
+        },
         async signFileDownload(userId, file, ttlSecs) {
             recorded.downloads.push({ userId, blobId: file.blobId, ttlSecs });
             if (options.missingBlobs?.includes(file.blobId)) return null;

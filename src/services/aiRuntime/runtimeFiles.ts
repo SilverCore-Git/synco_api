@@ -90,6 +90,9 @@ export async function openRuntimeFileDownload(
     // Autre org, sans espace, MP, support, inconnu : même réponse (aucun oracle d'existence).
     if (!file || file.orgId !== orgId || !file.workspaceId || file.dmMessageId || file.supportMessageId || file.supportTicketId) return err('out_of_scope');
     if (!(await ctx.deps.canReadStoredFile(userId, file))) return err('out_of_scope');
+    // Le runtime lit au nom de l'espace : le propriétaire du fichier, qui a quitté l'espace, n'y a plus accès
+    // (`canAccessStoredFile` le laisse passer pour la route HTTP, volontairement inchangée).
+    if (!(await ctx.deps.isCurrentSpaceMember(userId, file.workspaceId))) return err('out_of_scope');
 
     const entry = await ctx.db.aiRuntimeDelegationEntry.findFirst({
         where: { delegationId: conv.delegationId, kind: 'space', ref: file.workspaceId, version: file.keyVersion },

@@ -110,6 +110,11 @@ export interface ConversationDeps {
     /** Accès en lecture à un fichier stocké : MÊME contrôle que `GET /api/cdn/meta/:id` (`canAccessStoredFile`, READ). */
     canReadStoredFile(userId: string, file: StoredFileForRuntime): Promise<boolean>;
     /**
+     * Appartenance ACTUELLE à l'espace (`membersId`), sans les dérogations de `canAccessStoredFile` (propriétaire du
+     * fichier, propriétaire de l'org) : exigée en plus par la route de lecture du runtime.
+     */
+    isCurrentSpaceMember(userId: string, spaceId: string): Promise<boolean>;
+    /**
      * Ticket CDN `down` de `ttlSecs` secondes pour le blob du fichier (même signature que `GET /api/cdn/meta/:id`),
      * lié à sa taille et à sa date de modification ; `null` si le blob est absent du disque.
      */
@@ -247,6 +252,10 @@ export const defaultConversationDeps: ConversationDeps = {
     },
     async canReadStoredFile(userId, file) {
         return (await import('@/cdn/fileAccess.js')).canAccessStoredFile(userId, file, 'READ');
+    },
+    async isCurrentSpaceMember(userId, spaceId) {
+        const { isSpaceMember } = await import('@/utils/access.js');
+        return isSpaceMember(userId, spaceId, { isOwner: false });
     },
     async signFileDownload(userId, file, ttlSecs) {
         const { fileManager } = await import('@/cdn/FileManager.js');

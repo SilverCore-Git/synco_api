@@ -107,6 +107,15 @@ describe('POST /e2ee/files/:fileId/download', () => {
         expect(recorded.downloads).toEqual([]);
     });
 
+    test('le propriétaire du fichier qui a quitté l’espace n’y lit plus rien : out_of_scope, aucun ticket', async () => {
+        fake.seed('workSpace', { id: 'space-4', orgId: W.O1, membersId: [W.B] });
+        fake.seed('aiRuntimeDelegationEntry', { delegationId: DA, kind: 'space', ref: 'space-4', version: 1, ciphertext: sre1('y'), writtenBy: 'client' });
+        seedFile('file-ex-owner', { ownerId: W.A, workspaceId: 'space-4' });
+        const r = await download('file-ex-owner');
+        expect({ status: r.status, body: r.body }).toEqual({ status: 403, body: { error: 'out_of_scope' } });
+        expect(recorded.downloads).toEqual([]);
+    });
+
     test('espace non délégué ou autre version de clé : key_not_delegated, aucun ticket', async () => {
         seedFile('file-v2', { keyVersion: 2 });
         fake.seed('workSpace', { id: 'space-3', orgId: W.O1, membersId: [W.A] });
