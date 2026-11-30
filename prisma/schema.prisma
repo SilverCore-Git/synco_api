@@ -621,6 +621,9 @@ model Thread {
   e2eeKeys ThreadKey[]
   invites  ThreadInvite[]
 
+  // Rotation des clés (docs/plan/14 §3.1) : version COURANTE de la clé du salon, 1 tant que jamais renouvelée.
+  keyVersion Int @default(1)
+
   // Can be in Organization home or WorkSpace
   organizationId String?
   organization   Organization? @relation("OrganizationHomeThreads", fields: [organizationId], references: [id], onDelete: Cascade)
@@ -666,6 +669,10 @@ model ThreadKey {
   threadId     String
   userId       String
   encryptedKey String @db.Text /// @encrypted
+
+  // Rotation des clés (14 §3.1) : version de CETTE copie. Une seule ligne par (salon, membre) : au commit
+  // d'une rotation, les copies sont supprimées puis recréées en version n. Unicité inchangée.
+  version Int @default(1)
 
   // FC4 §2 : qui a réellement créé/scellé cette copie, et la preuve
   // cryptographique (signature ECDSA de creatorId sur ctx|version|commitment,
@@ -784,6 +791,9 @@ model Message {
   content String /// @encrypted
   nonce   String /// @encrypted
   iv      String? /// @encrypted
+
+  // Rotation des clés (14 §4.2) : version de la clé du salon sous laquelle le message est chiffré ; null = 1.
+  keyVersion Int?
 
   edited Boolean? @default(false)
 
@@ -1827,8 +1837,58 @@ model AiConversationKey {
   signature    String?       @db.Text
   createdAt    DateTime      @default(now())
 
+  /// L00h (14 §8.2) : null ou 1 = enveloppe FC4 sur `aiconv:<sessionId>`, 2 = sur `aiconv:<orgId>:<sessionId>`.
+  envelopeCtxVersion Int?
+
   @@unique([sessionId, userId, version])
   @@map("ai_conversation_keys")
+}
+
+// Rotation des clés de salon et d'espace (docs/plan/14 §4, §9) : rotation EXIGÉE, bail de l'appareil qui
+// renouvelle, une ligne par (kind, ref, fromVersion). Pas de @relation vers Thread / WorkSpace : les deux
+// `kind` partagent la table ; la suppression du salon ou de l'espace supprime ces lignes dans le même service.
+model E2eeKeyRotation {
+  id             String    @id @default(uuid())
+  /// 'thread' | 'space'
+  kind           String
+  ref            String
+  orgId          String
+  fromVersion    Int
+  /// member_removed | space_removed | member_left | account_deleted | manual
+  reason         String
+  requiredAt     DateTime  @default(now())
+  claimedBy      String?
+  claimEpoch     Int       @default(0)
+  claimExpiresAt DateTime?
+  completedAt    DateTime?
+
+  @@unique([kind, ref, fromVersion])
+  @@index([orgId, completedAt])
+  @@map("e2ee_key_rotations")
+}
+
+// Copies préparées par l'appareil qui renouvelle, invisibles jusqu'au commit (14 §4.4).
+model E2eeKeyRotationCopy {
+  rotationId   String
+  epoch        Int
+  userId       String
+  encryptedKey String @db.Text /// @encrypted
+
+  @@id([rotationId, userId])
+  @@map("e2ee_key_rotation_copies")
+}
+
+// Maillon `skc1` : K_{n-1} chiffrée sous K_n, jamais remplacé (14 §3.2). L'API ne peut ni l'ouvrir ni le vérifier.
+model E2eeKeyChainLink {
+  kind      String
+  ref       String
+  version   Int
+  chain     String
+  createdBy String?
+  createdAt DateTime @default(now())
+
+  @@id([kind, ref, version])
+  @@map("e2ee_key_chain_links")
 }
 
 // Messages et décisions destinés au worker (docs/plan/05 §6.2), durables.
