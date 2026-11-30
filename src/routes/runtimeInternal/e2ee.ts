@@ -20,6 +20,15 @@ import {
     runtimeUploadSchema,
 } from '@/services/aiRuntime/conversationE2ee.js';
 import { listPendingEnvelopeResets } from '@/services/aiRuntime/threadEnvelopeReset.js';
+import {
+    addRuntimeThreadMembers,
+    editRuntimeThreadMessage,
+    postRuntimeThreadMessage,
+    readRuntimeMessage,
+    runtimeAddMembersSchema,
+    runtimeEditMessageSchema,
+    runtimeSendMessageSchema,
+} from '@/services/aiRuntime/runtimeMessages.js';
 import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
 
 /**
@@ -29,7 +38,11 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
  * Toutes S+A : second verrou de L02, puis contrôle métier de l'autorisation, puis contrôles de
  * périmètre (conversationE2ee.ts).
  *
- *   GET    /e2ee/threads/:threadId/messages                 S+A  messages chiffrés d'un salon (?before=<messageId>&limit=≤100)
+ *   GET    /e2ee/threads/:threadId/messages                 S+A  messages chiffrés d'un salon (?before=|after=<messageId>&limit=≤100)
+ *   GET    /e2ee/messages/:messageId                        S+A  un message et ses réponses (?limit=0..50), authoredByRuntime (L15-rt)
+ *   POST   /e2ee/threads/:threadId/messages                 S+A  message m3 rt1: d'une action de plan (mode autonome, L15-rt)
+ *   PATCH  /e2ee/messages/:messageId                        S+A  révision rt1: d'un message de l'agent autonome (L15-rt)
+ *   POST   /e2ee/threads/:threadId/members                  S+A  accès à un salon privé, clés scellées par le worker (L15-rt)
  *   GET    /e2ee/search-index/workspace/:workspaceId        S+A  index chiffrés, sans threadKeys
  *   GET    /e2ee/members/keys                               S+A  clés publiques des membres de l'org
  *   GET    /e2ee/members/keys?spaceId=<id>                  S+A  … des membres d'un espace visible du délégant (Q23 b, L03d)
@@ -48,8 +61,11 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
 
 const messagesQuerySchema = z.object({
     before: z.string().regex(ID_PATTERN).optional(),
+    after: z.string().regex(ID_PATTERN).optional(),
     limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+
+const messageQuerySchema = z.object({ limit: z.coerce.number().int().min(0).max(50).optional() }).strict();
 
 const envelopeResetsQuerySchema = z.object({
     limit: z.coerce.number().int().min(1).max(500).default(100),
@@ -78,11 +94,80 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
             const threadId = String(req.params.threadId);
             const query = messagesQuerySchema.safeParse(req.query);
             if (!ID_PATTERN.test(threadId) || !query.success) return sendRuntimeError(res, 'invalid_body');
-            const r = await readThreadMessages(a.ctx, a.conv, threadId, query.data.before, query.data.limit ?? 50);
+            const r = await readThreadMessages(a.ctx, a.conv, threadId, query.data.before, query.data.limit ?? 50, query.data.after);
             if (!r.ok) return sendL03Error(res, r.code);
             res.json(r.value);
         } catch (error) {
             console.error('[runtime] GET /e2ee/threads/:threadId/messages:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    // L15-rt : écritures de messages et de membres d'une action de plan d'agent (12 §4.2, §8.4 point 6, §10.7).
+    router.post('/e2ee/threads/:threadId/messages', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const rt = getRuntimeContext(req);
+            const threadId = String(req.params.threadId);
+            const body = runtimeSendMessageSchema.safeParse(rt.body);
+            if (!ID_PATTERN.test(threadId) || !body.success) return sendRuntimeError(res, 'invalid_body');
+            const r = await postRuntimeThreadMessage({ ctx: a.ctx, conv: a.conv, runtimeId: rt.runtimeId }, threadId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.status(201).json(r.value);
+        } catch (error) {
+            console.error('[runtime] POST /e2ee/threads/:threadId/messages:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    router.patch('/e2ee/messages/:messageId', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const rt = getRuntimeContext(req);
+            const messageId = String(req.params.messageId);
+            const body = runtimeEditMessageSchema.safeParse(rt.body);
+            if (!ID_PATTERN.test(messageId) || !body.success) return sendRuntimeError(res, 'invalid_body');
+            const r = await editRuntimeThreadMessage({ ctx: a.ctx, conv: a.conv, runtimeId: rt.runtimeId }, messageId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            console.error('[runtime] PATCH /e2ee/messages/:messageId:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    router.post('/e2ee/threads/:threadId/members', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const rt = getRuntimeContext(req);
+            const threadId = String(req.params.threadId);
+            const body = runtimeAddMembersSchema.safeParse(rt.body);
+            if (!ID_PATTERN.test(threadId) || !body.success) return sendRuntimeError(res, 'invalid_body');
+            const r = await addRuntimeThreadMembers({ ctx: a.ctx, conv: a.conv, runtimeId: rt.runtimeId }, threadId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            console.error('[runtime] POST /e2ee/threads/:threadId/members:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    router.get('/e2ee/messages/:messageId', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const rt = getRuntimeContext(req);
+            const messageId = String(req.params.messageId);
+            const query = messageQuerySchema.safeParse(req.query);
+            if (!ID_PATTERN.test(messageId) || !query.success) return sendRuntimeError(res, 'invalid_body');
+            const r = await readRuntimeMessage({ ctx: a.ctx, conv: a.conv, runtimeId: rt.runtimeId }, messageId, query.data.limit ?? 20);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            console.error('[runtime] GET /e2ee/messages/:messageId:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });

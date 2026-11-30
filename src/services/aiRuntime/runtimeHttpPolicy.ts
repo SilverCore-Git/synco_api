@@ -15,7 +15,11 @@ import { RUNTIME_CHANNEL_PREFIX } from './runtimeAuthContract.js';
  *    limitée par utilisateur authentifié (voir `isAiKeySyncRequest`).
  */
 
-/** Segments fixes des routes du canal (04 §4) ; tout autre segment est remplacé par `:id`. */
+/**
+ * Segments fixes des routes du canal (04 §4) ; tout autre segment est remplacé par `:id`. Routes de L15-rt (mode
+ * autonome) couvertes par les segments existants : `e2ee/threads/:id/messages` (GET, POST), `e2ee/messages/:id` (GET,
+ * PATCH), `e2ee/threads/:id/members` (POST) — jamais l'identifiant d'un salon ou d'un message dans un journal.
+ */
 const CHANNEL_STATIC_SEGMENTS = new Set([
     'register', 'unpair', 'stream', 'llm-policy', 'metrics', 'tickets', 'llm', 'delegations', 'entries', 'status',
     'users', 'sign-key', 'conversations', 'lease', 'transcript', 'inbox', 'tools', 'execute', 'push', 'e2ee',

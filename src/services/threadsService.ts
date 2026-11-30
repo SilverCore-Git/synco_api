@@ -218,8 +218,13 @@ export async function removeThreadMembers(userId: string, threadId: string, user
 
 export interface AddThreadMembersInput {
     userIds: string[];
-    /** Clé du salon scellée pour chaque nouveau membre (étape faite par l'appareil, E2EE) ; enveloppe FC4 facultative. */
-    keys?: Array<{ userId: string; encryptedKey: string; commitment?: string; signature?: string }>;
+    /**
+     * Clé du salon scellée pour chaque nouveau membre (étape faite par l'appareil, E2EE) ; enveloppe FC4 facultative.
+     * `creatorId` / `envelopeDelegationId` : seulement le canal du runtime (L15-rt, PC109), qui recopie l'enveloppe
+     * complète de la ThreadKey de l'utilisateur ; la route `POST /api/threads/:id/members` ne les accepte pas
+     * (`creatorId` = l'appelant).
+     */
+    keys?: Array<{ userId: string; encryptedKey: string; commitment?: string; signature?: string; creatorId?: string; envelopeDelegationId?: string }>;
 }
 
 /**
@@ -279,8 +284,8 @@ export async function addThreadMembers(userId: string, threadId: string, input: 
         });
         await tx.threadKey.createMany({
             data: keys.map(k => ({
-                threadId, userId: k.userId, encryptedKey: k.encryptedKey, creatorId: userId,
-                commitment: k.commitment ?? null, signature: k.signature ?? null,
+                threadId, userId: k.userId, encryptedKey: k.encryptedKey, creatorId: k.creatorId ?? userId,
+                commitment: k.commitment ?? null, signature: k.signature ?? null, envelopeDelegationId: k.envelopeDelegationId ?? null,
             })),
             skipDuplicates: true,
         });

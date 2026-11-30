@@ -9,6 +9,10 @@ describe('journaux du canal (04 §7)', () => {
         expect(runtimeChannelLogPath('/api/runtime/v1/conversations/0f0e0d0c-0b0a-4908-8706-050403020100/transcript')).toBe('/api/runtime/v1/conversations/:id/transcript');
         expect(runtimeChannelLogPath('/api/runtime/v1/delegations/abc/entries?after=c1&limit=500')).toBe('/api/runtime/v1/delegations/:id/entries');
         expect(runtimeChannelLogPath('/api/runtime/v1/e2ee/threads/cm3thread0001/key-envelope')).toBe('/api/runtime/v1/e2ee/threads/:id/key-envelope');
+        // L15-rt : messages et membres écrits par le runtime, lectures W.
+        expect(runtimeChannelLogPath('/api/runtime/v1/e2ee/threads/cm3thread0001/messages?after=cm3m1&limit=5')).toBe('/api/runtime/v1/e2ee/threads/:id/messages');
+        expect(runtimeChannelLogPath('/api/runtime/v1/e2ee/messages/cm3message0001?limit=0')).toBe('/api/runtime/v1/e2ee/messages/:id');
+        expect(runtimeChannelLogPath('/api/runtime/v1/e2ee/threads/cm3thread0001/members')).toBe('/api/runtime/v1/e2ee/threads/:id/members');
         expect(runtimeChannelLogPath('/api/runtime/v1/conversations/s1/tools/create_task/execute')).toBe('/api/runtime/v1/conversations/:id/tools/:id/execute');
         expect(runtimeChannelLogPath('/api/runtime/v1/users/u-1/sign-key')).toBe('/api/runtime/v1/users/:id/sign-key');
         expect(runtimeChannelLogPath('/api/runtime/v1/register')).toBe('/api/runtime/v1/register');

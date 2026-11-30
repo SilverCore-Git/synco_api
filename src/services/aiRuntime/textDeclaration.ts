@@ -92,10 +92,15 @@ export function parseTextDeclaration(td: string): TextDeclaration | null {
 }
 
 /** `hex(SHA-256(JCS({ kind, target, argsRefs })))`, `argsRefs` omis s'il est absent (12 §8.4 point 6). */
-export function declarationTargetDigest(d: Pick<TextDeclaration, 'kind' | 'target' | 'argsRefs'>): string {
-    const body: Record<string, unknown> = { kind: d.kind, target: d.target };
-    if (d.argsRefs !== undefined) body.argsRefs = d.argsRefs;
+export function targetDigest(kind: string, target: Readonly<Record<string, string | readonly string[]>>, argsRefs?: Readonly<Record<string, string>>): string {
+    const body: Record<string, unknown> = { kind, target };
+    if (argsRefs !== undefined) body.argsRefs = argsRefs;
     return createHash('sha256').update(canonicalJson(body), 'utf8').digest('hex');
+}
+
+/** Condensat de cible d'une déclaration (`kind`, `target`, `argsRefs`). */
+export function declarationTargetDigest(d: Pick<TextDeclaration, 'kind' | 'target' | 'argsRefs'>): string {
+    return targetDigest(d.kind, d.target, d.argsRefs);
 }
 
 export interface DecisionDeclarationContext {

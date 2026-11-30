@@ -10,6 +10,9 @@ import type { CreateThreadBody, CreatedThread, ThreadCreator, ThreadTarget } fro
 import type { ServiceResult } from '@/services/ai/serviceResult.js';
 import type { CreateTransferInput, TransferTicket } from '@/cdn/cdnTransfers.js';
 import type { SpaceMemberKey } from '@/services/spaceMemberKeysService.js';
+import type { EditThreadMessageInput, MessageWriteResult, SendThreadMessageInput } from '@/services/messagesService.js';
+import type { AddThreadMembersInput } from '@/services/threadsService.js';
+import type { Thread } from '@/types/types.js';
 
 /**
  * Dépendances des services et routes de L03 (conversations v2, délégations, canal interne).
@@ -92,6 +95,12 @@ export interface ConversationDeps {
     isFeatureAllowed(orgId: string, userId: string, feature: PolicyFeature, db?: PolicyReadDb): Promise<FeatureDecision>;
     /** Clés publiques des membres d'un espace : MÊME service que `GET /api/spaces/:spaceId/members-keys`. */
     listSpaceMemberKeys(userId: string, spaceId: string): Promise<ServiceResult<SpaceMemberKey[]>>;
+    /** Envoi d'un message de salon : MÊME service que le socket `send-message` (messagesService.ts, L15-rt). */
+    sendThreadMessage(userId: string, input: SendThreadMessageInput): Promise<MessageWriteResult<Record<string, unknown>>>;
+    /** Modification d'un message de salon : MÊME service que le socket `edit-message`. */
+    editThreadMessage(userId: string, input: EditThreadMessageInput): Promise<MessageWriteResult<{ id: string; threadId: string }>>;
+    /** Accès à un salon privé : MÊME service que `POST /api/threads/:threadId/members` (threadsService.ts). */
+    addThreadMembers(userId: string, threadId: string, input: AddThreadMembersInput): Promise<ServiceResult<Thread>>;
 }
 
 const PUSH_TEXT: Record<PushType, { title: string; body: string }> = {
@@ -193,6 +202,15 @@ export const defaultConversationDeps: ConversationDeps = {
     },
     async listSpaceMemberKeys(userId, spaceId) {
         return (await import('@/services/spaceMemberKeysService.js')).listSpaceMemberKeys(userId, spaceId);
+    },
+    async sendThreadMessage(userId, input) {
+        return (await import('@/services/messagesService.js')).sendThreadMessage(userId, input);
+    },
+    async editThreadMessage(userId, input) {
+        return (await import('@/services/messagesService.js')).editThreadMessage(userId, input);
+    },
+    async addThreadMembers(userId, threadId, input) {
+        return (await import('@/services/threadsService.js')).addThreadMembers(userId, threadId, input);
     },
     async isFeatureAllowed(orgId, userId, feature, db) {
         const { isFeatureAllowed } = await import('./featurePolicy.js');

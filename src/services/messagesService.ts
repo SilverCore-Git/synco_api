@@ -323,6 +323,12 @@ export interface EditThreadMessageInput {
     iv: string;
     references?: RawReference[];
     plan?: unknown;
+    /**
+     * `iv` courant attendu (canal du runtime, L15-rt) : l'écriture est conditionnée à cet `iv` (`updateMany`), une
+     * révision concurrente déjà écrite fait échouer celle-ci (409) — jamais deux révisions de même `rev`. Absent : sans
+     * condition (socket `edit-message`).
+     */
+    expectedIv?: string | null;
 }
 
 /**
@@ -338,14 +344,22 @@ export async function editThreadMessage(userId: string, payload: EditThreadMessa
     const editAccess = await requireThreadAccess(userId, message.threadId);
     if (!editAccess.ok) return writeFail(403, 'Interdit.', 'Interdit.');
 
-    const updatedMessage = await prisma.message.update({
-        where: { id },
-        data: { content, iv, edited: true },
-        include: {
-            sender: { select: { id: true, name: true, avatarUrl: true } },
-            reactions: { include: { user: { select: { id: true, name: true, avatarUrl: true } } } },
-        },
-    });
+    const include = {
+        sender: { select: { id: true, name: true, avatarUrl: true } },
+        reactions: { include: { user: { select: { id: true, name: true, avatarUrl: true } } } },
+    } as const;
+    let updatedMessage;
+    if (payload.expectedIv !== undefined) {
+        // `iv` est chiffré au repos (@encrypted) : un `where` sur lui ne correspond jamais. On compare l'iv déchiffré
+        // lu plus haut, puis on écrit sous condition de `updatedAt` (en clair), qui change à chaque écriture.
+        if (message.iv !== payload.expectedIv) return writeFail(409, 'Message modifié entre-temps.', 'Message modifié entre-temps.');
+        const { count } = await prisma.message.updateMany({ where: { id, updatedAt: message.updatedAt }, data: { content, iv, edited: true } });
+        if (count !== 1) return writeFail(409, 'Message modifié entre-temps.', 'Message modifié entre-temps.');
+        updatedMessage = await prisma.message.findUnique({ where: { id }, include });
+        if (!updatedMessage) return writeFail(404, 'Message non trouvé.', 'Message non trouvé.');
+    } else {
+        updatedMessage = await prisma.message.update({ where: { id }, data: { content, iv, edited: true }, include });
+    }
 
     io.to(`thread:${message.threadId}`).emit('edit-message', updatedMessage);
 

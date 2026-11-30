@@ -57,6 +57,7 @@ export async function readThreadMessages(
     threadId: string,
     before: string | undefined,
     limit: number,
+    after?: string,
 ): Promise<Result<{ messages: RuntimeThreadMessage[] }>> {
     const { userId, orgId } = conv.session;
     if ((await threadOrg(ctx, threadId)) !== orgId) return err('out_of_scope');
@@ -64,15 +65,24 @@ export async function readThreadMessages(
     if (!access.ok || !access.perm.permissions['READ']) return err('forbidden');
     if (!(await hasEntry(ctx, conv.delegationId, 'thread', threadId))) return err('key_not_delegated');
 
+    // `before` et `after` exclusifs (L15-rt, 04 §4.3) ; chacun doit être un message de CE salon.
+    if (before && after) return err('invalid_body');
     let createdBefore: Date | undefined;
     if (before) {
         const m = await ctx.db.message.findFirst({ where: { id: before, threadId }, select: { createdAt: true } });
         if (!m) return err('invalid_body');
         createdBefore = m.createdAt;
     }
+    let createdAfter: Date | undefined;
+    if (after) {
+        const m = await ctx.db.message.findFirst({ where: { id: after, threadId }, select: { createdAt: true } });
+        if (!m) return err('invalid_body');
+        createdAfter = m.createdAt;
+    }
+    // `after` : les plus anciens après le repère (ordre croissant) ; sinon les plus récents (décroissant, retourné).
     const rows = await ctx.db.message.findMany({
-        where: { threadId, ...(createdBefore ? { createdAt: { lt: createdBefore } } : {}) },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        where: { threadId, ...(createdBefore ? { createdAt: { lt: createdBefore } } : {}), ...(createdAfter ? { createdAt: { gt: createdAfter } } : {}) },
+        orderBy: createdAfter ? [{ createdAt: 'asc' }, { id: 'asc' }] : [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit,
         select: {
             id: true, threadId: true, senderId: true, content: true, nonce: true, iv: true, replyToId: true,
@@ -80,7 +90,7 @@ export async function readThreadMessages(
         },
     });
     return ok({
-        messages: rows.reverse().map((m) => ({
+        messages: (createdAfter ? rows : rows.reverse()).map((m) => ({
             id: m.id,
             threadId: m.threadId,
             senderId: m.senderId,

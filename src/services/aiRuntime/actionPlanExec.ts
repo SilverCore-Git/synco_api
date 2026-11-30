@@ -1,11 +1,12 @@
 import { Prisma } from '@prisma/client';
-import { checkServerCall, indexByN, isReady, type ActionState } from './actionPlanGraph.js';
+import { ARGS_REF, checkServerCall, indexByN, isReady, type ActionState } from './actionPlanGraph.js';
 import {
     PLAN_SELECT,
     RUNNING_PLAN_STATUSES,
     isRunningPlan,
     loadActions,
     readOutput,
+    type ActionRow,
     recordPlanEvent,
     settlePlan,
     skipDependents,
@@ -17,6 +18,8 @@ import {
 import type { PlanRef } from './actionPlanSchemas.js';
 import { AbortTx, err, errorTag, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { ID_PATTERN } from './conversationValidation.js';
+import { parseTextDeclaration, targetDigest } from './textDeclaration.js';
+import type { L03ErrorCode } from './conversationResult.js';
 
 /**
  * Exécution des actions d'agent et enregistrement des sorties (synco_ai_runtime/docs/plan/12 §8.4, §8.5).
@@ -32,10 +35,71 @@ import { ID_PATTERN } from './conversationValidation.js';
  *      prête (sinon 409 `plan_phase_mismatch`) ;
  *   4. `server.call` : condensat de l'appel REÇU = `serverDigests[n]`, `refs` = sorties ENREGISTRÉES PAR L'API ;
  *   5. `thread.create` : aucun condensat (il n'existe que pour `server.call`) ; l'action doit seulement être
- *      acceptée et prête (risque accepté PC57 : `refs` non recontrôlées).
+ *      acceptée et prête (risque accepté PC57 : `refs` non recontrôlées) ;
+ *   6. `message.send`, `message.edit`, `thread.add_members` d'exécutant agent (L15-rt) : condensat de la CIBLE annoncée
+ *      (`SHA-256(JCS({ kind, target, argsRefs }))`) = `serverDigests[n]`, `refs` = sorties ENREGISTRÉES, puis
+ *      `target ∪ refs` ÉGALE la cible réelle de la requête (chemin, `replyToId`, ensemble des `userIds`) ; enfin le
+ *      contrôle propre de la route (`td` de l'`iv` = déclaration rangée), toujours AVANT toute écriture.
+ * UNE SEULE exécution par `(planId, n)` : l'entrée en `executing` est un `updateMany` conditionné à `pending`.
  */
 
-export type ActionKind = 'server_call' | 'thread_create' | 'file_create';
+export type ActionKind = 'server_call' | 'thread_create' | 'file_create' | 'targeted';
+
+/** Kinds ciblés exécutés par le runtime (12 §4.2). */
+export type TargetedKind = 'message.send' | 'message.edit' | 'thread.add_members';
+
+export interface TargetedCall {
+    kind: TargetedKind;
+    /** Cible annoncée, NON résolue (sans les champs venus par `argsRefs`). */
+    target: Readonly<Record<string, string | readonly string[]>>;
+    argsRefs?: Readonly<Record<string, string>>;
+    refs?: Readonly<Record<string, string>>;
+    /** Cible RÉELLE de la requête (chemin, `replyToId`, `userIds` triés sans doublon). */
+    routeTarget: Readonly<Record<string, string | readonly string[]>>;
+    /** Contrôle propre de la route sur l'action verrouillée (`td` de l'`iv`), avant l'entrée en `executing`. */
+    check?: (action: ActionRow) => 'ok' | L03ErrorCode;
+}
+
+/** `userIds` comparés comme ensembles (12 §8.4 point 6) ; le reste chaîne pour chaîne. */
+function sameTarget(a: Readonly<Record<string, string | readonly string[]>>, b: Readonly<Record<string, string | readonly string[]>>): boolean {
+    const norm = (v: string | readonly string[]) => (typeof v === 'string' ? v : JSON.stringify([...new Set(v)].sort()));
+    const ka = Object.keys(a).sort();
+    const kb = Object.keys(b).sort();
+    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && norm(a[k]!) === norm(b[k]!));
+}
+
+/**
+ * L'action rangée est-elle du kind de la route ? `message.send` / `message.edit` : déclaration rangée lisible de ce
+ * kind ; autre kind ciblé : aucune déclaration rangée.
+ */
+export function targetedKindMatches(kind: TargetedKind, storedTextDeclaration: string | null): boolean {
+    if (kind === 'message.send' || kind === 'message.edit') {
+        return storedTextDeclaration !== null && parseTextDeclaration(storedTextDeclaration)?.kind === kind;
+    }
+    return storedTextDeclaration === null;
+}
+
+/** Point 6 du verrou : condensat de la cible annoncée, `refs` = sorties enregistrées, `target ∪ refs` = cible réelle. */
+export function checkTargetedCall(expectedDigest: string | undefined, call: TargetedCall, actions: readonly ActionRow[], after: readonly number[]): boolean {
+    if (expectedDigest === undefined || targetDigest(call.kind, call.target, call.argsRefs) !== expectedDigest) return false;
+    const argsRefs = call.argsRefs ?? {};
+    const refs = call.refs ?? {};
+    if (Object.keys(refs).length !== Object.keys(argsRefs).length) return false;
+    const effective: Record<string, string | readonly string[]> = { ...call.target };
+    for (const [field, target] of Object.entries(argsRefs)) {
+        const match = ARGS_REF.exec(target);
+        const given = refs[field];
+        if (!match || typeof given !== 'string' || Object.prototype.hasOwnProperty.call(call.target, field)) return false;
+        const m = Number(match[1]);
+        const exported = match[2] as 'id' | 'spaceId' | 'threadId' | 'peerId';
+        if (!after.includes(m)) return false;
+        const source = actions.find((a) => a.n === m);
+        const recorded = source && source.state === 'done' ? readOutput(source.output)?.[exported] : undefined;
+        if (recorded !== given) return false;
+        effective[field] = given;
+    }
+    return sameTarget(effective, call.routeTarget);
+}
 
 export interface ServerCallInput {
     tool: string;
@@ -63,6 +127,7 @@ export async function beginAgentAction(
     ref: PlanRef,
     kind: ActionKind,
     call?: ServerCallInput,
+    targeted?: TargetedCall,
 ): Promise<Result<LockedAction>> {
     // 1. Plan de cette conversation, de cet utilisateur, de cette org, proposé sous CETTE autorisation et par CE runtime.
     const plan = await ctx.db.aiActionPlan.findFirst({
@@ -96,8 +161,17 @@ export async function beginAgentAction(
         });
         if (!checked.ok) return err('action_not_accepted');
         effectiveArgs = checked.effectiveArgs;
+    } else if (kind === 'targeted') {
+        // 6. Cible engagée par le condensat, cible réelle de la requête, puis contrôle de la route (td).
+        if (!targeted || !checkTargetedCall(digest, targeted, actions, action.after)) return err('action_not_accepted');
+        // Kind de l'action rangée = kind de la route (relecture M6), explicitement, en plus du condensat : une action
+        // de message porte la déclaration de SON kind, toute autre action ciblée n'en porte aucune.
+        if (!targetedKindMatches(targeted.kind, action.textDeclaration)) return err('action_not_accepted');
+        const own = targeted.check ? targeted.check(action) : 'ok';
+        if (own !== 'ok') return err(own);
     } else if (digest !== undefined) {
-        // 5. Une action qui porte un condensat est un `server.call` : elle ne se joue pas par la création de salon.
+        // 5. Une action qui porte un condensat est un `server.call` (ou une action ciblée) : elle ne se joue pas par la
+        // création de salon.
         return err('action_not_accepted');
     }
 
