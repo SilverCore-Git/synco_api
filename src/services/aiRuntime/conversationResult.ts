@@ -63,6 +63,8 @@ export type L03ErrorCode =
     | 'action_output_missing'
     // PATCH /e2ee/messages/:id : le message visé n'est pas un m3 rt1: d'une délégation de ce même utilisateur vers ce runtime (12 §4.3, L15-rt)
     | 'not_agent_message'
+    // fichier de plus de 256 Kio demandé par `POST /e2ee/files/:fileId/download` (04 §4.3, relais CDN, L15-cdn)
+    | 'file_too_large'
     // artefacts (13 §5, L03j)
     | 'artifact_too_large'
     | 'artifact_exists'
@@ -114,6 +116,7 @@ export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     action_state_conflict: 409,
     action_output_missing: 409,
     not_agent_message: 409,
+    file_too_large: 413,
     artifact_too_large: 413,
     artifact_exists: 409,
     artifact_quota: 409,

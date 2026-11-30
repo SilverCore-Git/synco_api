@@ -13,6 +13,8 @@ describe('journaux du canal (04 §7)', () => {
         expect(runtimeChannelLogPath('/api/runtime/v1/e2ee/threads/cm3thread0001/messages?after=cm3m1&limit=5')).toBe('/api/runtime/v1/e2ee/threads/:id/messages');
         expect(runtimeChannelLogPath('/api/runtime/v1/e2ee/messages/cm3message0001?limit=0')).toBe('/api/runtime/v1/e2ee/messages/:id');
         expect(runtimeChannelLogPath('/api/runtime/v1/e2ee/threads/cm3thread0001/members')).toBe('/api/runtime/v1/e2ee/threads/:id/members');
+        // L15-cdn : ticket de lecture d'un fichier (relais CDN), l'identifiant du fichier n'est jamais journalisé.
+        expect(runtimeChannelLogPath('/api/runtime/v1/e2ee/files/cm3file0001/download')).toBe('/api/runtime/v1/e2ee/files/:id/download');
         expect(runtimeChannelLogPath('/api/runtime/v1/conversations/s1/tools/create_task/execute')).toBe('/api/runtime/v1/conversations/:id/tools/:id/execute');
         expect(runtimeChannelLogPath('/api/runtime/v1/users/u-1/sign-key')).toBe('/api/runtime/v1/users/:id/sign-key');
         expect(runtimeChannelLogPath('/api/runtime/v1/register')).toBe('/api/runtime/v1/register');

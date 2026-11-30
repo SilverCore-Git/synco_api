@@ -39,6 +39,8 @@ export interface Recorded {
     messageWrites: Array<{ op: 'send' | 'edit'; userId: string; input: Record<string, unknown> }>;
     /** Accès à un salon privé (`addThreadMembers` remplacé, L15-rt). */
     memberAdds: Array<{ userId: string; threadId: string; input: AddThreadMembersInput }>;
+    /** Tickets CDN `down` demandés au service remplacé (relais CDN, L15-cdn) : utilisateur, blob, durée en secondes. */
+    downloads: Array<{ userId: string; blobId: string; ttlSecs: number }>;
 }
 
 export interface TestDepsOptions {
@@ -53,6 +55,8 @@ export interface TestDepsOptions {
     realFeaturePolicy?: boolean;
     /** Statut d'échec imposé aux services d'écriture de messages et de membres (L15-rt). */
     writeFailureStatus?: number;
+    /** Blobs absents du disque (`signFileDownload` rend `null`). */
+    missingBlobs?: string[];
     /** Appelé au début de la modification remplacée, avant l'écriture (révision concurrente simulée, relecture M1). */
     beforeEdit?: (input: { id: string }) => void;
 }
@@ -90,7 +94,7 @@ export function permissiveSessionAuthorization(fake: FakeDb): RequestHandler {
 }
 
 export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { deps: ConversationDeps; recorded: Recorded } {
-    const recorded: Recorded = { notifications: [], statuses: [], pushes: [], uploads: [], threadEvents: [], envelopeResets: [], messageWrites: [], memberAdds: [] };
+    const recorded: Recorded = { notifications: [], statuses: [], pushes: [], uploads: [], threadEvents: [], envelopeResets: [], messageWrites: [], memberAdds: [], downloads: [] };
     const memberOf = (userId: string, orgId: string) =>
         fake.rows('orgMember').find((m) => m.userId === userId && m.organizationId === orgId);
     const orgOwner = (orgId: string) => fake.rows('organization').find((o) => o.id === orgId)?.ownerId;
@@ -207,6 +211,22 @@ export function makeTestDeps(fake: FakeDb, options: TestDepsOptions = {}): { dep
             const t = fake.rows('thread').find((r) => r.id === threadId);
             if (t) t.membersId = [...new Set([...((t.membersId as string[]) ?? []), ...input.userIds])];
             return { ok: true, data: { id: threadId } as unknown as Thread };
+        },
+        // Contrôle d'accès du vrai service réduit à ce que la base en mémoire sait : le propriétaire, ou un membre de l'espace.
+        async canReadStoredFile(userId, file) {
+            if (file.ownerId === userId) return true;
+            const space = fake.rows('workSpace').find((s) => s.id === file.workspaceId);
+            return !!space && ((space.membersId as string[]) ?? []).includes(userId);
+        },
+        async isCurrentSpaceMember(userId, spaceId) {
+            const space = fake.rows('workSpace').find((s) => s.id === spaceId);
+            return !!space && ((space.membersId as string[]) ?? []).includes(userId);
+        },
+        async signFileDownload(userId, file, ttlSecs) {
+            recorded.downloads.push({ userId, blobId: file.blobId, ttlSecs });
+            if (options.missingBlobs?.includes(file.blobId)) return null;
+            const row = fake.rows('storedFile').find((f) => f.id === file.id);
+            return { ticket: `sct1.test.${file.blobId}.sig`, expiresAt: fake.now().getTime() + ttlSecs * 1000, size: Number(row?.size ?? 0) };
         },
         async openUploadTransfer(userId, input) {
             recorded.uploads.push({ userId, input });
