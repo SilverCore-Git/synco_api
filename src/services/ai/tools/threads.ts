@@ -181,6 +181,24 @@ export const threadsTools: ToolSpec[] = [
             }),
     },
     {
+        // Catégorie 'client' : la clé du salon est scellée pour chaque nouveau membre, côté appareil (kind
+        // `thread.add_members`, 12 §4.2) ou, en mode autonome, par le worker du runtime sous une délégation qui
+        // porte l'entrée `thread:<id>` (`POST /e2ee/threads/:threadId/members`, L15-rt). Jamais `auto` (RP, PC86).
+        name: 'add_thread_members',
+        thirdPartyText: false,
+        domain: 'threads',
+        risk: 'RP',
+        defaultPolicy: 'ask',
+        keywords: ['salon', 'privé', 'ajouter', 'accès', 'membres', 'inviter', 'donner'],
+        core: false,
+        runtime: 'yes',
+        description: "Donner accès à un salon privé à des membres de l'organisation (la clé du salon est scellée pour chacun). "
+            + "1 à 100 membres ; un membre sans clé de chiffrement publiée fait échouer l'action. Utilise list_members pour connaître les identifiants.",
+        parameters: z.object({ threadId: id, userIds: z.array(id).min(1).max(100) }),
+        category: 'client',
+        mutating: true,
+    },
+    {
         name: 'remove_thread_members',
         thirdPartyText: true,
         untrusted: 'thread',
