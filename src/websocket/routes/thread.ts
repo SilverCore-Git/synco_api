@@ -1,4 +1,5 @@
 import { guardThreadWrite } from "@/services/keyRotation/keyRotationService.js";
+import { threadAccessReply } from "@/services/keyRotation/threadAccess.js";
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
@@ -141,12 +142,6 @@ export default (io: Server, socket: Socket) => {
                 }
             });
 
-            // Rotation des clés (docs/plan/14 §5.2) : un ancien client (sans `v: 2`) épinglerait K_n comme version 1 et
-            // afficherait « clé remplacée » : il reçoit `updateRequired` à la place de la clé, jamais K_n.
-            if (userThreadKey && userThreadKey.version >= 2 && v !== 2) {
-                return callback({ error: "Mise à jour de l'application requise pour ouvrir ce salon.", updateRequired: true });
-            }
-
             if (!userThreadKey) {
                 // Check if user is still a member of the thread
                 const thread = await prisma.thread.findUnique({
@@ -165,20 +160,8 @@ export default (io: Server, socket: Socket) => {
                 }
             }
 
-            callback({
-                encryptedKey: userThreadKey.encryptedKey,
-                // Version de la clé (14 §3.1) : toujours la courante, une seule copie par membre.
-                ...(v === 2 ? { version: userThreadKey.version } : {}),
-                // FC4 §2
-                creatorId: userThreadKey.creatorId,
-                commitment: userThreadKey.commitment,
-                signature: userThreadKey.signature,
-                // Synco AI (Q21, L03d) : enveloppe rt1 réinitialisée par un humain — une enveloppe
-                // épinglée qui disparaît ou change n'est jamais acceptée en silence.
-                envelopeResetAt: userThreadKey.envelopeResetAt?.toISOString() ?? null,
-                // Délégation dont le mandat couvre l'enveloppe courante (null : celle de creatorId).
-                envelopeDelegationId: userThreadKey.envelopeDelegationId ?? null,
-            });
+            // Rotation des clés (docs/plan/14 §5.2) : `updateRequired` pour un ancien client sur un salon renouvelé, `version` sinon.
+            callback(threadAccessReply(userThreadKey, v));
 
         } catch (error) {
             console.error("Erreur dans get-thread-access:", error);
