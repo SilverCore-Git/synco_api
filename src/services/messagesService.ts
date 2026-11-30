@@ -13,6 +13,7 @@ import { parsePlanHeader } from './aiRuntime/actionPlanSchemas.js';
 import { defaultConversationDeps } from './aiRuntime/conversationDeps.js';
 import { errorTag, makeCtx } from './aiRuntime/conversationResult.js';
 import { threadNonceAllowed } from './aiRuntime/textDeclaration.js';
+import { guardThreadWrite } from './keyRotation/keyRotationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 /**
@@ -131,6 +132,8 @@ export interface SendThreadMessageInput {
     transferOrigin?: TransferOriginInput;
     /** `"<planId>/<n>"` (12 §4.2) : même sens que l'en-tête `X-Synco-Plan` ; aucun effet sur les droits. */
     plan?: unknown;
+    /** Version de la clé du salon sous laquelle `content` est chiffré (14 §4.2) ; brute (non validée), absent = ancien client. */
+    keyVersion?: unknown;
 }
 
 /**
@@ -187,6 +190,10 @@ export async function sendThreadMessage(
         if (!replied) return writeFail(404, 'Message cité introuvable.', 'Message cité introuvable.');
     }
 
+    // Rotation des clés (14 §4.2) : aucune écriture sous une clé à renouveler ou retirée.
+    const guard = await guardThreadWrite(payload.threadId, payload.keyVersion);
+    if (!guard.ok) return writeFail(guard.status, guard.error, guard.error);
+
     const transferOrigin = await validateTransferOrigin(userId, payload.transferOrigin);
 
     const newMessage = await prisma.message.create({
@@ -197,6 +204,8 @@ export async function sendThreadMessage(
             iv: payload.iv,
             replyToId: payload.replyToId,
             nonce: payload.nonce,
+            // null = version 1 (14 §6) : un salon jamais renouvelé n'écrit rien de nouveau.
+            keyVersion: guard.version === 1 ? null : guard.version,
             transferId: transferOrigin?.kind === 'thread' ? transferOrigin.id : undefined,
             transferOriginDmMessageId: transferOrigin?.kind === 'dm' ? transferOrigin.id : undefined,
         },
@@ -217,6 +226,7 @@ export async function sendThreadMessage(
         nonce: newMessage.nonce,
         replyToId: newMessage.replyToId,
         replyMessage: newMessage.replyMessage,
+        keyVersion: newMessage.keyVersion,
         createdAt: newMessage.createdAt,
         sender,
     };
@@ -329,6 +339,8 @@ export interface EditThreadMessageInput {
      * condition (socket `edit-message`).
      */
     expectedIv?: string | null;
+    /** Version de la clé du salon sous laquelle `content` est rechiffré (14 §4.2) ; brute, absent = ancien client. */
+    keyVersion?: unknown;
 }
 
 /**
@@ -343,6 +355,10 @@ export async function editThreadMessage(userId: string, payload: EditThreadMessa
     // Un ex-membre réécrivait encore ses anciens messages (audit QA2).
     const editAccess = await requireThreadAccess(userId, message.threadId);
     if (!editAccess.ok) return writeFail(403, 'Interdit.', 'Interdit.');
+    // Rotation des clés (14 §4.2) : une modification rechiffre sous la version courante et met `keyVersion` à jour.
+    const guard = await guardThreadWrite(message.threadId, payload.keyVersion);
+    if (!guard.ok) return writeFail(guard.status, guard.error, guard.error);
+    const keyVersion = guard.version === 1 ? null : guard.version;
 
     const include = {
         sender: { select: { id: true, name: true, avatarUrl: true } },
@@ -353,12 +369,12 @@ export async function editThreadMessage(userId: string, payload: EditThreadMessa
         // `iv` est chiffré au repos (@encrypted) : un `where` sur lui ne correspond jamais. On compare l'iv déchiffré
         // lu plus haut, puis on écrit sous condition de `updatedAt` (en clair), qui change à chaque écriture.
         if (message.iv !== payload.expectedIv) return writeFail(409, 'Message modifié entre-temps.', 'Message modifié entre-temps.');
-        const { count } = await prisma.message.updateMany({ where: { id, updatedAt: message.updatedAt }, data: { content, iv, edited: true } });
+        const { count } = await prisma.message.updateMany({ where: { id, updatedAt: message.updatedAt }, data: { content, iv, edited: true, keyVersion } });
         if (count !== 1) return writeFail(409, 'Message modifié entre-temps.', 'Message modifié entre-temps.');
         updatedMessage = await prisma.message.findUnique({ where: { id }, include });
         if (!updatedMessage) return writeFail(404, 'Message non trouvé.', 'Message non trouvé.');
     } else {
-        updatedMessage = await prisma.message.update({ where: { id }, data: { content, iv, edited: true }, include });
+        updatedMessage = await prisma.message.update({ where: { id }, data: { content, iv, edited: true, keyVersion }, include });
     }
 
     io.to(`thread:${message.threadId}`).emit('edit-message', updatedMessage);

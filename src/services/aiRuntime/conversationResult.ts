@@ -44,6 +44,9 @@ export type L03ErrorCode =
     | 'envelope_not_set'
     // réinitialisation refusée : aucune nouvelle pose possible (runtime désappairé, aucune délégation active)
     | 'repose_unavailable'
+    // rotation des clés (14 §5.3, L21c) : écriture sous une clé à renouveler ou retirée
+    | 'key_rotation_required'
+    | 'key_rotated'
     // plans d'action et mode autonome (12 §14, L03g)
     | 'autonomy_required'
     | 'feature_not_allowed'
@@ -100,6 +103,8 @@ export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     envelope_exists: 409,
     no_default_category: 409,
     envelope_not_set: 409,
+    key_rotation_required: 409,
+    key_rotated: 409,
     repose_unavailable: 409,
     autonomy_required: 403,
     feature_not_allowed: 403,

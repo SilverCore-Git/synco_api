@@ -35,6 +35,23 @@ router.get('/:spaceId/key', async (req: Request, res: Response): Promise<void> =
       return;
     }
 
+    // `?version=n` (docs/plan/14 §5.2) : la copie de la version n si elle existe encore (anciennes versions sans
+    // maillon), sinon 404. Sans `version` : la plus récente, comme avant.
+    const wanted = req.query.version === undefined ? undefined : Number(req.query.version);
+    if (wanted !== undefined && (!Number.isSafeInteger(wanted) || wanted < 1)) {
+      res.status(400).json({ error: 'invalid_body' });
+      return;
+    }
+    if (wanted !== undefined) {
+      const old = await prisma.workspaceKey.findUnique({ where: { workspaceId_userId_version: { workspaceId: spaceId, userId, version: wanted } } });
+      if (!old) {
+        res.status(404).json({ error: 'Key not found' });
+        return;
+      }
+      res.json(old);
+      return;
+    }
+
     // Get the latest version of the key for this user
     const key = await prisma.workspaceKey.findFirst({
       where: { workspaceId: spaceId, userId },
@@ -205,6 +222,12 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
 
     if (!keys || !Array.isArray(keys) || typeof version !== 'number') {
       res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
+    // Rotation ancienne manière (docs/plan/14 §5.2) : refusée pour une version ≥ 2 quand l'espace a déjà un maillon ;
+    // les clients à jour ne passent que par /api/e2ee/key-rotations.
+    if (version >= 2 && await prisma.e2eeKeyChainLink.findFirst({ where: { kind: 'space', ref: spaceId }, select: { ref: true } })) {
+      res.status(409).json({ error: 'key_rotated' });
       return;
     }
     // FC4 §2 : enveloppe optionnelle (absente pour un compte pas encore

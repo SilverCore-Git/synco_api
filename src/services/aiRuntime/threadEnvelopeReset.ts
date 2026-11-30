@@ -93,6 +93,10 @@ export async function resetRuntimeThreadEnvelope(
     // une seule réponse (`forbidden`), pour n'ouvrir aucun oracle d'existence ni de nature du salon.
     if (!ID_PATTERN.test(threadId) || (await threadOrg(ctx, threadId)) !== orgId) return err('forbidden');
     if (!(await ctx.deps.requireThreadAccess(userId, threadId)).ok) return err('forbidden');
+    // Rotation des clés (docs/plan/14 §5.2) : l'enveloppe `rt1` ne concerne que la version 1 ; sur un salon renouvelé,
+    // elle n'existe plus sur aucune copie.
+    const renewed = await ctx.db.thread.findUnique({ where: { id: threadId }, select: { keyVersion: true } });
+    if (renewed && renewed.keyVersion >= 2) return err('key_rotated');
 
     const keys = await ctx.db.threadKey.findMany({
         where: { threadId, creatorId: { startsWith: RT1_PREFIX } },

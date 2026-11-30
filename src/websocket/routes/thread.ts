@@ -1,3 +1,4 @@
+import { guardThreadWrite } from "@/services/keyRotation/keyRotationService.js";
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
@@ -110,7 +111,7 @@ const getUser = async (userId: string) => {
 
 export default (io: Server, socket: Socket) => {
 
-    socket.on("get-thread-access", async ({ threadId }: { threadId: string }, callback: (res: any) => void) => {
+    socket.on("get-thread-access", async ({ threadId, v }: { threadId: string, v?: number }, callback: (res: any) => void) => {
 
         try {
 
@@ -140,6 +141,12 @@ export default (io: Server, socket: Socket) => {
                 }
             });
 
+            // Rotation des clés (docs/plan/14 §5.2) : un ancien client (sans `v: 2`) épinglerait K_n comme version 1 et
+            // afficherait « clé remplacée » : il reçoit `updateRequired` à la place de la clé, jamais K_n.
+            if (userThreadKey && userThreadKey.version >= 2 && v !== 2) {
+                return callback({ error: "Mise à jour de l'application requise pour ouvrir ce salon.", updateRequired: true });
+            }
+
             if (!userThreadKey) {
                 // Check if user is still a member of the thread
                 const thread = await prisma.thread.findUnique({
@@ -160,6 +167,8 @@ export default (io: Server, socket: Socket) => {
 
             callback({
                 encryptedKey: userThreadKey.encryptedKey,
+                // Version de la clé (14 §3.1) : toujours la courante, une seule copie par membre.
+                ...(v === 2 ? { version: userThreadKey.version } : {}),
                 // FC4 §2
                 creatorId: userThreadKey.creatorId,
                 commitment: userThreadKey.commitment,
@@ -264,9 +273,14 @@ export default (io: Server, socket: Socket) => {
             // pas encore migré), bornée si présente.
             if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
                 || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) return;
+            // Rotation des clés (14 §4.1, §4.4) : la copie partagée est celle de la version courante ; pendant une
+            // rotation exigée, partager l'ancienne clé est une écriture refusée.
+            const state = await prisma.thread.findUnique({ where: { id: threadId }, select: { keyVersion: true } });
+            const guard = await guardThreadWrite(threadId, state?.keyVersion ?? 1);
+            if (!guard.ok) return;
             const created = await prisma.threadKey.createMany({
                 data: [{
-                    threadId, userId: targetUserId, encryptedKey,
+                    threadId, userId: targetUserId, version: guard.version, encryptedKey,
                     creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
                 }],
                 skipDuplicates: true,

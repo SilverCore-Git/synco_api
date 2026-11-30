@@ -9,6 +9,7 @@ import { io } from '@/websocket/ws.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForSpace } from '@/services/aiRuntime/delegationService.js';
+import { purgeRotationRows, requireRotationsOp, spaceRequirements, threadRequirements } from '@/services/keyRotation/keyRotationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 export interface CreateSpaceMetaInput {
@@ -191,9 +192,14 @@ export async function updateSpaceMembers(userId: string, spaceId: string, input:
         await tx.thread.updateMany({ where: { workspaceId: spaceId, isPrivate: false }, data: { membersId: next } });
         // Création uniquement : une copie existante n'est jamais remplacée
         // (audit QW5, même règle que /key/share et distribute-thread-keys).
+        // Rotation des clés (14 §3.1) : les copies partagées sont celles de la version COURANTE de chaque salon.
+        const versions = new Map((await tx.thread.findMany({
+            where: { id: { in: submittedKeys.map((t) => t.threadId) } }, select: { id: true, keyVersion: true },
+        })).map((t) => [t.id, t.keyVersion]));
         await tx.threadKey.createMany({
             data: submittedKeys.flatMap((threadKeys) =>
                 threadKeys.keys.map((k) => ({
+                    version: versions.get(threadKeys.threadId) ?? 1,
                     userId: k.userId,
                     encryptedKey: k.encryptedKey,
                     threadId: threadKeys.threadId,
@@ -273,7 +279,15 @@ export async function leaveSpace(userId: string, spaceId: string): Promise<Servi
         prisma.thread.findMany({ where: { workspaceId: spaceId, membersId: { has: userId } }, select: { id: true, membersId: true } }),
     ]);
 
+    // Rotation des clés (docs/plan/14 §4.1, départ volontaire) : créée dans la même transaction.
+    const spaceThreadIds = (await prisma.thread.findMany({ where: { workspaceId: spaceId }, select: { id: true } })).map(t => t.id);
+    const rotations = requireRotationsOp(prisma, [
+        ...(await spaceRequirements([spaceId], [userId], 'member_left')),
+        ...(await threadRequirements(spaceThreadIds, [userId], 'member_left')),
+    ]);
+
     await prisma.$transaction([
+        ...(rotations ? [rotations] : []),
         prisma.workSpace.update({ where: { id: spaceId }, data: { membersId } }),
         ...categories.map(c => prisma.category.update({ where: { id: c.id }, data: { membersId: c.membersId.filter(id => id !== userId) } })),
         ...threads.map(t => prisma.thread.update({ where: { id: t.id }, data: { membersId: t.membersId.filter(id => id !== userId) } })),
@@ -329,7 +343,11 @@ export async function deleteSpace(userId: string, spaceId: string, options: { de
         await prisma.folder.deleteMany({ where: { workspaceId: spaceId } });
     }
 
+    const spaceThreadRows = await prisma.thread.findMany({ where: { workspaceId: spaceId }, select: { id: true } });
     await prisma.workSpace.delete({ where: { id: spaceId } });
+    // Pas de @relation (14 §9) : rotations, copies préparées et maillons de l'espace et de ses salons.
+    for (const ref of spaceThreadRows) await purgeRotationRows('thread', ref.id);
+    await purgeRotationRows('space', spaceId);
     return ok(null);
 }
 

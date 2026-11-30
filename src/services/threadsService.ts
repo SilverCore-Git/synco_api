@@ -7,6 +7,7 @@ import { io } from '@/websocket/ws.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForThread } from '@/services/aiRuntime/delegationService.js';
+import { guardThreadWrite, purgeRotationRows, requireRotationsOp, threadRequirements } from '@/services/keyRotation/keyRotationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import type { Thread } from '@/types/types.js';
 
@@ -155,6 +156,8 @@ export async function deleteThread(userId: string, threadId: string, options: { 
     }
 
     await prisma.thread.delete({ where: { id: threadId } });
+    // Pas de @relation (14 §9) : ses rotations, copies préparées et maillons partent avec lui.
+    await purgeRotationRows('thread', threadId);
 
     if (orgIdToEmit) io.to(`org:${orgIdToEmit}`).emit('thread:deleted', { threadId, orgId: orgIdToEmit });
     return ok(null);
@@ -182,9 +185,12 @@ export async function removeThreadMembers(userId: string, threadId: string, user
     if (userIds.includes(existing.ownerId)) return fail(400, 'Le propriétaire du salon ne peut pas en être retiré');
 
     const removed = new Set(userIds);
+    // Rotation des clés (docs/plan/14 §4.1) : calculée avant la suppression des copies, créée dans la même transaction.
+    const requirements = await threadRequirements([threadId], userIds, 'member_removed');
     const thread = await prisma.$transaction(async (tx) => {
         // Relu dans la transaction : un retrait concurrent n'écrase pas l'autre.
         const fresh = await tx.thread.findUnique({ where: { id: threadId }, select: { membersId: true, writersId: true } });
+        await requireRotationsOp(tx, requirements);
         await tx.threadKey.deleteMany({ where: { threadId, userId: { in: userIds } } });
         return tx.thread.update({
             where: { id: threadId },
@@ -224,6 +230,8 @@ export interface AddThreadMembersInput {
      * complète de la ThreadKey de l'utilisateur ; la route `POST /api/threads/:id/members` ne les accepte pas
      * (`creatorId` = l'appelant).
      */
+    /** Version de la clé scellée (14 §4.2) ; brute, absent = ancien client. L'ajout est une écriture : refusé pendant une rotation exigée. */
+    keyVersion?: unknown;
     keys?: Array<{ userId: string; encryptedKey: string; commitment?: string; signature?: string; creatorId?: string; envelopeDelegationId?: string }>;
 }
 
@@ -255,6 +263,10 @@ export async function addThreadMembers(userId: string, threadId: string, input: 
         : null;
     if (!ownKey) return fail(403, "Vous devez être membre de ce salon et en détenir la clé pour y donner l'accès");
 
+    // Rotation des clés (14 §4.2) : les clés scellées le sont en version courante, jamais sous une clé à renouveler.
+    const guard = await guardThreadWrite(threadId, input.keyVersion);
+    if (!guard.ok) return fail(guard.status, guard.error);
+
     const userIds = [...new Set(input.userIds)];
     if (userIds.includes(userId)) return fail(400, 'Vous ne pouvez pas vous ajouter vous-même à ce salon');
     const keys = input.keys ?? [];
@@ -284,7 +296,7 @@ export async function addThreadMembers(userId: string, threadId: string, input: 
         });
         await tx.threadKey.createMany({
             data: keys.map(k => ({
-                threadId, userId: k.userId, encryptedKey: k.encryptedKey, creatorId: k.creatorId ?? userId,
+                threadId, userId: k.userId, encryptedKey: k.encryptedKey, version: guard.version, creatorId: k.creatorId ?? userId,
                 commitment: k.commitment ?? null, signature: k.signature ?? null, envelopeDelegationId: k.envelopeDelegationId ?? null,
             })),
             skipDuplicates: true,

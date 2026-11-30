@@ -7,6 +7,9 @@ import { canActOnMember, svcFail, svcOk } from '@/services/roleService.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForSpace, revokeDelegations } from '@/services/aiRuntime/delegationService.js';
+import {
+  requireRotationsOp, spaceRequirements, threadRequirements, type RotationReason,
+} from '@/services/keyRotation/keyRotationService.js';
 
 /**
  * Révocation d'appartenance — un seul chemin pour l'expulsion d'une
@@ -27,7 +30,7 @@ const without = (ids: string[], userIds: Set<string>) => ids.filter(id => !userI
  * de ses salons (privés compris — même règle que /leave), clés de salon et
  * d'espace, puis éviction des rooms `space:` et `thread:`.
  */
-export async function revokeSpaceMembership(spaceId: string, userIds: string[]): Promise<void> {
+export async function revokeSpaceMembership(spaceId: string, userIds: string[], reason: RotationReason = 'space_removed'): Promise<void> {
   if (userIds.length === 0) return;
   const removed = new Set(userIds);
 
@@ -48,7 +51,15 @@ export async function revokeSpaceMembership(spaceId: string, userIds: string[]):
     t.membersId.some(id => removed.has(id)) || t.writersId.some(id => removed.has(id))
   );
 
+  // Rotation des clés (docs/plan/14 §4.1) : l'espace et chaque salon où un retiré avait une copie, calculés AVANT
+  // la suppression des copies et créés DANS la même transaction (aucune écriture sous l'ancienne clé entre-temps).
+  const rotations = requireRotationsOp(prisma, [
+    ...(await spaceRequirements([spaceId], userIds, reason)),
+    ...(await threadRequirements(threads.map(t => t.id), userIds, reason)),
+  ]);
+
   await prisma.$transaction([
+    ...(rotations ? [rotations] : []),
     prisma.workSpace.update({
       where: { id: spaceId },
       data: { membersId: without(space.membersId, removed) },
@@ -85,7 +96,7 @@ export async function revokeSpaceMembership(spaceId: string, userIds: string[]):
  * et tout ce qui en découlait (espaces, salons, clés, agenda, flux iCal,
  * tickets CDN), puis évince ses sockets de toutes les rooms de l'org.
  */
-export async function revokeOrgMembership(orgId: string, orgMemberId: string, userId: string): Promise<void> {
+export async function revokeOrgMembership(orgId: string, orgMemberId: string, userId: string, reason: RotationReason = 'member_removed'): Promise<void> {
   const inOrg = { OR: [{ organizationId: orgId }, { workspace: { orgId } }] };
   const removed = new Set([userId]);
 
@@ -101,7 +112,15 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
   const memberSpaces = spaces.filter(s => s.membersId.includes(userId));
   const touchedThreads = threads.filter(t => t.membersId.includes(userId) || t.writersId.includes(userId));
 
+  // Rotation des clés (14 §4.1, PC116) : toutes les clés détenues (espaces, salons privés et publics de l'accueil),
+  // créées dans la même transaction ; le renouvellement est paresseux (§4.5).
+  const rotations = requireRotationsOp(prisma, [
+    ...(await spaceRequirements(spaces.map(s => s.id), [userId], reason)),
+    ...(await threadRequirements(threads.map(t => t.id), [userId], reason)),
+  ]);
+
   await prisma.$transaction([
+    ...(rotations ? [rotations] : []),
     prisma.orgMember.delete({ where: { id: orgMemberId } }),
     // L'OrgKey survivante ré-inscrivait le socket à la room de l'org (L4).
     prisma.orgKey.deleteMany({ where: { userId, orgId } }),
@@ -186,7 +205,7 @@ export async function kickMember(userId: string, orgId: string, kickedId: string
   }
 
   // Révocation complète, identique à un départ (audits QA2 / QW3).
-  await revokeOrgMembership(orgId, kickedId, targetMember.userId);
+  await revokeOrgMembership(orgId, kickedId, targetMember.userId, 'member_removed');
   io.to(`org:${orgId}`).emit('member:kicked', { orgId, memberId: kickedId });
   return svcOk({ message: "L'utilisateur a été expulsé avec succès." });
 }

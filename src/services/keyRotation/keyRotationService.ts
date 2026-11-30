@@ -123,7 +123,12 @@ export async function guardThreadWrite(threadId: string, keyVersion: unknown): P
 /** Écriture sous la clé d'un espace (fichier ou dossier chiffré par `resolveFileKek`). */
 export async function guardSpaceWrite(spaceId: string, keyVersion: unknown): Promise<WriteGuard> {
     const top = await prisma.workspaceKey.aggregate({ where: { workspaceId: spaceId }, _max: { version: true } });
-    const current = top._max.version ?? 1;
+    // Espace sans aucune copie de clé (jamais initialisée) : rien à renouveler, la règle ne s'applique pas encore.
+    if (top._max.version === null) {
+        const parsed = parseKeyVersion(keyVersion);
+        return parsed.ok ? { ok: true, version: parsed.version ?? 1 } : { ok: false, status: 400, error: 'invalid_body' };
+    }
+    const current = top._max.version;
     const pending = await prisma.e2eeKeyRotation.findFirst({
         where: { kind: 'space', ref: spaceId, fromVersion: current, completedAt: null },
         select: { id: true },

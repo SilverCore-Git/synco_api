@@ -276,7 +276,7 @@ export async function defaultAccountDeletionDeps(): Promise<AccountDeletionDeps>
             const outcome = await calendar.disconnectConnection(connection.userId, connection.organizationId, connection.id);
             if (!outcome.ok) throw new Error(`calendar_${outcome.status}`);
         },
-        revokeMembership: (orgId, orgMemberId, userId) => membership.revokeOrgMembership(orgId, orgMemberId, userId),
+        revokeMembership: (orgId, orgMemberId, userId) => membership.revokeOrgMembership(orgId, orgMemberId, userId, 'account_deleted'),
         deleteSupportNotifications: (userId) => support.deleteSupportNotificationsForCreator(userId),
         log: (step, error) => console.error(`[accountDeletion] étape ${step} :`, error instanceof Error ? error.message : error),
     };

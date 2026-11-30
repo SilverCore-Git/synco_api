@@ -9,6 +9,7 @@ import { emitFileEvent } from './fileEvents.js';
 import { fileManager, toFileResponse } from './FileManager.js';
 import { openTransferWithQuota } from './storageQuota.js';
 import { resolveUploadTarget, type UploadTargetInput } from './uploadTarget.js';
+import { guardSpaceWrite, guardThreadWrite } from '@/services/keyRotation/keyRotationService.js';
 import { recordPlanUploadFinalized } from '@/services/aiRuntime/actionPlanHeader.js';
 
 /**
@@ -144,6 +145,24 @@ async function open(
     return ticketFor(result.transfer);
 }
 
+/**
+ * Rotation des clés (14 §4.2) : `keyVersion` d'un fichier de salon (pièce jointe d'un message) ou d'espace contrôlé par
+ * la même règle que les messages — refus `409 key_rotation_required` / `key_rotated`, `400 invalid_body`.
+ */
+async function guardTransferKey(target: { messageId?: string | null; workspaceId?: string | null }, keyVersion: unknown): Promise<void> {
+    let guard;
+    if (target.messageId) {
+        const message = await prisma.message.findUnique({ where: { id: target.messageId }, select: { threadId: true } });
+        if (!message) return;
+        guard = await guardThreadWrite(message.threadId, keyVersion);
+    } else if (target.workspaceId) {
+        guard = await guardSpaceWrite(target.workspaceId, keyVersion);
+    } else {
+        return;
+    }
+    if (!guard.ok) throw new TransferError(guard.status, guard.error);
+}
+
 /** Ouvre l'envoi d'un nouveau fichier. */
 export async function openCreateTransfer(ownerId: string, input: CreateTransferInput): Promise<TransferTicket> {
     validateContent(input);
@@ -157,6 +176,7 @@ export async function openCreateTransfer(ownerId: string, input: CreateTransferI
 
     const target = await resolveUploadTarget(ownerId, input, input.size);
     if (!target.ok) throw new TransferError(target.status, target.error);
+    await guardTransferKey(input, input.keyVersion);
 
     return open(ownerId, target.maxStorage, {
         fileId: randomUUID(),
@@ -191,6 +211,7 @@ export async function openReplaceTransfer(ownerId: string, fileId: string, input
     if (!rights.ok) throw new TransferError(rights.status, rights.error);
     // Le droit d'abord, puis l'état : le refus ne révèle rien à qui ne peut pas écrire.
     if (input.expectedBlobId && file.blobId !== input.expectedBlobId) throw new TransferError(409, 'file_changed');
+    await guardTransferKey(file, input.keyVersion);
 
     return open(ownerId, rights.maxStorage, {
         fileId,

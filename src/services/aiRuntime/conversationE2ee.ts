@@ -47,6 +47,8 @@ export interface RuntimeThreadMessage {
     iv: string | null;
     replyToId: string | null;
     edited: boolean;
+    /** Version de la clé du salon (14 §4.2) ; `null` = 1. */
+    keyVersion: number | null;
     createdAt: string;
     updatedAt: string;
 }
@@ -86,7 +88,7 @@ export async function readThreadMessages(
         take: limit,
         select: {
             id: true, threadId: true, senderId: true, content: true, nonce: true, iv: true, replyToId: true,
-            edited: true, createdAt: true, updatedAt: true,
+            edited: true, keyVersion: true, createdAt: true, updatedAt: true,
         },
     });
     return ok({
@@ -99,6 +101,7 @@ export async function readThreadMessages(
             iv: m.iv ?? null,
             replyToId: m.replyToId ?? null,
             edited: !!m.edited,
+            keyVersion: m.keyVersion ?? null,
             createdAt: m.createdAt.toISOString(),
             updatedAt: m.updatedAt.toISOString(),
         })),
