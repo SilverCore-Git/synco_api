@@ -350,7 +350,10 @@ export async function editThreadMessage(userId: string, payload: EditThreadMessa
     } as const;
     let updatedMessage;
     if (payload.expectedIv !== undefined) {
-        const { count } = await prisma.message.updateMany({ where: { id, iv: payload.expectedIv }, data: { content, iv, edited: true } });
+        // `iv` est chiffré au repos (@encrypted) : un `where` sur lui ne correspond jamais. On compare l'iv déchiffré
+        // lu plus haut, puis on écrit sous condition de `updatedAt` (en clair), qui change à chaque écriture.
+        if (message.iv !== payload.expectedIv) return writeFail(409, 'Message modifié entre-temps.', 'Message modifié entre-temps.');
+        const { count } = await prisma.message.updateMany({ where: { id, updatedAt: message.updatedAt }, data: { content, iv, edited: true } });
         if (count !== 1) return writeFail(409, 'Message modifié entre-temps.', 'Message modifié entre-temps.');
         updatedMessage = await prisma.message.findUnique({ where: { id }, include });
         if (!updatedMessage) return writeFail(404, 'Message non trouvé.', 'Message non trouvé.');
