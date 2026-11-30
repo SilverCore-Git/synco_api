@@ -128,6 +128,8 @@ const nonce = (): string => `rt_${Date.now()}`;
 export async function postRuntimeThreadMessage(s: Scope, threadId: string, body: RuntimeSendMessageBody): Promise<Result<{ id: string; threadId: string }>> {
     // L'auteur avant tout : le runtime n'écrit jamais un message qui se présenterait comme humain (400).
     if (checkRuntimeMessageIv(body.iv, s.conv.delegationId, null) === 'invalid_body') return err('invalid_body');
+    // Un envoi est toujours la révision 0 (une révision passe par le `PATCH`).
+    if (readM3Header(body.iv)?.rev !== 0) return err('invalid_body');
     const g = await gate(s, RUNTIME_SEND_TOOL, body.leaseEpoch);
     if (!g.ok) return g;
     const scope = await threadInScope(s, threadId, 'READ');

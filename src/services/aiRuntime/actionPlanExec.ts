@@ -18,7 +18,7 @@ import {
 import type { PlanRef } from './actionPlanSchemas.js';
 import { AbortTx, err, errorTag, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { ID_PATTERN } from './conversationValidation.js';
-import { targetDigest } from './textDeclaration.js';
+import { parseTextDeclaration, targetDigest } from './textDeclaration.js';
 import type { L03ErrorCode } from './conversationResult.js';
 
 /**
@@ -66,6 +66,17 @@ function sameTarget(a: Readonly<Record<string, string | readonly string[]>>, b: 
     const ka = Object.keys(a).sort();
     const kb = Object.keys(b).sort();
     return ka.length === kb.length && ka.every((k, i) => k === kb[i] && norm(a[k]!) === norm(b[k]!));
+}
+
+/**
+ * L'action rangée est-elle du kind de la route ? `message.send` / `message.edit` : déclaration rangée lisible de ce
+ * kind ; autre kind ciblé : aucune déclaration rangée.
+ */
+export function targetedKindMatches(kind: TargetedKind, storedTextDeclaration: string | null): boolean {
+    if (kind === 'message.send' || kind === 'message.edit') {
+        return storedTextDeclaration !== null && parseTextDeclaration(storedTextDeclaration)?.kind === kind;
+    }
+    return storedTextDeclaration === null;
 }
 
 /** Point 6 du verrou : condensat de la cible annoncée, `refs` = sorties enregistrées, `target ∪ refs` = cible réelle. */
@@ -153,6 +164,9 @@ export async function beginAgentAction(
     } else if (kind === 'targeted') {
         // 6. Cible engagée par le condensat, cible réelle de la requête, puis contrôle de la route (td).
         if (!targeted || !checkTargetedCall(digest, targeted, actions, action.after)) return err('action_not_accepted');
+        // Kind de l'action rangée = kind de la route (relecture M6), explicitement, en plus du condensat : une action
+        // de message porte la déclaration de SON kind, toute autre action ciblée n'en porte aucune.
+        if (!targetedKindMatches(targeted.kind, action.textDeclaration)) return err('action_not_accepted');
         const own = targeted.check ? targeted.check(action) : 'ok';
         if (own !== 'ok') return err(own);
     } else if (digest !== undefined) {

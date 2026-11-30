@@ -23,6 +23,9 @@ const DB_ = 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e';
 const DAY = 86_400_000;
 const TD: string = textDecl.declarationCases[0].segment;
 const TD_OTHER: string = textDecl.declarationCases[1].segment;
+/** Déclarations de `message.edit` (salon fixé, puis message venu par `argsRefs`). */
+const TD_EDIT: string = textDecl.declarationCases[2].segment;
+const TD_EDIT_REFS: string = textDecl.declarationCases[3].segment;
 const CMID = '5f1e2d3c-4b5a-4968-8776-655443322110';
 const ivOf = (o: { author?: string; rev?: number; td?: string | null; cmid?: string } = {}) => {
     const base = `m3.AAECAwQFBgcICQoL.${o.cmid ?? CMID}.${o.author ?? `rt1:${DA}`}.c2lnbmF0dXJl.${o.rev ?? 0}`;
@@ -169,6 +172,18 @@ describe('POST /e2ee/threads/:threadId/messages — message m3 rt1: d’une acti
         expect(action(1).state).toBe('pending');
     });
 
+    test('M6 : action dont la déclaration rangée est d’un autre kind (message.edit) → 403 ; envoi en révision ≠ 0 → 400', async () => {
+        // Condensat d'envoi, mais déclaration rangée d'une modification, recopiée telle quelle dans l'iv.
+        seedPlan([{ n: 1, digest: SEND_DIGEST, td: TD_EDIT }]);
+        const epoch = await lease();
+        const post = (iv: string) => call(url(`/e2ee/threads/${W.T1}/messages`), 'POST', A, sendBody(epoch, { iv }));
+        expect((await post(ivOf({ td: TD_EDIT }))).body).toEqual({ error: 'action_not_accepted' });
+        action(1).textDeclaration = TD;
+        expect((await post(ivOf({ rev: 1 }))).body).toEqual({ error: 'invalid_body' });
+        expect(recorded.messageWrites).toHaveLength(0);
+        expect(action(1).state).toBe('pending');
+    });
+
     test('portée et mode : hors délégation, autre org, plan absent, délégation plan, outil refusé, bail', async () => {
         seedPlan([{ n: 1, digest: SEND_DIGEST }]);
         const epoch = await lease();
@@ -201,22 +216,22 @@ describe('PATCH /e2ee/messages/:messageId — révision rt1: d’un message de l
     const seedAgentMessage = (iv = ivOf(), senderId: string = W.A) =>
         String(fake.seed('message', { threadId: W.T1, senderId, content: 'x', nonce: 'n', iv, replyToId: null, edited: false }).id);
     const editBody = (epoch: number, target: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-        ({ leaseEpoch: epoch, content: 'djI=', iv: ivOf({ rev: 1 }), plan: plan(), target, ...extra });
+        ({ leaseEpoch: epoch, content: 'djI=', iv: ivOf({ rev: 1, td: TD_EDIT }), plan: plan(), target, ...extra });
 
     test('même clientMsgId, rev + 1, td rangé : modifié, action done', async () => {
         const id = seedAgentMessage();
-        seedPlan([{ n: 1, digest: targetDigest('message.edit', { messageId: id }) }]);
+        seedPlan([{ n: 1, digest: targetDigest('message.edit', { messageId: id }), td: TD_EDIT }]);
         const epoch = await lease();
         const r = await call(url(`/e2ee/messages/${id}`), 'PATCH', A, editBody(epoch, { messageId: id }));
         expect(r.status).toBe(200);
         expect(r.body).toEqual({ id, threadId: W.T1 });
-        expect(fake.rows('message').find((m) => m.id === id)!.iv).toBe(ivOf({ rev: 1 }));
+        expect(fake.rows('message').find((m) => m.id === id)!.iv).toBe(ivOf({ rev: 1, td: TD_EDIT }));
         expect(action(1).state).toBe('done');
     });
 
     test('message écrit à la main, ou par une autre délégation : 409 not_agent_message, action failed', async () => {
         const human = seedAgentMessage('m2.AAECAwQFBgcICQoL.c1.c2ln');
-        seedPlan([{ n: 1, digest: targetDigest('message.edit', { messageId: human }) }]);
+        seedPlan([{ n: 1, digest: targetDigest('message.edit', { messageId: human }), td: TD_EDIT }]);
         const epoch = await lease();
         expect((await call(url(`/e2ee/messages/${human}`), 'PATCH', A, editBody(epoch, { messageId: human }))).body).toEqual({ error: 'not_agent_message' });
         expect(action(1).state).toBe('failed');
@@ -225,10 +240,20 @@ describe('PATCH /e2ee/messages/:messageId — révision rt1: d’un message de l
 
     test('rev non consécutive ou autre clientMsgId : refusé, rien n’est écrit', async () => {
         const id = seedAgentMessage();
-        seedPlan([{ n: 1, digest: targetDigest('message.edit', { messageId: id }) }]);
+        seedPlan([{ n: 1, digest: targetDigest('message.edit', { messageId: id }), td: TD_EDIT }]);
         const epoch = await lease();
-        expect((await call(url(`/e2ee/messages/${id}`), 'PATCH', A, editBody(epoch, { messageId: id }, { iv: ivOf({ rev: 2 }) }))).body).toEqual({ error: 'invalid_body' });
+        expect((await call(url(`/e2ee/messages/${id}`), 'PATCH', A, editBody(epoch, { messageId: id }, { iv: ivOf({ rev: 2, td: TD_EDIT }) }))).body).toEqual({ error: 'invalid_body' });
         expect(recorded.messageWrites).toHaveLength(0);
+    });
+
+    test('M6 : action de modification dont la déclaration rangée est un message.send → 403, rien n’est écrit', async () => {
+        const id = seedAgentMessage();
+        seedPlan([{ n: 1, digest: targetDigest('message.edit', { messageId: id }), td: TD }]);
+        const epoch = await lease();
+        expect((await call(url(`/e2ee/messages/${id}`), 'PATCH', A, editBody(epoch, { messageId: id }, { iv: ivOf({ rev: 1 }) }))).body)
+            .toEqual({ error: 'action_not_accepted' });
+        expect(recorded.messageWrites).toHaveLength(0);
+        expect(action(1).state).toBe('pending');
     });
 
     test('message venu par argsRefs : refs = sortie enregistrée, sinon 403', async () => {
@@ -236,10 +261,10 @@ describe('PATCH /e2ee/messages/:messageId — révision rt1: d’un message de l
         const refsDigest = targetDigest('message.edit', {}, { messageId: '$1.id' });
         seedPlan([
             { n: 1, digest: SEND_DIGEST, state: 'done', output: { id, threadId: W.T1 } },
-            { n: 2, digest: refsDigest, after: [1] },
+            { n: 2, digest: refsDigest, after: [1], td: TD_EDIT_REFS },
         ]);
         const epoch = await lease();
-        const body = (refs: Record<string, string>) => ({ ...editBody(epoch, {}), plan: plan(2), argsRefs: { messageId: '$1.id' }, refs });
+        const body = (refs: Record<string, string>) => ({ ...editBody(epoch, {}, { iv: ivOf({ rev: 1, td: TD_EDIT_REFS }) }), plan: plan(2), argsRefs: { messageId: '$1.id' }, refs });
         const other = seedAgentMessage();
         expect((await call(url(`/e2ee/messages/${other}`), 'PATCH', A, body({ messageId: other }))).body).toEqual({ error: 'action_not_accepted' });
         expect((await call(url(`/e2ee/messages/${id}`), 'PATCH', A, body({ messageId: id }))).status).toBe(200);
