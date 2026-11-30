@@ -158,7 +158,9 @@ const READ_TOOLS: ToolSpec[] = [
     },
     {
         // Catégorie 'client' : le contenu est chiffré de bout en bout, le serveur ne le lit jamais. L'appareil
-        // télécharge, déchiffre et rend le texte avec la `version` à rappeler dans update_text_file.
+        // télécharge, déchiffre et rend le texte avec la `version` à rappeler dans update_text_file. Le worker du
+        // runtime le lit par le relais CDN du superviseur (`POST /e2ee/files/:fileId/download`, L15-cdn) : fichier
+        // d'espace de l'org, 256 Kio au plus, clé d'espace déléguée ; jamais une pièce jointe de MP ni de support.
         name: 'read_file',
         thirdPartyText: true,
         untrusted: 'file',
@@ -167,8 +169,8 @@ const READ_TOOLS: ToolSpec[] = [
         defaultPolicy: 'auto',
         keywords: ['lire', 'contenu', 'fichier', 'texte', 'ouvrir', 'read'],
         core: false,
-        runtime: 'device_only',
-        description: "Lire le contenu d'un fichier texte (déchiffré sur l'appareil de l'utilisateur). Le résultat contient `version` : "
+        runtime: 'yes',
+        description: "Lire le contenu d'un fichier texte d'un espace (déchiffré chez l'utilisateur, jamais par le serveur). Le résultat contient `version` : "
             + "garde-la pour update_text_file. maxBytes borne la lecture (256 Kio au plus) ; `truncated` signale un fichier plus long. "
             + "Utilise list_files pour connaître les identifiants.",
         parameters: z.object({ fileId: id, maxBytes: z.number().int().min(1).max(262144).optional() }),
