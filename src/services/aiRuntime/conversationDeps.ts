@@ -54,6 +54,28 @@ export interface SessionStatusSocketPayload {
 /** Ouverture d'un envoi CDN : ticket, ou statut HTTP de l'erreur métier (`TransferError`). */
 export type UploadTransferResult = { ok: true; ticket: TransferTicket } | { ok: false; status: number };
 
+/** Fichier stocké vu du canal du runtime (relais CDN, 04 §4.3) : ce qu'il faut pour contrôler l'accès et signer un ticket. */
+export interface StoredFileForRuntime {
+    id: string;
+    ownerId: string | null;
+    orgId: string | null;
+    workspaceId: string | null;
+    messageId: string | null;
+    dmMessageId: string | null;
+    taskId: string | null;
+    folderId: string | null;
+    supportMessageId: string | null;
+    supportTicketId: string | null;
+    blobId: string;
+}
+
+/** Ticket de téléchargement CDN signé pour un blob (`size` = taille stockée relevée au moment de l'émission). */
+export interface FileDownloadTicket {
+    ticket: string;
+    expiresAt: number;
+    size: number;
+}
+
 /** Liste fermée des fonctionnalités à politique d'org (12 §11.1, L03h). */
 export type { PolicyFeature } from './featurePolicyContract.js';
 import type { PolicyFeature } from './featurePolicyContract.js';
@@ -85,6 +107,13 @@ export interface ConversationDeps {
     createThread(creator: ThreadCreator, target: ThreadTarget, body: CreateThreadBody): Promise<ServiceResult<CreatedThread>>;
     /** Ouverture d'envoi CDN : MÊME service que `POST /api/cdn/transfers/uploads` (`openCreateTransfer`). */
     openUploadTransfer(userId: string, input: CreateTransferInput): Promise<UploadTransferResult>;
+    /** Accès en lecture à un fichier stocké : MÊME contrôle que `GET /api/cdn/meta/:id` (`canAccessStoredFile`, READ). */
+    canReadStoredFile(userId: string, file: StoredFileForRuntime): Promise<boolean>;
+    /**
+     * Ticket CDN `down` de `ttlSecs` secondes pour le blob du fichier (même signature que `GET /api/cdn/meta/:id`),
+     * lié à sa taille et à sa date de modification ; `null` si le blob est absent du disque.
+     */
+    signFileDownload(userId: string, file: StoredFileForRuntime, ttlSecs: number): Promise<FileDownloadTicket | null>;
     /** `thread:key-envelope-reset` sur les salles données (mêmes salles que `thread:created`). */
     emitThreadEnvelopeReset(rooms: string[], payload: ThreadEnvelopeResetPayload): Promise<void>;
     /**
@@ -215,6 +244,17 @@ export const defaultConversationDeps: ConversationDeps = {
     async isFeatureAllowed(orgId, userId, feature, db) {
         const { isFeatureAllowed } = await import('./featurePolicy.js');
         return isFeatureAllowed(db ?? (await import('@/lib/prisma.js')).prisma, orgId, userId, feature, new Date());
+    },
+    async canReadStoredFile(userId, file) {
+        return (await import('@/cdn/fileAccess.js')).canAccessStoredFile(userId, file, 'READ');
+    },
+    async signFileDownload(userId, file, ttlSecs) {
+        const { fileManager } = await import('@/cdn/FileManager.js');
+        const { signDownloadTicket } = await import('@/cdn/cdnTickets.js');
+        const blob = await fileManager.statBlob(file.blobId);
+        if (!blob) return null;
+        const signed = signDownloadTicket({ fid: file.blobId, sub: userId, size: blob.size, mtimeNs: blob.mtimeNs, ttlSecs });
+        return { ticket: signed.ticket, expiresAt: signed.expiresAt, size: blob.size };
     },
     async openUploadTransfer(userId, input) {
         const { openCreateTransfer, TransferError } = await import('@/cdn/cdnTransfers.js');

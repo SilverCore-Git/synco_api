@@ -29,6 +29,7 @@ import {
     runtimeEditMessageSchema,
     runtimeSendMessageSchema,
 } from '@/services/aiRuntime/runtimeMessages.js';
+import { openRuntimeFileDownload, runtimeFileDownloadSchema } from '@/services/aiRuntime/runtimeFiles.js';
 import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
 
 /**
@@ -51,6 +52,7 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
  *   POST   /e2ee/threads/:threadId/key-envelope/repose      S    reposer l'enveloppe rt1 après une réinitialisation (Q21, L03d)
  *   GET    /e2ee/threads/envelope-resets?limit=&cursor=     S    réinitialisations rt1 en attente de nouvelle pose (PC31, L03f)
  *   POST   /e2ee/cdn/uploads                                S+A  ouvrir un envoi CDN (outil create_file, L03b)
+ *   POST   /e2ee/files/:fileId/download                     S+A  ticket CDN `down` (60 s) d'un fichier d'espace ≤ 256 Kio (relais CDN, L15-cdn)
  *
  * Les deux routes d'écriture réutilisent EXACTEMENT les services des routes HTTP de l'utilisateur
  * (threadCreationService.createThread, cdnTransfers.openCreateTransfer) avec l'utilisateur de
@@ -282,6 +284,24 @@ export function createRuntimeE2eeRouter(deps: ConversationDeps = defaultConversa
             res.status(201).json(r.value);
         } catch (error) {
             console.error('[runtime] POST /e2ee/cdn/uploads:', errorTag(error));
+            res.status(500).json({ error: 'internal' });
+        }
+    });
+
+    // Relais CDN, étape 2 (10 §4.3) : ticket de téléchargement d'un fichier d'espace ; le contenu ne passe pas par l'API.
+    router.post('/e2ee/files/:fileId/download', deps.sessionAuthorization, async (req: Request, res: Response) => {
+        try {
+            const a = await authorize(req, res);
+            if (!a) return;
+            const rt = getRuntimeContext(req);
+            const fileId = String(req.params.fileId);
+            const body = runtimeFileDownloadSchema.safeParse(rt.body);
+            if (!ID_PATTERN.test(fileId) || !body.success) return sendRuntimeError(res, 'invalid_body');
+            const r = await openRuntimeFileDownload(a.ctx, a.conv, rt.runtimeId, fileId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.status(200).json(r.value);
+        } catch (error) {
+            console.error('[runtime] POST /e2ee/files/:fileId/download:', errorTag(error));
             res.status(500).json({ error: 'internal' });
         }
     });

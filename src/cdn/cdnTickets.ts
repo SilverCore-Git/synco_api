@@ -83,15 +83,22 @@ export function signUploadTicket(input: { tid: string; fid: string; sub: string;
     return { ticket, expiresAt: exp * 1000 };
 }
 
+/** Durée d'un ticket de téléchargement : celle demandée (relais CDN du runtime, 60 s), jamais au-delà du défaut de 15 min, au moins 1 s. */
+export function downloadTicketTtl(ttlSecs?: number): number {
+    if (ttlSecs === undefined || !Number.isFinite(ttlSecs)) return DOWNLOAD_TICKET_TTL_SECS;
+    return Math.max(1, Math.min(Math.floor(ttlSecs), DOWNLOAD_TICKET_TTL_SECS));
+}
+
 /**
  * `size` et `mtimeNs` décrivent le blob au moment de l'émission
  * (fs.stat({ bigint: true })) : si le fichier change ensuite, le CDN répond
  * 409 file_changed au lieu de mélanger deux versions.
+ * `ttlSecs` (facultatif, plafonné à 15 min) raccourcit la durée du ticket.
  */
-export function signDownloadTicket(input: { fid: string; sub: string; size: number; mtimeNs: bigint }): SignedTicket {
+export function signDownloadTicket(input: { fid: string; sub: string; size: number; mtimeNs: bigint; ttlSecs?: number }): SignedTicket {
     const config = cdnConfig();
     const iat = nowSecs();
-    const exp = iat + DOWNLOAD_TICKET_TTL_SECS;
+    const exp = iat + downloadTicketTtl(input.ttlSecs);
     const ticket = signClaims({
         op: 'down', tid: randomUUID(), fid: input.fid, sub: input.sub, iat, exp,
         size: input.size, mtime: input.mtimeNs.toString(),

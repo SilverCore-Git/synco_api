@@ -75,6 +75,13 @@ const MODELS: Record<string, ModelDef> = {
     organization: { defaults: () => ({ features: [], activeModules: {} }), uniques: [['id']] },
     orgMember: { defaults: () => ({}), uniques: [['id'], ['organizationId', 'userId']] },
     workSpace: { defaults: () => ({ membersId: [] }), uniques: [['id']] },
+    storedFile: {
+        defaults: () => ({
+            orgId: null, workspaceId: null, messageId: null, dmMessageId: null, taskId: null, folderId: null,
+            supportMessageId: null, supportTicketId: null, keyVersion: 1,
+        }),
+        uniques: [['id']],
+    },
     thread: {
         defaults: () => ({
             organizationId: null, workspaceId: null, membersId: [], isPrivate: false, isReadOnly: false, writersId: [],

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createPrivateKey, createPublicKey, verify } from 'crypto';
 import vectors from './testdata/cdn-ticket-vectors.json' with { type: 'json' };
-import { isValidGeometry, MAX_PARTS, MIN_PART_SIZE, signClaims, type DownloadClaims, type UploadClaims } from './cdnTickets.js';
+import { downloadTicketTtl, DOWNLOAD_TICKET_TTL_SECS, isValidGeometry, MAX_PARTS, MIN_PART_SIZE, signClaims, type DownloadClaims, type UploadClaims } from './cdnTickets.js';
 
 /**
  * Vecteurs partagés avec synco_cdn (copie de synco_cdn/tests/vectors/tickets.json,
@@ -36,6 +36,14 @@ describe('tickets CDN', () => {
         const signed = Buffer.from(`${prefix}.${kid}.${payload}`);
         expect(verify(null, Buffer.concat([Buffer.from('synco-cdn-ticket\0', 'latin1'), signed]), publicKey, Buffer.from(signature, 'base64url'))).toBe(true);
         expect(verify(null, signed, publicKey, Buffer.from(signature, 'base64url'))).toBe(false);
+    });
+
+    test('durée d\'un ticket de téléchargement : 15 min par défaut, plus courte sur demande, jamais plus longue', () => {
+        expect(downloadTicketTtl()).toBe(DOWNLOAD_TICKET_TTL_SECS);
+        expect(downloadTicketTtl(60)).toBe(60);
+        expect(downloadTicketTtl(DOWNLOAD_TICKET_TTL_SECS + 1)).toBe(DOWNLOAD_TICKET_TTL_SECS);
+        expect(downloadTicketTtl(0)).toBe(1);
+        expect(downloadTicketTtl(Number.NaN)).toBe(DOWNLOAD_TICKET_TTL_SECS);
     });
 
     test('géométrie : mêmes bornes que le CDN', () => {

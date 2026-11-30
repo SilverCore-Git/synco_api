@@ -25,7 +25,7 @@ const CHANNEL_STATIC_SEGMENTS = new Set([
     'users', 'sign-key', 'conversations', 'lease', 'transcript', 'inbox', 'tools', 'execute', 'push', 'e2ee',
     'threads', 'messages', 'search-index', 'workspace', 'members', 'keys', 'cdn', 'uploads', 'key-envelope',
     'authorizations', 'repose', 'envelope-resets', 'plans', 'artifacts', 'agent-result',
-    'web-guard', 'names', 'web-provider',
+    'web-guard', 'names', 'web-provider', 'files', 'download',
 ]);
 
 /** Insensible à la casse, comme le routage Express (`/API/Runtime/V1/…` atteint le canal). */
