@@ -1653,3 +1653,21 @@ type-check : 4 erreurs préexistantes, aucune de plus. `bun test` : 1559 réussi
 
 ### **Reste ouvert**
 Test `toolRegistry.test.ts` à adapter par l'orchestrateur ; `ToolResultBody.vue` garde une branche en dur pour `list_members`.
+
+## L21c — corrections après revue crypto (rotation des clés), 2026-12-01
+
+### **Fait**
+- PC118 : verrou de ligne (updateMany qui touche Thread / WorkSpace.keyEpoch, nouvelle colonne) pris EN PREMIER par chaque
+  retrait (transactions interactives), chaque écriture chiffrée et le commit (compare-and-set de Thread.keyVersion).
+- PC119 : destinataires et complétude du commit = détenteurs ∩ accès actuel (`currentAccess`, pur).
+- I1/I2 : garde et écriture dans une transaction (messages socket et REST, CDN à la finalisation, distribute-thread-keys,
+  search-index, PATCH /spaces/:id/members) ; claim 404 interrupteur coupé ; ancienne route de clé d'espace refusée sous rotation.
+- PC120 : le retiré sort des appels LiveKit (`evictFromCalls`) ; suppression de compte bloquée si la révocation échoue.
+
+### **Vérifications**
+type-check : 4 erreurs préexistantes. `bun test` sans base : 1240 réussis, 41 échecs de chargement `DATABASE_URL` (attendus).
+Tests de base écrits, non lancés (schéma pas encore poussé) : `keyRotationRace.db.test.ts` (deux ordres de course, PC119, I4,
+garde de messagesService, updateSpaceMembers).
+
+### **Reste ouvert**
+`prisma db push` par l'utilisateur, puis tests de base ; recette LiveKit (sortie de salle réelle).
