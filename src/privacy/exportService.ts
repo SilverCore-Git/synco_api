@@ -18,12 +18,14 @@ import { collectExport } from './subjectData.js';
  */
 
 export const EXPORT_TTL_DAYS = 7;
+/** Effacement d'un export après son téléchargement (catalogue `privacy.exports`, suppression anticipée). */
+export const EXPORT_AFTER_DOWNLOAD_MS = 24 * 60 * 60 * 1000;
 export const EXPORT_PENDING_LIMIT = 1;
 export const EXPORTS_PER_DAY = 3;
 export const EXPORT_MAX_BYTES = 40 * 1024 * 1024;
 const STALE_PENDING_MS = 2 * 60_000;
 
-export type ExportErrorCode = 'already_running' | 'too_many' | 'not_found';
+export type ExportErrorCode = 'already_running' | 'too_many' | 'not_found' | 'expired';
 
 export class ExportRefused extends Error {
     constructor(readonly code: ExportErrorCode) {
@@ -75,8 +77,11 @@ export async function startExport(deps: ExportDeps, userId: string, requestId: s
     const now = deps.now();
     const pending = await db.privacyExport.count({ where: { userId, status: 'PENDING' } });
     if (pending >= EXPORT_PENDING_LIMIT) throw new ExportRefused('already_running');
-    const lastDay = await db.privacyExport.count({ where: { userId, createdAt: { gte: new Date(now.getTime() - DAY_MS) } } });
-    if (lastDay >= EXPORTS_PER_DAY) throw new ExportRefused('too_many');
+    // Quota personnel : seulement les exports demandés par la personne ; ceux lancés par l'équipe pour une demande n'y comptent pas.
+    if (requestId === null) {
+        const lastDay = await db.privacyExport.count({ where: { userId, requestId: null, createdAt: { gte: new Date(now.getTime() - DAY_MS) } } });
+        if (lastDay >= EXPORTS_PER_DAY) throw new ExportRefused('too_many');
+    }
     const row = await db.privacyExport.create({ data: { userId, requestId, createdAt: now } });
     return { id: row.id };
 }
@@ -134,10 +139,17 @@ export interface ExportView {
     errorCode: string | null;
 }
 
+/** Un export de plus de 7 jours, ou téléchargé il y a plus de 24 h, n'est plus servi, même si la purge a du retard (PC124). */
+export function isExpired(row: { createdAt: Date; downloadedAt: Date | null }, now: Date): boolean {
+    if (now.getTime() - row.createdAt.getTime() >= EXPORT_TTL_DAYS * DAY_MS) return true;
+    return row.downloadedAt !== null && now.getTime() - row.downloadedAt.getTime() >= EXPORT_AFTER_DOWNLOAD_MS;
+}
+
 /** Un export n'est lisible que par son propriétaire ; pour tout autre, « introuvable ». */
 export async function getExport(db: Db, userId: string, exportId: string, options: { download: boolean }, now: Date): Promise<{ view: ExportView; archive: string | null }> {
     const row = await db.privacyExport.findUnique({ where: { id: exportId } });
     if (!row || row.userId !== userId) throw new ExportRefused('not_found');
+    if (isExpired(row, now)) throw new ExportRefused('expired');
     const view: ExportView = {
         id: row.id,
         status: row.status,
@@ -151,9 +163,9 @@ export async function getExport(db: Db, userId: string, exportId: string, option
     return { view, archive: row.archive };
 }
 
-export async function listOwnExports(db: Db, userId: string): Promise<ExportView[]> {
-    const rows = await db.privacyExport.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 10, select: { id: true, status: true, createdAt: true, sizeBytes: true, errorCode: true } });
-    return rows.map((row) => ({
+export async function listOwnExports(db: Db, userId: string, now: Date): Promise<ExportView[]> {
+    const rows = await db.privacyExport.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 10, select: { id: true, status: true, createdAt: true, downloadedAt: true, sizeBytes: true, errorCode: true } });
+    return rows.filter((row) => !isExpired(row, now)).map((row) => ({
         id: row.id,
         status: row.status,
         createdAt: row.createdAt.toISOString(),

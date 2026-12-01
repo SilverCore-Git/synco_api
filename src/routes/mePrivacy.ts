@@ -59,7 +59,7 @@ export function createMePrivacyRouter(deps: PrivacyRouteDeps): Router {
     }));
 
     router.get('/export', wrap(async (_req, res, userId) => {
-        res.json({ exports: await listOwnExports(await deps.db(), userId) });
+        res.json({ exports: await listOwnExports(await deps.db(), userId, deps.now()) });
     }));
 
     /** Sans `?download=1` : l'état seulement ; avec : l'archive (et l'export sera effacé 24 h après). */

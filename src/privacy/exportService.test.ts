@@ -110,7 +110,7 @@ describe('export asynchrone', () => {
         await generateExport(deps(), id);
         expect(await code(getExport(fake.asDb(), 'bob', id, { download: true }, fake.now()))).toBe('not_found');
         expect(await code(getExport(fake.asDb(), 'bob', 'inconnu', { download: false }, fake.now()))).toBe('not_found');
-        expect(await listOwnExports(fake.asDb(), 'bob')).toEqual([]);
+        expect(await listOwnExports(fake.asDb(), 'bob', fake.now())).toEqual([]);
     });
 
     test('le téléchargement marque l\'export (effacé 24 h après) ; la simple consultation non', async () => {
@@ -157,5 +157,33 @@ describe('export asynchrone', () => {
         await generateExport(broken, id);
         expect(fake.rows('privacyExport')[0]).toMatchObject({ status: 'FAILED', errorCode: 'P1001', archive: null });
         expect(JSON.stringify(fake.rows('privacyExport')[0])).not.toContain('LEAK');
+    });
+
+    test('PC124 : une archive de plus de 7 jours ou téléchargée il y a plus de 24 h n\'est plus servie, même si la purge est en retard', async () => {
+        const { id } = await startExport(deps(), 'alice', null);
+        await generateExport(deps(), id);
+        fake.advance(8 * DAY_MS);
+        expect(await code(getExport(fake.asDb(), 'alice', id, { download: true }, fake.now()))).toBe('expired');
+        expect(await listOwnExports(fake.asDb(), 'alice', fake.now())).toEqual([]);
+        // L'export d'un autre reste « introuvable », jamais « expiré » (pas d'indice sur l'existence).
+        expect(await code(getExport(fake.asDb(), 'bob', id, { download: true }, fake.now()))).toBe('not_found');
+    });
+
+    test('PC124 : téléchargée il y a plus de 24 h', async () => {
+        const { id } = await startExport(deps(), 'alice', null);
+        await generateExport(deps(), id);
+        await getExport(fake.asDb(), 'alice', id, { download: true }, fake.now());
+        fake.advance(23 * 3_600_000);
+        expect(await code(getExport(fake.asDb(), 'alice', id, { download: true }, fake.now()))).toBe('no_error');
+        fake.advance(2 * 3_600_000);
+        expect(await code(getExport(fake.asDb(), 'alice', id, { download: true }, fake.now()))).toBe('expired');
+    });
+
+    test('un export lancé pour une demande ne consomme pas le quota personnel', async () => {
+        for (let i = 0; i < EXPORTS_PER_DAY + 1; i++) {
+            const { id } = await startExport(deps(), 'alice', 'req-1');
+            await generateExport(deps(), id);
+        }
+        expect(await code(startExport(deps(), 'alice', null))).toBe('no_error');
     });
 });

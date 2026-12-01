@@ -11,6 +11,7 @@ import {
 import { AccountDeletionRefused, defaultAccountDeletionDeps, deleteAccount, type AccountDeletionDeps } from './accountDeletion.js';
 import { replayTombstones } from './tombstoneReplay.js';
 import { SUBJECT_FILE_ACTIONS } from './adminLog.js';
+import { EXPORT_AFTER_DOWNLOAD_MS } from './exportService.js';
 import {
     DAY_MS,
     NO_RESULT,
@@ -519,8 +520,6 @@ const privacyAdminLogTask: PurgeTask = {
     },
 };
 
-/** Effacement d'un export après son téléchargement (catalogue `privacy.exports`, suppression anticipée). */
-export const EXPORT_AFTER_DOWNLOAD_MS = 24 * HOUR_MS;
 
 /** Exports : 7 jours après la création, 24 h après le téléchargement. */
 const privacyExportsTask: PurgeTask = {

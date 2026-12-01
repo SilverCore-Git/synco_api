@@ -75,7 +75,7 @@ export function respondError(res: Response, error: unknown): void {
     } else if (error instanceof RetentionRefused) {
         res.status(RETENTION_STATUS[error.code] ?? 400).json({ error: error.code });
     } else if (error instanceof ExportRefused) {
-        res.status(error.code === 'too_many' ? 429 : error.code === 'not_found' ? NOT_FOUND : 409).json({ error: error.code });
+        res.status(error.code === 'too_many' ? 429 : error.code === 'not_found' ? NOT_FOUND : error.code === 'expired' ? 410 : 409).json({ error: error.code });
     } else {
         console.error('[adminPrivacy]', error instanceof Error ? error.name : 'error');
         res.status(500).json({ error: 'internal_error' });
