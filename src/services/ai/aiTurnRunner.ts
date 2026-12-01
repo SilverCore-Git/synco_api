@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { toolRegistry, getToolSpec } from './toolRegistry.js';
 import { messagesForModel } from './untrusted.js';
 import { shouldAutoExecute } from './toolSpec.js';
-import { getAgentSystemPrompt } from '@/utils/aiPrompt.js';
+import { assemblePrompt } from '@/ai/prompt/assemble.js';
 import type { ProviderAdapter, UsageInfo } from './providerAdapters/types.js';
 import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
 import { isRuntimeOnlyTool } from './toolManifest.js';
@@ -18,6 +18,22 @@ function safeJsonParse(text: string): any {
         return {};
     }
 }
+
+/** Prompt du régime `server` : source unique `src/ai/prompt` (15 §5), manifeste complet donc aucun outil à la demande. */
+const serverSystemPrompt = (effort: 'low' | 'medium' | 'high' = 'medium'): string =>
+    assemblePrompt({
+        role: 'parent',
+        regime: 'server',
+        toolFormat: 'native',
+        mode: null,
+        effort,
+        profile: null,
+        hasDeferredTools: false,
+        subagentsAllowed: false,
+        resources: 0,
+        dmExcerpts: 0,
+        memoriesInjected: 0,
+    });
 
 // Mode navigateur (fournisseurs pilotés par le serveur) : jamais d'outil propre au runtime (domaine `web`).
 const toolManifest = toolRegistry.filter((t) => !isRuntimeOnlyTool(t)).map((t) => ({
@@ -63,7 +79,7 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             for await (const ev of ctx.adapter.createCompletion({
                 apiKey: ctx.apiKey,
                 modelId: ctx.modelId,
-                systemPrompt: getAgentSystemPrompt(ctx.reasoningEffort),
+                systemPrompt: serverSystemPrompt(ctx.reasoningEffort),
                 messages: messagesForModel(messages),
                 tools: toolManifest,
             })) {

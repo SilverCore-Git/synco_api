@@ -16,6 +16,7 @@
     "build": "bun build ./src/index.ts --outdir ./dist --minify --sourcemap=external --target=node --format=esm",
     "start": "bun dist/index.js",
     "test": "bun test",
+    "ai:prompt": "bun src/ai/prompt/generate.ts",
     "email:preview": "bun scripts/email-preview.ts",
     "privacy:page": "bun scripts/privacy-page.ts",
     "privacy:search-index-backfill": "bun scripts/privacy-search-index-backfill.ts",
