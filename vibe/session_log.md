@@ -1683,3 +1683,6 @@ type-check : 4 erreurs préexistantes. `bun test` avec base : 1954 réussis, 0 �
 
 ### **Reste ouvert**
 Les lignes consommées sont purgées après 7 jours (`INBOX_RETENTION_MS`) : un plan repris au-delà perd ses phases anciennes. Recherche serveur de membres (MemberPicker) : décision utilisateur.
+
+### L22 (suite) — PC121 : recherche de membres côté serveur
+`GET /api/orgs/:orgId/members/search?q=` (`orgMemberSearch.ts`, `routes/orgMemberSearch.ts`, monté avant `orgsRouter`) : membre de l'org requis, q 2 à 64 caractères, lots de 500 triés par id, filtre normalisé (minuscules, sans accents) sur nom, e-mail, pseudo après déchiffrement, 8 résultats, 10 lots au plus (5 000 membres, `truncated`), 30 requêtes / 10 s par utilisateur. `bun test` : 1961 réussis ; mutation du contrôle d'appartenance détectée. Au-delà de 5 000 membres : index aveugle (option A).
