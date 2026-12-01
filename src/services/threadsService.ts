@@ -157,6 +157,9 @@ export async function deleteThread(userId: string, threadId: string, options: { 
     }
 
     await prisma.thread.delete({ where: { id: threadId } });
+    // Index de recherche du salon : `threadId` n'est pas une relation, donc rien ne le supprime en cascade (lot R7).
+    // Aucune clé client nécessaire : le salon entier disparaît.
+    await prisma.encryptedSearchIndex.deleteMany({ where: { threadId } });
     // Pas de @relation (14 §9) : ses rotations, copies préparées et maillons partent avec lui.
     await purgeRotationRows('thread', threadId);
 
