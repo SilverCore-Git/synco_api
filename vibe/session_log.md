@@ -1671,3 +1671,15 @@ garde de messagesService, updateSpaceMembers).
 
 ### **Reste ouvert**
 `prisma db push` par l'utilisateur, puis tests de base ; recette LiveKit (sortie de salle réelle).
+
+## L22 — plan_result d'appareil servis à la reprise, 2026-12-01
+
+### **Fait**
+- `GET /plans/:planId/device-results` : renvoie `{ results: [{ phase, value }] }` (trames gcm1 scellées telles que déposées), propriétaire seulement (conversation, utilisateur, org du chemin, même contrôle que `GET /plans/:planId`). Lecture des lignes de boîte `plan_result` de la conversation (plafond 200), tri par plan en mémoire car `payload` est chiffré.
+- Action `executing` sans action prête : déjà couverte, la maintenance (`interruptActionPlans`) libère le claim expiré, passe l'action en `unknown_outcome` et réveille la conversation ; aucun changement.
+
+### **Vérifications**
+type-check : 4 erreurs préexistantes. `bun test` avec base : 1954 réussis, 0 échec. Mutations (plan non contrôlé, filtre planId, filtre conversation) : toutes détectées.
+
+### **Reste ouvert**
+Les lignes consommées sont purgées après 7 jours (`INBOX_RETENTION_MS`) : un plan repris au-delà perd ses phases anciennes. Recherche serveur de membres (MemberPicker) : décision utilisateur.
