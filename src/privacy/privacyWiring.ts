@@ -8,6 +8,7 @@ import type { PurgeOpsDeps } from './manualPurge.js';
 import { defaultMessenger } from './privacyMessenger.js';
 import type { EraseDeps, RequestDeps } from './privacyRequests.js';
 import type { PurgeTask } from './purgeEngine.js';
+import type { StudyDeps } from './sizeStudy.js';
 
 /**
  * Dépendances de production des routes RGPD (R3, R4). Chargement paresseux : importer les routeurs
@@ -22,6 +23,8 @@ export interface PrivacyRouteDeps {
     requests(): Promise<RequestDeps>;
     erase(): Promise<EraseDeps>;
     exports(): Promise<ExportDeps>;
+    /** Étude de taille précise (PC125) : client SANS extension de chiffrement en production. */
+    study(): Promise<StudyDeps>;
     /** Lance une génération après la réponse (jamais bloquante ; les erreurs sont absorbées). */
     schedule(task: () => Promise<void>): void;
     superAdminId(): string;
@@ -65,6 +68,10 @@ export function defaultPrivacyRouteDeps(): PrivacyRouteDeps {
         async exports() {
             const database = await db();
             return { db: database, now, messenger: await defaultMessenger(database) };
+        },
+        async study() {
+            const [{ plainClient }, { studySource }, { randomUUID }] = await Promise.all([import('./plainPrisma.js'), import('./sizeStudy.js'), import('node:crypto')]);
+            return { db: await db(), source: studySource(plainClient()), now, holder: randomUUID() };
         },
         schedule(task) {
             setImmediate(() => {

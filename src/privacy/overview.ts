@@ -3,6 +3,7 @@ import { DATA_CATALOG } from './catalog.js';
 import type { DataType } from './catalogTypes.js';
 import { delegateOf, inChunks, orgColumnOf } from './modelAccess.js';
 import { DAY_MS, resolveRetention, type PurgeTask } from './purgeEngine.js';
+import { latestStudyTotals } from './sizeStudy.js';
 
 /**
  * Tableau de bord des données (R3, C2 §5 et §6) : agrégats, surveillance des purges, alertes.
@@ -34,12 +35,18 @@ export interface OverviewItem {
     /** Avec `orgId` : lignes de cette org (comptées en direct) ; `null` si le type n'est pas rattaché à une org. */
     orgRows?: number | null;
     orgEstimatedBytes?: number | null;
+    /** Totaux EXACTS de la dernière étude de taille (PC125), s'il y en a une ; `preciseExact` faux = clé composée, estimation. */
+    preciseRows?: number;
+    preciseBytes?: number;
+    preciseExact?: boolean;
 }
 
 export interface Overview {
     orgId: string | null;
     measuredAt: string | null;
     totals: { estimatedBytes: number; fileBytes: number };
+    /** Dernière étude de taille terminée (totaux exacts globaux), `null` si aucune. */
+    study: { id: string; finishedAt: string } | null;
     items: OverviewItem[];
 }
 
@@ -52,6 +59,7 @@ export async function buildOverview(db: Db, orgId: string | null): Promise<Overv
         : [];
     const byType = new Map(snapshots.map((snapshot) => [snapshot.dataTypeId, snapshot]));
 
+    const study = await latestStudyTotals(db);
     const base = await inChunks(CATALOG, ORG_COUNT_CHUNK, async (entry): Promise<OverviewItem> => {
         const snapshot = byType.get(entry.id);
         const plan = entry.retention.days === undefined ? null : await resolveRetention(db, entry.id);
@@ -70,6 +78,12 @@ export async function buildOverview(db: Db, orgId: string | null): Promise<Overv
             measuredAt: snapshot?.measuredAt.toISOString() ?? null,
             nextDeletionAt: snapshot?.oldestAt && days !== null ? new Date(snapshot.oldestAt.getTime() + days * DAY_MS).toISOString() : null,
         };
+        const precise = study?.results[entry.id];
+        if (precise) {
+            item.preciseRows = precise.rows;
+            item.preciseBytes = precise.bytes;
+            item.preciseExact = precise.exact;
+        }
         if (orgId !== null) {
             const columns = entry.models.map((model) => ({ model, column: orgColumnOf(model) }));
             if (columns.length === 0 || columns.some((entryColumn) => entryColumn.column === null)) {
@@ -93,7 +107,7 @@ export async function buildOverview(db: Db, orgId: string | null): Promise<Overv
         estimatedBytes: base.reduce((sum, item) => sum + (orgId === null ? (item.estimatedBytes ?? 0) : (item.orgEstimatedBytes ?? 0)), 0),
         fileBytes: Number(files._sum.size ?? 0n),
     };
-    return { orgId, measuredAt: latest?.measuredAt.toISOString() ?? null, totals, items: base };
+    return { orgId, measuredAt: latest?.measuredAt.toISOString() ?? null, totals, study: study ? { id: study.id, finishedAt: study.finishedAt } : null, items: base };
 }
 
 // ───────────────────────── Surveillance des purges ─────────────────────────

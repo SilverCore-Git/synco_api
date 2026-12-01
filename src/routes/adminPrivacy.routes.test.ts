@@ -37,6 +37,9 @@ const SENSITIVE: Array<[string, string, unknown?]> = [
     ['PUT', '/retention/ai.actionPlans/orgs/o1', { days: 60, reason: 'raison' }],
     ['DELETE', '/retention/ai.actionPlans', { reason: 'raison' }],
     ['DELETE', '/retention/ai.actionPlans/orgs/o1', { reason: 'raison' }],
+    ['POST', '/size-study'],
+    ['GET', '/size-study'],
+    ['POST', '/size-study/cancel'],
     ['GET', '/requests'],
     ['POST', '/requests', { type: 'ACCESS', channel: 'EMAIL', subjectUserId: 'alice' }],
     ['GET', '/requests/r1'],
@@ -178,6 +181,23 @@ describe('flux complet : demande, fiche 48 h, export, effacement, journal', () =
         expect((await api.call('referent', 'GET', `${P}/requests/inconnue`)).status).toBe(404);
         expect((await api.call('referent', 'POST', `${P}/requests`, { type: 'X', channel: 'EMAIL', subjectUserId: 'alice' })).status).toBe(400);
         expect((await api.call('referent', 'PATCH', `${P}/requests/inconnue`, { status: 'DONE' })).status).toBe(404);
+    });
+});
+
+describe('étude de taille précise (PC125)', () => {
+    test('lancer, suivre, annuler : référent seulement ; une seule à la fois ; journalisé', async () => {
+        const started = await api.call('referent', 'POST', `${P}/size-study`);
+        expect(started.status).toBe(202);
+        expect((await api.call('referent', 'POST', `${P}/size-study`)).status).toBe(409);
+        const running = (await api.call('referent', 'GET', `${P}/size-study`)).body as { study: { status: string } };
+        expect(running.study.status).toBe('RUNNING');
+        expect((await api.call('admin', 'GET', `${P}/size-study`)).status).toBe(403);
+        expect((await api.call('referent', 'POST', `${P}/size-study/cancel`)).status).toBe(202);
+        await bench.flush();
+        const done = (await api.call('referent', 'GET', `${P}/size-study`)).body as { study: { status: string } };
+        expect(done.study.status).toBe('CANCELED');
+        expect((await api.call('referent', 'POST', `${P}/size-study/cancel`)).status).toBe(409);
+        expect(bench.fake.rows('privacyAdminLog').map((row) => row.action)).toEqual(['study.start', 'study.cancel', 'study.finish']);
     });
 });
 

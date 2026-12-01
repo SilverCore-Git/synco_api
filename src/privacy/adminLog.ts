@@ -21,7 +21,11 @@ export type PrivacyAdminAction =
     | 'subject.view'
     | 'export.start'
     | 'erase.execute'
-    | 'erase.blocked';
+    | 'erase.blocked'
+    | 'retention.preview'
+    | 'study.start'
+    | 'study.cancel'
+    | 'study.finish';
 
 /** Ouvertures et lectures d'une fiche personne : conservées plus longtemps (3 ans, catalogue). */
 export const SUBJECT_FILE_ACTIONS: readonly PrivacyAdminAction[] = ['subject.open', 'subject.view'];

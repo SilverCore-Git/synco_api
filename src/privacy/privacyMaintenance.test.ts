@@ -14,11 +14,11 @@ import type { SizeSource } from './sizeSnapshots.js';
 let fake: FakeDb;
 let sent: Array<{ to: string; mail: BuiltEmail }>;
 const messenger: PrivacyMessenger = { async notify() {}, async email(to, mail) { sent.push({ to, mail }); return true; } };
-const source: SizeSource = { count: async () => 3, sample: async () => [{ a: 'xxxx' }], oldest: async () => null };
+const source: SizeSource = { count: async () => 3, oldest: async () => null };
 
 async function run(holder = 'h1') {
     const { deps } = makeTestDeps(fake);
-    return runDailyMaintenance({ svc: await makeCtx(deps), tasks: PURGE_TASKS, source, messenger, holder, rand: () => 0 });
+    return runDailyMaintenance({ svc: await makeCtx(deps), tasks: PURGE_TASKS, source, messenger, holder });
 }
 
 beforeEach(() => {
@@ -67,7 +67,7 @@ describe('entretien quotidien du tableau de bord', () => {
     test('une mesure partielle est signalée par un code, pas par un message', async () => {
         const flaky: SizeSource = { ...source, count: async (model) => { if (model === 'Notification') throw new Error('valeur-personnelle'); return 1; } };
         const { deps } = makeTestDeps(fake);
-        const outcome = await runDailyMaintenance({ svc: await makeCtx(deps), tasks: PURGE_TASKS, source: flaky, messenger, holder: 'h1', rand: () => 0 });
+        const outcome = await runDailyMaintenance({ svc: await makeCtx(deps), tasks: PURGE_TASKS, source: flaky, messenger, holder: 'h1' });
         expect(outcome).toBe('ran');
         const row = fake.rows('privacyJobRun').find((candidate) => candidate.jobId === SIZE_JOB_ID);
         expect(row?.lastErrorCode).toBe('partial_measure');

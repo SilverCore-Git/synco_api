@@ -4,8 +4,7 @@ import { DAY_MS } from './purgeEngine.js';
 import { PURGE_TASKS } from './purgeTasks.js';
 import { SIZE_JOB_ID, allAlerts, buildOverview, jobAlerts, listJobs, requestAlerts } from './overview.js';
 import { ORG_SCAN_PAGE, clearOrgSearchCache, searchOrgs } from './orgSearch.js';
-import { SAMPLE_PAGES, SAMPLE_TAKE, averageRowBytes, runSizeSnapshot, valueBytes, type SizeSource } from './sizeSnapshots.js';
-import type { Row } from './modelAccess.js';
+import { runSizeSnapshot, theoreticalFieldBytes, theoreticalRowBytes, type SizeSource } from './sizeSnapshots.js';
 
 let fake: FakeDb;
 beforeEach(() => {
@@ -15,47 +14,35 @@ beforeEach(() => {
 const db = () => fake.asDb();
 const ago = (days: number): Date => new Date(fake.now().getTime() - days * DAY_MS);
 
-describe('taille estimée', () => {
-    test("valueBytes mesure les valeurs telles que stockées, sans les garder", () => {
-        expect(valueBytes('abcd')).toBe(4);
-        expect(valueBytes('é')).toBe(2);
-        expect(valueBytes(null)).toBe(0);
-        expect(valueBytes(12)).toBe(8);
-        expect(valueBytes(new Date())).toBe(8);
-        expect(valueBytes({ a: 1 })).toBe(7);
-        expect(valueBytes(10n)).toBe(8);
+describe('taille estimée (sans lire aucune valeur)', () => {
+    test('taille théorique par type de colonne, champ chiffré plus long, liste × 4', () => {
+        const base = { name: 'x', kind: 'scalar', isList: false, isId: false, encrypted: false, longText: false };
+        expect(theoreticalFieldBytes({ ...base, type: 'Int' })).toBe(4);
+        expect(theoreticalFieldBytes({ ...base, type: 'DateTime' })).toBe(8);
+        expect(theoreticalFieldBytes({ ...base, type: 'Boolean' })).toBe(1);
+        expect(theoreticalFieldBytes({ ...base, type: 'String' })).toBe(48);
+        expect(theoreticalFieldBytes({ ...base, type: 'String', name: 'userId' })).toBe(36);
+        expect(theoreticalFieldBytes({ ...base, type: 'String', longText: true })).toBe(400);
+        expect(theoreticalFieldBytes({ ...base, type: 'String', encrypted: true })).toBe(120);
+        expect(theoreticalFieldBytes({ ...base, type: 'String', isList: true })).toBe(192);
+        expect(theoreticalRowBytes('Notification')).toBeGreaterThan(theoreticalRowBytes('DeletedSubject'));
     });
 
-    test('petite table : tout est mesuré ; grande table : 10 pages de 20 lignes', async () => {
-        const calls: Array<[number, number]> = [];
+    test('un instantané par type en base : count × taille théorique, ancre la plus ancienne ; AUCUNE ligne lue ; un échec ne bloque pas les autres', async () => {
+        const reads: string[] = [];
         const source: SizeSource = {
-            count: async () => 0,
-            sample: async (_model, skip, take) => { calls.push([skip, take]); return Array.from({ length: take }, () => ({ v: 'xxxx' })); },
-            oldest: async () => null,
+            count: async (model) => { reads.push(`count:${model}`); if (model === 'Message') throw new Error('secret=valeur'); return model === 'Notification' ? 2 : 0; },
+            oldest: async (model) => { reads.push(`oldest:${model}`); return model === 'Notification' ? ago(5) : null; },
         };
-        expect(await averageRowBytes(source, 'Notification', 150, () => 0.5)).toEqual({ avg: 4, sampled: 200 });
-        expect(calls).toEqual([[0, 200]]);
-        calls.length = 0;
-        const big = await averageRowBytes(source, 'Notification', 100_000, () => 0.5);
-        expect(calls.length).toBe(SAMPLE_PAGES);
-        expect(calls.every(([skip, take]) => take === SAMPLE_TAKE && skip >= 0 && skip <= 100_000 - SAMPLE_TAKE)).toBe(true);
-        expect(big.sampled).toBe(SAMPLE_PAGES * SAMPLE_TAKE);
-        expect(await averageRowBytes(source, 'Notification', 0, () => 0)).toEqual({ avg: 0, sampled: 0 });
-    });
-
-    test('un instantané par type en base, count × moyenne, ancre la plus ancienne ; un échec ne bloque pas les autres', async () => {
-        const rows: Record<string, Row[]> = { Notification: [{ id: 'a', body: '12345678' }, { id: 'b', body: '12345678' }] };
-        const source: SizeSource = {
-            count: async (model) => { if (model === 'Message') throw new Error('secret=valeur'); return rows[model]?.length ?? 0; },
-            sample: async (model) => rows[model] ?? [],
-            oldest: async (model) => (model === 'Notification' ? ago(5) : null),
-        };
-        const report = await runSizeSnapshot(db(), source, fake.now(), () => 0);
+        const report = await runSizeSnapshot(db(), source, fake.now());
         expect(report.failed.length).toBeGreaterThan(0);
         expect(JSON.stringify(report)).not.toContain('secret');
         const notifications = fake.rows('privacySizeSnapshot').find((row) => row.dataTypeId === 'notifications');
-        expect(notifications).toMatchObject({ rows: 2, avgRowBytes: 9, estimatedBytes: 18n });
+        expect(notifications).toMatchObject({ rows: 2, avgRowBytes: theoreticalRowBytes('Notification'), estimatedBytes: BigInt(2 * theoreticalRowBytes('Notification')) });
         expect((notifications?.oldestAt as Date).getTime()).toBe(ago(5).getTime());
+        // La source n'expose ni échantillon ni lecture de ligne : seulement count et oldest.
+        expect(reads.every((read) => read.startsWith('count:') || read.startsWith('oldest:'))).toBe(true);
+        expect(Object.keys(source).sort()).toEqual(['count', 'oldest']);
     });
 });
 

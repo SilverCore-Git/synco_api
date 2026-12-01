@@ -5,6 +5,7 @@ import { FakeDb, resetRequestSequence } from '../services/aiRuntime/conversation
 import { makeTestDeps } from '../services/aiRuntime/conversationTestApp.js';
 import { makeCtx } from '../services/aiRuntime/conversationResult.js';
 import type { BuiltEmail } from '../services/emailBuilder.js';
+import type { StudySource } from '../privacy/sizeStudy.js';
 import type { PrivacyMessenger } from '../privacy/privacyMessenger.js';
 import { PURGE_TASKS } from '../privacy/purgeTasks.js';
 import type { PrivacyRouteDeps } from '../privacy/privacyWiring.js';
@@ -15,6 +16,18 @@ import type { PrivacyRouteDeps } from '../privacy/privacyWiring.js';
  */
 
 export const SUPER = 'super-admin';
+
+/** Source d'étude sur la base en mémoire : pages par curseur sur `id`, comme le vrai parcours. */
+export function studyFakeSource(fake: FakeDb): StudySource {
+    return {
+        async page(model, idField, after, take, columns) {
+            const name = model.charAt(0).toLowerCase() + model.slice(1);
+            const rows = [...fake.table(name)].filter((row) => after === null || String(row[idField]) > String(after)).sort((a, b) => String(a[idField]).localeCompare(String(b[idField])));
+            return rows.slice(0, take).map((row) => Object.fromEntries(columns.map((column) => [column, row[column]])));
+        },
+        async count(model) { return fake.table(model.charAt(0).toLowerCase() + model.slice(1)).length; },
+    };
+}
 
 export interface Bench {
     fake: FakeDb;
@@ -53,6 +66,7 @@ export function makeBench(): Bench {
             async deleteAccount(userId) { erased.push(userId); },
             classify: () => 'other',
         }),
+        study: async () => ({ db: fake.asDb(), source: studyFakeSource(fake), now, holder: 'test-holder', pause: async () => {} }),
         schedule(task) { background.push(task); },
         superAdminId: () => SUPER,
     };

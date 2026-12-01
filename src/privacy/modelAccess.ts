@@ -12,7 +12,7 @@ export type Row = Record<string, unknown>;
 
 export interface ModelDelegate {
     count(args?: { where?: Where }): Promise<number>;
-    findMany(args: { where?: Where; orderBy?: unknown; take?: number; skip?: number; select?: Record<string, boolean> }): Promise<Row[]>;
+    findMany(args: { where?: Where; orderBy?: unknown; take?: number; skip?: number; cursor?: Where; select?: Record<string, boolean> }): Promise<Row[]>;
     findFirst(args: { where?: Where; orderBy?: unknown; select?: Record<string, boolean> }): Promise<Row | null>;
 }
 
@@ -35,12 +35,20 @@ export interface FieldInfo {
     type: string;
     kind: string;
     isList: boolean;
+    isId: boolean;
+    /** Champ `/// @encrypted` : stocké chiffré (plus long que sa valeur en clair). */
+    encrypted: boolean;
+    /** Colonne `@db.Text` (texte long). */
+    longText: boolean;
 }
 
 const MODEL_FIELDS: ReadonlyMap<string, readonly FieldInfo[]> = new Map(
     Prisma.dmmf.datamodel.models.map((model) => [
         model.name,
-        model.fields.map((field) => ({ name: field.name, type: field.type, kind: field.kind, isList: field.isList })),
+        model.fields.map((field) => ({
+            name: field.name, type: field.type, kind: field.kind, isList: field.isList, isId: field.isId,
+            encrypted: (field.documentation ?? '').includes('@encrypted'), longText: field.nativeType?.[0] === 'Text',
+        })),
     ]),
 );
 

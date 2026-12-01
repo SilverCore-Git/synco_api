@@ -18,6 +18,7 @@ import {
     updateRequest,
     type RequestErrorCode,
 } from '../privacy/privacyRequests.js';
+import { StudyRefused, cancelStudy, runStudy, startStudy, studyProgress } from '../privacy/sizeStudy.js';
 import { RetentionRefused, describeOrgRetention, describeRetention, resetRetention, setRetention } from '../privacy/retentionAdmin.js';
 
 /**
@@ -74,6 +75,8 @@ export function respondError(res: Response, error: unknown): void {
         res.status(PURGE_STATUS[error.code] ?? 400).json({ error: error.code });
     } else if (error instanceof RetentionRefused) {
         res.status(RETENTION_STATUS[error.code] ?? 400).json({ error: error.code });
+    } else if (error instanceof StudyRefused) {
+        res.status(409).json({ error: error.code });
     } else if (error instanceof ExportRefused) {
         res.status(error.code === 'too_many' ? 429 : error.code === 'not_found' ? NOT_FOUND : error.code === 'expired' ? 410 : 409).json({ error: error.code });
     } else {
@@ -236,6 +239,24 @@ export function createAdminPrivacyRouter(deps: PrivacyRouteDeps): Router {
     });
     router.delete('/retention/:dataTypeId', requireReferent, deleteRetention(false));
     router.delete('/retention/:dataTypeId/orgs/:orgId', requireReferent, deleteRetention(true));
+
+    // ───── Étude de taille précise (référent, PC125) ─────
+
+    router.post('/size-study', requireReferent, wrap(async (req, res) => {
+        const study = await deps.study();
+        const { id } = await startStudy(study, actor(req)!);
+        deps.schedule(() => runStudy(study, id));
+        res.status(202).json({ id, status: 'RUNNING' });
+    }));
+
+    router.get('/size-study', requireReferent, wrap(async (_req, res) => {
+        res.json({ study: await studyProgress(await deps.db(), deps.now()) });
+    }));
+
+    router.post('/size-study/cancel', requireReferent, wrap(async (req, res) => {
+        await cancelStudy({ db: await deps.db(), now: deps.now }, actor(req)!);
+        res.status(202).json({ status: 'cancel_requested' });
+    }));
 
     // ───── Demandes des personnes (référent) ─────
 

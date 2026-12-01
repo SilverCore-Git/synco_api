@@ -23,7 +23,6 @@ export interface MaintenanceDeps {
     source: SizeSource;
     messenger: PrivacyMessenger;
     holder: string;
-    rand?: () => number;
 }
 
 export type MaintenanceOutcome = 'ran' | 'not_due' | 'busy' | 'failed';
@@ -37,7 +36,7 @@ export async function runDailyMaintenance(deps: MaintenanceDeps): Promise<Mainte
     if (last?.lastSuccessAt && now.getTime() - last.lastSuccessAt.getTime() < SIZE_JOB_INTERVAL_MS - DUE_MARGIN_MS) return 'not_due';
     if (!(await acquireLease(db, SIZE_JOB_ID, deps.holder, now, 30 * 60_000))) return 'busy';
     try {
-        const report = await runSizeSnapshot(db, deps.source, now, deps.rand);
+        const report = await runSizeSnapshot(db, deps.source, now);
         // Arriéré d'hier soir : sert à l'alerte « augmente » de demain.
         const runs = await db.privacyJobRun.findMany({ select: { jobId: true, backlog: true }, take: 200 });
         for (const run of runs) await db.privacyJobRun.updateMany({ where: { jobId: run.jobId }, data: { backlogDayAgo: run.backlog } });

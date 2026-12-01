@@ -1,27 +1,50 @@
 import type { DataType, ModelName } from './catalogTypes.js';
 import type { Db } from '@/services/aiRuntime/conversationDeps.js';
 import { DATA_CATALOG } from './catalog.js';
-import { delegateOf, inChunks, type Row } from './modelAccess.js';
+import { delegateOf, inChunks, scalarFieldsOf, type FieldInfo } from './modelAccess.js';
 
 /**
- * Taille estimée des données (R3, C2 §5), sans SQL brut : `taille ≈ count() × taille moyenne`.
+ * Taille ESTIMÉE des données (R3, C2 §5, PC125), sans SQL brut et SANS LIRE AUCUNE VALEUR :
+ * `taille ≈ count() × taille théorique d'une ligne`, la taille théorique venant des seuls TYPES des
+ * colonnes (schéma Prisma) : entier 4 octets, date 8, texte court 48, texte long 400, champ chiffré
+ * plus long que son clair, etc. Aucune ligne n'est lue, donc rien à journaliser ni à protéger.
  *
- * - La moyenne vient d'un échantillon de 200 lignes au plus (10 × `take: 20` à des `skip` aléatoires,
- *   colonnes scalaires seulement), mesuré sur les valeurs TELLES QUE STOCKÉES : le client de mesure n'a
- *   pas l'extension de chiffrement, on mesure le chiffré sans rien déchiffrer. Les valeurs ne sont
- *   ni gardées ni journalisées : on ne conserve qu'un nombre d'octets.
- * - Ne compte pas les index ni le surcoût PostgreSQL : l'écran affiche « ≈ », marge de ±30 %.
+ * - C'est un ORDRE DE GRANDEUR (±50 % ou plus : les textes réels varient beaucoup, les index et le
+ *   surcoût PostgreSQL ne sont pas comptés). L'écran affiche « ≈ ».
+ * - Pour une mesure précise, un référent lance une « étude » (`sizeStudy.ts`) qui parcourt les
+ *   données en tâche de fond.
  * - Tourne une fois par nuit (`privacyMaintenance.ts`), une ligne `PrivacySizeSnapshot` par type.
+ * - La seule valeur lue est la date de l'élément le plus ancien d'une durée (`oldest`, une colonne
+ *   de date), pour afficher la prochaine suppression ; jamais un contenu.
  * - Les fichiers, eux, sont exacts (`storedFile.aggregate`, voir `overview.ts`).
  */
 
-export const SAMPLE_PAGES = 10;
-export const SAMPLE_TAKE = 20;
+/** Octets théoriques d'un champ (ordre de grandeur, pas une mesure). */
+export function theoreticalFieldBytes(field: FieldInfo): number {
+    let size: number;
+    if (field.kind === 'enum') size = 8;
+    else if (field.type === 'Int') size = 4;
+    else if (field.type === 'Float' || field.type === 'BigInt' || field.type === 'DateTime') size = 8;
+    else if (field.type === 'Boolean') size = 1;
+    else if (field.type === 'Json') size = 200;
+    else if (field.type === 'Bytes') size = 128;
+    else if (field.type === 'String') {
+        // Identifiants et clés étrangères (uuid, cuid) : 36 octets ; autres chaînes : 48 ; texte long : 400.
+        const identifier = field.isId || /(^id$|Id$|Ids$)/.test(field.name);
+        size = field.longText ? 400 : identifier ? 36 : 48;
+        // Un champ chiffré (AES-GCM + base64 + métadonnées) est environ 2,5 fois plus long que son clair.
+        if (field.encrypted) size = Math.round(size * 2.5);
+    } else size = 16;
+    return field.isList ? size * 4 : size;
+}
 
-/** Ce que le calcul lit : implémenté sur le client sans chiffrement en production, sur une base en mémoire dans les tests. */
+export function theoreticalRowBytes(model: ModelName): number {
+    return scalarFieldsOf(model).reduce((sum, field) => sum + theoreticalFieldBytes(field), 0);
+}
+
+/** Ce que le calcul lit : un comptage et la date la plus ancienne. */
 export interface SizeSource {
     count(model: ModelName): Promise<number>;
-    sample(model: ModelName, skip: number, take: number): Promise<Row[]>;
     oldest(model: ModelName, field: string): Promise<Date | null>;
 }
 
@@ -33,7 +56,6 @@ export function plainSource(client: object): SizeSource {
     };
     return {
         count: (model) => need(model).count(),
-        sample: (model, skip, take) => need(model).findMany({ skip, take }),
         async oldest(model, field) {
             const row = await need(model).findFirst({ where: { [field]: { not: null } }, orderBy: { [field]: 'asc' }, select: { [field]: true } });
             const value = row?.[field];
@@ -42,43 +64,12 @@ export function plainSource(client: object): SizeSource {
     };
 }
 
-/** Octets d'une valeur de colonne telle que stockée. */
-export function valueBytes(value: unknown): number {
-    if (value === null || value === undefined) return 0;
-    if (typeof value === 'string') return Buffer.byteLength(value);
-    if (typeof value === 'number' || typeof value === 'bigint' || value instanceof Date) return 8;
-    if (typeof value === 'boolean') return 1;
-    if (value instanceof Uint8Array) return value.byteLength;
-    return Buffer.byteLength(JSON.stringify(value, (_key, inner: unknown) => (typeof inner === 'bigint' ? inner.toString() : inner)) ?? '');
-}
-
-export const rowBytes = (row: Row): number => Object.values(row).reduce<number>((sum, value) => sum + valueBytes(value), 0);
-
-/** Moyenne d'octets par ligne, mesurée sur un échantillon (tout si la table est petite). */
-export async function averageRowBytes(source: SizeSource, model: ModelName, count: number, rand: () => number): Promise<{ avg: number; sampled: number }> {
-    if (count === 0) return { avg: 0, sampled: 0 };
-    const rows: Row[] = [];
-    if (count <= SAMPLE_PAGES * SAMPLE_TAKE) {
-        rows.push(...(await source.sample(model, 0, SAMPLE_PAGES * SAMPLE_TAKE)));
-    } else {
-        const maxSkip = count - SAMPLE_TAKE;
-        for (let i = 0; i < SAMPLE_PAGES; i++) rows.push(...(await source.sample(model, Math.floor(rand() * (maxSkip + 1)), SAMPLE_TAKE)));
-    }
-    if (rows.length === 0) return { avg: 0, sampled: 0 };
-    return { avg: Math.round(rows.reduce((sum, row) => sum + rowBytes(row), 0) / rows.length), sampled: rows.length };
-}
-
 export interface SnapshotReport {
     measured: number;
     failed: string[];
 }
 
-export async function runSizeSnapshot(
-    db: Pick<Db, 'privacySizeSnapshot'>,
-    source: SizeSource,
-    now: Date,
-    rand: () => number = Math.random,
-): Promise<SnapshotReport> {
+export async function runSizeSnapshot(db: Pick<Db, 'privacySizeSnapshot'>, source: SizeSource, now: Date): Promise<SnapshotReport> {
     const entries = (DATA_CATALOG as readonly DataType[]).filter((entry) => entry.theme !== 'outside' && entry.models.length > 0);
     const failed: string[] = [];
     const data: Array<{ dataTypeId: string; rows: number; avgRowBytes: number; estimatedBytes: bigint; sampled: number; oldestAt: Date | null; measuredAt: Date }> = [];
@@ -86,17 +77,14 @@ export async function runSizeSnapshot(
         try {
             let rows = 0;
             let bytes = 0;
-            let sampled = 0;
             for (const model of entry.models) {
                 const count = await source.count(model);
-                const { avg, sampled: taken } = await averageRowBytes(source, model, count, rand);
                 rows += count;
-                bytes += count * avg;
-                sampled += taken;
+                bytes += count * theoreticalRowBytes(model);
             }
             const anchor = entry.retention.anchor;
             const oldestAt = anchor ? await source.oldest(anchor.model, anchor.field) : null;
-            return { dataTypeId: entry.id, rows, avgRowBytes: rows > 0 ? Math.round(bytes / rows) : 0, estimatedBytes: BigInt(bytes), sampled, oldestAt, measuredAt: now };
+            return { dataTypeId: entry.id, rows, avgRowBytes: rows > 0 ? Math.round(bytes / rows) : 0, estimatedBytes: BigInt(bytes), sampled: 0, oldestAt, measuredAt: now };
         } catch {
             // Jamais le message (il pourrait citer une valeur) : l'identifiant du type suffit.
             failed.push(entry.id);

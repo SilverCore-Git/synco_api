@@ -4,6 +4,7 @@ import { generateExport, getExport, startExport } from './exportService.js';
 import type { PrivacyMessenger } from './privacyMessenger.js';
 import { accessLogFor, createRequestByAdmin, createRequestByPerson, listOwnRequests, openSubjectFile } from './privacyRequests.js';
 import { plainSource, runSizeSnapshot } from './sizeSnapshots.js';
+import { studySource } from './sizeStudy.js';
 
 /**
  * R3 et R4 avec la VRAIE base (à lancer APRÈS `prisma db push`) : numéro de demande (autoincrement),
@@ -94,19 +95,19 @@ run('RGPD R3/R4 (avec base)', () => {
         expect(await prisma.privacyExport.count({ where: { id } })).toBe(0);
     }, 60_000);
 
-    test('mesure de taille : valeurs telles que stockées (chiffrées), aucune valeur gardée', async () => {
+    test('mesure de taille : estimation sans lire de valeur, étude précise sur le client sans extension (valeurs chiffrées)', async () => {
         const { plainClient } = await import('./plainPrisma.js');
         const source = plainSource(plainClient());
-        const sample = await source.sample('User', 0, 5);
-        expect(sample.length).toBeGreaterThan(0);
-        expect(sample.every((row) => typeof row.email === 'string' && !String(row.email).includes('@test.local'))).toBe(true);
-        const report = await runSizeSnapshot(prisma, source, measuredAt, () => 0);
+        const report = await runSizeSnapshot(prisma, source, measuredAt);
         expect(report.failed).toEqual([]);
         const snapshots = await prisma.privacySizeSnapshot.findMany({ where: { measuredAt } });
         expect(snapshots.length).toBe(report.measured);
         const users = snapshots.find((snapshot) => snapshot.dataTypeId === 'account.profile');
         expect(users?.rows).toBeGreaterThanOrEqual(2);
         expect(Number(users?.estimatedBytes)).toBeGreaterThan(0);
-        expect(JSON.stringify(snapshots, (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value))).not.toContain('@test.local');
+        // Étude précise d'un seul type (le curseur par id et les colonnes mesurées sont vérifiés en vrai).
+        const page = await studySource(plainClient()).page('User', 'id', null, 5, ['id', 'email']);
+        expect(page.length).toBeGreaterThan(0);
+        expect(page.every((row) => typeof row.email === 'string' && !String(row.email).includes('@test.local'))).toBe(true);
     }, 120_000);
 });
