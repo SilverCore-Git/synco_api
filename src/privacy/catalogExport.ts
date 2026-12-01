@@ -24,17 +24,17 @@ export interface CatalogPayload {
     readonly count: { readonly total: number; readonly inDatabase: number; readonly outside: number };
     readonly themes: Readonly<Record<DataTheme, string>>;
     readonly processors: readonly Processor[];
-    readonly dataTypes: readonly AdminDataType[];
+    readonly dataTypes: readonly (AdminDataType | DataType)[];
 }
 
-export function buildCatalogPayload(catalog: readonly DataType[] = DATA_CATALOG): CatalogPayload {
+export function buildCatalogPayload(catalog: readonly DataType[] = DATA_CATALOG, options: { includeFindings?: boolean } = {}): CatalogPayload {
     const outside = catalog.filter((entry) => entry.theme === 'outside').length;
     return {
         format: 'catalog',
         count: { total: catalog.length, inDatabase: catalog.length - outside, outside },
         themes: THEMES,
         processors: Object.values(PROCESSORS),
-        dataTypes: catalog.map(withoutInternalFindings),
+        dataTypes: options.includeFindings ? [...catalog] : catalog.map(withoutInternalFindings),
     };
 }
 

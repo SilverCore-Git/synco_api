@@ -122,7 +122,7 @@ const MODELS: Record<string, ModelDef> = {
         uniques: [['jobId']],
     },
     // Droits, journal, demandes, exports RGPD (R3, R4)
-    privacyGrant: { defaults: () => ({}), uniques: [['userId']] },
+    privacyGrant: { defaults: () => ({ grantedAt: new Date('2026-11-18T10:00:00.000Z') }), uniques: [['userId']] },
     privacyAdminLog: {
         defaults: () => ({ dataTypeId: null, orgId: null, requestId: null, subjectRef: null, reason: null, count: null }),
         uniques: [['id']],

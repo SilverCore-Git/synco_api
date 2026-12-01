@@ -12,6 +12,7 @@ import {
     buildSubjectFileOpenedEmail,
 } from './privacyEmails.js';
 import type { PrivacyMessenger } from './privacyMessenger.js';
+import { startExport, type ExportDeps } from './exportService.js';
 import { buildInventory, type InventoryItem } from './subjectData.js';
 
 /**
@@ -466,6 +467,17 @@ export async function accessLogFor(db: Db, userId: string): Promise<AccessLogEnt
         if (!action || number === undefined) return [];
         return [{ at: log.createdAt.toISOString(), request: displayId(number), action, reason: action === 'file_opened' ? log.reason : null }];
     });
+}
+
+// ───────────────────────── Export à la demande ─────────────────────────
+
+/** L'équipe lance l'export des données de la personne : il lui est LIVRÉ À ELLE (jamais à l'équipe). */
+export async function exportForRequest(deps: RequestDeps & ExportDeps, id: string, actorId: string): Promise<{ exportId: string }> {
+    const row = await load(deps.db, id);
+    const subjectUserId = ensureWorkable(row);
+    const { id: exportId } = await startExport(deps, subjectUserId, id);
+    await logAdminAction(deps.db, { actorId, action: 'export.start', requestId: id, subjectRef: displayId(row.number) }, deps.now());
+    return { exportId };
 }
 
 // ───────────────────────── Effacement ─────────────────────────

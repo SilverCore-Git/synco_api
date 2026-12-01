@@ -74,6 +74,7 @@ import statsRouter from './routes/stats.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import adminPrivacyRouter from './routes/adminPrivacy.js';
+import mePrivacyRouter from './routes/mePrivacy.js';
 import aiSessionsRouter from './routes/aiSessions.js';
 import aiSessionKeyRouter from './routes/aiSessionKey.js';
 import aiChatRouter from './routes/aiChat.js';
@@ -108,6 +109,7 @@ import { startCdnCallbackServer } from './cdn/cdnInternalServer.js';
 import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
 import { startPrivacyPurges } from './privacy/purgeEngine.js';
 import { PURGE_TASKS } from './privacy/purgeTasks.js';
+import { startPrivacyMaintenance } from './privacy/privacyMaintenance.js';
 
 
 const app = express();
@@ -439,6 +441,7 @@ app.use('/api/system', systemRouter);
 
 // Routes Admin
 // RGPD (C2 §6, PC63) : avant /api/admin, même chaîne de droits.
+app.use('/api/me/privacy', authMiddleware, banMiddleware, mePrivacyRouter);
 app.use('/api/admin/privacy', authMiddleware, banMiddleware, adminMiddleware, adminPrivacyRouter);
 app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
 
@@ -460,6 +463,8 @@ server.listen(PORT, process.env.HOST, async () => {
     startAiRuntimeMaintenance();
     // Purges RGPD (C2 §5) : durées du catalogue, lots bornés, un bail par tâche.
     startPrivacyPurges(PURGE_TASKS);
+    // Tableau de bord RGPD : mesure de taille nocturne, récapitulatif d'alertes, reprise des exports interrompus.
+    startPrivacyMaintenance();
 
     // Migration automatique : créer les rôles système pour les orgs existantes
     const { migrateExistingOrgs } = await import('./services/roleService.js');
