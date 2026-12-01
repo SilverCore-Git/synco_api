@@ -141,7 +141,6 @@ export type ProcessorId =
     | 'gemini'
     | 'google_calendar'
     | 'livekit'
-    | 'ui_avatars'
     | 'cdn'
     | 'keyguard'
     /** Service de recherche web de Synco AI, choisi par l'org et configuré dans son runtime (L15-web, PC91). */

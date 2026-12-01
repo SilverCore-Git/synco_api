@@ -80,16 +80,6 @@ export const PROCESSORS = {
         location: `${TO_VALIDATE} hébergement à préciser`,
         publicListed: true,
     },
-    // Tant que le lot R7 n'a pas remplacé ce service par des initiales générées par Synco, il doit
-    // figurer dans le tableau public (note interne de C2_page_rgpd_site.md).
-    ui_avatars: {
-        id: 'ui_avatars',
-        name: 'ui-avatars.com',
-        purpose: "Image des notifications push (à supprimer, lot R7)",
-        receives: "Le nom de l'expéditeur",
-        location: TO_VALIDATE,
-        publicListed: true,
-    },
     cdn: {
         id: 'cdn',
         name: 'Synco CDN (composant de Synco)',

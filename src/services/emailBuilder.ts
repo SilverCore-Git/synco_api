@@ -113,15 +113,22 @@ function row(inner: string, opts: { cls?: string; style?: string; bottom?: numbe
           </tr>`;
 }
 
+/** Initiales (2 max) d'un nom, en majuscules : le repli d'avatar de toute l'application. */
+function initialsOf(name: string): string {
+    const letters = name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((word) => [...word][0]!.toUpperCase()).join('');
+    return letters || 'S';
+}
+
 /**
- * Même repli que côté client (ChatUserBtn.vue, Notifications.vue...) quand
- * l'expéditeur n'a pas de photo : des initiales générées. Pas de <img @error>
- * pour rattraper en e-mail, donc l'URL doit être bonne du premier coup.
+ * Avatar de l'expéditeur. Sans photo : pastille d'initiales en HTML, rendue par le client de messagerie. Aucun
+ * service d'images tiers (ui-avatars.com recevait le nom de l'expéditeur, retiré au lot R7).
  */
-function avatarSrc(name: string, avatarUrl?: string | null): string {
-    if (avatarUrl) return safeUrl(avatarUrl);
-    const label = name.trim() || 'Synco';
-    return safeUrl(`https://ui-avatars.com/api/?name=${encodeURIComponent(label)}&background=128a60&color=fff&size=96`);
+function avatarCell(name: string, avatarUrl?: string | null): string {
+    if (avatarUrl) {
+        return `<img src="${safeUrl(avatarUrl)}" width="40" height="40" alt=""
+                      style="display:block;width:40px;height:40px;border-radius:20px;border:0;outline:none;text-decoration:none;" />`;
+    }
+    return `<div style="width:40px;height:40px;border-radius:20px;background:${BRAND};color:#ffffff;font-size:16px;line-height:40px;font-weight:600;text-align:center;">${escapeHtml(initialsOf(name))}</div>`;
 }
 
 interface Rendered { html: string; text: string }
@@ -254,8 +261,7 @@ function renderBlock(block: EmailBlock): Rendered | null {
               <table role="presentation" cellpadding="0" cellspacing="0" border="0">
                 <tr>
                   <td width="40" style="padding-right:12px;">
-                    <img src="${avatarSrc(name, block.avatarUrl)}" width="40" height="40" alt=""
-                      style="display:block;width:40px;height:40px;border-radius:20px;border:0;outline:none;text-decoration:none;" />
+                    ${avatarCell(name, block.avatarUrl)}
                   </td>
                   <td valign="middle">
                     <div class="sender-name" style="font-size:15px;line-height:20px;font-weight:600;color:${INK};">${escapeHtml(name)}</div>

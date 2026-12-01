@@ -506,7 +506,7 @@ export const DATA_CATALOG = [
             summary: 'Lues : 35 jours · non lues : 180 jours',
         },
         earlyDeletion: ["suppression par l'utilisateur", 'ticket SAV supprimé'],
-        purgeJob: 'notifications', purgeStatus: 'running', processors: ['fcm', 'apns', 'ui_avatars'], export: 'full',
+        purgeJob: 'notifications', purgeStatus: 'running', processors: ['fcm', 'apns'], export: 'full',
         notes: ['Minimum de 35 jours : couvre le rapport mensuel', 'Lignes lues avant la date de lecture : ancre provisoire updatedAt (readAt nul)'],
     },
 
@@ -856,13 +856,12 @@ export const DATA_CATALOG = [
     {
         id: 'ext.avatarService', ref: 63, theme: 'outside',
         label: 'Image des notifications push', purpose: "Afficher l'initiale de l'expéditeur",
-        models: [], external: { where: "ui-avatars.com : nom de l'expéditeur dans l'URL de l'image", owner: 'provider' },
+        models: [], external: { where: "Aucun service d'images tiers : les initiales sont dessinées par l'application (push) ou par le client de messagerie (e-mail), le nom de l'expéditeur ne quitte pas Synco pour cela", owner: 'provider' },
         personal: 'direct', protection: ['clear'],
         legalBasis: 'legitimate_interest', legalReviewed: false,
-        retention: { kind: 'lifetime', lifetimeOf: 'provider_contract', orgOverridable: false, summary: 'Chez le fournisseur [À VALIDER PAR UN JURISTE]' },
+        retention: { kind: 'lifetime', lifetimeOf: 'provider_contract', orgOverridable: false, summary: "Rien n'est transmis ni conservé hors de Synco (ui-avatars.com retiré au lot R7)" },
         earlyDeletion: [],
-        purgeStatus: 'outside', processors: ['ui_avatars'], export: 'none',
-        gaps: [{ text: 'À remplacer par des initiales générées par Synco', lot: 'R7' }],
+        purgeStatus: 'outside', processors: [], export: 'none',
     },
     {
         id: 'ext.llm', ref: 64, theme: 'outside',
