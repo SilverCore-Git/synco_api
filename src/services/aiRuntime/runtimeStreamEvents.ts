@@ -19,7 +19,7 @@ export type RuntimeStreamEvent =
     | {
           type: 'delegation.entries_removed';
           delegationId: string;
-          entries: Array<{ kind: 'thread' | 'space' | 'conv'; ref: string; version: number }>;
+          entries: Array<{ kind: 'thread' | 'space' | 'conv' | 'memory'; ref: string; version: number }>;
       }
     | { type: 'delegation.revoked'; userId: string; delegationId: string; reason: string }
     | { type: 'user.revoked'; userId: string; until: number }

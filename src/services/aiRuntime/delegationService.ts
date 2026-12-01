@@ -73,10 +73,17 @@ export async function listHeldKeys(ctx: ServiceCtx, userId: string, orgId: strin
               select: { sessionId: true, version: true },
           })
         : [];
+    // Mémoire (03 §2, 15 §4.4) : la `MK` courante de l'utilisateur dans CETTE org, seulement si la politique `agent_memory` l'autorise.
+    const memoryKeys: KeyRef[] = [];
+    if ((await ctx.deps.isFeatureAllowed(orgId, userId, 'agent_memory')).allowed) {
+        const mk = await ctx.db.aiMemoryKey.findFirst({ where: { userId, orgId }, orderBy: { mkVersion: 'desc' }, select: { mkVersion: true } });
+        if (mk) memoryKeys.push({ kind: 'memory', ref: userId, version: mk.mkVersion });
+    }
     return [
         ...threadKeys.map((k) => ({ kind: 'thread' as const, ref: k.threadId, version: k.version })),
         ...spaceKeys.map((k) => ({ kind: 'space' as const, ref: k.workspaceId, version: k.version })),
         ...convKeys.map((k) => ({ kind: 'conv' as const, ref: k.sessionId, version: k.version })),
+        ...memoryKeys,
     ];
 }
 
@@ -95,6 +102,8 @@ export async function checkEntries(
     for (const r of raw) {
         const e = checkEntryKind(r);
         if (!e) return err('delegation_entry_forbidden');
+        // `memory` : `ref` = le délégant lui-même, jamais un autre utilisateur (03 §2 : 400 invalid_body).
+        if (e.kind === 'memory' && e.ref !== userId) return err('invalid_body');
         const k = keyOf(e);
         if (seen.has(k)) return err('delegation_invalid');
         seen.add(k);
@@ -789,7 +798,7 @@ export async function removeEntriesForSpace(
         await ctx.deps.notifyRuntime(d.runtimeId, {
             type: 'delegation.entries_removed',
             delegationId: d.id,
-            entries: gone.map((g) => ({ kind: g.kind as 'thread' | 'space' | 'conv', ref: g.ref, version: g.version })),
+            entries: gone.map((g) => ({ kind: g.kind as 'thread' | 'space' | 'conv' | 'memory', ref: g.ref, version: g.version })),
         });
     }
 }
@@ -813,7 +822,7 @@ export async function removeEntriesForThread(ctx: ServiceCtx, userIds: string[],
         await ctx.deps.notifyRuntime(d.runtimeId, {
             type: 'delegation.entries_removed',
             delegationId: d.id,
-            entries: gone.map((g) => ({ kind: g.kind as 'thread' | 'space' | 'conv', ref: g.ref, version: g.version })),
+            entries: gone.map((g) => ({ kind: g.kind as 'thread' | 'space' | 'conv' | 'memory', ref: g.ref, version: g.version })),
         });
     }
 }
