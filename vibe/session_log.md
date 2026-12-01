@@ -1686,3 +1686,19 @@ Les lignes consommées sont purgées après 7 jours (`INBOX_RETENTION_MS`) : un 
 
 ### L22 (suite) — PC121 : recherche de membres côté serveur
 `GET /api/orgs/:orgId/members/search?q=` (`orgMemberSearch.ts`, `routes/orgMemberSearch.ts`, monté avant `orgsRouter`) : membre de l'org requis, q 2 à 64 caractères, lots de 500 triés par id, filtre normalisé (minuscules, sans accents) sur nom, e-mail, pseudo après déchiffrement, 8 résultats, 10 lots au plus (5 000 membres, `truncated`), 30 requêtes / 10 s par utilisateur. `bun test` : 1961 réussis ; mutation du contrôle d'appartenance détectée. Au-delà de 5 000 membres : index aveugle (option A).
+
+## RA — RGPD R3 + R4 : routes admin des données, demandes des personnes, fiche, export, 2026-12-01
+
+### **Fait**
+- Schéma additif : `PrivacyGrant` (référent données), `PrivacyAdminLog`, `PrivacySizeSnapshot`, `PrivacyRequest` (+ numéro « R-n »), `PrivacyExport`, `PrivacyJobRun.backlogDayAgo`. Catalogue : ces modèles passent de `plannedModels` à `models`, leurs purges sont `running` (demandes 3 ans après clôture, journal 1 an / fiches 3 ans, exports 7 j ou 24 h après téléchargement, mesures 90 j).
+- Moteur : `dryRun` (compter sans supprimer) et `budget` (plafond partagé par toutes les clauses) ; `manualPurge.ts` (aperçu → jeton HMAC 10 min lié à la personne → exécution plafonnée, cutoff figé, même bail que le moteur) ; `retentionAdmin.ts` (raccourcir passe par l'aperçu).
+- `/api/admin/privacy/*` : lecture pour tout admin (catalog, overview, orgs, jobs, alerts, audit-log), actions sensibles pour le référent ou le super-admin (purge, durées, demandes, fiche 48 h, export, effacement), `referents` pour le super-admin seul. Journal en lecture seule.
+- `/api/me/privacy/*` : inventaire par type (nombre, finalité, durée, prochaine suppression), demandes, confirmation d'identité, export asynchrone, historique des accès à sa fiche. Tout filtré sur le jeton.
+- Fiche : motif ≥ 10 caractères, la personne est prévenue (notification qui doit réussir + e-mail) AVANT l'ouverture, 48 h, chaque lecture journalisée, jamais de contenu ni de date d'activité.
+- Tous les e-mails : `buildEmail()` (`privacyEmails.ts`). Entretien quotidien (`privacyMaintenance.ts`) : mesure de taille sans extension de chiffrement, arriéré de la veille, au plus un récapitulatif d'alertes par jour au super-admin.
+
+### **Écarts à C2**
+Archive d'export gardée dans `PrivacyExport.archive` (champ chiffré) et non dans un `StoredFile` ; pas de manifeste de tickets CDN (métadonnées des fichiers seulement). Pas de lien de confirmation par e-mail : la personne confirme depuis son compte (`POST /me/privacy/requests/:id/confirm`). Mesure par org en direct (pas de snapshot par org).
+
+### **Vérifications**
+type-check : 4 erreurs préexistantes. Tests sans base (FakeDb et routeurs réels) : verts. Tests de base (`privacyR3R4.db.test.ts`, seeds de `accountDeletion.db.test.ts`) écrits, à lancer après `prisma db push`.
