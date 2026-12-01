@@ -361,6 +361,17 @@ class FakeDelegate {
         return rows.map((r) => pick(r, args.select));
     }
 
+    /** Somme d'une colonne (`_sum`) : seul usage des tests RGPD (taille exacte des fichiers). */
+    async aggregate(args: { where?: Record<string, unknown>; _sum: Record<string, boolean> }): Promise<{ _sum: Record<string, unknown> }> {
+        const rows = this.matching(args.where);
+        const sum: Record<string, unknown> = {};
+        for (const field of Object.keys(args._sum)) {
+            const values = rows.map((row) => row[field]).filter((value): value is number | bigint => typeof value === 'number' || typeof value === 'bigint');
+            sum[field] = values.length === 0 ? null : values.every((value) => typeof value === 'bigint') ? values.reduce((a, b) => (a as bigint) + (b as bigint), 0n) : values.reduce((a, b) => Number(a) + Number(b), 0);
+        }
+        return { _sum: sum };
+    }
+
     async count(args: { where?: Record<string, unknown> } = {}): Promise<number> {
         return this.matching(args.where).length;
     }
