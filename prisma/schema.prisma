@@ -3058,3 +3058,35 @@ model PrivacyExport {
   @@index([downloadedAt])
   @@map("privacy_exports")
 }
+
+enum PrivacySizeStudyStatus {
+  RUNNING
+  DONE
+  CANCELED
+  FAILED
+}
+
+/// Étude de taille PRÉCISE lancée par un référent (PC125) : parcours par curseur de toutes les données, en tâche de
+/// fond, une seule à la fois (bail `PrivacyJobRun('privacy.sizeStudy')`), annulable. Ne garde que des TOTAUX par
+/// type (`results`) : jamais une valeur, jamais un identifiant de ligne.
+model PrivacySizeStudy {
+  id              String                 @id @default(cuid())
+  status          PrivacySizeStudyStatus @default(RUNNING)
+  startedById     String
+  startedAt       DateTime               @default(now())
+  finishedAt      DateTime?
+  heartbeatAt     DateTime               @default(now())
+  cancelRequested Boolean                @default(false)
+  /// Type en cours de mesure (identifiant du catalogue).
+  currentType     String?
+  typesDone       Int                    @default(0)
+  typesTotal      Int                    @default(0)
+  rowsMeasured    BigInt                 @default(0)
+  bytesMeasured   BigInt                 @default(0)
+  /// `{ "<dataTypeId>": { rows, bytes, exact } }`
+  results         Json?
+  errorCode       String?
+
+  @@index([startedAt])
+  @@map("privacy_size_studies")
+}

@@ -74,4 +74,12 @@ describe('mesures de taille : 90 jours', () => {
         expect(await run('privacy.jobRuns')).toEqual({ status: 'ran', deleted: 1, backlog: 0 });
         expect(ids('privacySizeSnapshot')).toEqual(['recent']);
     });
+
+    test('une étude terminée de plus de 90 jours part ; une étude en cours n\'est jamais touchée', async () => {
+        fake.seed('privacySizeStudy', { id: 'old-done', startedById: 'a', status: 'DONE', startedAt: ago(91) });
+        fake.seed('privacySizeStudy', { id: 'old-running', startedById: 'a', status: 'RUNNING', startedAt: ago(91) });
+        fake.seed('privacySizeStudy', { id: 'recent', startedById: 'a', status: 'DONE', startedAt: ago(10) });
+        await run('privacy.jobRuns');
+        expect(ids('privacySizeStudy')).toEqual(['old-running', 'recent']);
+    });
 });

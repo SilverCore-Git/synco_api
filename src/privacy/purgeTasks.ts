@@ -542,18 +542,25 @@ const privacyExportsTask: PurgeTask = {
     },
 };
 
-/** Mesures de taille (`PrivacySizeSnapshot`) : 90 jours. `PrivacyJobRun` garde une ligne par tâche, rien à y purger. */
+/** Mesures de taille (`PrivacySizeSnapshot`) et études de taille terminées (`PrivacySizeStudy`) : 90 jours. `PrivacyJobRun` garde une ligne par tâche, rien à y purger. */
 const privacyJobRunsTask: PurgeTask = {
     id: 'privacy.jobRuns',
     dataTypeId: 'privacy.settings',
     intervalMs: 24 * HOUR_MS,
     async run(ctx) {
-        const where: Prisma.PrivacySizeSnapshotWhereInput = { measuredAt: { lt: cutoffOf(ctx.now, catalogVariantDays('privacy.settings', 'mesures')) } };
-        return purgeBatches(ctx, {
-            ids: async (take) => idsOf(await ctx.db.privacySizeSnapshot.findMany({ where, orderBy: [{ measuredAt: 'asc' }, { id: 'asc' }], take, select: { id: true } })),
+        const cutoff = cutoffOf(ctx.now, catalogVariantDays('privacy.settings', 'mesures'));
+        const snapshots: Prisma.PrivacySizeSnapshotWhereInput = { measuredAt: { lt: cutoff } };
+        const studies: Prisma.PrivacySizeStudyWhereInput = { startedAt: { lt: cutoff }, status: { not: 'RUNNING' } };
+        const first = await purgeBatches(ctx, {
+            ids: async (take) => idsOf(await ctx.db.privacySizeSnapshot.findMany({ where: snapshots, orderBy: [{ measuredAt: 'asc' }, { id: 'asc' }], take, select: { id: true } })),
             remove: async (ids) => (await ctx.db.privacySizeSnapshot.deleteMany({ where: { id: { in: ids } } })).count,
-            remaining: () => ctx.db.privacySizeSnapshot.count({ where }),
+            remaining: () => ctx.db.privacySizeSnapshot.count({ where: snapshots }),
         });
+        return addResults(first, await purgeBatches(ctx, {
+            ids: async (take) => idsOf(await ctx.db.privacySizeStudy.findMany({ where: studies, orderBy: [{ startedAt: 'asc' }, { id: 'asc' }], take, select: { id: true } })),
+            remove: async (ids) => (await ctx.db.privacySizeStudy.deleteMany({ where: { id: { in: ids }, ...studies } })).count,
+            remaining: () => ctx.db.privacySizeStudy.count({ where: studies }),
+        }));
     },
 };
 

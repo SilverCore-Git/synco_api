@@ -774,7 +774,7 @@ export const DATA_CATALOG = [
     {
         id: 'privacy.settings', ref: 56, theme: 'support',
         label: 'Réglages et suivi des suppressions automatiques', purpose: 'Piloter les purges',
-        models: ['PrivacyRetentionOverride', 'PrivacyJobRun', 'PrivacySizeSnapshot'],
+        models: ['PrivacyRetentionOverride', 'PrivacyJobRun', 'PrivacySizeSnapshot', 'PrivacySizeStudy'],
         personal: 'pseudonymous', protection: ['clear'],
         legalBasis: 'legitimate_interest', legalReviewed: false,
         retention: {
@@ -784,7 +784,7 @@ export const DATA_CATALOG = [
         },
         earlyDeletion: [],
         purgeJob: 'privacy.jobRuns', purgeStatus: 'running', processors: [], export: 'none',
-        notes: ['PrivacyJobRun garde UNE ligne par purge (dernier passage), sans donnée personnelle : rien à purger ; la tâche privacy.jobRuns efface les mesures de taille (PrivacySizeSnapshot) au-delà de 90 jours'],
+        notes: ['PrivacyJobRun garde UNE ligne par purge (dernier passage), sans donnée personnelle : rien à purger ; la tâche privacy.jobRuns efface les mesures de taille (PrivacySizeSnapshot) et les études de taille (PrivacySizeStudy, totaux seulement) au-delà de 90 jours'],
     },
     {
         id: 'admin.legacy', ref: 57, theme: 'support',

@@ -129,6 +129,11 @@ const MODELS: Record<string, ModelDef> = {
         id: nextCuid,
     },
     privacySizeSnapshot: { defaults: () => ({ oldestAt: null, sampled: 0 }), uniques: [['id']], id: nextCuid },
+    privacySizeStudy: {
+        defaults: () => ({ status: 'RUNNING', finishedAt: null, heartbeatAt: new Date('2026-11-18T10:00:00.000Z'), cancelRequested: false, currentType: null, typesDone: 0, typesTotal: 0, rowsMeasured: 0n, bytesMeasured: 0n, results: null, errorCode: null, startedAt: new Date('2026-11-18T10:00:00.000Z') }),
+        uniques: [['id']],
+        id: nextCuid,
+    },
     privacyRequest: {
         defaults: () => ({
             number: ++requestSeq, status: 'RECEIVED', statusCode: null, subjectUserId: null, subjectEmailHash: null, contactEmail: null,
