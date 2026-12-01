@@ -1,59 +1,60 @@
-# Synco AI — Mode agentique : étapes, sous-agents, ressources, mémoire, prompt, modèle léger (L16)
+# Synco AI — Mode agentique : étapes, sous-agents, ressources, mémoire, prompt, choix du modèle, fournisseurs personnels
 
-Statut : **proposition de conception, à trancher à la porte F (D8)**. Aucun code. Rédigé le 2026-12-01 sur `syncoai/L16-agentique-conception`.
+Statut : **figé par L17-spec (2026-12-01)** après la porte F (PC131 à PC139). Conçu par L16, figé sur `syncoai/L17-spec`. Aucun code : chaque sous-lot de L17 réalise une partie (§5).
 
-**Document qui fait foi : `docs/plan/15-agentique.md` dans le dépôt `synco_ai_runtime`.** Ce résumé n'en reprend que la part côté `synco_api` ; en cas d'écart, le document du runtime l'emporte. Tout ce qui touche aux routes, modèles et permissions est écrit **au conditionnel** : rien n'est figé avant L17-spec.
+**Document qui fait foi : `docs/plan/15-agentique.md` dans le dépôt `synco_ai_runtime`** (avec ses amendements de 03, 04, 05, 06, 07, 08, 09, 10, 12 et les vecteurs `docs/plan/vectors/prompt-cases.json`, `memory-envelope.json`). Ce résumé n'en reprend que la part côté `synco_api` ; en cas d'écart, le document du runtime l'emporte.
 
 ## 1. Ce que l'utilisateur voit
 
 - **Étapes** : une carte « Étapes » en tête du tour en cours (outil interne `update_steps`, 20 étapes au plus), « étape 3/7 » dans le dock. Informatif : seul le plan d'action engage l'org.
-- **Sous-tâches** : l'agent peut lancer des sous-agents en **lecture seule** (lire, chercher, résumer). Une carte « Sous-tâche » par enfant (titre, profil, palier du modèle, état, durée, tokens), flux en direct puis résultat. Pas de notification par enfant.
-- **Ressources** : références épinglées à la conversation (`@`, « Demander à Synco AI », bouton « Joindre »), 20 au plus, lues **à la demande** avec les droits actuels de l'utilisateur. Une ressource n'élargit jamais la délégation.
-- **Mémoire** : un souvenir n'existe que si l'utilisateur clique « Retenir » (texte ≤ 500 caractères, 100 au plus par utilisateur et par org). Onglet « Mémoire » dans les réglages IA (modifier, supprimer, tout effacer, interrupteur, « Garder »), mention « 3 souvenirs utilisés », présence dans « Mes données ».
-- **Modèle léger** : l'admin peut désigner, par fournisseur, un modèle moins cher pour les lectures et résumés ; sans choix, le modèle habituel sert partout.
+- **Sous-tâches** (D8-1 = C, PC131-PC132) : l'agent lance des sous-agents qui ont **au plus ses droits** : ils lisent, cherchent, exécutent un outil `auto` comme lui (10 au plus), et ne modifient l'org que par le plan que l'utilisateur valide (ou les règles du mode autonome). Jamais à la fois clés E2EE et web, profondeur 1, plafonds, budget du parent, aucune relance automatique. Carte « Sous-tâche » (titre, profil, modèle, état, durée, tokens, actions exécutées). Runtime seulement (D8-2 = A).
+- **Ressources** : références épinglées (`@`, « Demander à Synco AI », « Joindre »), 20 au plus, lues à la demande avec les droits actuels. **MP** (D8-6 = B, PC137) : l'appareil en copie un extrait (200 messages, 64 Kio) dans la conversation après un avertissement à chaque jointure ; la clé du MP n'est jamais déléguée.
+- **Mémoire** (D8-3 = B, D8-4 = B) : un souvenir n'existe que si l'utilisateur clique « Retenir » (≤ 500 caractères, 100 par utilisateur et par org), chiffré de bout en bout sous `MK` ; effacé 1 an après sa dernière modification (bouton « Garder ») et au départ de l'org. Onglet « Mémoire », « Mes données ».
+- **Choix du modèle** (D8-5 = C, PC136) : Synco choisit automatiquement, pour chaque sous-tâche, entre les modèles listés par l'admin pour le fournisseur de la conversation (économique, habituel, puissant). Le tour principal garde le modèle choisi par l'utilisateur (question Q2).
+- **Fournisseurs personnels** (PC138) : si l'admin l'autorise, un membre ajoute ses propres fournisseurs (avertissement si cloud) ; les admins voient la liste et peuvent bloquer.
 
-## 2. Ce qui changerait côté synco_api (conditionnel, à figer par L17)
+## 2. Ce qui change côté synco_api
 
-### Modèles Prisma (proposés)
-- `AiMemoryKey { userId, orgId, envelope… }` : clé `MK` (AES-256) par `(userId, orgId)`, enveloppée FC4, contexte lié `aimem:<orgId>:<userId>`.
-- `AiMemoryEntry { id, userId, orgId, ciphertext, iv, createdAt, updatedAt, expiresAt }` : texte, catégorie et conversation d'origine **dans le chiffré** ; en clair seulement dates et longueur.
-- `AiProviderEntry.lightModelId?` dans `aiConfig` : facultatif ; lecture de l'ancien format sans le champ (palier `light` = `main`), écriture du nouveau.
-- Aucun modèle pour les étapes, ressources ni sous-agents : tout reste dans le transcript chiffré sous `CK` (`ai.sessions`, existant). Schéma appliqué par `prisma db push`, laissé à l'utilisateur.
+### Modèles Prisma (`prisma db push` laissé à l'utilisateur)
+- `AiMemoryKey { userId, orgId, mkVersion, encryptedKey, commitment, signature, createdAt }` : `MK` scellée RSA-OAEP pour l'utilisateur, enveloppe FC4 de contexte `aimem:<orgId>:<userId>`.
+- `AiMemoryEntry { id, userId, orgId, mkVersion, content, length, createdAt, updatedAt, expiresAt }` : `content` = `gcm1` sous `MK`, AAD `aimem:<orgId>:<userId>:<id>:memory`, `id` tiré par l'appareil.
+- `AiPersonalProvider { id, orgId, userId, kind, label, config, apiKey, warningVersion, blockedAt, blockedBy, withdrawnAt, createdAt, updatedAt }` : `label`, `config`, `apiKey` en `/// @encrypted` (même chiffrement de champ que `Organization.aiProviderKeys`), 5 par membre.
+- Aucun `@relation` vers `User` ni `Organization` : effacements explicites (départ, compte, org). Formes exactes : runtime `docs/plan/07` §12 et §13.
 
-### Routes et contrats (proposés)
-- Routes de lecture/écriture de la mémoire (écriture réservée à l'appareil au clic ; lecture par le worker) ; nouveau `kind` `memory` dans les entrées de délégation (un runtime ancien l'ignore sans casser).
-- `GET /llm-policy` avec les paliers `main` / `light` par fournisseur ; `maxSubagentsPerTurn` (0 = désactivé, défaut 8) dans la politique d'org.
-- `contextRefs` étendu (20 par conversation, 5 par message) ; `read_resource` généralise `get_context_item` (qui reste lu comme alias) ; `search_in_resource` s'appuie sur `EncryptedSearchIndex`.
-- Manifeste d'outils (L14) : `update_steps`, `spawn_subagent`, `read_resource`, `search_in_resource`, `propose_memory`, avec `regimes` (sous-agents absents hors régime `runtime` en v1).
-- Prompt : source unique `src/ai/prompt/blocks.ts`, script `bun run ai:prompt` produisant `prompt-blocks.json` + empreinte SHA-256, **copié** dans l'app et le runtime ; suppression du code mort `getSystemPrompt`, `availableTools`, `getToolsSystemPrompt` de `src/utils/aiPrompt.ts` ; bloc de confidentialité réécrit (la phrase « 100% locales » disparaît).
-- Catalogue RGPD (`src/privacy/catalog.ts`, thème `ai`) : `ai.memory` et `ai.memoryKeys` (`personal: 'direct'`, `e2ee`, base légale `contract` à valider, export chiffré + métadonnées). Purge quotidienne bornée à 1 an sans modification ; effacement au départ de l'org, à la suppression du compte et de l'org (cascade).
-- Permissions : aucune permission d'org nouvelle annoncée par le plan ; la mémoire est strictement personnelle (jamais lue par un admin, jamais partagée entre orgs).
+### aiConfig (lecture de l'ancien format, écriture du nouveau)
+- `AiProviderEntry.lightModelId?`, `strongModelId?` : absents = `modelId`. `GET /llm-policy` les renvoie (un runtime ancien les ignore).
+- `runtime.limits.maxSubagentsPerTurn` (8, 0 = désactivé), `maxStrongTokensPerTurn` (100 000).
+- `personalProviders: { allowedKinds }` : conservé par `normalizeAiConfig` comme `runtime` ; `null` explicite le retire.
+
+### Routes et contrats
+- Mémoire (`/api/orgs/:orgId/ai/memory`) : `GET/POST /key`, `GET /entries`, `PUT /entries/:id`, `POST /entries/:id/keep`, `DELETE /entries/:id`, `DELETE /` ; lecture runtime `GET /api/runtime/v1/conversations/:sessionId/memory` ; **aucune écriture par le runtime**. Délégation : nouveau `kind` `memory` (`ref` = `userId` du délégant, version = `mkVersion`).
+- Fournisseurs personnels (`/api/orgs/:orgId/ai/personal-providers`) : membre (liste, ajout, modification, suppression, `/:id/secret` pour `custom`) ; admin propriétaire ou `ORG_AI` (`/admin` paginé, `/:id/block`, `/:id/unblock`) ; `POST /ai/chat` accepte `provider: "personal:<id>"` (types cloud). Jamais en régime `runtime` (D1, question Q4).
+- Politiques (12 §11.1) : `subagents` et `agent_memory` deviennent actives (défaut `all`, Q7) ; nouvelle `personal_ai_providers` (défaut `none`). `AiFeaturePolicyEvent.type` + `provider_blocked`, `provider_unblocked`.
+- Boîte de réception : `message` accepte `attachments` (`gcm1` sous `CK` : `contextRefs`, extrait de MP).
+- Manifeste (L14) : `update_steps`, `spawn_subagent` (marqué `mayMutate`), `read_resource`, `search_in_resource`, `propose_memory` (non bloquant) ; sous-agents absents hors régime `runtime`.
+- Prompt : source unique `src/ai/prompt/blocks.ts` (21 blocs, ordre et conditions figés par `prompt-cases.json`), `bun run ai:prompt` → `prompt-blocks.json` + empreinte, copié dans l'app et le runtime ; suppression de `getSystemPrompt`, `availableTools`, `getToolsSystemPrompt` ; bloc confidentialité réécrit.
+- Catalogue RGPD (`src/privacy/catalog.ts`) : `ai.memory` (ref 76), `ai.memoryKeys` (ref 77), `ai.personalProviders` (ref 78) ; notes de `ai.sessions` (extraits de MP, fournisseur personnel).
 
 ## 3. Invariants de sécurité (chacun aura son test, plan §8)
 
-- Un enfant ne reçoit jamais `CK`, `MK`, ni une clé hors de ses `refs` ou de la délégation du parent ; ses outils ⊆ ceux du parent ∩ profil ; aucun outil mutant ni interactif.
-- **Règle des deux** : un enfant n'a jamais à la fois des clés E2EE et l'accès web.
-- Le superviseur refuse toute `signed_request` d'enfant hors liste fermée de routes en lecture ; profondeur 1 ; 3 enfants simultanés, 8 par tour ; tokens imputés au budget du parent.
-- Résultat d'un sous-agent toujours enveloppé `untrusted` ; transcript de l'enfant non conservé.
-- Aucun souvenir écrit sans action de l'appareil ; un worker ne peut pas écrire `AiMemoryEntry` ; une enveloppe `MK` copiée vers un autre utilisateur ou une autre org ne s'ouvre pas.
-- Le mandataire refuse un `model` hors `main`/`light` autorisés (`proxy_model_forbidden`) ; palier toujours du **même fournisseur** que la conversation.
-- Une ressource hors délégation n'est jamais lue ; droits revérifiés à chaque lecture ; MP et tickets de support jamais délégués.
-- Le prompt n'est jamais servi à chaud par l'API (empreinte vérifiée dans l'app et le runtime).
+- Un enfant ne reçoit jamais `CK`, `MK`, ni une clé hors de ses `refs` ou de la délégation du parent ; jamais à la fois clés E2EE et web ; outils ⊆ parent ∩ profil ; jamais `spawn_subagent`, outil interactif, `create_thread`, `send_file`, `propose_memory`.
+- Un enfant ne dépose jamais de plan ; un outil `ask` ou sensible n'est jamais exécuté par un enfant ; au plus 10 outils `auto` par enfant ; routes hors liste fermée refusées, enfant tué.
+- `spawn_subagent` interrompu → `unknown_outcome`, jamais relancé ; tuer le parent tue ses enfants ; tokens des enfants imputés au parent.
+- Le mandataire refuse un `model` hors `{ main, light, strong }` du fournisseur de la conversation (`proxy_model_forbidden`).
+- Aucun souvenir écrit sans action de l'appareil ; une enveloppe `MK` ou un souvenir déplacés vers un autre utilisateur, une autre org ou une autre ligne ne s'ouvrent pas.
+- Fournisseur personnel refusé sans politique, bloqué, retiré, d'un autre membre ou d'une autre org ; l'API n'appelle jamais l'adresse d'un membre ; la clé n'est jamais montrée à un admin.
 - Aucune borne ne dépend du nombre de membres (orgs de 1 000 membres et plus).
 
-## 4. Questions ouvertes pour la porte F (recommandation entre parenthèses)
+## 4. Questions restantes (recommandation entre parenthèses ; plan §11.1)
 
-- **D8-1** Que peut faire un sous-agent ? A lecture seule / B lecture + actions préparées / C mêmes droits que le parent (A).
-- **D8-2** Sous-agents en mode local ? A non en v1 / B version simplifiée séquentielle (A).
-- **D8-3** Mémoire entre conversations ? A aucune / B explicite, validée par clic / C automatique (B).
-- **D8-4** Durée d'un souvenir ? A illimitée / B 1 an après la dernière modification, « Garder » / C 6 mois (B).
-- **D8-5** Modèle léger ? A un seul modèle / B palier `light` choisi par l'admin, même fournisseur / C choix automatique (B).
-- **D8-6** MP joints à une conversation de fond ? A refusé en runtime, possible en local / B permis après avertissement (A).
+Q1 sous-tâche vers un autre fournisseur (seulement vers un auto-hébergé ; d'ici là, même fournisseur strict) · Q2 choix automatique aussi pour le tour principal (non) · Q3 prévenir l'autre personne d'un MP copié (non en v1) · Q4 fournisseurs personnels en arrière-plan (non en v1, D1) · Q5 stockage des fournisseurs personnels (table dédiée, même chiffrement) · Q6 retrait de l'autorisation (inutilisables tout de suite, effacés à 30 j) · Q7 défauts des politiques (`subagents`, `agent_memory` = `all` ; `personal_ai_providers` = `none`).
 
-## 5. Découpage de L17 (résumé)
+## 5. Découpage de L17 (PC139 ; plan §10)
 
-L17-spec, puis L17-prompt, L17-model, L17-mem-api (parallèles), puis L17-steps, L17-ctx, L17-res, L17-sub-rt, L17-sub-app, L17-mem-app, L17-mem-rt, L17-recette. Part `synco_api` : prompt (source), model, mem-api, manifeste, catalogue RGPD. Détail et dépendances : plan §10.
+1. L17-spec (fait). 2. {L17-prompt, L17-model+byok (un agent, revue Opus), L17-mem-api}. 3. {L17-steps+ctx, L17-res}. 4. L17-sub-rt. 5. {L17-sub-app, L17-mem-app, L17-mem-rt}. 6. L17-recette.
+
+Part `synco_api` : L17-prompt (source du prompt), L17-model+byok (`orgAiConfig.ts`, `aiChat.ts`, `aiProxy.ts`, `llm-policy`, politiques, fournisseurs personnels, `db push`), L17-mem-api (mémoire, `db push`), L17-steps+ctx et L17-res (manifeste, boîte), L17-sub-rt (`mayMutate`). En vague 2, `schema.prisma`, `catalog.ts` et les fichiers de cycle de vie (`membershipRevocation.ts`, suppression de compte, `purgeTasks.ts`) reçoivent des ajouts disjoints des deux lots.
 
 ## 6. Points à surveiller
 
-Descriptions d'outils servies par l'API (confiance déjà accordée au serveur, non étendue au prompt) ; capacité du runtime avec les enfants (réserve de moitié des places) ; recherche sémantique non promise en arrière-plan en v1 ; en régime `server`, les souvenirs injectés passent en clair par l'API (à écrire sur « Mes données ») ; `read_support_ticket` du catalogue L14 incohérent avec la non-délégation des clés de support (hors L16).
+Sous-agents aux droits du parent : la quarantaine de la lecture seule est perdue (risque accepté, PC131) ; capacité du runtime avec les enfants (réserve de moitié des places) ; recherche sémantique non promise en arrière-plan ; en régime `server`, souvenirs et extraits de MP passent en clair par l'API (écrit sur « Mes données ») ; `read_support_ticket` du catalogue L14 incohérent avec la non-délégation des clés de support (hors L17).
