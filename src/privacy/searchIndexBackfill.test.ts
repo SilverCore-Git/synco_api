@@ -7,10 +7,12 @@ function makeDb(seed: Row[], aliveMessages: string[]) {
     const state = { rows: seed };
     const db = {
         encryptedSearchIndex: {
-            findMany: async ({ where, take, cursor }: { where: { resourceIdHash: null }; take: number; cursor?: { id: string } }) => {
-                void where;
-                const pending = state.rows.filter((r) => r.resourceIdHash === null && (!cursor || r.id > cursor.id)).sort((a, b) => a.id.localeCompare(b.id));
-                return pending.slice(0, take);
+            // Fidèle à Prisma : `cursor` = « à partir de cette ligne » (id >=), puis `skip` ; `where.id.gt` filtre strictement.
+            findMany: async ({ where, take, cursor, skip }: { where: { resourceIdHash: null; id?: { gt: string } }; take: number; cursor?: { id: string }; skip?: number }) => {
+                const pending = state.rows
+                    .filter((r) => r.resourceIdHash === null && (!where.id || r.id > where.id.gt) && (!cursor || r.id >= cursor.id))
+                    .sort((a, b) => a.id.localeCompare(b.id));
+                return pending.slice(skip ?? 0, (skip ?? 0) + take);
             },
             update: async ({ where, data }: { where: { id: string }; data: { resourceId: string } }) => {
                 const r = state.rows.find((x) => x.id === where.id)!;
@@ -40,6 +42,12 @@ describe('rattrapage de l\'index de recherche', () => {
         const { db, state } = makeDb(seed(), ['M1']);
         await backfillSearchIndex(db, { apply: true, batchSize: 2 });
         expect(state.rows.map((r) => [r.id, r.resourceIdHash])).toEqual([['a', 'h(M1)'], ['c', 'h(F1)'], ['d', 'deja']]);
+    });
+    test('plusieurs lots : aucune ligne sautée quand la dernière du lot sort du filtre', async () => {
+        const rows: Row[] = Array.from({ length: 7 }, (_, i) => ({ id: `r${i}`, threadId: 'T', type: 'MESSAGE', resourceId: `M${i}`, resourceIdHash: null }));
+        const { db, state } = makeDb(rows, rows.map((r) => r.resourceId));
+        expect(await backfillSearchIndex(db, { apply: true, batchSize: 2 })).toEqual({ scanned: 7, hashed: 7, orphansDeleted: 0, failed: 0 });
+        expect(state.rows.every((r) => r.resourceIdHash !== null)).toBe(true);
     });
     test('idempotent', async () => {
         const { db } = makeDb(seed(), ['M1']);

@@ -20,10 +20,11 @@ export async function backfillSearchIndex(db: Db, options: { apply: boolean; bat
     let cursor: string | undefined;
     for (;;) {
         const batch = await db.encryptedSearchIndex.findMany({
-            where: { resourceIdHash: null },
+            // Pas de `cursor` Prisma : la dernière ligne du lot vient de recevoir son empreinte et ne passe plus
+            // le filtre, si bien que `cursor + skip: 1` sauterait une vraie ligne à chaque lot.
+            where: { resourceIdHash: null, ...(cursor ? { id: { gt: cursor } } : {}) },
             orderBy: { id: 'asc' },
             take: batchSize,
-            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
             select: { id: true, threadId: true, type: true, resourceId: true },
         });
         if (batch.length === 0) break;
