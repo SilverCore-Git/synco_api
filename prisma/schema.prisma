@@ -1644,6 +1644,7 @@ model AiChatSession {
   actionPlans    AiActionPlan[]
   /// Fichiers texte envoyés par l'agent (L03j, 13 §4)
   artifacts      AiChatArtifact[]
+  modelGrants    AiModelGrant[]
   /// Artefacts déposés dans la conversation, orphelins compris ; ne redescend jamais (plafond de 20, 13 §4.2)
   artifactCount  Int       @default(0)
 
@@ -2118,7 +2119,7 @@ model AiFeaturePolicyEvent {
   id        String   @id @default(cuid())
   orgId     String
   feature   String
-  /// 'mode_changed' | 'member_added' | 'member_removed' | 'opt_in' | 'opt_out' | 'revoked'
+  /// 'mode_changed' | 'member_added' | 'member_removed' | 'opt_in' | 'opt_out' | 'revoked' | 'provider_blocked' | 'provider_unblocked'
   type      String
   /// administrateur ou utilisateur
   actorId   String
@@ -3099,4 +3100,56 @@ model PrivacySizeStudy {
 
   @@index([startedAt])
   @@map("privacy_size_studies")
+}
+
+// ---- L17-model+byok (synco_ai_runtime/docs/plan/07 §13 et §14, 15 §6.6 et §12) ----
+
+/// Fournisseur IA personnel d'un membre (PC138). Aucun @relation vers User ni Organization (07 §10) :
+/// effacé explicitement au départ de l'org, à la suppression du compte et de l'org.
+model AiPersonalProvider {
+  id             String    @id @default(cuid())
+  orgId          String
+  userId         String
+  /// 'openai' | 'mistral' | 'gemini' | 'custom' | 'gateway'
+  kind           String
+  label          String /// @encrypted
+  /// JSON { v: 1, modelId, lightModelId?, strongModelId?, endpointUrl?, gatewayUrl? } (cleanEntry)
+  config         String    @db.Text /// @encrypted
+  /// même chiffrement de champ que Organization.aiProviderKeys
+  apiKey         String?   @db.Text /// @encrypted
+  warningVersion Int
+  blockedAt      DateTime?
+  blockedBy      String?
+  /// autorisation retirée : inutilisable, apiKey effacée tout de suite (PC145)
+  withdrawnAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([orgId, userId])
+  @@index([orgId, kind, id])
+  @@index([withdrawnAt])
+  @@map("ai_personal_providers")
+}
+
+/// Accord de l'utilisateur pour qu'une sous-tâche parte vers un autre fournisseur ou modèle (PC140, PC151).
+/// Métadonnées seulement, aucun contenu. `once` et `conversation` partent avec la conversation (cascade).
+model AiModelGrant {
+  id         String         @id @default(uuid())
+  orgId      String
+  userId     String
+  /// null pour scope = 'always' (PC151) ; sinon conversation de l'accord
+  sessionId  String?
+  session    AiChatSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  provider   String
+  modelId    String
+  /// 'once' | 'conversation' | 'always'
+  scope      String
+  /// toolCallId de la carte request_model_access
+  toolCallId String
+  consumedAt DateTime?
+  createdAt  DateTime       @default(now())
+
+  @@index([sessionId])
+  @@index([orgId, userId, provider, modelId])
+  @@map("ai_model_grants")
 }
