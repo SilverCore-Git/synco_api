@@ -97,7 +97,15 @@ export function createRuntimeChannelRouter(
             const policy = readOrgRuntimePolicy(org?.aiConfig);
             const providers = Object.entries(cfg.providers)
                 .filter(([, e]) => e?.enabled)
-                .map(([id, e]) => ({ id, ...(e?.modelId && { modelId: e.modelId }), ...(id === 'gateway' && e?.gatewayUrl && { gatewayUrl: e.gatewayUrl }) }));
+                // Paliers (15 §6.3) : champs absents = non posés (le runtime lit light = strong = main). Jamais un fournisseur
+                // personnel (PC143) : `cfg.providers` ne contient que ceux de l'org.
+                .map(([id, e]) => ({
+                    id,
+                    ...(e?.modelId && { modelId: e.modelId }),
+                    ...(e?.lightModelId && { lightModelId: e.lightModelId }),
+                    ...(e?.strongModelId && { strongModelId: e.strongModelId }),
+                    ...(id === 'gateway' && e?.gatewayUrl && { gatewayUrl: e.gatewayUrl }),
+                }));
             // AUCUN secret (D1) : ni clé API, ni hasApiKey, ni liste des membres autorisés.
             res.json({
                 v: 1,

@@ -344,6 +344,25 @@ describe('canal du runtime (04 §4.1)', () => {
         for (const leak of ['sk-NE-DOIT', 'apiKey', 'hasApiKey', MEMBER]) expect(text).not.toContain(leak);
     });
 
+    test('llm-policy : paliers light et strong quand l\'admin les pose (15 §6.3), absents sinon, jamais un fournisseur personnel (PC143)', async () => {
+        seedPairedWithSession();
+        store.orgs.set(ORG, { aiEnabled: true, banned: false, aiConfig: {
+            defaultProvider: 'openai',
+            providers: {
+                openai: { enabled: true, modelId: 'gpt-main', lightModelId: 'gpt-mini', strongModelId: 'gpt-big' },
+                mistral: { enabled: true, modelId: 'mistral-main' },
+            },
+            runtime: { enabled: true },
+            personalProviders: { allowedKinds: ['openai'] },
+        } });
+        const r = await signed('GET', '/api/runtime/v1/llm-policy');
+        expect(r.body.providers).toEqual([
+            { id: 'openai', modelId: 'gpt-main', lightModelId: 'gpt-mini', strongModelId: 'gpt-big' },
+            { id: 'mistral', modelId: 'mistral-main' }, // ancien format : light = strong = main côté runtime
+        ]);
+        expect(JSON.stringify(r.body)).not.toMatch(/personal/);
+    });
+
     test('pas de route llm-credentials (D1) : 404 not_found après signature', async () => {
         seedPairedWithSession();
         expect(await signed('GET', '/api/runtime/v1/llm-credentials')).toEqual({ status: 404, body: { error: 'not_found' } });
