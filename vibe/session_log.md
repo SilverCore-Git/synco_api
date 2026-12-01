@@ -1671,3 +1671,18 @@ garde de messagesService, updateSpaceMembers).
 
 ### **Reste ouvert**
 `prisma db push` par l'utilisateur, puis tests de base ; recette LiveKit (sortie de salle réelle).
+
+## L22 — plan_result d'appareil servis à la reprise, 2026-12-01
+
+### **Fait**
+- `GET /plans/:planId/device-results` : renvoie `{ results: [{ phase, value }] }` (trames gcm1 scellées telles que déposées), propriétaire seulement (conversation, utilisateur, org du chemin, même contrôle que `GET /plans/:planId`). Lecture des lignes de boîte `plan_result` de la conversation (plafond 200), tri par plan en mémoire car `payload` est chiffré.
+- Action `executing` sans action prête : déjà couverte, la maintenance (`interruptActionPlans`) libère le claim expiré, passe l'action en `unknown_outcome` et réveille la conversation ; aucun changement.
+
+### **Vérifications**
+type-check : 4 erreurs préexistantes. `bun test` avec base : 1954 réussis, 0 échec. Mutations (plan non contrôlé, filtre planId, filtre conversation) : toutes détectées.
+
+### **Reste ouvert**
+Les lignes consommées sont purgées après 7 jours (`INBOX_RETENTION_MS`) : un plan repris au-delà perd ses phases anciennes. Recherche serveur de membres (MemberPicker) : décision utilisateur.
+
+### L22 (suite) — PC121 : recherche de membres côté serveur
+`GET /api/orgs/:orgId/members/search?q=` (`orgMemberSearch.ts`, `routes/orgMemberSearch.ts`, monté avant `orgsRouter`) : membre de l'org requis, q 2 à 64 caractères, lots de 500 triés par id, filtre normalisé (minuscules, sans accents) sur nom, e-mail, pseudo après déchiffrement, 8 résultats, 10 lots au plus (5 000 membres, `truncated`), 30 requêtes / 10 s par utilisateur. `bun test` : 1961 réussis ; mutation du contrôle d'appartenance détectée. Au-delà de 5 000 membres : index aveugle (option A).

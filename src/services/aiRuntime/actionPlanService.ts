@@ -92,6 +92,40 @@ export async function getPlanView(ctx: ServiceCtx, scope: UserScope, planId: str
     return ok(buildPlanView(plan, await loadActions(ctx.db, plan.id), ctx.now));
 }
 
+/** Plafond de lignes `plan_result` relues (un plan compte au plus 100 phases d'appareil, `phase` ≤ 100 000 mais bornée par `devicePhases`). */
+const MAX_DEVICE_RESULTS = 200;
+
+/**
+ * Résultats de phase d'appareil déjà déposés (`plan_result` scellés, gcm1) : permet à un AUTRE appareil de reprendre
+ * le plan (sorties des phases précédentes, issues déjà rapportées). Même accès que `GET /plans/:planId` : propriétaire,
+ * conversation et org du chemin. `payload` est chiffré au repos : aucun filtre dessus, le tri par plan se fait ici.
+ * Les lignes consommées sont purgées après `INBOX_RETENTION_MS` : au-delà, la phase manque et le plan l'a dépassée.
+ */
+export async function getDevicePhaseResults(ctx: ServiceCtx, scope: UserScope, planId: string): Promise<Result<Array<{ phase: number; value: string }>>> {
+    const session = await userSession(ctx, scope);
+    if (!session.ok && session.code !== 'not_runtime') return session;
+    const plan = await findPlan(ctx, scope, planId);
+    if (!plan) return err('not_found');
+    const rows = await ctx.db.aiChatInboxItem.findMany({
+        where: { sessionId: scope.sessionId, kind: 'plan_result' },
+        // Les plus RÉCENTES d'abord : dans une longue conversation, les dépôts d'anciens plans ne doivent pas évincer
+        // ceux du plan repris (le plafond porte sur la conversation entière).
+        orderBy: { createdAt: 'desc' },
+        take: MAX_DEVICE_RESULTS,
+        select: { payload: true },
+    });
+    const byPhase = new Map<number, string>();
+    for (const r of rows) {
+        let p: unknown;
+        try { p = JSON.parse(r.payload); } catch { continue; }
+        if (typeof p !== 'object' || p === null) continue;
+        const o = p as { planId?: unknown; phase?: unknown; value?: unknown };
+        // Le plus récent gagne pour une même phase (lignes lues de la plus récente à la plus ancienne).
+        if (o.planId === planId && typeof o.phase === 'number' && Number.isInteger(o.phase) && typeof o.value === 'string' && !byPhase.has(o.phase)) byPhase.set(o.phase, o.value);
+    }
+    return ok([...byPhase].sort((a, b) => a[0] - b[0]).map(([phase, value]) => ({ phase, value })));
+}
+
 /** `GET /conversations/:sessionId/plans/:planId` du canal (S+A) : conversation et plan de l'autorisation. */
 export async function getPlanViewForRuntime(ctx: ServiceCtx, conv: AuthorizedConversation, planId: string): Promise<Result<PlanView>> {
     const plan = await findPlan(ctx, { userId: conv.session.userId, orgId: conv.session.orgId, sessionId: conv.session.id }, planId);
