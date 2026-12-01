@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { CHAIN_PATTERN, commitPlan, currentAccess, parseKeyVersion, writeVerdict, type AccessResource } from '@/services/keyRotation/logic.js';
+import { deleteStaleIndexForThread } from '@/services/searchIndexCleanup.js';
 
 /**
  * Rotation des clés de salon et d'espace après un retrait (synco_ai_runtime/docs/plan/14 §4–§5).
@@ -472,6 +473,9 @@ export async function commitRotation(userId: string, rotationId: string, input: 
             const data = plan.written.map((uid) => ({ userId: uid, encryptedKey: sealed.get(uid)! }));
 
             if (kind === 'thread') {
+                // Index de recherche chiffré sous une version antérieure : illisible avec la nouvelle clé, les clients
+                // réindexent (lot R7). Même transaction que le changement de version.
+                await deleteStaleIndexForThread(tx, r.ref, next);
                 await tx.threadKey.deleteMany({ where: { threadId: r.ref } });
                 await tx.threadKey.createMany({ data: data.map((d) => ({ threadId: r.ref, ...d, version: next, creatorId: userId, commitment, signature })) });
             } else {

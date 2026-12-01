@@ -15,6 +15,7 @@ import { errorTag, makeCtx } from './aiRuntime/conversationResult.js';
 import { threadNonceAllowed } from './aiRuntime/textDeclaration.js';
 import { inGuardedWrite } from './keyRotation/keyRotationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
+import { deleteMessageAndIndex } from './searchIndexCleanup.js';
 
 /**
  * Messages de salon et MP côté serveur (routes/messages.ts, routes/users.ts, outils de l'agent L15f). Le contenu
@@ -35,7 +36,7 @@ export async function deleteThreadMessage(userId: string, messageId: string, opt
     const isOwner = message.isWebhook ? message.webhookCreatorId === userId : message.senderId === userId;
     const perm = await getPermission(userId, { threadId: message.threadId });
     if (!perm || (!isOwner && !perm.permissions['MESSAGE_DELETE'])) return fail(403, 'Forbidden: You do not have permission to delete this message');
-    await prisma.message.delete({ where: { id: messageId } });
+    await prisma.$transaction((tx) => deleteMessageAndIndex(tx, message.threadId, messageId));
     if (options.broadcast) io.to(`thread:${message.threadId}`).emit('delete-message', messageId);
     return ok({ id: message.id, threadId: message.threadId });
 }

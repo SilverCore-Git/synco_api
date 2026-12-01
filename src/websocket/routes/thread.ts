@@ -13,6 +13,7 @@ import { sendThreadMessage, editThreadMessage } from "@/services/messagesService
 import { threadNonceAllowed, userIvAllowed } from "@/services/aiRuntime/textDeclaration.js";
 
 import { LRUCache } from 'lru-cache';
+import { deleteMessageAndIndex } from '@/services/searchIndexCleanup.js';
 
 // Reusable select fragment — only fetch fields needed for display
 const userSelectMinimal = {
@@ -411,7 +412,7 @@ export default (io: Server, socket: Socket) => {
                 : message.senderId === userId;
             if (!isOwner) return socket.emit("error", "Interdit.");
 
-            await prisma.message.delete({ where: { id: messageId } });
+            await prisma.$transaction((tx) => deleteMessageAndIndex(tx, message.threadId, messageId));
 
             io.to(`thread:${message.threadId}`).emit("delete-message", messageId);
 
