@@ -1702,3 +1702,10 @@ Archive d'export gardée dans `PrivacyExport.archive` (champ chiffré) et non da
 
 ### **Vérifications**
 type-check : 4 erreurs préexistantes. Tests sans base (FakeDb et routeurs réels) : verts. Tests de base (`privacyR3R4.db.test.ts`, seeds de `accountDeletion.db.test.ts`) écrits, à lancer après `prisma db push`.
+
+### RA (suite) — revue Opus et décisions PC122–PC126, 2026-12-01
+- PC123 : `/api/me/privacy` montée avant `banMiddleware` (seule exception). PC124 : export servi seulement s'il a moins de 7 jours et n'a pas été téléchargé il y a plus de 24 h (410 sinon) ; l'export lancé par l'équipe ne consomme pas le quota personnel.
+- PC125 : taille par défaut = count × taille théorique des colonnes, aucune ligne lue (commentaire corrigé) ; « étude » précise (`sizeStudy.ts`, table `PrivacySizeStudy`) : curseur par id, colonnes limitées, totaux seulement, annulable, une seule à la fois, journalisée, progression via `GET /size-study`.
+- PC126 : retirer un réglage qui raccourcit passe par l'aperçu ; aperçus de durée journalisés.
+- Revue : purge manuelle avec durées figées dans le jeton (empreinte) et jeton à usage unique (ligne de journal `tok:<jti>`) ; référent réservé aux admins, journal avec la cible, retrait du rôle admin retire `PrivacyGrant` ; garde d'identité pour RECEIVED, export limité à ACCESS/PORTABILITY, notification après l'ouverture de la fiche (annulée si elle échoue), e-mails au mieux, relance d'effacement propre, demandes de la personne dans son export.
+- Tests sans base : 322 verts + mutations sur chaque nouveau contrôle détectées (la mutation « sans curseur » boucle à l'infini : détectée par expiration).
