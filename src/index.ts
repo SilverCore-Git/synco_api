@@ -43,6 +43,7 @@ import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './middleware
 import { handleErrors } from './middleware/auth.js';
 
 import orgsRouter from './routes/orgs.js';
+import { createOrgMemberSearchRouter } from './routes/orgMemberSearch.js';
 import aiProxyRouter from './routes/aiProxy.js';
 import orgsUsersRouter from './routes/orgs.users.js';
 import spacesRouter from './routes/spaces.js';
@@ -406,6 +407,7 @@ mountAiRuntimeUserRoutes(app);
 // le même refus posé dans resolvePermissionsFull (utils/resolvePermission.ts).
 app.use('/api/orgs/:orgId', orgBanMiddleware);
 app.use('/api/orgs/:orgId/stats', statsRouter);
+app.use('/api/orgs/:orgId/members/search', createOrgMemberSearchRouter());
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);
