@@ -1736,3 +1736,15 @@ Docs seulement, aucun code ni test. Contenu relu contre la source.
 
 ### **Reste ouvert**
 Décisions D8-1 à D8-6 à la porte F ; aucun schéma modifié, pas de `prisma db push`.
+
+## L17-spec — conception agentique figée après la porte F, 2026-12-01
+
+### **Fait**
+- `vibe/features/SYNCOAI_AGENTIQUE_FEATURE.md` réécrit : décisions PC131 à PC139 (sous-agents aux droits du parent avec garde-fous, choix automatique du modèle borné par l'admin, extrait de MP copié par l'appareil, mémoire explicite 1 an, fournisseurs IA personnels), modèles `AiMemoryKey`, `AiMemoryEntry`, `AiPersonalProvider`, routes, politiques, catalogue (refs 76 à 78), découpage en 6 vagues.
+- Document qui fait foi : `synco_ai_runtime/docs/plan/15-agentique.md` et ses amendements (03 à 10, 12), vecteurs `prompt-cases.json` et `memory-envelope.json`.
+
+### **Vérifications**
+Docs seulement, aucun code ni test. Chemins cités relevés dans le dépôt (`orgAiConfig.ts`, `featurePolicyContract.ts`, `catalog.ts`, `membershipRevocation.ts`, `runtimeInternal/runtime.ts`).
+
+### **Reste ouvert**
+Questions Q1 à Q7 (plan §11.1) ; aucun schéma modifié ici ; `prisma db push` à prévoir après L17-model+byok et L17-mem-api.
