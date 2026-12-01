@@ -1,7 +1,8 @@
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import { publicProfileFields } from '@/utils/userProfile.js';
-import { applyAiConfigUpdate, AiConfigError } from '@/services/ai/orgAiConfig.js';
+import { applyAiConfigUpdate, AiConfigError, type NormalizedAiConfig } from '@/services/ai/orgAiConfig.js';
+import { pruneAlwaysGrants } from '@/services/ai/modelGrants.js';
 import { ORG_MEMBER_LIMIT } from '@/config/orgLimits.js';
 import { svcFail, svcOk } from '@/services/roleService.js';
 
@@ -28,6 +29,7 @@ export async function updateOrganization(
   if (!perm.isOwner && !perm.permissions['ORG_GENERAL']) return svcFail(403, 'Unauthorized');
 
   let aiKeysUpdate: { aiProviderKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
+  let writtenAiConfig: NormalizedAiConfig | undefined = undefined;
 
   if (activeModules && activeModules.aiConfig) {
     // ORG_AI figurait au registre mais n'était évaluée nulle part : la config IA — clé API comprise — était
@@ -54,6 +56,7 @@ export async function updateOrganization(
       throw e;
     }
     activeModules.aiConfig = update.storedConfig;
+    writtenAiConfig = update.normalized;
     aiKeysUpdate = { aiProviderKeys: update.providerKeysJson, clearLegacyKey: !!stored?.aiApiKey };
   }
 
@@ -66,18 +69,24 @@ export async function updateOrganization(
     if (!features.includes('ai')) activeModules.ai = false;
   }
 
-  const org = await prisma.organization.update({
-    where: { id: orgId },
-    data: {
-      ...(name && { name }),
-      ...(logo && { logo }),
-      ...(activeModules && { activeModules }),
-      ...(aiKeysUpdate && {
-        aiProviderKeys: aiKeysUpdate.aiProviderKeys,
-        ...(aiKeysUpdate.clearLegacyKey && { aiApiKey: null }),
-      }),
-    },
-    select: { id: true, name: true, logo: true },
+  // PC151 : les accords « toujours autoriser » dont le fournisseur est désactivé ou le modèle retiré de la liste sont
+  // effacés dans la MÊME transaction que l'écriture d'aiConfig (aucune fenêtre où l'accord serait encore servi).
+  const org = await prisma.$transaction(async (tx) => {
+    const updated = await tx.organization.update({
+      where: { id: orgId },
+      data: {
+        ...(name && { name }),
+        ...(logo && { logo }),
+        ...(activeModules && { activeModules }),
+        ...(aiKeysUpdate && {
+          aiProviderKeys: aiKeysUpdate.aiProviderKeys,
+          ...(aiKeysUpdate.clearLegacyKey && { aiApiKey: null }),
+        }),
+      },
+      select: { id: true, name: true, logo: true },
+    });
+    if (writtenAiConfig) await pruneAlwaysGrants(tx, orgId, writtenAiConfig);
+    return updated;
   });
 
   return svcOk(org);
