@@ -5,7 +5,7 @@ import { makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.j
 import { registerPlanRoutes } from './aiRuntimePlans.js';
 import { registerArtifactRoutes } from './aiRuntimeArtifacts.js';
 import { depositInbox } from '@/services/aiRuntime/actionPlanService.js';
-import { switchToLocal, switchToRuntime, switchToRuntimeSchema } from '@/services/aiRuntime/conversationLifecycle.js';
+import { switchToLocal, switchToRuntime, switchToRuntimeSchema, upgradeConversationEnvelope, upgradeEnvelopeSchema } from '@/services/aiRuntime/conversationLifecycle.js';
 import { ID_PATTERN, inboxFrameSchema } from '@/services/aiRuntime/conversationValidation.js';
 import { inboxDepositLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 
@@ -17,6 +17,7 @@ import { inboxDepositLimiter } from '@/services/aiRuntime/conversationRateLimit.
  * niveau des routes ; PROPRIÉTAIRE seulement : une conversation d'un autre membre répond 404.
  *
  *   GET    /key                 → { encryptedKey, version, creatorId, commitment, signature } (CK scellée, 03 §6.2)
+ *   PUT    /key/envelope        → 200 { envelopeCtxVersion: 2 } (L00h, 14 §8.4) · 409 envelope_exists
  *   POST   /switch-to-runtime   → 200 { sessionId, regime, status, rev, runtimeId, authId, encryptionScheme, expiresAt }
  *   POST   /switch-to-local     → 200 { sessionId, regime: 'client', status: 'idle' }
  *   POST   /inbox               → 201 (nouveau) | 200 (doublon) { id, status } — trame de 05 §6.2 ({ t, … }), `plan_result` compris
@@ -50,12 +51,26 @@ export function createAiRuntimeSessionsRouter(deps: ConversationDeps = defaultCo
             const key = await ctx.db.aiConversationKey.findFirst({
                 where: { sessionId, userId },
                 orderBy: { version: 'desc' },
-                select: { encryptedKey: true, version: true, creatorId: true, commitment: true, signature: true },
+                select: { encryptedKey: true, version: true, creatorId: true, commitment: true, signature: true, envelopeCtxVersion: true },
             });
             if (!key) return sendL03Error(res, 'not_found');
             res.json(key);
         } catch (error) {
             fail(res, 'GET /key', error);
+        }
+    });
+
+    // L00h (docs/plan/14 §8.4) : mise à niveau de l'enveloppe d'une CK ancienne vers le contexte v2.
+    router.put('/key/envelope', async (req: Request, res: Response) => {
+        try {
+            const { userId, orgId, sessionId } = ids(req);
+            const body = upgradeEnvelopeSchema.safeParse(req.body);
+            if (!body.success) return sendL03Error(res, 'invalid_body');
+            const r = await upgradeConversationEnvelope(await makeCtx(deps), userId, orgId, sessionId, body.data);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json(r.value);
+        } catch (error) {
+            fail(res, 'PUT /key/envelope', error);
         }
     });
 

@@ -58,8 +58,12 @@ export class AccountDeletionIncomplete extends Error {
     }
 }
 
-/** Étapes dont l'échec bloque la suppression des lignes locales (elles seules savent où révoquer). */
-export const BLOCKING_STEPS: readonly string[] = ['delegations', 'calendars'];
+/**
+ * Étapes dont l'échec bloque la suppression des lignes locales (elles seules savent où révoquer). `memberships` : la
+ * révocation d'appartenance crée les rotations exigées de chaque clé détenue (docs/plan/14 §4.1) ; si elle échoue,
+ * effacer ses copies (`deleteLocalRows`) ferait disparaître la trace des clés à renouveler — le rejeu reprend tout.
+ */
+export const BLOCKING_STEPS: readonly string[] = ['delegations', 'calendars', 'memberships'];
 
 export interface AccountDeletionDeps {
     db: Db;
@@ -145,6 +149,10 @@ async function deleteLocalRows(db: Db, userId: string): Promise<void> {
         }
 
         await tx.threadKey.deleteMany({ where: { userId } });
+        // Rotation des clés (14 §9) : copies préparées supprimées ; le bail et le maillon restent, sans l'identifiant.
+        await tx.e2eeKeyRotationCopy.deleteMany({ where: { userId } });
+        await tx.e2eeKeyRotation.updateMany({ where: { claimedBy: userId }, data: { claimedBy: null } });
+        await tx.e2eeKeyChainLink.updateMany({ where: { createdBy: userId }, data: { createdBy: null } });
         await tx.aiConversationKey.deleteMany({ where: { userId } });
         await tx.spacePermission.deleteMany({ where: { userId } });
         await tx.folderPermission.deleteMany({ where: { userId } });
@@ -276,7 +284,7 @@ export async function defaultAccountDeletionDeps(): Promise<AccountDeletionDeps>
             const outcome = await calendar.disconnectConnection(connection.userId, connection.organizationId, connection.id);
             if (!outcome.ok) throw new Error(`calendar_${outcome.status}`);
         },
-        revokeMembership: (orgId, orgMemberId, userId) => membership.revokeOrgMembership(orgId, orgMemberId, userId),
+        revokeMembership: (orgId, orgMemberId, userId) => membership.revokeOrgMembership(orgId, orgMemberId, userId, 'account_deleted'),
         deleteSupportNotifications: (userId) => support.deleteSupportNotificationsForCreator(userId),
         log: (step, error) => console.error(`[accountDeletion] étape ${step} :`, error instanceof Error ? error.message : error),
     };

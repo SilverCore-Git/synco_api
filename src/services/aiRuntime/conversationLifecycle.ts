@@ -169,8 +169,12 @@ export const switchToRuntimeSchema = z
                 encryptedKey: z.string().min(1).max(4096),
                 commitment: z.string().min(1).max(512).optional(),
                 signature: z.string().min(1).max(512).optional(),
+                /** L00h (14 §8.2) : `2` = enveloppe FC4 sur `aiconv:<orgId>:<sessionId>` ; absent = ancien contexte `aiconv:<sessionId>`. */
+                envelopeCtxVersion: z.literal(2).optional(),
             })
             .strict()
+            // Contexte v2 déclaré : l'enveloppe est obligatoire (14 §8.4, `400 invalid_body` sinon).
+            .refine((k) => k.envelopeCtxVersion !== 2 || (k.commitment !== undefined && k.signature !== undefined))
             .optional(),
         convEntry: z
             .object({ kind: z.literal('conv'), ref: idSchema, version: z.literal(1), ciphertext: entryCiphertextSchema })
@@ -301,6 +305,7 @@ export async function switchToRuntime(
                         creatorId: userId,
                         commitment: body.convKey.commitment ?? null,
                         signature: body.convKey.signature ?? null,
+                        envelopeCtxVersion: body.convKey.envelopeCtxVersion ?? null,
                     },
                 });
             }
@@ -530,4 +535,53 @@ export async function pushApiTransition(
     } catch (error) {
         console.error('[aiRuntime] push non envoyé:', errorTag(error));
     }
+}
+
+// ---------------------------------------------------------------------------
+// L00h : mise à niveau de l'enveloppe d'une CK (14 §8.4)
+// ---------------------------------------------------------------------------
+
+export const upgradeEnvelopeSchema = z
+    .object({
+        envelopeCtxVersion: z.literal(2),
+        commitment: z.string().min(1).max(512),
+        signature: z.string().min(1).max(512),
+    })
+    .strict();
+export type UpgradeEnvelopeBody = z.infer<typeof upgradeEnvelopeSchema>;
+
+/**
+ * `PUT /api/orgs/:orgId/ai/sessions/:sessionId/key/envelope` : le propriétaire pose l'enveloppe v2 d'une CK dont l'enveloppe
+ * enregistrée est ancienne ou absente. Déjà v2 : `409 envelope_exists`, sauf mêmes valeurs (réponse idempotente 200).
+ * `creatorId` est posé par l'API (jamais lu du corps) ; la signature, elle, n'est pas vérifiable par le serveur (FC4).
+ */
+export async function upgradeConversationEnvelope(
+    ctx: ServiceCtx,
+    userId: string,
+    orgId: string,
+    sessionId: string,
+    body: UpgradeEnvelopeBody,
+): Promise<Result<{ envelopeCtxVersion: 2 }>> {
+    const session = await ctx.db.aiChatSession.findFirst({ where: { id: sessionId, userId, orgId }, select: { id: true } });
+    if (!session) return err('not_found');
+    const key = await ctx.db.aiConversationKey.findFirst({
+        where: { sessionId, userId },
+        orderBy: { version: 'desc' },
+        select: { id: true, commitment: true, signature: true, envelopeCtxVersion: true },
+    });
+    if (!key) return err('not_found');
+    if (key.envelopeCtxVersion === 2) {
+        return key.commitment === body.commitment && key.signature === body.signature ? ok({ envelopeCtxVersion: 2 }) : err('envelope_exists');
+    }
+    // `commitment` n'est pas filtrable (champ en clair mais jamais clé de recherche ici) : condition sur la version d'enveloppe.
+    const moved = await ctx.db.aiConversationKey.updateMany({
+        where: { id: key.id, OR: [{ envelopeCtxVersion: null }, { envelopeCtxVersion: 1 }] },
+        data: { envelopeCtxVersion: 2, creatorId: userId, commitment: body.commitment, signature: body.signature },
+    });
+    return moved.count === 1 ? ok({ envelopeCtxVersion: 2 }) : err('envelope_exists');
+}
+
+/** Nombre de CK sans enveloppe v2 (14 §8.4) : sert à décider de supprimer le registre local ; aucun contenu. */
+export async function countLegacyConversationKeys(ctx: ServiceCtx): Promise<number> {
+    return ctx.db.aiConversationKey.count({ where: { OR: [{ envelopeCtxVersion: null }, { envelopeCtxVersion: 1 }] } });
 }

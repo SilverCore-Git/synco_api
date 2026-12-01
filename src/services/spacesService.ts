@@ -9,6 +9,8 @@ import { io } from '@/websocket/ws.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForSpace } from '@/services/aiRuntime/delegationService.js';
+import { guardThreadWriteTx, lockSpaceRow, purgeRotationRows, requireRotationsLocked, WriteRefused } from '@/services/keyRotation/keyRotationService.js';
+import { evictFromCalls } from '@/utils/LiveKit.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 export interface CreateSpaceMetaInput {
@@ -121,6 +123,8 @@ export interface ThreadKeysInput {
     keys: Array<{ userId: string; encryptedKey: string }>;
     commitment?: string;
     signature?: string;
+    /** Version de la clé scellée (14 §4.2) ; absent = ancien client, accepté seulement sur un salon jamais renouvelé. */
+    keyVersion?: number;
 }
 
 export interface UpdateSpaceMembersInput {
@@ -179,33 +183,49 @@ export async function updateSpaceMembers(userId: string, spaceId: string, input:
         return fail(400, 'Un ou plusieurs comptes sont suspendus');
     }
 
-    const finalMembers = await prisma.$transaction(async (tx) => {
-        let next = membersId;
-        if (input.removeUserIds) {
-            const fresh = await tx.workSpace.findUnique({ where: { id: spaceId }, select: { membersId: true } });
-            const gone = new Set(input.removeUserIds);
-            next = (fresh?.membersId ?? []).filter(id => !gone.has(id));
-        }
-        await tx.workSpace.update({ where: { id: spaceId }, data: { membersId: next } });
-        await tx.category.updateMany({ where: { workspaceId: spaceId }, data: { membersId: next } });
-        await tx.thread.updateMany({ where: { workspaceId: spaceId, isPrivate: false }, data: { membersId: next } });
-        // Création uniquement : une copie existante n'est jamais remplacée
-        // (audit QW5, même règle que /key/share et distribute-thread-keys).
-        await tx.threadKey.createMany({
-            data: submittedKeys.flatMap((threadKeys) =>
-                threadKeys.keys.map((k) => ({
-                    userId: k.userId,
-                    encryptedKey: k.encryptedKey,
-                    threadId: threadKeys.threadId,
-                    creatorId: userId,
-                    commitment: threadKeys.commitment ?? null,
-                    signature: threadKeys.signature ?? null,
-                }))
-            ),
-            skipDuplicates: true,
+    let finalMembers: string[];
+    try {
+        finalMembers = await prisma.$transaction(async (tx) => {
+            // Rotation des clés (14 §4.2, I2) : sceller la clé d'un salon est une écriture. Verrou de ligne (espace puis
+            // salons, par identifiant), version du client comparée à la version courante, rotation exigée refusée.
+            await lockSpaceRow(tx, spaceId);
+            const versions = new Map<string, number>();
+            for (const entry of [...submittedKeys].sort((a, b) => a.threadId.localeCompare(b.threadId))) {
+                const guard = await guardThreadWriteTx(tx, entry.threadId, entry.keyVersion);
+                if (!guard.ok) throw new WriteRefused(guard);
+                versions.set(entry.threadId, guard.version);
+            }
+            let next = membersId;
+            if (input.removeUserIds) {
+                const fresh = await tx.workSpace.findUnique({ where: { id: spaceId }, select: { membersId: true } });
+                const gone = new Set(input.removeUserIds);
+                next = (fresh?.membersId ?? []).filter(id => !gone.has(id));
+            }
+            await tx.workSpace.update({ where: { id: spaceId }, data: { membersId: next } });
+            await tx.category.updateMany({ where: { workspaceId: spaceId }, data: { membersId: next } });
+            await tx.thread.updateMany({ where: { workspaceId: spaceId, isPrivate: false }, data: { membersId: next } });
+            // Création uniquement : une copie existante n'est jamais remplacée
+            // (audit QW5, même règle que /key/share et distribute-thread-keys).
+            await tx.threadKey.createMany({
+                data: submittedKeys.flatMap((threadKeys) =>
+                    threadKeys.keys.map((k) => ({
+                        version: versions.get(threadKeys.threadId) ?? 1,
+                        userId: k.userId,
+                        encryptedKey: k.encryptedKey,
+                        threadId: threadKeys.threadId,
+                        creatorId: userId,
+                        commitment: threadKeys.commitment ?? null,
+                        signature: threadKeys.signature ?? null,
+                    }))
+                ),
+                skipDuplicates: true,
+            });
+            return next;
         });
-        return next;
-    });
+    } catch (e) {
+        if (e instanceof WriteRefused) return fail(e.guard.status, e.guard.error);
+        throw e;
+    }
 
     // Les membres retirés perdent tout ce que /leave aurait nettoyé : salons
     // privés, clés de salon et d'espace, rooms WebSocket (audit QW3).
@@ -273,13 +293,23 @@ export async function leaveSpace(userId: string, spaceId: string): Promise<Servi
         prisma.thread.findMany({ where: { workspaceId: spaceId, membersId: { has: userId } }, select: { id: true, membersId: true } }),
     ]);
 
-    await prisma.$transaction([
-        prisma.workSpace.update({ where: { id: spaceId }, data: { membersId } }),
-        ...categories.map(c => prisma.category.update({ where: { id: c.id }, data: { membersId: c.membersId.filter(id => id !== userId) } })),
-        ...threads.map(t => prisma.thread.update({ where: { id: t.id }, data: { membersId: t.membersId.filter(id => id !== userId) } })),
-        prisma.threadKey.deleteMany({ where: { userId, thread: { workspaceId: spaceId } } }),
-        prisma.workspaceKey.deleteMany({ where: { userId, workspaceId: spaceId } }),
-    ]);
+    // Rotation des clés (docs/plan/14 §4.1, départ volontaire ; PC118) : transaction interactive qui verrouille d'abord
+    // l'espace et les salons où il détient une copie, crée les rotations exigées, puis retire l'accès et les copies.
+    const spaceThreadIds = (await prisma.thread.findMany({ where: { workspaceId: spaceId }, select: { id: true } })).map(t => t.id);
+    await prisma.$transaction(async (tx) => {
+        await lockSpaceRow(tx, spaceId);
+        await requireRotationsLocked(tx, { spaceIds: [spaceId], threadIds: spaceThreadIds, userIds: [userId], reason: 'member_left' });
+        const fresh = await tx.workSpace.findUnique({ where: { id: spaceId }, select: { membersId: true } });
+        await tx.workSpace.update({ where: { id: spaceId }, data: { membersId: (fresh?.membersId ?? membersId).filter(id => id !== userId) } });
+        for (const c of categories) await tx.category.update({ where: { id: c.id }, data: { membersId: c.membersId.filter(id => id !== userId) } });
+        const freshThreads = await tx.thread.findMany({ where: { id: { in: threads.map(t => t.id) } }, select: { id: true, membersId: true } });
+        for (const t of freshThreads) await tx.thread.update({ where: { id: t.id }, data: { membersId: t.membersId.filter(id => id !== userId) } });
+        await tx.threadKey.deleteMany({ where: { userId, thread: { workspaceId: spaceId } } });
+        await tx.workspaceKey.deleteMany({ where: { userId, workspaceId: spaceId } });
+    }, { timeout: 30_000 });
+
+    // PC120 : il sort des appels en cours des salons de l'espace.
+    void evictFromCalls(spaceThreadIds, [userId]);
 
     // Synco AI Runtime (03 §8) : l'espace et ses salons sortent des délégations actives de l'utilisateur.
     try {
@@ -329,7 +359,11 @@ export async function deleteSpace(userId: string, spaceId: string, options: { de
         await prisma.folder.deleteMany({ where: { workspaceId: spaceId } });
     }
 
+    const spaceThreadRows = await prisma.thread.findMany({ where: { workspaceId: spaceId }, select: { id: true } });
     await prisma.workSpace.delete({ where: { id: spaceId } });
+    // Pas de @relation (14 §9) : rotations, copies préparées et maillons de l'espace et de ses salons.
+    for (const ref of spaceThreadRows) await purgeRotationRows('thread', ref.id);
+    await purgeRotationRows('space', spaceId);
     return ok(null);
 }
 

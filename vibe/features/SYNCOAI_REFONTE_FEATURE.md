@@ -975,3 +975,16 @@ l'API (400 `invalid_body` ailleurs). En-tête `X-Synco-Plan` sur les routes de c
 
 **Non couvert** : `POST /api/threads/:threadId/key-envelope` (route utilisateur nouvelle, 12 §12.1), journal des
 politiques et retrait `autonomy_withdrawn` (L03h), vérification des tables réelles (`prisma db push`).
+
+## L21c — rotation des clés de salon et d'espace, CK liée à l'org (réalisé côté code, en attente de `prisma db push`)
+
+Source : `synco_ai_runtime/docs/plan/14-rotation-des-cles.md` (fait foi) ; vecteurs `tests/vectors/ai-runtime/key-rotation.json` (copie conforme).
+
+- **Schéma** : `ThreadKey.version`, `Thread.keyVersion`, `Message.keyVersion`, `AiConversationKey.envelopeCtxVersion`, `E2eeKeyRotation` (rotation exigée + bail), `E2eeKeyRotationCopy` (copies préparées), `E2eeKeyChainLink` (maillon `skc1`). **Appliqué par l'utilisateur** (`prisma db push`) : tant qu'il ne l'est pas, tout accès aux salons, messages et clés échoue (colonnes absentes).
+- **Interrupteur** `E2EE_KEY_ROTATION=on` (coupé par défaut, D3) : tant qu'il est coupé, aucune rotation n'est exigée ; les gardes d'écriture s'appliquent toujours (version courante 1 = rien ne change pour les clients actuels). À activer après relèvement de la version minimale de l'app.
+- **Service** `src/services/keyRotation/` : `logic.ts` (règles pures, vecteurs `writeCases` / `commitCases`), `keyRotationService.ts` (création de la rotation exigée dans la transaction du retrait, bail `updateMany` conditionné, copies, commit, chaîne, file `pending`), `threadAccess.ts` (réponse de `get-thread-access`, `updateRequired` pour un ancien client).
+- **Déclencheurs** (même transaction que le retrait) : `removeThreadMembers`, `revokeSpaceMembership` (retrait d'un espace), `leaveSpace` (départ volontaire), `revokeOrgMembership` (expulsion, départ ; suppression de compte avec la raison `account_deleted`). Suppression d'un salon ou d'un espace : `purgeRotationRows`.
+- **Routes** (montées sur `/api/e2ee`) : `POST /key-rotations/:kind/:ref/claim`, `GET /key-rotations/:id/recipients`, `POST /key-rotations/:id/copies`, `POST /key-rotations/:id/commit`, `GET /key-rotations/pending?orgId=`, `GET /key-chain/:kind/:ref` ; canal du runtime `GET /api/runtime/v1/e2ee/key-chain/:kind/:ref`.
+- **Écritures sous la clé d'un salon ou d'un espace (liste exacte, garde `guardThreadWrite` / `guardSpaceWrite`)** : `sendThreadMessage` et `editThreadMessage` (`messagesService.ts`, socket `send-message` / `edit-message` et canal du runtime), `addThreadMembers` (route `POST /api/threads/:id/members` et canal), `distribute-thread-keys` (partage de la copie courante), `cdnTransfers.ts` (`openCreateTransfer`, `openReplaceTransfer` : pièces jointes de salon par `messageId`, fichiers d'espace par `workspaceId`), `POST /api/livekit/token` (appel chiffré). Le canal du runtime renvoie `key_rotation_required` / `key_rotated` (409).
+- **L00h** : `AiConversationKey.envelopeCtxVersion`, `convKey.envelopeCtxVersion: 2` à la bascule (commitment et signature obligatoires), `PUT /api/orgs/:orgId/ai/sessions/:sessionId/key/envelope`, `countLegacyConversationKeys` (service ; **pas encore branché** au tableau de bord admin).
+- **`awaitingKey`** : forme `<kind>:<ref>` ou `<kind>:<ref>@<minVersion>` (chaîne, pas l'objet de 04 §4.2 : la colonne reste une chaîne) ; le réveil exige une entrée de version ≥ `minVersion`.

@@ -7,6 +7,8 @@ import { io } from '@/websocket/ws.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForThread } from '@/services/aiRuntime/delegationService.js';
+import { inGuardedWrite, lockThreadRow, purgeRotationRows, requireRotationsLocked, WriteRefused } from '@/services/keyRotation/keyRotationService.js';
+import { evictFromCalls } from '@/utils/LiveKit.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import type { Thread } from '@/types/types.js';
 
@@ -155,6 +157,8 @@ export async function deleteThread(userId: string, threadId: string, options: { 
     }
 
     await prisma.thread.delete({ where: { id: threadId } });
+    // Pas de @relation (14 §9) : ses rotations, copies préparées et maillons partent avec lui.
+    await purgeRotationRows('thread', threadId);
 
     if (orgIdToEmit) io.to(`org:${orgIdToEmit}`).emit('thread:deleted', { threadId, orgId: orgIdToEmit });
     return ok(null);
@@ -183,6 +187,10 @@ export async function removeThreadMembers(userId: string, threadId: string, user
 
     const removed = new Set(userIds);
     const thread = await prisma.$transaction(async (tx) => {
+        // PC118 : la ligne du salon est verrouillée EN PREMIER, puis version et détenteurs relus sous la transaction et la
+        // rotation exigée créée ; un commit concurrent attend ce retrait ou l'a précédé (rotation de la version suivante).
+        await lockThreadRow(tx, threadId);
+        await requireRotationsLocked(tx, { spaceIds: [], threadIds: [threadId], userIds, reason: 'member_removed' });
         // Relu dans la transaction : un retrait concurrent n'écrase pas l'autre.
         const fresh = await tx.thread.findUnique({ where: { id: threadId }, select: { membersId: true, writersId: true } });
         await tx.threadKey.deleteMany({ where: { threadId, userId: { in: userIds } } });
@@ -194,6 +202,9 @@ export async function removeThreadMembers(userId: string, threadId: string, user
             },
         });
     });
+
+    // PC120 : le retiré sort de l'appel en cours du salon (il garde sinon la clé jusqu'à la fin de l'appel).
+    void evictFromCalls([threadId], userIds);
 
     // Synco AI Runtime (03 §8) : l'entrée du salon sort des délégations actives des retirés.
     try {
@@ -224,6 +235,8 @@ export interface AddThreadMembersInput {
      * complète de la ThreadKey de l'utilisateur ; la route `POST /api/threads/:id/members` ne les accepte pas
      * (`creatorId` = l'appelant).
      */
+    /** Version de la clé scellée (14 §4.2) ; brute, absent = ancien client. L'ajout est une écriture : refusé pendant une rotation exigée. */
+    keyVersion?: unknown;
     keys?: Array<{ userId: string; encryptedKey: string; commitment?: string; signature?: string; creatorId?: string; envelopeDelegationId?: string }>;
 }
 
@@ -276,7 +289,11 @@ export async function addThreadMembers(userId: string, threadId: string, input: 
         return fail(400, 'Un ou plusieurs comptes sont suspendus');
     }
 
-    const thread = await prisma.$transaction(async (tx) => {
+    // Rotation des clés (14 §4.2, I1) : garde et écriture dans la même transaction, sous le verrou de ligne du salon. Les clés
+    // scellées le sont en version courante, jamais sous une clé à renouveler ; l'appelant doit détenir cette version.
+    const written = await inGuardedWrite('thread', threadId, input.keyVersion, async (tx, version) => {
+        const mine = await tx.threadKey.findUnique({ where: { threadId_userId: { threadId, userId } }, select: { version: true } });
+        if (mine?.version !== version) throw new WriteRefused({ ok: false, status: 409, error: 'key_rotated' });
         const fresh = await tx.thread.findUnique({ where: { id: threadId }, select: { membersId: true } });
         const updated = await tx.thread.update({
             where: { id: threadId },
@@ -284,13 +301,15 @@ export async function addThreadMembers(userId: string, threadId: string, input: 
         });
         await tx.threadKey.createMany({
             data: keys.map(k => ({
-                threadId, userId: k.userId, encryptedKey: k.encryptedKey, creatorId: k.creatorId ?? userId,
+                threadId, userId: k.userId, encryptedKey: k.encryptedKey, version, creatorId: k.creatorId ?? userId,
                 commitment: k.commitment ?? null, signature: k.signature ?? null, envelopeDelegationId: k.envelopeDelegationId ?? null,
             })),
             skipDuplicates: true,
         });
         return updated;
     });
+    if (!written.ok) return fail(written.status, written.error);
+    const thread = written.value;
 
     userIds.forEach(invalidateUserPermissions);
     const response = parsePrismaThread(thread);

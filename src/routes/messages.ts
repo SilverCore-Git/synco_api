@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { inGuardedWrite } from '@/services/keyRotation/keyRotationService.js';
 import { prisma } from '@/lib/prisma.js';
 import * as validators from '@/validators/index.js';
 import { validateRequest } from '@/middleware/validation.js';
@@ -153,14 +154,22 @@ router.post('/', validateRequest(validators.createMessageSchema), async (req: Re
         return;
       }
 
-      const message = await prisma.message.create({
+      // Rotation des clés (docs/plan/14 §4.2) : même garde que send-message, dans la transaction de l'écriture (verrou de
+      // ligne du salon). Route non utilisée par l'app ; gardée pour les intégrations, refusée sous une clé à renouveler.
+      const written = await inGuardedWrite('thread', threadId, req.body.keyVersion, (tx, version) => tx.message.create({
         data: {
           threadId,
           senderId: user.id,
           content,
           nonce,
+          keyVersion: version === 1 ? null : version,
         },
-      });
+      }));
+      if (!written.ok) {
+        res.status(written.status).json({ error: written.error });
+        return;
+      }
+      const message = written.value;
 
       const response: Message = parsePrismaMessage(message);
 
@@ -272,13 +281,19 @@ router.patch('/message/:messageId', validateRequest(validators.updateMessageSche
         return;
       }
 
-      const updated = await prisma.message.update({
+      // Rotation des clés (14 §4.2) : un nouveau contenu est une écriture sous la clé du salon, gardée comme edit-message.
+      const written = await inGuardedWrite('thread', message.threadId, req.body.keyVersion, (tx, version) => tx.message.update({
         where: { id: messageId },
         data: {
-          ...(content && { content }),
+          ...(content && { content, keyVersion: version === 1 ? null : version }),
           ...(nonce && { nonce }),
         },
-      });
+      }));
+      if (!written.ok) {
+        res.status(written.status).json({ error: written.error });
+        return;
+      }
+      const updated = written.value;
 
       const response: Message = parsePrismaMessage(updated);
 

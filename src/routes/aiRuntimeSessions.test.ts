@@ -149,7 +149,7 @@ describe('clé de conversation (03 §6.2)', () => {
     test('propriétaire seulement', async () => {
         await call(base('legacy-server') + '/switch-to-runtime', 'POST', as(W.A), switchBody('legacy-server'));
         const r = await call(base('legacy-server') + '/key', 'GET', as(W.A));
-        expect(r.body).toEqual({ encryptedKey: 'rsa-oaep-ck', version: 1, creatorId: W.A, commitment: 'c', signature: 's' });
+        expect(r.body).toEqual({ encryptedKey: 'rsa-oaep-ck', version: 1, creatorId: W.A, commitment: 'c', signature: 's', envelopeCtxVersion: null });
         expect((await call(base('legacy-server') + '/key', 'GET', as(W.B))).status).toBe(404);
     });
 });

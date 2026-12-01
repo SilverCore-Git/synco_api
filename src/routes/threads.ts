@@ -233,10 +233,12 @@ router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Pr
     const result = await prisma.$transaction(async (tx) => {
       const existing = await tx.threadKey.count({ where: { threadId } });
       if (existing > 0) return null;
+      const current = await tx.thread.findUnique({ where: { id: threadId }, select: { keyVersion: true } });
       return tx.threadKey.createMany({
         data: keys.map((k: { userId: string; encryptedKey: string }) => ({
           threadId,
           userId: k.userId,
+          version: current?.keyVersion ?? 1,
           encryptedKey: k.encryptedKey,
           creatorId: userId,
           commitment: commitment ?? null,
@@ -288,6 +290,7 @@ router.patch(
 // POST /api/threads/:threadId/members - Donner l'accès à un salon privé (clé du salon scellée par l'appelant)
 const addThreadMembersSchema = z.object({
   userIds: z.array(z.string().min(1).max(64)).min(1).max(100),
+  keyVersion: z.number().int().positive().optional(),
   keys: z.array(z.object({
     userId: z.string().min(1).max(64),
     encryptedKey: z.string().min(1).max(4096),

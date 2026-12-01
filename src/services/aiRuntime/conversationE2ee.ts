@@ -47,6 +47,8 @@ export interface RuntimeThreadMessage {
     iv: string | null;
     replyToId: string | null;
     edited: boolean;
+    /** Version de la clé du salon (14 §4.2) ; `null` = 1. */
+    keyVersion: number | null;
     createdAt: string;
     updatedAt: string;
 }
@@ -86,7 +88,7 @@ export async function readThreadMessages(
         take: limit,
         select: {
             id: true, threadId: true, senderId: true, content: true, nonce: true, iv: true, replyToId: true,
-            edited: true, createdAt: true, updatedAt: true,
+            edited: true, keyVersion: true, createdAt: true, updatedAt: true,
         },
     });
     return ok({
@@ -99,10 +101,48 @@ export async function readThreadMessages(
             iv: m.iv ?? null,
             replyToId: m.replyToId ?? null,
             edited: !!m.edited,
+            keyVersion: m.keyVersion ?? null,
             createdAt: m.createdAt.toISOString(),
             updatedAt: m.updatedAt.toISOString(),
         })),
     });
+}
+
+/**
+ * Maillons `skc1` d'un salon ou d'un espace (docs/plan/14 §7) : `GET /e2ee/key-chain/:kind/:ref?from=&limit=`. Mêmes contrôles
+ * que les autres lectures du canal, dans l'ordre : ressource de l'org de l'autorisation (`out_of_scope`), accès ACTUEL de
+ * l'utilisateur (`forbidden`), entrée de la clé dans la délégation (`key_not_delegated`). L'API ne peut pas ouvrir un maillon :
+ * le superviseur le fait à partir d'une clé ouverte de la délégation de ce propriétaire.
+ */
+export async function readKeyChain(
+    ctx: ServiceCtx,
+    conv: AuthorizedConversation,
+    kind: 'thread' | 'space',
+    ref: string,
+    from: number | undefined,
+    limit: number,
+): Promise<Result<{ links: Array<{ version: number; chain: string }>; next: number | null }>> {
+    const { userId, orgId } = conv.session;
+    let current: number;
+    if (kind === 'thread') {
+        if ((await threadOrg(ctx, ref)) !== orgId) return err('out_of_scope');
+        if (!(await ctx.deps.requireThreadAccess(userId, ref)).ok) return err('forbidden');
+        current = (await ctx.db.thread.findUnique({ where: { id: ref }, select: { keyVersion: true } }))?.keyVersion ?? 1;
+    } else {
+        const space = await ctx.db.workSpace.findUnique({ where: { id: ref }, select: { orgId: true } });
+        if (!space || space.orgId !== orgId) return err('out_of_scope');
+        if (!(await ctx.deps.requireSpaceAccess(userId, ref)).ok) return err('forbidden');
+        current = (await ctx.db.workspaceKey.findFirst({ where: { workspaceId: ref }, orderBy: { version: 'desc' }, select: { version: true } }))?.version ?? 1;
+    }
+    if (!(await hasEntry(ctx, conv.delegationId, kind, ref))) return err('key_not_delegated');
+    const rows = await ctx.db.e2eeKeyChainLink.findMany({
+        where: { kind, ref, version: { lte: Math.min(from ?? current, current) } },
+        orderBy: { version: 'desc' },
+        take: limit,
+        select: { version: true, chain: true },
+    });
+    const last = rows[rows.length - 1];
+    return ok({ links: rows, next: rows.length === limit && last && last.version > 2 ? last.version - 1 : null });
 }
 
 export async function readWorkspaceSearchIndex(

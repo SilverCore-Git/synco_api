@@ -109,6 +109,18 @@ describe('effacement du compte (R2)', () => {
         expect(rows('user').map((u) => u.id)).toEqual([OTHER]);
     });
 
+    test('révocation d’appartenance en échec : ses copies de clés restent (pas d’effacement sans rotation exigée), AccountDeletionIncomplete', async () => {
+        fake.seed('organization', { id: 'o1', ownerId: OTHER, name: 'O' });
+        fake.seed('orgMember', { id: 'm1', organizationId: 'o1', userId: U });
+        fake.seed('threadKey', { id: 'tk1', threadId: 't1', userId: U, encryptedKey: 'k', version: 1 });
+        deps.revokeMembership = async () => { throw new Error('lock timeout'); };
+        const error = await deleteAccount(U, { identity: 'required' }, deps).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(AccountDeletionIncomplete);
+        expect((error as AccountDeletionIncomplete).failedSteps).toEqual(['memberships']);
+        expect(rows('threadKey').map((r) => r.userId)).toEqual([U]);
+        expect(rows('user').map((u) => u.id).sort()).toEqual([OTHER, U].sort());
+    });
+
     test.each(['delegations', 'calendars'])('étape externe « %s » en échec : ni User ni connexions effacés, tombstone gardée, AccountDeletionIncomplete', async (stepName) => {
         fake.seed('externalCalendarConnection', { id: 'cal1', userId: U, organizationId: 'o1', provider: 'GOOGLE' });
         if (stepName === 'delegations') deps.revokeDelegations = async () => { throw new Error('runtime'); };

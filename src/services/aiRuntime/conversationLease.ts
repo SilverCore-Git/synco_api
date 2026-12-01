@@ -10,6 +10,7 @@ import {
     encryptedPendingToolCallSchema,
     gcm1Schema,
     idSchema,
+    parseAwaitingKey,
     serializedSize,
 } from './conversationValidation.js';
 import { AbortTx, err, ok, type Result, type ServiceCtx } from './conversationResult.js';
@@ -176,7 +177,8 @@ export async function releaseLease(ctx: ServiceCtx, runtimeId: string, sessionId
 // ---------------------------------------------------------------------------
 
 const awaitingKeySchema = z.string().refine((v) => {
-    const m = /^(thread|space):(.+)$/.exec(v);
+    // `<kind>:<ref>` ou `<kind>:<ref>@<minVersion>` (docs/plan/14 §7).
+    const m = /^(thread|space):([^@]+)(?:@[1-9][0-9]{0,8})?$/.exec(v);
     return !!m && ID_PATTERN.test(m[2]);
 });
 const errorCodeSchema = z.enum(CONVERSATION_ERROR_CODES);
@@ -459,13 +461,13 @@ export async function listPendingConversations(ctx: ServiceCtx, runtimeId: strin
         else if (s.status === 'running') wanted = !s.leaseExpiresAt || s.leaseExpiresAt.getTime() < ctx.now.getTime();
         else if (s.status === 'idle') wanted = withMessages.has(s.id);
         else if (s.status === 'awaiting_key' && s.awaitingKey) {
-            const sep = s.awaitingKey.indexOf(':');
+            const wantedKey = parseAwaitingKey(s.awaitingKey);
             const delegation = await ctx.db.aiRuntimeDelegation.findFirst({
                 where: { id: auth.delegationId, runtimeId, orgId, status: 'active', expiresAt: { gt: ctx.now } },
                 select: { id: true },
             });
-            const entry = delegation && await ctx.db.aiRuntimeDelegationEntry.findFirst({
-                where: { delegationId: auth.delegationId, kind: s.awaitingKey.slice(0, sep), ref: s.awaitingKey.slice(sep + 1) },
+            const entry = delegation && wantedKey && await ctx.db.aiRuntimeDelegationEntry.findFirst({
+                where: { delegationId: auth.delegationId, kind: wantedKey.kind, ref: wantedKey.ref, version: { gte: wantedKey.minVersion } },
                 select: { id: true },
             });
             wanted = !!entry;

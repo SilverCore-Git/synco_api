@@ -1,3 +1,5 @@
+import { inGuardedWrite } from "@/services/keyRotation/keyRotationService.js";
+import { threadAccessReply } from "@/services/keyRotation/threadAccess.js";
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma.js";
 import getUserProfile from "@/utils/getUserProfile.js";
@@ -110,7 +112,7 @@ const getUser = async (userId: string) => {
 
 export default (io: Server, socket: Socket) => {
 
-    socket.on("get-thread-access", async ({ threadId }: { threadId: string }, callback: (res: any) => void) => {
+    socket.on("get-thread-access", async ({ threadId, v }: { threadId: string, v?: number }, callback: (res: any) => void) => {
 
         try {
 
@@ -158,18 +160,8 @@ export default (io: Server, socket: Socket) => {
                 }
             }
 
-            callback({
-                encryptedKey: userThreadKey.encryptedKey,
-                // FC4 §2
-                creatorId: userThreadKey.creatorId,
-                commitment: userThreadKey.commitment,
-                signature: userThreadKey.signature,
-                // Synco AI (Q21, L03d) : enveloppe rt1 réinitialisée par un humain — une enveloppe
-                // épinglée qui disparaît ou change n'est jamais acceptée en silence.
-                envelopeResetAt: userThreadKey.envelopeResetAt?.toISOString() ?? null,
-                // Délégation dont le mandat couvre l'enveloppe courante (null : celle de creatorId).
-                envelopeDelegationId: userThreadKey.envelopeDelegationId ?? null,
-            });
+            // Rotation des clés (docs/plan/14 §5.2) : `updateRequired` pour un ancien client sur un salon renouvelé, `version` sinon.
+            callback(threadAccessReply(userThreadKey, v));
 
         } catch (error) {
             console.error("Erreur dans get-thread-access:", error);
@@ -219,7 +211,7 @@ export default (io: Server, socket: Socket) => {
         }
     });
 
-    socket.on("distribute-thread-keys", async ({ threadId, targetUserId, encryptedKey, commitment, signature }: { threadId: string, targetUserId: string, encryptedKey: string, commitment?: string, signature?: string }) => {
+    socket.on("distribute-thread-keys", async ({ threadId, targetUserId, encryptedKey, commitment, signature, keyVersion }: { threadId: string, targetUserId: string, encryptedKey: string, commitment?: string, signature?: string, keyVersion?: unknown }) => {
         try {
             const userId = socket.data.userId;
             if (!userId) return;
@@ -264,13 +256,18 @@ export default (io: Server, socket: Socket) => {
             // pas encore migré), bornée si présente.
             if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
                 || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) return;
-            const created = await prisma.threadKey.createMany({
+            // Rotation des clés (14 §4.1, §4.4, I1) : la copie partagée est celle de la version COURANTE, annoncée par le
+            // distributeur (`keyVersion`, absent = ancien client : accepté seulement sur un salon jamais renouvelé) ; pendant
+            // une rotation exigée, partager l'ancienne clé est une écriture refusée. Garde et écriture dans une transaction.
+            const written = await inGuardedWrite('thread', threadId, keyVersion, (tx, version) => tx.threadKey.createMany({
                 data: [{
-                    threadId, userId: targetUserId, encryptedKey,
+                    threadId, userId: targetUserId, version, encryptedKey,
                     creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
                 }],
                 skipDuplicates: true,
-            });
+            }));
+            if (!written.ok) return;
+            const created = written.value;
             if (created.count === 0) return;
 
             // Notify the target user so they can retry joining

@@ -53,7 +53,7 @@ const MODELS: Record<string, ModelDef> = {
         uniques: [['id'], ['activeSessionId']],
     },
     aiConversationKey: {
-        defaults: () => ({ version: 1, creatorId: null, commitment: null, signature: null }),
+        defaults: () => ({ version: 1, creatorId: null, commitment: null, signature: null, envelopeCtxVersion: null }),
         uniques: [['id'], ['sessionId', 'userId', 'version']],
     },
     aiChatInboxItem: { defaults: () => ({ consumedAt: null }), uniques: [['sessionId', 'id']] },
@@ -85,13 +85,20 @@ const MODELS: Record<string, ModelDef> = {
     thread: {
         defaults: () => ({
             organizationId: null, workspaceId: null, membersId: [], isPrivate: false, isReadOnly: false, writersId: [],
-            index: 0, type: 'text', name: 'salon', ownerId: null, categoryId: null,
+            index: 0, type: 'text', name: 'salon', ownerId: null, categoryId: null, keyVersion: 1,
         }),
         uniques: [['id']],
         id: nextCuid,
     },
     category: { defaults: () => ({ organizationId: null, workspaceId: null, index: 0 }), uniques: [['id']], id: nextCuid },
-    threadKey: { defaults: () => ({ creatorId: null, commitment: null, signature: null, envelopeResetAt: null, envelopeResetBy: null, envelopeDelegationId: null }), uniques: [['id'], ['threadId', 'userId']] },
+    threadKey: { defaults: () => ({ version: 1, creatorId: null, commitment: null, signature: null, envelopeResetAt: null, envelopeResetBy: null, envelopeDelegationId: null }), uniques: [['id'], ['threadId', 'userId']] },
+    // Rotation des clés (docs/plan/14 §9)
+    e2eeKeyRotation: {
+        defaults: () => ({ claimedBy: null, claimEpoch: 0, claimExpiresAt: null, completedAt: null }),
+        uniques: [['id'], ['kind', 'ref', 'fromVersion']],
+    },
+    e2eeKeyRotationCopy: { defaults: () => ({}), uniques: [['rotationId', 'userId']] },
+    e2eeKeyChainLink: { defaults: () => ({ createdBy: null }), uniques: [['kind', 'ref', 'version']] },
     workspaceKey: { defaults: () => ({ version: 1, creatorId: null }), uniques: [['id'], ['workspaceId', 'userId', 'version']] },
     user: { defaults: () => ({ publicKey: null, publicSignKey: null }), uniques: [['id']] },
     identityTransition: { defaults: () => ({}), uniques: [['id'], ['userId', 'seq']], id: nextCuid },

@@ -45,6 +45,7 @@ export const runtimeSendMessageSchema = z.object({
     ...lockFields,
     content: contentSchema,
     iv: ivSchema,
+    keyVersion: z.number().int().positive().optional(),
     replyToId: idSchema.optional(),
     references: referencesSchema.optional(),
     target: z.object({ threadId: idSchema.optional(), replyTo: idSchema.optional() }).strict(),
@@ -55,6 +56,7 @@ export const runtimeEditMessageSchema = z.object({
     ...lockFields,
     content: contentSchema,
     iv: ivSchema,
+    keyVersion: z.number().int().positive().optional(),
     references: referencesSchema.optional(),
     target: z.object({ messageId: idSchema.optional() }).strict(),
     argsRefs: z.object({ messageId: argRefSchema.optional() }).strict().optional(),
@@ -62,6 +64,7 @@ export const runtimeEditMessageSchema = z.object({
 
 export const runtimeAddMembersSchema = z.object({
     ...lockFields,
+    keyVersion: z.number().int().positive().optional(),
     members: z.array(z.object({ userId: idSchema, encryptedKey: z.string().min(1).max(4096) }).strict()).min(1).max(100)
         .refine((m) => new Set(m.map((x) => x.userId)).size === m.length),
     target: z.object({ threadId: idSchema.optional(), userIds: z.array(idSchema).min(1).max(100) }).strict(),
@@ -133,6 +136,14 @@ async function settle<T>(s: Scope, locked: LockedAction, write: () => Promise<{ 
 
 const nonce = (): string => `rt_${Date.now()}`;
 
+/** Refus de la garde de rotation (14 §4.2) : `key_rotation_required` / `key_rotated`. */
+const isKeyRotationError = (error: string): error is 'key_rotation_required' | 'key_rotated' => error === 'key_rotation_required' || error === 'key_rotated';
+
+/** Code du canal d'un échec d'écriture : les codes de rotation voyagent tels quels (le worker les rend en `key_unavailable`). */
+function writeFailureCode(r: { status: number; error: string }): Parameters<typeof err>[0] {
+    return isKeyRotationError(r.error) ? r.error : channelCodeForStatus(r.status);
+}
+
 /** `POST /e2ee/threads/:threadId/messages` : message `m3` `rt1:` à sept parties (12 §4.3, §10.7). */
 export async function postRuntimeThreadMessage(s: Scope, threadId: string, body: RuntimeSendMessageBody): Promise<Result<{ id: string; threadId: string }>> {
     // L'auteur avant tout : le runtime n'écrit jamais un message qui se présenterait comme humain (400).
@@ -154,8 +165,9 @@ export async function postRuntimeThreadMessage(s: Scope, threadId: string, body:
     return settle(s, locked.value, async () => {
         const r = await s.ctx.deps.sendThreadMessage(userId, {
             threadId, content: body.content, iv: body.iv, nonce: nonce(), replyToId: body.replyToId, references: body.references,
+            keyVersion: body.keyVersion,
         });
-        if (!r.ok) return { ok: false, code: channelCodeForStatus(r.status) };
+        if (!r.ok) return { ok: false, code: writeFailureCode(r) };
         const id = String(r.data.id);
         return { ok: true, value: { id, threadId }, output: { id, threadId } };
     });
@@ -201,8 +213,9 @@ export async function editRuntimeThreadMessage(s: Scope, messageId: string, body
         // Écriture conditionnée à l'`iv` lu (relecture M1) : une révision concurrente déjà écrite fait échouer celle-ci.
         const r = await s.ctx.deps.editThreadMessage(userId, {
             id: messageId, content: body.content, iv: body.iv, references: body.references, expectedIv: message.iv ?? null,
+            keyVersion: body.keyVersion,
         });
-        if (!r.ok) return { ok: false, code: r.status === 409 ? 'rev_conflict' : channelCodeForStatus(r.status) };
+        if (!r.ok) return { ok: false, code: r.status === 409 && !isKeyRotationError(r.error) ? 'rev_conflict' : writeFailureCode(r) };
         return { ok: true, value: r.data, output: { id: messageId, threadId: r.data.threadId } };
     });
 }
@@ -246,9 +259,10 @@ export async function addRuntimeThreadMembers(s: Scope, threadId: string, body: 
         }
         const r = await s.ctx.deps.addThreadMembers(userId, threadId, {
             userIds,
+            keyVersion: body.keyVersion,
             keys: body.members.map((m) => ({ userId: m.userId, encryptedKey: m.encryptedKey, ...envelope })),
         });
-        if (!r.ok) return { ok: false, code: channelCodeForStatus(r.status) };
+        if (!r.ok) return { ok: false, code: writeFailureCode(r) };
         return { ok: true, value: { threadId, added: userIds.length }, output: { threadId } };
     });
 }
@@ -260,7 +274,7 @@ export async function readRuntimeMessage(
     limit: number,
 ): Promise<Result<{ message: RuntimeThreadMessage; replies: RuntimeThreadMessage[]; authoredByRuntime: boolean }>> {
     const { userId, orgId } = s.conv.session;
-    const select = { id: true, threadId: true, senderId: true, content: true, nonce: true, iv: true, replyToId: true, edited: true, createdAt: true, updatedAt: true } as const;
+    const select = { id: true, threadId: true, senderId: true, content: true, nonce: true, iv: true, replyToId: true, edited: true, keyVersion: true, createdAt: true, updatedAt: true } as const;
     const message = await s.ctx.db.message.findUnique({ where: { id: messageId }, select });
     if (!message || (await threadOrg(s.ctx, message.threadId)) !== orgId) return err('out_of_scope');
     const scope = await messageThreadInScope(s, message.threadId, 'READ');
@@ -273,7 +287,7 @@ export async function readRuntimeMessage(
     });
     const view = (m: typeof message): RuntimeThreadMessage => ({
         id: m.id, threadId: m.threadId, senderId: m.senderId, content: m.content, nonce: m.nonce, iv: m.iv ?? null,
-        replyToId: m.replyToId ?? null, edited: !!m.edited, createdAt: m.createdAt.toISOString(), updatedAt: m.updatedAt.toISOString(),
+        replyToId: m.replyToId ?? null, edited: !!m.edited, keyVersion: m.keyVersion ?? null, createdAt: m.createdAt.toISOString(), updatedAt: m.updatedAt.toISOString(),
     });
     const authoredByRuntime = message.senderId === userId && (await isRuntimeAuthored(s.ctx, message.iv, userId, orgId, s.runtimeId));
     return ok({ message: view(message), replies: replies.map(view), authoredByRuntime });
