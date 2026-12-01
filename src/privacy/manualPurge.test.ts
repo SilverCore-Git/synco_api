@@ -3,7 +3,7 @@ import { FakeDb } from '../services/aiRuntime/conversationTestkit.js';
 import { makeTestDeps } from '../services/aiRuntime/conversationTestApp.js';
 import { makeCtx, type ServiceCtx } from '../services/aiRuntime/conversationResult.js';
 import { ManualPurgeRefused, executePurge, previewPurge, type PurgeOpsDeps } from './manualPurge.js';
-import { DAY_MS } from './purgeEngine.js';
+import { DAY_MS, makePurgeCtx } from './purgeEngine.js';
 import { PURGE_TASKS } from './purgeTasks.js';
 
 /** R3 : aperçu puis exécution d'une purge manuelle, plafonnée au nombre annoncé. */
@@ -62,6 +62,17 @@ describe('aperçu', () => {
         fake.seed('deletedSubject', { subjectHash: 'h', deletedAt: ago(100) });
         const preview = await previewPurge(ops, { dataTypeId: 'privacy.tombstones', orgId: null }, 'admin');
         expect(preview.count).toBe(1);
+    });
+});
+
+describe("aperçu : garde propre à la boucle de purge", () => {
+    test("même si la barrière laissait passer, un contexte « aperçu » ne supprime rien", async () => {
+        unread('a', ago(200));
+        const task = PURGE_TASKS.find((candidate) => candidate.id === 'notifications')!;
+        const ctx = { ...makePurgeCtx(svc), dryRun: true };
+        expect(await ctx.gate()).toBe(true);
+        expect(await task.run(ctx, { days: 35 })).toEqual({ deleted: 0, backlog: 1 });
+        expect(fake.rows('notification').length).toBe(1);
     });
 });
 
