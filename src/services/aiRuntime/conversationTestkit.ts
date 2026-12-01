@@ -24,6 +24,7 @@ interface ModelDef {
 }
 
 let seq = 0;
+let requestSeq = 0;
 const nextCuid = (): string => `c${String(++seq).padStart(10, '0')}`;
 
 const MODELS: Record<string, ModelDef> = {
@@ -115,6 +116,28 @@ const MODELS: Record<string, ModelDef> = {
     privacyJobRun: {
         defaults: () => ({ leaseUntil: null, leaseHolder: null, lastStartedAt: null, lastSuccessAt: null, lastDeleted: 0, lastErrorCode: null, consecutiveFailures: 0, backlog: 0 }),
         uniques: [['jobId']],
+    },
+    // Droits, journal, demandes, exports RGPD (R3, R4)
+    privacyGrant: { defaults: () => ({}), uniques: [['userId']] },
+    privacyAdminLog: {
+        defaults: () => ({ dataTypeId: null, orgId: null, requestId: null, subjectRef: null, reason: null, count: null }),
+        uniques: [['id']],
+        id: nextCuid,
+    },
+    privacySizeSnapshot: { defaults: () => ({ oldestAt: null, sampled: 0 }), uniques: [['id']], id: nextCuid },
+    privacyRequest: {
+        defaults: () => ({
+            number: ++requestSeq, status: 'RECEIVED', statusCode: null, subjectUserId: null, subjectEmailHash: null, contactEmail: null,
+            extendedDueAt: null, extensionReason: null, closedAt: null, handledById: null, subjectAccessUntil: null, subjectAccessById: null,
+            receivedAt: new Date('2026-11-18T10:00:00.000Z'),
+        }),
+        uniques: [['id'], ['number']],
+        id: nextCuid,
+    },
+    privacyExport: {
+        defaults: () => ({ requestId: null, status: 'PENDING', archive: null, sizeBytes: null, errorCode: null, readyAt: null, downloadedAt: null }),
+        uniques: [['id']],
+        id: nextCuid,
     },
     privacyRetentionOverride: { defaults: () => ({ orgId: null }), uniques: [['id'], ['dataTypeId', 'orgId']] },
     notification: { defaults: () => ({ isRead: false, readAt: null, isSent: false }), uniques: [['id']] },

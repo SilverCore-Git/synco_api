@@ -165,7 +165,7 @@ describe('trace sans donnée personnelle (C2 §11)', () => {
     test('PrivacyJobRun (schéma) : colonnes figées, aucune qui puisse porter une personne ou un texte libre', () => {
         const model = Prisma.dmmf.datamodel.models.find((candidate) => candidate.name === 'PrivacyJobRun');
         expect(model?.fields.map((field) => field.name).sort()).toEqual([
-            'backlog', 'consecutiveFailures', 'jobId', 'lastDeleted', 'lastErrorCode', 'lastStartedAt', 'lastSuccessAt', 'leaseHolder', 'leaseUntil', 'updatedAt',
+            'backlog', 'backlogDayAgo', 'consecutiveFailures', 'jobId', 'lastDeleted', 'lastErrorCode', 'lastStartedAt', 'lastSuccessAt', 'leaseHolder', 'leaseUntil', 'updatedAt',
         ]);
     });
 

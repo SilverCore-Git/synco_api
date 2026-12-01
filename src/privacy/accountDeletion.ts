@@ -160,6 +160,7 @@ async function deleteLocalRows(db: Db, userId: string): Promise<void> {
         await tx.externalCalendarOAuthState.deleteMany({ where: { userId } });
         await tx.adminGrant.deleteMany({ where: { userId } });
         await tx.moderatorGrant.deleteMany({ where: { userId } });
+        await tx.privacyGrant.deleteMany({ where: { userId } });
         await deleteUserPolicyRows(tx, userId);
 
         // Liens d'invitation créés par la personne (org et salon) : ils portent son identifiant, ils partent avec elle.
