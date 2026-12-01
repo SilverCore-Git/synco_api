@@ -175,7 +175,11 @@ describe('flux complet : demande, fiche 48 h, export, effacement, journal', () =
         const file = await api.call('referent', 'GET', `${P}/requests/${id}/subject`);
         expect(file.status).toBe(200);
         expect(file.text).not.toContain('alice@example.org');
-        const exported = await api.call('referent', 'POST', `${P}/requests/${id}/export`);
+        // L'export répond à un accès ou une portabilité, pas à un effacement.
+        expect((await api.call('referent', 'POST', `${P}/requests/${id}/export`)).status).toBe(409);
+        const access = (await api.call('referent', 'POST', `${P}/requests`, { type: 'ACCESS', channel: 'EMAIL', subjectUserId: 'alice' })).body as { id: string };
+        bench.fake.rows('privacyRequest')[1]!.status = 'IN_PROGRESS';
+        const exported = await api.call('referent', 'POST', `${P}/requests/${access.id}/export`);
         expect(exported.status).toBe(202);
         await bench.flush();
         expect(bench.fake.rows('privacyExport')[0]).toMatchObject({ userId: 'alice', status: 'READY' });
@@ -186,7 +190,7 @@ describe('flux complet : demande, fiche 48 h, export, effacement, journal', () =
         expect((await api.call('referent', 'POST', `${P}/requests/${id}/erase`, { reason: 'demande de la personne', confirmPhrase: 'EFFACER R-1' })).status).toBe(200);
         expect(bench.erased).toEqual(['alice']);
         const log = (await api.call('admin', 'GET', `${P}/audit-log`)).body as { items: Array<{ action: string; subjectRef: string | null }> };
-        expect(log.items.map((item) => item.action).sort()).toEqual(['erase.execute', 'export.start', 'request.create', 'subject.open', 'subject.view']);
+        expect(log.items.map((item) => item.action).sort()).toEqual(['erase.execute', 'export.start', 'request.create', 'request.create', 'subject.open', 'subject.view']);
         expect(JSON.stringify(log)).not.toContain('alice');
     });
 
