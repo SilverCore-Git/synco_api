@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import express from 'express';
+import type { Server } from 'http';
+import type { AddressInfo } from 'net';
+import { mock } from 'bun:test';
 import { openSubjectFile } from '../privacy/privacyRequests.js';
 import { createMePrivacyRouter } from './mePrivacy.js';
 import { makeBench, type Bench } from './privacyRoutesTestkit.js';
@@ -136,5 +140,34 @@ describe('historique des accès à ma fiche', () => {
         expect(log.text).not.toContain('referent-secret');
         expect(log.text).not.toContain('bob');
         expect((await api.call('bob', 'GET', `${P}/access-log`)).text).not.toContain('alice');
+    });
+});
+
+describe('compte banni (PC123) : « Mes données » reste ouverte, rien d\'autre', () => {
+    test('banni → 200 sur /me/privacy, 403 ACCOUNT_BANNED ailleurs (ordre de montage de index.ts)', async () => {
+        mock.module('@/services/banService.js', () => ({ getBanState: async (userId: string) => ({ banned: userId === 'banni', bannedAt: null, reason: null }) }));
+        const { banMiddleware } = await import('../middleware/banMiddleware.js');
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => { const user = req.header('x-user'); if (user) Object.assign(req, { user: { sub: user } }); next(); });
+        // Même ordre que index.ts : me/privacy, puis le bannissement, puis le reste.
+        app.use(P, createMePrivacyRouter(bench.deps));
+        app.use('/api', banMiddleware);
+        app.get('/api/autre', (_req, res) => { res.json({ ok: true }); });
+        const server: Server = app.listen(0);
+        await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+        const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        try {
+            bench.fake.seed('user', { id: 'banni', email: 'banni@example.org', name: 'Banni' });
+            const call = (path: string, user: string) => fetch(`${base}${path}`, { headers: { 'x-user': user } });
+            expect((await call(`${P}`, 'banni')).status).toBe(200);
+            expect((await call(`${P}/requests`, 'banni')).status).toBe(200);
+            const other = await call('/api/autre', 'banni');
+            expect(other.status).toBe(403);
+            expect(((await other.json()) as { code: string }).code).toBe('ACCOUNT_BANNED');
+            expect((await call('/api/autre', 'alice')).status).toBe(200);
+        } finally {
+            server.close();
+        }
     });
 });

@@ -389,6 +389,9 @@ app.use('/api', authMiddleware);
 // routes publiques montées plus haut (réception de webhooks, callbacks
 // Google, flux iCal) n'ont pas d'utilisateur authentifié et ne sont donc
 // pas concernées.
+// SEULE exception (PC123) : « Mes données » (/api/me/privacy) reste ouverte à un compte banni, avant ce
+// contrôle. Le droit d'accès, d'export et d'effacement ne se perd pas avec une sanction ; rien d'autre n'en sort.
+app.use('/api/me/privacy', mePrivacyRouter);
 app.use('/api', banMiddleware);
 
 // Routes de gestion des webhooks (PRIVÉES - après authMiddleware)
@@ -441,7 +444,6 @@ app.use('/api/system', systemRouter);
 
 // Routes Admin
 // RGPD (C2 §6, PC63) : avant /api/admin, même chaîne de droits.
-app.use('/api/me/privacy', authMiddleware, banMiddleware, mePrivacyRouter);
 app.use('/api/admin/privacy', authMiddleware, banMiddleware, adminMiddleware, adminPrivacyRouter);
 app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
 

@@ -134,7 +134,11 @@ describe('montage dans index.ts', () => {
 
     test('admin/privacy derrière auth, bannissement et droit admin ; me/privacy derrière auth et bannissement', () => {
         expect(index).toContain("app.use('/api/admin/privacy', authMiddleware, banMiddleware, adminMiddleware, adminPrivacyRouter);");
-        expect(index).toContain("app.use('/api/me/privacy', authMiddleware, banMiddleware, mePrivacyRouter);");
+        // PC123 : « Mes données » est montée APRÈS l'authentification et AVANT le bannissement, et nulle part ailleurs.
+        const me = index.indexOf("app.use('/api/me/privacy', mePrivacyRouter);");
+        expect(me).toBeGreaterThan(index.indexOf("app.use('/api', authMiddleware);"));
+        expect(me).toBeLessThan(index.indexOf("app.use('/api', banMiddleware);"));
+        expect(index.split('mePrivacyRouter').length - 1).toBe(2);
         expect(index.indexOf("'/api/admin/privacy'")).toBeLessThan(index.indexOf("app.use('/api/admin', "));
     });
 });
