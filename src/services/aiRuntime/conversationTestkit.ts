@@ -25,6 +25,10 @@ interface ModelDef {
 
 let seq = 0;
 let requestSeq = 0;
+/** Remet à zéro la séquence « R-n » des demandes RGPD (une base en mémoire par test). */
+export function resetRequestSequence(): void {
+    requestSeq = 0;
+}
 const nextCuid = (): string => `c${String(++seq).padStart(10, '0')}`;
 
 const MODELS: Record<string, ModelDef> = {
