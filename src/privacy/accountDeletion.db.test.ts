@@ -76,6 +76,10 @@ run('suppression de compte complète (avec base)', () => {
 
         await prisma.externalCalendarOAuthState.create({ data: { userId: U, organizationId: ORG, codeVerifier: 'v', nonceHash: `${RUN}-n`, expiresAt: new Date(Date.now() + 60_000) } });
         await prisma.adminGrant.create({ data: { userId: U, grantedBy: OTHER } });
+        // R3/R4 : droit « référent données » et export d'une personne partent avec elle ; sa demande reste (preuve).
+        await prisma.privacyGrant.create({ data: { userId: U, grantedBy: OTHER } });
+        await prisma.privacyExport.create({ data: { userId: U } });
+        await prisma.privacyRequest.create({ data: { type: 'ERASURE', channel: 'APP', subjectUserId: U, dueAt: new Date(Date.now() + 86_400_000) } });
         await prisma.aiFeaturePolicyMember.create({ data: { orgId: ORG, feature: 'chat', userId: U } });
         await prisma.aiFeatureOptIn.create({ data: { orgId: ORG, feature: 'chat', userId: U, enabledAt: new Date(), warningVersion: 1 } });
         await prisma.notification.create({ data: { userId: OTHER, senderId: U, type: 'MESSAGE', title: 't', body: 'b' } });
@@ -90,6 +94,7 @@ run('suppression de compte complète (avec base)', () => {
         await prisma.workSpace.deleteMany({ where: { orgId: { in: [ORG, OLD_ORG] } } });
         await prisma.orgMember.deleteMany({ where: { organizationId: ORG } });
         await prisma.organization.deleteMany({ where: { id: { in: [ORG, OLD_ORG] } } });
+        await prisma.privacyRequest.deleteMany({ where: { subjectUserId: U } });
         await prisma.user.deleteMany({ where: { id: { startsWith: RUN } } });
         if (tombstoneTable) await prisma.deletedSubject.deleteMany({ where: { subjectHash: subjectHash(U) } });
         await prisma.$disconnect();
@@ -147,6 +152,10 @@ run('suppression de compte complète (avec base)', () => {
         expect(await prisma.taskEvent.count({ where: { organizationId: ORG, actorId: null, targetUserId: null } })).toBe(1);
         expect(await prisma.thread.count({ where: { ownerId: U } })).toBe(1);
         expect(await prisma.notification.count({ where: { userId: OTHER, senderId: null } })).toBe(1);
+
+        expect(await prisma.privacyRequest.count({ where: { subjectUserId: U } })).toBe(1);
+        expect(await prisma.privacyGrant.count({ where: { userId: U } })).toBe(0);
+        expect(await prisma.privacyExport.count({ where: { userId: U } })).toBe(0);
 
         const hash = subjectHash(U);
         if (tombstoneTable) expect(await prisma.deletedSubject.count({ where: { subjectHash: hash } })).toBe(1);
