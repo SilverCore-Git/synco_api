@@ -186,4 +186,17 @@ describe('export asynchrone', () => {
         }
         expect(await code(startExport(deps(), 'alice', null))).toBe('no_error');
     });
+
+    test("l'export contient les demandes de la personne (sans l'identité de l'équipe), pas celles des autres", async () => {
+        fake.seed('privacyRequest', { id: 'r-a', type: 'ACCESS', channel: 'APP', status: 'DONE', subjectUserId: 'alice', handledById: 'agent-secret', subjectAccessById: 'agent-secret', dueAt: new Date() });
+        fake.seed('privacyRequest', { id: 'r-b', type: 'ERASURE', channel: 'APP', status: 'DONE', subjectUserId: 'bob', dueAt: new Date() });
+        const { id } = await startExport(deps(), 'alice', null);
+        await generateExport(deps(), id);
+        const { archive } = await getExport(fake.asDb(), 'alice', id, { download: true }, fake.now());
+        const parsed = JSON.parse(archive ?? '{}') as ExportArchive;
+        const file = JSON.stringify(parsed.files['data/privacy.requests.json']);
+        expect(file).toContain('r-a');
+        expect(file).not.toContain('r-b');
+        expect(file).not.toContain('agent-secret');
+    });
 });

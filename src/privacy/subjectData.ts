@@ -32,7 +32,15 @@ export const OTHERS_COLUMNS: ReadonlySet<string> = new Set([
 export const SECRET_FIELD = /(token|secret|password|passphrase|apikey)/i;
 
 /** Colonnes propriétaires de la personne dans `model` (scalaires, hors listes et hors colonnes d'autrui). */
+/** Colonnes qui désignent la personne sans être « propriétaires » pour l'effacement (gardées comme preuve) mais qui font partie de son export. */
+const EXTRA_OWNER_COLUMNS: Readonly<Partial<Record<ModelName, readonly string[]>>> = { PrivacyRequest: ['subjectUserId'] };
+
+/** Colonnes de l'équipe, jamais exportées à la personne. */
+const NEVER_EXPORTED: ReadonlySet<string> = new Set(['PrivacyRequest.handledById', 'PrivacyRequest.subjectAccessById']);
+
 export function ownerColumns(model: ModelName): string[] {
+    const extra = EXTRA_OWNER_COLUMNS[model];
+    if (extra) return [...extra];
     const scope = SUBJECT_COLUMNS[model] ?? {};
     return Object.entries(scope)
         .filter(([, fate]) => fate.fate === 'cascade' || fate.fate === 'explicit')
@@ -142,7 +150,7 @@ export function exportFields(entry: DataType, model: ModelName): string[] {
     );
     const own = entry.columns?.filter((column) => column.model === model).flatMap((column) => column.fields);
     return scalarFieldsOf(model)
-        .filter((field) => !SECRET_FIELD.test(field.name))
+        .filter((field) => !SECRET_FIELD.test(field.name) && !NEVER_EXPORTED.has(`${model}.${field.name}`))
         .filter((field) => (own ? own.includes(field.name) : !claimedElsewhere.has(field.name)))
         .filter((field) => entry.export !== 'metadata' || (field.kind === 'enum' || ['Int', 'BigInt', 'Float', 'Boolean', 'DateTime'].includes(field.type) || field.name === 'id' || ownerColumns(model).includes(field.name)))
         .map((field) => field.name);

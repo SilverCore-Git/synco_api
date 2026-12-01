@@ -195,10 +195,17 @@ async function inform(deps: RequestDeps, row: RequestRow, title: string, body: s
         } catch {
             if (strict) throw new RequestRefused('notify_failed');
         }
-        const address = await userEmail(deps.db, row.subjectUserId);
-        if (address) await deps.messenger.email(address, mail);
-    } else if (row.contactEmail) {
-        await deps.messenger.email(row.contactEmail, mail);
+    }
+    // L'e-mail est au mieux : son échec ne défait ni ne fait échouer l'action déjà faite (il est journalisé, sans donnée).
+    await bestEffortEmail(deps, row.subjectUserId, row.contactEmail, mail, `request:${displayId(row.number)}`);
+}
+
+async function bestEffortEmail(deps: RequestDeps, userId: string | null, contactEmail: string | null, mail: ReturnType<typeof buildRequestReceivedEmail>, what: string): Promise<void> {
+    try {
+        const address = userId ? await userEmail(deps.db, userId) : contactEmail;
+        if (address && !(await deps.messenger.email(address, mail))) console.error(`[privacy] e-mail non envoyé (${what})`);
+    } catch {
+        console.error(`[privacy] e-mail non envoyé (${what})`);
     }
 }
 
@@ -260,11 +267,8 @@ export async function createRequestByAdmin(deps: RequestDeps, input: AdminCreate
     });
     await logAdminAction(db, { actorId, action: 'request.create', requestId: row.id, subjectRef: displayId(row.number) }, now);
     await inform(deps, row, 'Votre demande est enregistrée', `Demande ${displayId(row.number)} : nous vous répondrons avant le ${row.dueAt.toLocaleDateString('fr-FR')}.`, buildRequestReceivedEmail(row), false);
-    if (subjectUserId) {
-        // Pour confirmer son identité, la personne doit agir depuis son compte.
-        const address = await userEmail(db, subjectUserId);
-        if (address) await deps.messenger.email(address, buildIdentityConfirmEmail(row));
-    }
+    // Pour confirmer son identité, la personne doit agir depuis son compte.
+    if (subjectUserId) await bestEffortEmail(deps, subjectUserId, null, buildIdentityConfirmEmail(row), `identity:${displayId(row.number)}`);
     return requestView(row, now);
 }
 
@@ -348,7 +352,7 @@ export async function updateRequest(deps: RequestDeps, id: string, input: Update
         const next = input.status as RequestStatus;
         if (!TRANSITIONS[row.status].includes(next)) throw new RequestRefused('invalid_transition');
         // Avec un compte, seule la personne confirme son identité (depuis son compte) : jamais l'équipe à sa place.
-        if (row.status === 'IDENTITY_PENDING' && next === 'IN_PROGRESS' && row.subjectUserId !== null) throw new RequestRefused('identity_not_confirmed');
+        if ((row.status === 'IDENTITY_PENDING' || row.status === 'RECEIVED') && next === 'IN_PROGRESS' && row.subjectUserId !== null) throw new RequestRefused('identity_not_confirmed');
         if (next === 'REFUSED' && typeof (data.statusCode ?? row.statusCode) !== 'string') throw new RequestRefused('invalid_input');
         data.status = next;
         if (next === 'DONE' || next === 'REFUSED') {
@@ -401,20 +405,21 @@ export async function openSubjectFile(deps: RequestDeps, id: string, reason: unk
     const now = deps.now();
     if (row.subjectAccessUntil && row.subjectAccessUntil.getTime() > now.getTime()) throw new RequestRefused('subject_file_open');
     const until = new Date(now.getTime() + SUBJECT_FILE_MS);
-    // La personne est prévenue D'ABORD : si la notification échoue, la fiche ne s'ouvre pas.
-    try {
-        await deps.messenger.notify(subjectUserId, 'Votre fiche a été ouverte', `Demande ${displayId(row.number)} : motif « ${text} ».`, { kind: 'privacy_subject_file', request: displayId(row.number) });
-    } catch {
-        throw new RequestRefused('notify_failed');
-    }
+    // On ouvre d'abord (garde de concurrence), puis la personne est prévenue : sans cette notification la fiche
+    // se referme aussitôt. Ainsi deux ouvertures simultanées ne préviennent la personne qu'une fois.
     const opened = await db.privacyRequest.updateMany({
         where: { id, status: row.status, OR: [{ subjectAccessUntil: null }, { subjectAccessUntil: { lt: now } }] },
         data: { subjectAccessUntil: until, subjectAccessById: actorId },
     });
     if (opened.count !== 1) throw new RequestRefused('subject_file_open');
+    try {
+        await deps.messenger.notify(subjectUserId, 'Votre fiche a été ouverte', `Demande ${displayId(row.number)} : motif « ${text} ».`, { kind: 'privacy_subject_file', request: displayId(row.number) });
+    } catch {
+        await db.privacyRequest.updateMany({ where: { id, subjectAccessById: actorId, subjectAccessUntil: until }, data: { subjectAccessUntil: null, subjectAccessById: null } });
+        throw new RequestRefused('notify_failed');
+    }
     await logAdminAction(db, { actorId, action: 'subject.open', requestId: id, subjectRef: displayId(row.number), reason: text }, now);
-    const address = await userEmail(db, subjectUserId);
-    if (address) await deps.messenger.email(address, buildSubjectFileOpenedEmail({ number: row.number, reason: text, until }));
+    await bestEffortEmail(deps, subjectUserId, null, buildSubjectFileOpenedEmail({ number: row.number, reason: text, until }), `file:${displayId(row.number)}`);
     return { until: until.toISOString() };
 }
 
@@ -474,6 +479,8 @@ export async function accessLogFor(db: Db, userId: string): Promise<AccessLogEnt
 /** L'équipe lance l'export des données de la personne : il lui est LIVRÉ À ELLE (jamais à l'équipe). */
 export async function exportForRequest(deps: RequestDeps & ExportDeps, id: string, actorId: string): Promise<{ exportId: string }> {
     const row = await load(deps.db, id);
+    // L'export (art. 15 et 20) répond à une demande d'accès ou de portabilité, pas à un effacement ou une opposition.
+    if (row.type !== 'ACCESS' && row.type !== 'PORTABILITY') throw new RequestRefused('wrong_type');
     const subjectUserId = ensureWorkable(row);
     const { id: exportId } = await startExport(deps, subjectUserId, id);
     await logAdminAction(deps.db, { actorId, action: 'export.start', requestId: id, subjectRef: displayId(row.number) }, deps.now());
@@ -506,7 +513,14 @@ export async function eraseForRequest(deps: EraseDeps, id: string, input: { reas
     if (subjectUserId === SUPER_ADMIN_ID) throw new RequestRefused('super_admin');
     const now = deps.now();
     // Adresse relevée AVANT l'effacement : c'est la seule façon d'informer la personne de la clôture.
-    const address = await userEmail(db, subjectUserId);
+    const account = await db.user.findUnique({ where: { id: subjectUserId }, select: { email: true } });
+    const address = account?.email ?? null;
+    if (!account) {
+        // Relance après un effacement incomplet terminé par le rejeu : le compte n'existe plus, la demande se clôt proprement.
+        await db.privacyRequest.updateMany({ where: { id, status: { in: ['IN_PROGRESS', 'BLOCKED'] } }, data: { status: 'DONE', statusCode: null, closedAt: now, handledById: actorId, subjectAccessUntil: null } });
+        await logAdminAction(db, { actorId, action: 'erase.execute', requestId: id, subjectRef: displayId(row.number), reason }, now);
+        return { status: 'erased' };
+    }
     try {
         await deps.deleteAccount(subjectUserId);
     } catch (error) {

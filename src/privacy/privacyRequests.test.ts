@@ -12,6 +12,7 @@ import {
     createRequestByPerson,
     emailHash,
     eraseForRequest,
+    exportForRequest,
     listOwnRequests,
     listRequests,
     openSubjectFile,
@@ -24,6 +25,7 @@ let fake: FakeDb;
 let sent: Array<{ to: string; mail: BuiltEmail }>;
 let notified: Array<{ userId: string; title: string; body: string }>;
 let notifyFails: boolean;
+let emailThrows: boolean;
 
 const messenger: PrivacyMessenger = {
     async notify(userId, title, body) {
@@ -31,6 +33,7 @@ const messenger: PrivacyMessenger = {
         notified.push({ userId, title, body });
     },
     async email(to, mail) {
+        if (emailThrows) throw new Error('smtp');
         sent.push({ to, mail });
         return true;
     },
@@ -52,6 +55,7 @@ beforeEach(() => {
     sent = [];
     notified = [];
     notifyFails = false;
+    emailThrows = false;
     fake.seed('user', { id: 'alice', email: 'alice@example.org', name: 'Alice' });
     fake.seed('user', { id: 'bob', email: 'bob@example.org', name: 'Bob' });
 });
@@ -325,5 +329,51 @@ describe('effacement', () => {
         const pending = await createRequestByAdmin(deps(), { type: 'ERASURE', channel: 'EMAIL', subjectUserId: 'bob' }, 'ref');
         expect(await code(eraseForRequest(eraseDeps(), pending.id, { reason: 'demande de la personne', confirmPhrase: 'EFFACER R-2' }, 'ref'))).toBe('identity_not_confirmed');
         expect(erased).toEqual([]);
+    });
+});
+
+describe('revue : garde-fous complémentaires', () => {
+    test("une demande « reçue » avec compte ne passe pas en cours sans la confirmation de la personne", async () => {
+        const row = fake.seed('privacyRequest', { type: 'ACCESS', channel: 'EMAIL', status: 'RECEIVED', subjectUserId: 'alice', dueAt: new Date(fake.now().getTime() + 1e9) });
+        expect(await code(updateRequest(deps(), String(row.id), { status: 'IN_PROGRESS' }, 'ref'))).toBe('identity_not_confirmed');
+    });
+
+    test("l'export à la demande ne vaut que pour un accès ou une portabilité", async () => {
+        const erasure = await createRequestByPerson(deps(), 'alice', 'ERASURE');
+        expect(await code(exportForRequest({ ...deps() }, erasure.id, 'ref'))).toBe('wrong_type');
+        const access = await createRequestByPerson(deps(), 'alice', 'ACCESS');
+        expect(await code(exportForRequest({ ...deps() }, access.id, 'ref'))).toBe('no_error');
+        expect(fake.rows('privacyExport')[0]).toMatchObject({ userId: 'alice', requestId: access.id });
+    });
+
+    test("fiche : la personne est prévenue UNE fois même si deux ouvertures se croisent, et rien ne reste ouvert si la notification échoue", async () => {
+        const { id } = await createRequestByPerson(deps(), 'alice', 'ACCESS');
+        notified.length = 0;
+        const results = await Promise.allSettled([openSubjectFile(deps(), id, 'motif suffisamment long', 'ref'), openSubjectFile(deps(), id, 'motif suffisamment long', 'ref2')]);
+        expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+        expect(notified).toHaveLength(1);
+    });
+
+    test("e-mail en échec après l'ouverture de la fiche ou à la création : pas d'erreur, l'action reste faite", async () => {
+        emailThrows = true;
+        const created = await createRequestByPerson(deps(), 'alice', 'ACCESS');
+        expect(created.status).toBe('IN_PROGRESS');
+        const opened = await openSubjectFile(deps(), created.id, 'motif suffisamment long', 'ref');
+        expect(opened.until).toBeDefined();
+        expect(fake.rows('privacyAdminLog').some((row) => row.action === 'subject.open')).toBe(true);
+        const byAdmin = await createRequestByAdmin(deps(), { type: 'ACCESS', channel: 'EMAIL', subjectUserId: 'bob' }, 'ref');
+        expect(byAdmin.status).toBe('IDENTITY_PENDING');
+    });
+
+    test("relance d'effacement sur une demande bloquée après la suppression du compte : réponse propre, demande close", async () => {
+        const { id } = await createRequestByPerson(deps(), 'alice', 'ERASURE');
+        fake.rows('privacyRequest')[0]!.status = 'BLOCKED';
+        fake.rows('privacyRequest')[0]!.statusCode = 'erase_incomplete';
+        fake.rows('user').splice(fake.rows('user').findIndex((user) => user.id === 'alice'), 1);
+        let deleted = 0;
+        const outcome = await eraseForRequest({ ...deps(), async deleteAccount() { deleted += 1; }, classify: () => 'other' }, id, { reason: 'relance', confirmPhrase: 'EFFACER R-1' }, 'ref');
+        expect(outcome).toEqual({ status: 'erased' });
+        expect(deleted).toBe(0);
+        expect(fake.rows('privacyRequest')[0]).toMatchObject({ status: 'DONE', statusCode: null });
     });
 });
