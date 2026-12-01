@@ -1429,6 +1429,16 @@ describe('GET …/plans/:planId/device-results : plan_result scellés servis au 
         expect(r.body).toEqual({ results: [{ phase: 1, value: gcm1('r1') }, { phase: 2, value: gcm1('r2') }] });
     });
 
+    test('longue conversation : 200 dépôts plus anciens d’un autre plan n’évincent pas le plan repris', async () => {
+        seedPlan([{ executor: 'device' }], { id: 'plan-c' });
+        const old = new Date(fake.now().getTime() - 3_600_000);
+        for (let i = 1; i <= 200; i++) {
+            fake.seed('aiChatInboxItem', { id: `plan:plan-c:${i}`, sessionId: SES, kind: 'plan_result', payload: JSON.stringify({ planId: 'plan-c', phase: i, value: gcm1('c') }), source: 'api', createdAt: old });
+        }
+        deposit(SES, PLAN, 1, gcm1('r1'));
+        expect((await results()).body).toEqual({ results: [{ phase: 1, value: gcm1('r1') }] });
+    });
+
     test('sans dépôt : liste vide', async () => {
         expect((await results()).body).toEqual({ results: [] });
     });

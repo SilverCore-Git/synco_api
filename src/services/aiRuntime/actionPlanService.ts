@@ -108,7 +108,9 @@ export async function getDevicePhaseResults(ctx: ServiceCtx, scope: UserScope, p
     if (!plan) return err('not_found');
     const rows = await ctx.db.aiChatInboxItem.findMany({
         where: { sessionId: scope.sessionId, kind: 'plan_result' },
-        orderBy: { createdAt: 'asc' },
+        // Les plus RÉCENTES d'abord : dans une longue conversation, les dépôts d'anciens plans ne doivent pas évincer
+        // ceux du plan repris (le plafond porte sur la conversation entière).
+        orderBy: { createdAt: 'desc' },
         take: MAX_DEVICE_RESULTS,
         select: { payload: true },
     });
@@ -118,7 +120,8 @@ export async function getDevicePhaseResults(ctx: ServiceCtx, scope: UserScope, p
         try { p = JSON.parse(r.payload); } catch { continue; }
         if (typeof p !== 'object' || p === null) continue;
         const o = p as { planId?: unknown; phase?: unknown; value?: unknown };
-        if (o.planId === planId && typeof o.phase === 'number' && Number.isInteger(o.phase) && typeof o.value === 'string') byPhase.set(o.phase, o.value);
+        // Le plus récent gagne pour une même phase (lignes lues de la plus récente à la plus ancienne).
+        if (o.planId === planId && typeof o.phase === 'number' && Number.isInteger(o.phase) && typeof o.value === 'string' && !byPhase.has(o.phase)) byPhase.set(o.phase, o.value);
     }
     return ok([...byPhase].sort((a, b) => a[0] - b[0]).map(([phase, value]) => ({ phase, value })));
 }
