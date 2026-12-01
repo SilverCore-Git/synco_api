@@ -57,7 +57,9 @@ export function plainSource(client: object): SizeSource {
     return {
         count: (model) => need(model).count(),
         async oldest(model, field) {
-            const row = await need(model).findFirst({ where: { [field]: { not: null } }, orderBy: { [field]: 'asc' }, select: { [field]: true } });
+            // Pas de filtre `not: null` : Prisma le refuse sur une colonne obligatoire. En tri croissant, PostgreSQL range
+            // les NULL en dernier : la première ligne porte la plus ancienne date non nulle (ou null si toutes le sont).
+            const row = await need(model).findFirst({ orderBy: { [field]: 'asc' }, select: { [field]: true } });
             const value = row?.[field];
             return value instanceof Date ? value : null;
         },
