@@ -1564,6 +1564,10 @@ model EncryptedSearchIndex {
   resourceId    String /// @encrypted // ID de la ressource liée (message, file, todo)
   encryptedBlob String     @db.Text /// @encrypted // { textContent, vector } chiffré en AES-GCM
   iv            String /// @encrypted // Vecteur d'initialisation pour AES-GCM
+  // HMAC-SHA256 (base64url, 43 car.) de « type + ressource » sous une clé dérivée de la clé du salon, que seuls les
+  // clients ont : le serveur ne peut pas relier l'entrée à une ressource, mais le client la retrouve pour la supprimer
+  // avec elle. Volontairement NON chiffré (il sert de filtre `where`). Nul pour les entrées antérieures (lot R7).
+  resourceKey   String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1571,6 +1575,7 @@ model EncryptedSearchIndex {
   @@index([workspaceId])
   @@index([userId])
   @@index([resourceId])
+  @@index([threadId, resourceKey])
   @@map("encrypted_search_indexes")
 }
 
