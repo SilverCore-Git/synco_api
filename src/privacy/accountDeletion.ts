@@ -58,8 +58,12 @@ export class AccountDeletionIncomplete extends Error {
     }
 }
 
-/** Étapes dont l'échec bloque la suppression des lignes locales (elles seules savent où révoquer). */
-export const BLOCKING_STEPS: readonly string[] = ['delegations', 'calendars'];
+/**
+ * Étapes dont l'échec bloque la suppression des lignes locales (elles seules savent où révoquer). `memberships` : la
+ * révocation d'appartenance crée les rotations exigées de chaque clé détenue (docs/plan/14 §4.1) ; si elle échoue,
+ * effacer ses copies (`deleteLocalRows`) ferait disparaître la trace des clés à renouveler — le rejeu reprend tout.
+ */
+export const BLOCKING_STEPS: readonly string[] = ['delegations', 'calendars', 'memberships'];
 
 export interface AccountDeletionDeps {
     db: Db;
