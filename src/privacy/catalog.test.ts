@@ -31,13 +31,7 @@ const schemaFields = new Map(
  * prévu n'existe déjà » échoue. Déplacer alors le nom de `plannedModels` vers `models` dans
  * `catalog.ts`, ajouter l'ancre de la durée (`retention.anchor`), puis retirer la ligne ci-dessous.
  */
-const AWAITING_PARALLEL_LOTS: Readonly<Record<string, { readonly entry: string; readonly lot: string }>> = {
-    PrivacyGrant: { entry: 'staff.grants', lot: 'R3/R4 (PC67)' },
-    PrivacyRequest: { entry: 'privacy.requests', lot: 'R4' },
-    PrivacyAdminLog: { entry: 'privacy.adminLog', lot: 'R3' },
-    PrivacyExport: { entry: 'privacy.exports', lot: 'R4' },
-    PrivacySizeSnapshot: { entry: 'privacy.settings', lot: 'R3' },
-};
+const AWAITING_PARALLEL_LOTS: Readonly<Record<string, { readonly entry: string; readonly lot: string }>> = {};
 
 function anchorsOf(entry: DataType): RetentionAnchor[] {
     const anchors: RetentionAnchor[] = [];

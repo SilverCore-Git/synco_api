@@ -42,6 +42,10 @@ export interface PurgeCtx {
      * l'échéance est dépassée ou que le bail est perdu. Le moteur y prolonge aussi son bail.
      */
     gate: () => Promise<boolean>;
+    /** Aperçu (R3) : rien n'est supprimé, les tâches ne font que COMPTER ce qui est échu (`backlog`). */
+    dryRun?: boolean;
+    /** Purge manuelle (R3) : nombre restant de suppressions permises, partagé par toutes les clauses de la tâche. */
+    budget?: { remaining: number };
 }
 
 /** Durée (0 pour un type sans durée en jours) et périmètre d'un passage. `orgIds` / `excludeOrgIds` ne sont donnés qu'aux tâches `orgScoped`. */
@@ -84,12 +88,18 @@ export interface PurgeStep {
  */
 export async function purgeBatches(ctx: PurgeCtx, step: PurgeStep): Promise<PurgeResult> {
     let deleted = 0;
+    if (ctx.dryRun) return { deleted: 0, backlog: await step.remaining() };
     for (let i = 0; i < ctx.maxBatches; i++) {
         if (!(await ctx.gate())) return { deleted, backlog: await step.remaining() };
-        const ids = await step.ids(ctx.batchSize);
+        // Purge manuelle : jamais plus que le nombre annoncé par l'aperçu, toutes clauses confondues.
+        const take = Math.min(ctx.batchSize, ctx.budget?.remaining ?? ctx.batchSize);
+        if (take <= 0) return { deleted, backlog: await step.remaining() };
+        const ids = await step.ids(take);
         if (!ids.length) return { deleted, backlog: 0 };
-        deleted += await step.remove(ids);
-        if (ids.length < ctx.batchSize) return { deleted, backlog: 0 };
+        const removed = await step.remove(ids);
+        deleted += removed;
+        if (ctx.budget) ctx.budget.remaining -= removed;
+        if (ids.length < take) return { deleted, backlog: 0 };
     }
     return { deleted, backlog: await step.remaining() };
 }
@@ -257,6 +267,10 @@ export interface PurgeEngineOptions {
     maxRunMs?: number;
     clock?: () => number;
     holder?: string;
+    /** Aperçu : compte sans supprimer (la barrière refuse tout lot, les tâches enveloppées ne suppriment rien). */
+    dryRun?: boolean;
+    /** Plafond de suppressions d'une purge manuelle (R3). */
+    budget?: number;
 }
 
 /** Identifiant aléatoire de cette instance de l'API (aucun lien avec une personne). */
@@ -273,7 +287,9 @@ export function makePurgeCtx(svc: ServiceCtx, options: PurgeEngineOptions = {}):
         maxBatches: options.maxBatches ?? PURGE_MAX_BATCHES,
         clock,
         deadlineAt,
-        gate: async () => clock() < deadlineAt,
+        gate: async () => !options.dryRun && clock() < deadlineAt,
+        ...(options.dryRun ? { dryRun: true } : {}),
+        ...(options.budget !== undefined ? { budget: { remaining: options.budget } } : {}),
     };
 }
 

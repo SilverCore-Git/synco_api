@@ -94,6 +94,7 @@ model User {
   // Agendas externes connectés (Google, ...) — strictement personnel
   externalCalendarConnections ExternalCalendarConnection[]
   agendaFeedTokens            AgendaFeedToken[]
+  privacyExports              PrivacyExport[]
 
   pinSecret UserPinSecret?
   pinResetRequest PinResetRequest?
@@ -2887,6 +2888,8 @@ model PrivacyJobRun {
   consecutiveFailures Int       @default(0)
   /// Éléments échus restant après la dernière passe.
   backlog             Int       @default(0)
+  /// Arriéré relevé par le passage de nuit (R3, alerte « l'arriéré augmente » de C2 §5).
+  backlogDayAgo       Int?
   updatedAt           DateTime  @updatedAt
 
   @@map("privacy_job_runs")
@@ -2918,4 +2921,172 @@ model DeletedSubject {
 
   @@index([deletedAt])
   @@map("deleted_subjects")
+}
+
+/// « Référent données » (R3, C2 §6 et Q5, PC67) : autorisation donnée par le super-admin pour les actions
+/// sensibles (fiche personne, effacement, durées, purge manuelle). Le super-admin l'a de droit. Sans clé
+/// étrangère, comme AdminGrant : retirée par la suppression du compte (`accountDeletion.ts`).
+model PrivacyGrant {
+  userId    String   @id
+  grantedBy String
+  grantedAt DateTime @default(now())
+
+  @@map("privacy_grants")
+}
+
+/// Journal des actions de l'équipe sur les données (R3, C2 §6) : qui, quoi, pourquoi. Jamais d'e-mail, d'IP ni
+/// de user-agent ; `subjectRef` est l'identifiant de la demande (« R-12 »), jamais la personne. 1 an, 3 ans
+/// pour les ouvertures de fiche (catalogue `privacy.adminLog`).
+model PrivacyAdminLog {
+  id         String   @id @default(cuid())
+  actorId    String
+  action     String
+  dataTypeId String?
+  orgId      String?
+  requestId  String?
+  subjectRef String?
+  reason     String?  @db.Text
+  count      Int?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([requestId])
+  @@index([action, createdAt])
+  @@map("privacy_admin_logs")
+}
+
+/// Taille estimée d'un type du catalogue (R3, C2 §5), mesurée chaque nuit : nombre de lignes × taille moyenne
+/// d'un échantillon, mesurée TELLE QUE STOCKÉE (chiffrée). Aucune valeur n'est gardée. Estimation (±30 %).
+model PrivacySizeSnapshot {
+  id             String    @id @default(cuid())
+  dataTypeId     String
+  rows           Int
+  avgRowBytes    Int
+  estimatedBytes BigInt
+  /// Lignes réellement mesurées pour la moyenne.
+  sampled        Int
+  /// Ancre la plus ancienne encore présente (base de « prochaine suppression »).
+  oldestAt       DateTime?
+  measuredAt     DateTime  @default(now())
+
+  @@index([dataTypeId, measuredAt])
+  @@index([measuredAt])
+  @@map("privacy_size_snapshots")
+}
+
+enum PrivacyRequestType {
+  ACCESS
+  PORTABILITY
+  ERASURE
+  RECTIFICATION
+  OPPOSITION
+  RESTRICTION
+}
+
+enum PrivacyRequestChannel {
+  APP
+  EMAIL
+  MAIL
+}
+
+enum PrivacyRequestStatus {
+  RECEIVED
+  IDENTITY_PENDING
+  IN_PROGRESS
+  BLOCKED
+  DONE
+  REFUSED
+}
+
+/// Demande d'une personne sur ses données (R4, C2 §10). Pas de note libre : `statusCode` et `extensionReason`
+/// sont des codes machine. Gardée 3 ans après la clôture comme preuve [À VALIDER PAR UN JURISTE].
+/// `subjectUserId` n'a pas de clé étrangère : la demande survit à l'effacement du compte.
+model PrivacyRequest {
+  id                 String                @id @default(cuid())
+  /// Numéro affiché « R-n ».
+  number             Int                   @unique @default(autoincrement())
+  type               PrivacyRequestType
+  channel            PrivacyRequestChannel
+  status             PrivacyRequestStatus  @default(RECEIVED)
+  statusCode         String?
+  subjectUserId      String?
+  /// Empreinte (SHA-256) de l'e-mail normalisé quand il ne correspond à aucun compte.
+  subjectEmailHash   String?
+  /// Adresse pour répondre quand il n'y a pas de compte.
+  contactEmail       String? /// @encrypted
+  receivedAt         DateTime              @default(now())
+  dueAt              DateTime
+  extendedDueAt      DateTime?
+  extensionReason    String?
+  closedAt           DateTime?
+  handledById        String?
+  /// Fiche personne ouverte jusqu'à cet instant (48 h), par `subjectAccessById`.
+  subjectAccessUntil DateTime?
+  subjectAccessById  String?
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+
+  @@index([subjectUserId])
+  @@index([status, dueAt])
+  @@index([closedAt])
+  @@map("privacy_requests")
+}
+
+enum PrivacyExportStatus {
+  PENDING
+  READY
+  FAILED
+}
+
+/// Export des données d'une personne (R4, C2 §9). Livré À LA PERSONNE seulement ; archive JSON chiffrée au repos
+/// (champ chiffré), effacée 7 jours après la création ou 24 h après le téléchargement. Part avec le compte.
+model PrivacyExport {
+  id           String              @id @default(cuid())
+  userId       String
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestId    String?
+  status       PrivacyExportStatus @default(PENDING)
+  archive      String?             @db.Text /// @encrypted
+  sizeBytes    Int?
+  errorCode    String?
+  createdAt    DateTime            @default(now())
+  readyAt      DateTime?
+  downloadedAt DateTime?
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@index([downloadedAt])
+  @@map("privacy_exports")
+}
+
+enum PrivacySizeStudyStatus {
+  RUNNING
+  DONE
+  CANCELED
+  FAILED
+}
+
+/// Étude de taille PRÉCISE lancée par un référent (PC125) : parcours par curseur de toutes les données, en tâche de
+/// fond, une seule à la fois (bail `PrivacyJobRun('privacy.sizeStudy')`), annulable. Ne garde que des TOTAUX par
+/// type (`results`) : jamais une valeur, jamais un identifiant de ligne.
+model PrivacySizeStudy {
+  id              String                 @id @default(cuid())
+  status          PrivacySizeStudyStatus @default(RUNNING)
+  startedById     String
+  startedAt       DateTime               @default(now())
+  finishedAt      DateTime?
+  heartbeatAt     DateTime               @default(now())
+  cancelRequested Boolean                @default(false)
+  /// Type en cours de mesure (identifiant du catalogue).
+  currentType     String?
+  typesDone       Int                    @default(0)
+  typesTotal      Int                    @default(0)
+  rowsMeasured    BigInt                 @default(0)
+  bytesMeasured   BigInt                 @default(0)
+  /// `{ "<dataTypeId>": { rows, bytes, exact } }`
+  results         Json?
+  errorCode       String?
+
+  @@index([startedAt])
+  @@map("privacy_size_studies")
 }

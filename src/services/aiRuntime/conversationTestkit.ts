@@ -24,6 +24,11 @@ interface ModelDef {
 }
 
 let seq = 0;
+let requestSeq = 0;
+/** Remet à zéro la séquence « R-n » des demandes RGPD (une base en mémoire par test). */
+export function resetRequestSequence(): void {
+    requestSeq = 0;
+}
 const nextCuid = (): string => `c${String(++seq).padStart(10, '0')}`;
 
 const MODELS: Record<string, ModelDef> = {
@@ -115,6 +120,33 @@ const MODELS: Record<string, ModelDef> = {
     privacyJobRun: {
         defaults: () => ({ leaseUntil: null, leaseHolder: null, lastStartedAt: null, lastSuccessAt: null, lastDeleted: 0, lastErrorCode: null, consecutiveFailures: 0, backlog: 0 }),
         uniques: [['jobId']],
+    },
+    // Droits, journal, demandes, exports RGPD (R3, R4)
+    privacyGrant: { defaults: () => ({ grantedAt: new Date('2026-11-18T10:00:00.000Z') }), uniques: [['userId']] },
+    privacyAdminLog: {
+        defaults: () => ({ dataTypeId: null, orgId: null, requestId: null, subjectRef: null, reason: null, count: null }),
+        uniques: [['id']],
+        id: nextCuid,
+    },
+    privacySizeSnapshot: { defaults: () => ({ oldestAt: null, sampled: 0 }), uniques: [['id']], id: nextCuid },
+    privacySizeStudy: {
+        defaults: () => ({ status: 'RUNNING', finishedAt: null, heartbeatAt: new Date('2026-11-18T10:00:00.000Z'), cancelRequested: false, currentType: null, typesDone: 0, typesTotal: 0, rowsMeasured: 0n, bytesMeasured: 0n, results: null, errorCode: null, startedAt: new Date('2026-11-18T10:00:00.000Z') }),
+        uniques: [['id']],
+        id: nextCuid,
+    },
+    privacyRequest: {
+        defaults: () => ({
+            number: ++requestSeq, status: 'RECEIVED', statusCode: null, subjectUserId: null, subjectEmailHash: null, contactEmail: null,
+            extendedDueAt: null, extensionReason: null, closedAt: null, handledById: null, subjectAccessUntil: null, subjectAccessById: null,
+            receivedAt: new Date('2026-11-18T10:00:00.000Z'),
+        }),
+        uniques: [['id'], ['number']],
+        id: nextCuid,
+    },
+    privacyExport: {
+        defaults: () => ({ requestId: null, status: 'PENDING', archive: null, sizeBytes: null, errorCode: null, readyAt: null, downloadedAt: null }),
+        uniques: [['id']],
+        id: nextCuid,
     },
     privacyRetentionOverride: { defaults: () => ({ orgId: null }), uniques: [['id'], ['dataTypeId', 'orgId']] },
     notification: { defaults: () => ({ isRead: false, readAt: null, isSent: false }), uniques: [['id']] },
@@ -336,6 +368,17 @@ class FakeDelegate {
         if (args.skip) rows = rows.slice(args.skip);
         if (args.take !== undefined) rows = rows.slice(0, args.take);
         return rows.map((r) => pick(r, args.select));
+    }
+
+    /** Somme d'une colonne (`_sum`) : seul usage des tests RGPD (taille exacte des fichiers). */
+    async aggregate(args: { where?: Record<string, unknown>; _sum: Record<string, boolean> }): Promise<{ _sum: Record<string, unknown> }> {
+        const rows = this.matching(args.where);
+        const sum: Record<string, unknown> = {};
+        for (const field of Object.keys(args._sum)) {
+            const values = rows.map((row) => row[field]).filter((value): value is number | bigint => typeof value === 'number' || typeof value === 'bigint');
+            sum[field] = values.length === 0 ? null : values.every((value) => typeof value === 'bigint') ? values.reduce((a, b) => (a as bigint) + (b as bigint), 0n) : values.reduce((a, b) => Number(a) + Number(b), 0);
+        }
+        return { _sum: sum };
     }
 
     async count(args: { where?: Record<string, unknown> } = {}): Promise<number> {

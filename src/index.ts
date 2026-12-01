@@ -74,6 +74,7 @@ import statsRouter from './routes/stats.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import adminPrivacyRouter from './routes/adminPrivacy.js';
+import mePrivacyRouter from './routes/mePrivacy.js';
 import aiSessionsRouter from './routes/aiSessions.js';
 import aiSessionKeyRouter from './routes/aiSessionKey.js';
 import aiChatRouter from './routes/aiChat.js';
@@ -108,6 +109,7 @@ import { startCdnCallbackServer } from './cdn/cdnInternalServer.js';
 import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
 import { startPrivacyPurges } from './privacy/purgeEngine.js';
 import { PURGE_TASKS } from './privacy/purgeTasks.js';
+import { startPrivacyMaintenance } from './privacy/privacyMaintenance.js';
 
 
 const app = express();
@@ -387,6 +389,9 @@ app.use('/api', authMiddleware);
 // routes publiques montées plus haut (réception de webhooks, callbacks
 // Google, flux iCal) n'ont pas d'utilisateur authentifié et ne sont donc
 // pas concernées.
+// SEULE exception (PC123) : « Mes données » (/api/me/privacy) reste ouverte à un compte banni, avant ce
+// contrôle. Le droit d'accès, d'export et d'effacement ne se perd pas avec une sanction ; rien d'autre n'en sort.
+app.use('/api/me/privacy', mePrivacyRouter);
 app.use('/api', banMiddleware);
 
 // Routes de gestion des webhooks (PRIVÉES - après authMiddleware)
@@ -460,6 +465,8 @@ server.listen(PORT, process.env.HOST, async () => {
     startAiRuntimeMaintenance();
     // Purges RGPD (C2 §5) : durées du catalogue, lots bornés, un bail par tâche.
     startPrivacyPurges(PURGE_TASKS);
+    // Tableau de bord RGPD : mesure de taille nocturne, récapitulatif d'alertes, reprise des exports interrompus.
+    startPrivacyMaintenance();
 
     // Migration automatique : créer les rôles système pour les orgs existantes
     const { migrateExistingOrgs } = await import('./services/roleService.js');

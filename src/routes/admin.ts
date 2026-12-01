@@ -153,6 +153,8 @@ router.delete('/admins/:id', async (req: Request, res: Response): Promise<void> 
             return;
         }
         await prisma.adminGrant.deleteMany({ where: { userId } });
+        // Le droit « référent données » (RGPD, PC67) suppose le rôle admin : il part avec lui.
+        await prisma.privacyGrant.deleteMany({ where: { userId } });
         await cleanupStaffKeySharesIfNotStaff(userId);
         res.json({ success: true, admins: await getAdminsList() });
     } catch (error) {
