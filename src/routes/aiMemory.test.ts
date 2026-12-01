@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { FakeDb, type Row } from '@/services/aiRuntime/conversationTestkit.js';
 import { call, makeTestDeps, startUserApp, type TestServer, type Recorded } from '@/services/aiRuntime/conversationTestApp.js';
 import { MEMORY_MAX_ENTRIES, MEMORY_RETENTION_MS } from '@/services/ai/memory/memoryContract.js';
+import { memoryEnvelopeBytes } from '@/services/ai/memory/memoryEnvelope.js';
 import { createAiMemoryRouter } from './aiMemory.js';
 
 // Mémoire de l'agent, routes utilisateur (07 §12, 15 §4) sur la base en mémoire, avec les identités de `memory-envelope.json`.
@@ -31,6 +32,15 @@ const keyBody = (o: Record<string, unknown> = {}) => ({
     mkVersion: 1, encryptedKey: 'A'.repeat(344), commitment: vectors.memoryKey.commitment, signature: vectors.memoryKey.signature, ...o,
 });
 const entryBody = (o: Record<string, unknown> = {}) => ({ mkVersion: 1, content: vectors.entry.value, length: LEN, ...o });
+/** Enveloppe signée avec la clé de test de `key-rotation.json` (scalaire 0x46 × 32), pour une version autre que la 1. */
+async function signedEnvelope(version: number, orgId = O1, userId = U) {
+    const pub = JSON.parse(vectors.keys.ownerSignKey) as Record<string, string>;
+    const d = Buffer.alloc(32, 0x46).toString('base64url');
+    const key = await crypto.subtle.importKey('jwk', { ...pub, d }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    const commitment = vectors.memoryKey.commitment;
+    const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(memoryEnvelopeBytes(orgId, userId, version, commitment)));
+    return keyBody({ mkVersion: version, commitment, signature: Buffer.from(sig).toString('base64') });
+}
 const keys = (): Row[] => fake.rows('aiMemoryKey');
 const entries = (): Row[] => fake.rows('aiMemoryEntry');
 
@@ -120,7 +130,7 @@ describe('garde : membre de l\'org, sa mémoire seulement', () => {
         fake.seed('aiMemoryKey', { userId: U, orgId: O1, mkVersion: 1, encryptedKey: 'k', commitment: 'c', signature: 's' });
         fake.seed('aiMemoryKey', { userId: V, orgId: O1, mkVersion: 1, encryptedKey: 'k', commitment: 'c', signature: 's' });
         fake.seed('aiMemoryEntry', { id: ENTRY, userId: U, orgId: O1, mkVersion: 1, content: 'gcm1:secret', length: 7, expiresAt: fake.now() });
-        expect(await call(url(`/entries/${ENTRY}`), 'PUT', asV, entryBody())).toEqual({ status: 409, body: { error: 'memory_id_taken' } });
+        expect(await call(url(`/entries/${ENTRY}`), 'PUT', asV, entryBody())).toEqual({ status: 400, body: { error: 'invalid_body' } });
         expect(entries()).toHaveLength(1);
         expect(entries()[0]).toMatchObject({ userId: U, content: 'gcm1:secret' });
     });
@@ -237,7 +247,27 @@ describe('PUT /entries/:id : écriture par l\'appareil', () => {
         expect((await call(url('/'), 'DELETE', asU)).status).toBe(204);
         expect(entries()).toHaveLength(0);
         expect(keys()).toHaveLength(0);
-        expect((await call(url('/key'), 'POST', asU, keyBody())).status).toBe(201);
+        // I1 : la version 1 a déjà été émise ; le compteur survit à « Tout effacer » (rejeu d'une ancienne enveloppe refusé).
+        expect(fake.rows('aiMemoryCounter')).toHaveLength(1);
+        expect(await call(url('/key'), 'POST', asU, keyBody())).toEqual({ status: 409, body: { error: 'memory_key_stale' } });
+        expect(keys()).toHaveLength(0);
+        expect((await call(url('/key'), 'POST', asU, await signedEnvelope(3))).status).toBe(409);
+        expect((await call(url('/key'), 'POST', asU, await signedEnvelope(2))).status).toBe(201);
+        expect(fake.rows('aiMemoryCounter')[0]!.lastMkVersion).toBe(2);
+    });
+
+    test('première clé : seulement la version 1 ; une version qui saute est refusée', async () => {
+        keys().length = 0;
+        fake.rows('aiMemoryCounter').length = 0;
+        expect((await call(url('/key'), 'POST', asU, await signedEnvelope(2))).status).toBe(409);
+        expect(keys()).toHaveLength(0);
+        expect(fake.rows('aiMemoryCounter')).toHaveLength(0);
+    });
+
+    test('I2 : un « Tout effacer » juste avant la transaction de PUT : stale, rien n\'est écrit sous la clé disparue', async () => {
+        fake.beforeTransaction = () => { keys().length = 0; };
+        expect(await call(url(`/entries/${ENTRY}`), 'PUT', asU, entryBody())).toEqual({ status: 409, body: { error: 'memory_key_stale' } });
+        expect(entries()).toHaveLength(0);
     });
 
     test('« Tout effacer » retire aussi l\'entrée memory des délégations actives et prévient le runtime', async () => {

@@ -6,6 +6,8 @@ import { call, makeTestDeps, startChannelApp, startUserApp, type TestServer } fr
 import { W, depositBody, encMessage, gcm1, seedWorld } from '@/services/aiRuntime/conversationFixtures.js';
 import { delegationDepositLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
+import { setMode } from '@/services/aiRuntime/featurePolicyService.js';
+import type { ActiveFeature } from '@/services/aiRuntime/featurePolicyContract.js';
 import { listMissingKeys } from '@/services/aiRuntime/delegationService.js';
 import { createAiRuntimeDelegationsRouter } from './aiRuntimeDelegations.js';
 import { createRuntimeConversationsRouter } from './runtimeInternal/conversations.js';
@@ -131,6 +133,31 @@ describe('délégation : kind memory (03 §2)', () => {
         expect(await has()).toBe(false);
     });
 
+    test('I2 : la clé disparaît entre le contrôle et la transaction de dépôt : refusé, aucune délégation écrite', async () => {
+        memKey(W.A, W.O1);
+        fake.beforeTransaction = () => { fake.rows('aiMemoryKey').length = 0; };
+        expect((await deposit([{ kind: 'memory', ref: W.A, version: 1 }])).status).toBe(403);
+        expect(fake.rows('aiRuntimeDelegation').filter((d) => d.id === D)).toHaveLength(0);
+    });
+
+    test('m3 : fermer la politique agent_memory retire l\'entrée memory des délégations actives (dépôt suivant refusé)', async () => {
+        memKey(W.A, W.O1);
+        fake.seed('aiRuntimeDelegationEntry', { delegationId: 'deleg-a', kind: 'memory', ref: W.A, version: 1, ciphertext: `sre1.${'A'.repeat(80)}`, writtenBy: 'client' });
+        fake.seed('aiRuntimeDelegationEntry', { delegationId: 'deleg-a', kind: 'thread', ref: W.T1, version: 1, ciphertext: `sre1.${'A'.repeat(80)}`, writtenBy: 'client' });
+        const t = makeTestDeps(fake, { featurePolicy: () => ({ allowed: allow, enabled: allow }) });
+        const ctx = await makeCtx(t.deps);
+        const feature = 'agent_memory' as unknown as ActiveFeature;
+        await setMode(ctx, W.O1, feature, 'all', W.A);
+        expect(fake.rows('aiRuntimeDelegationEntry').map((e) => e.kind).sort()).toEqual(['memory', 'thread']);
+        await setMode(ctx, W.O1, feature, 'none', W.A);
+        expect(fake.rows('aiRuntimeDelegationEntry').map((e) => e.kind)).toEqual(['thread']);
+        expect(t.recorded.notifications).toContainEqual({
+            runtimeId: W.R1, event: { type: 'delegation.entries_removed', delegationId: 'deleg-a', entries: [{ kind: 'memory', ref: W.A, version: 1 }] },
+        });
+        allow = false; // la politique fermée : un dépôt qui la contient encore est refusé
+        expect((await deposit([{ kind: 'memory', ref: W.A, version: 1 }])).body).toEqual({ error: 'delegation_entry_forbidden' });
+    });
+
     test('le RUNTIME ne peut pas ajouter une entrée memory (03 §10 : seulement des clés qu\'il a créées)', async () => {
         memKey(W.A, W.O1);
         const r = await call(C('/delegations/deleg-a/entries'), 'POST', HA, { entries: [{ kind: 'memory', ref: W.A, version: 1, ciphertext: `sre1.${'A'.repeat(80)}` }] });
@@ -157,6 +184,14 @@ describe('GET /conversations/:sessionId/memory (07 §12) : lecture du worker par
         expect(page.entries.map((e) => e.id)).toEqual([E1, E2]);
         expect(page.next).toBeNull();
         expect(Object.keys(page.entries[0]!).sort()).toEqual(['content', 'createdAt', 'expiresAt', 'id', 'length', 'mkVersion', 'updatedAt']);
+    });
+
+    test('I2 : seuls les souvenirs de la clé COURANTE sont servis (jamais une version périmée)', async () => {
+        memKey(W.A, W.O1, 2);
+        delegate(W.A, 2);
+        memEntry(E1, W.A, W.O1); // mkVersion 1 : périmé
+        fake.seed('aiMemoryEntry', { id: E2, userId: W.A, orgId: W.O1, mkVersion: 2, content: gcm1(E2), length: 12, expiresAt: new Date(fake.now().getTime() + DAY) });
+        expect(((await read()).body as { entries: Row[] }).entries.map((e) => e.id)).toEqual([E2]);
     });
 
     test('politique fermée : 403 feature_not_allowed, aucun contenu', async () => {

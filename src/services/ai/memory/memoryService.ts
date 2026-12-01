@@ -7,6 +7,7 @@ import {
     memErr,
     memOk,
     type MemoryEntryBody,
+    type MemoryErrorCode,
     type MemoryKeyBody,
     type MemoryResult,
 } from './memoryContract.js';
@@ -74,16 +75,38 @@ export async function createKey(ctx: ServiceCtx, userId: string, orgId: string, 
         publicSignKey: user.publicSignKey, orgId, userId, mkVersion: body.mkVersion, commitment: body.commitment, signature: body.signature,
     });
     if (!valid) return memErr('invalid_envelope');
-    if (await latestKey(ctx, userId, orgId)) return memErr('memory_key_exists');
     try {
-        await ctx.db.aiMemoryKey.create({
-            data: { userId, orgId, mkVersion: body.mkVersion, encryptedKey: body.encryptedKey, commitment: body.commitment, signature: body.signature },
+        return await ctx.db.$transaction(async (tx): Promise<MemoryResult<{ mkVersion: number }>> => {
+            const current = await tx.aiMemoryKey.findFirst({ where: { userId, orgId }, select: { mkVersion: true }, orderBy: { mkVersion: 'desc' } });
+            if (current) return memErr('memory_key_exists');
+            // Compteur qui survit à « Tout effacer » : jamais une version déjà émise (rejeu d'une ancienne enveloppe).
+            const counter = await tx.aiMemoryCounter.findFirst({ where: { userId, orgId }, select: { lastMkVersion: true } });
+            const last = counter?.lastMkVersion ?? 0;
+            if (body.mkVersion !== last + 1) return memErr('memory_key_stale');
+            await tx.aiMemoryKey.create({
+                data: { userId, orgId, mkVersion: body.mkVersion, encryptedKey: body.encryptedKey, commitment: body.commitment, signature: body.signature },
+            });
+            if (counter) {
+                // Condition rejouée : deux dépôts concurrents ne passent pas tous les deux.
+                const { count } = await tx.aiMemoryCounter.updateMany({ where: { userId, orgId, lastMkVersion: last }, data: { lastMkVersion: body.mkVersion } });
+                if (count !== 1) throw new MemoryAbort('memory_key_stale');
+            } else {
+                await tx.aiMemoryCounter.create({ data: { userId, orgId, lastMkVersion: body.mkVersion } });
+            }
+            return memOk({ mkVersion: body.mkVersion });
         });
     } catch (error) {
+        if (error instanceof MemoryAbort) return memErr(error.code);
         if (isUnique(error)) return memErr('memory_key_exists');
         throw error;
     }
-    return memOk({ mkVersion: body.mkVersion });
+}
+
+/** Annule la transaction (Prisma ne revient en arrière que sur une exception). */
+class MemoryAbort extends Error {
+    constructor(readonly code: MemoryErrorCode) {
+        super(code);
+    }
 }
 
 function isUnique(error: unknown): boolean {
@@ -91,9 +114,9 @@ function isUnique(error: unknown): boolean {
 }
 
 /** Page de souvenirs d'un utilisateur dans une org : 100 au plus, curseur = dernier `id`. */
-export async function listEntries(ctx: ServiceCtx, userId: string, orgId: string, cursor?: string): Promise<MemoryPage> {
+export async function listEntries(ctx: ServiceCtx, userId: string, orgId: string, cursor?: string, mkVersion?: number): Promise<MemoryPage> {
     const rows = await ctx.db.aiMemoryEntry.findMany({
-        where: { userId, orgId, ...(cursor ? { id: { gt: cursor } } : {}) },
+        where: { userId, orgId, ...(mkVersion !== undefined ? { mkVersion } : {}), ...(cursor ? { id: { gt: cursor } } : {}) },
         orderBy: { id: 'asc' },
         take: MEMORY_PAGE_SIZE + 1,
         select: ENTRY_SELECT,
@@ -114,33 +137,37 @@ export async function putEntry(
     body: MemoryEntryBody,
 ): Promise<MemoryResult<{ created: boolean; expiresAt: Date }>> {
     if (!(await memoryAllowed(ctx, orgId, userId))) return memErr('feature_not_allowed');
-    const key = await latestKey(ctx, userId, orgId);
-    if (!key || key.mkVersion !== body.mkVersion) return memErr('memory_key_stale');
     const expiresAt = new Date(ctx.now.getTime() + MEMORY_RETENTION_MS);
-    const existing = await ctx.db.aiMemoryEntry.findUnique({ where: { id: entryId }, select: { userId: true, orgId: true } });
-    if (existing) {
-        if (existing.userId !== userId || existing.orgId !== orgId) return memErr('memory_id_taken');
-        const { count } = await ctx.db.aiMemoryEntry.updateMany({
-            where: { id: entryId, userId, orgId },
-            data: { mkVersion: body.mkVersion, content: body.content, length: body.length, expiresAt },
-        });
-        return count === 1 ? memOk({ created: false, expiresAt }) : memErr('not_found');
-    }
-    if ((await ctx.db.aiMemoryEntry.count({ where: { userId, orgId } })) >= MEMORY_MAX_ENTRIES) return memErr('memory_full');
-    try {
-        await ctx.db.aiMemoryEntry.create({
-            data: { id: entryId, userId, orgId, mkVersion: body.mkVersion, content: body.content, length: body.length, expiresAt },
-        });
-    } catch (error) {
-        if (isUnique(error)) return memErr('memory_id_taken');
-        throw error;
-    }
-    // Deux créations concurrentes à 99 souvenirs : la relecture annule la création qui dépasse (la borne tient toujours).
-    if ((await ctx.db.aiMemoryEntry.count({ where: { userId, orgId } })) > MEMORY_MAX_ENTRIES) {
-        await ctx.db.aiMemoryEntry.deleteMany({ where: { id: entryId, userId, orgId } });
-        return memErr('memory_full');
-    }
-    return memOk({ created: true, expiresAt });
+    // La clé et sa version sont relues DANS la transaction : un « Tout effacer » concurrent n'écrit pas sous une clé disparue.
+    return ctx.db.$transaction(async (tx): Promise<MemoryResult<{ created: boolean; expiresAt: Date }>> => {
+        const key = await tx.aiMemoryKey.findFirst({ where: { userId, orgId }, orderBy: { mkVersion: 'desc' }, select: { mkVersion: true } });
+        if (!key || key.mkVersion !== body.mkVersion) return memErr('memory_key_stale');
+        const existing = await tx.aiMemoryEntry.findUnique({ where: { id: entryId }, select: { userId: true, orgId: true } });
+        if (existing) {
+            // Identifiant d'une autre personne ou d'une autre org : même réponse qu'un corps invalide (n'en révèle pas l'existence).
+            if (existing.userId !== userId || existing.orgId !== orgId) return memErr('invalid_body');
+            const { count } = await tx.aiMemoryEntry.updateMany({
+                where: { id: entryId, userId, orgId },
+                data: { mkVersion: body.mkVersion, content: body.content, length: body.length, expiresAt },
+            });
+            return count === 1 ? memOk({ created: false, expiresAt }) : memErr('not_found');
+        }
+        if ((await tx.aiMemoryEntry.count({ where: { userId, orgId } })) >= MEMORY_MAX_ENTRIES) return memErr('memory_full');
+        try {
+            await tx.aiMemoryEntry.create({
+                data: { id: entryId, userId, orgId, mkVersion: body.mkVersion, content: body.content, length: body.length, expiresAt },
+            });
+        } catch (error) {
+            if (isUnique(error)) return memErr('invalid_body');
+            throw error;
+        }
+        // Deux créations concurrentes à 99 souvenirs : la relecture annule la création qui dépasse (la borne tient toujours).
+        if ((await tx.aiMemoryEntry.count({ where: { userId, orgId } })) > MEMORY_MAX_ENTRIES) {
+            await tx.aiMemoryEntry.deleteMany({ where: { id: entryId, userId, orgId } });
+            return memErr('memory_full');
+        }
+        return memOk({ created: true, expiresAt });
+    });
 }
 
 /** « Garder » : repousse l'expiration d'un an. */
@@ -182,5 +209,6 @@ export async function listEntriesForRuntime(ctx: ServiceCtx, conv: AuthorizedCon
         select: { id: true },
     });
     if (!delegated) return memErr('key_not_delegated');
-    return memOk(await listEntries(ctx, userId, orgId, cursor));
+    // Seulement les souvenirs de la clé courante : ceux d'une version périmée (course avec « Tout effacer ») ne sont jamais servis.
+    return memOk(await listEntries(ctx, userId, orgId, cursor, key.mkVersion));
 }

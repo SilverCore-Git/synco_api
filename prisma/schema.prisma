@@ -2114,6 +2114,20 @@ model AiMemoryEntry {
   @@map("ai_memory_entries")
 }
 
+/// Plus haute version de MK déjà émise pour (utilisateur, org) : survit à « Tout effacer » (la ligne AiMemoryKey part,
+/// pas ce compteur), pour qu'une ancienne enveloppe ne soit jamais rejouée sous la même version. Aucun secret ici.
+/// Effacé au départ de l'org, à la suppression du compte et de l'org.
+model AiMemoryCounter {
+  userId        String
+  orgId         String
+  lastMkVersion Int
+  updatedAt     DateTime @updatedAt
+
+  @@id([userId, orgId])
+  @@index([orgId])
+  @@map("ai_memory_counters")
+}
+
 // ============================================
 // Politiques d'org des fonctionnalités IA (L03h ; synco_ai_runtime/docs/plan/07 §10, 12 §11)
 // Aucun @relation vers Organization ni User (clés composées, comme les modèles de L03g) : les lignes d'un

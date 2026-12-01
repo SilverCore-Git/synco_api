@@ -114,6 +114,7 @@ export const SUBJECT_COLUMNS: Readonly<Partial<Record<ModelName, Readonly<Record
     AiFeaturePolicyMember: { userId: explicit },
     AiMemoryKey: { userId: explicit },
     AiMemoryEntry: { userId: explicit },
+    AiMemoryCounter: { userId: explicit },
     AiFeatureOptIn: { userId: explicit },
     AiFeaturePolicyEvent: {
         actorId: kept("Journal des politiques d'organisation : 1 an (PC48, C2 §9)"),

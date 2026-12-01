@@ -68,7 +68,6 @@ export const MEMORY_ERROR_STATUS = {
     memory_key_exists: 409,
     memory_key_stale: 409,
     memory_full: 409,
-    memory_id_taken: 409,
     identity_missing: 409,
 } as const;
 export type MemoryErrorCode = keyof typeof MEMORY_ERROR_STATUS;

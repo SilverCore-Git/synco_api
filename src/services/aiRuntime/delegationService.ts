@@ -167,6 +167,12 @@ export async function depositDelegation(
             // le reliquat de course est rattrapé par la maintenance (sweepOrphanDelegations).
             const stillMember = await tx.orgMember.findFirst({ where: { organizationId: orgId, userId }, select: { id: true } });
             if (!stillMember) throw new AbortTx('forbidden');
+            // Mémoire : la clé (version courante) et la politique sont relues DANS la transaction (course avec « Tout effacer » ou une fermeture).
+            for (const e of checked.value.filter((x) => x.kind === 'memory')) {
+                const mk = await tx.aiMemoryKey.findFirst({ where: { userId, orgId }, orderBy: { mkVersion: 'desc' }, select: { mkVersion: true } });
+                if (!mk || mk.mkVersion !== e.version) throw new AbortTx('delegation_entry_forbidden');
+                if (!(await ctx.deps.isFeatureAllowed(orgId, userId, 'agent_memory', tx)).allowed) throw new AbortTx('delegation_entry_forbidden');
+            }
             // Mode autonome : l'autorisation et l'opt-in sont relus DANS la transaction (course avec un retrait,
             // 12 §11.4) ; un retrait validé entre le contrôle ci-dessus et ici ne laisse pas de délégation `auto`.
             if (mode === 'auto') {

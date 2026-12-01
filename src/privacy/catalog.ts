@@ -682,7 +682,7 @@ export const DATA_CATALOG = [
     {
         id: 'ai.memoryKeys', ref: 77, theme: 'ai',
         label: 'Clés de la mémoire IA', purpose: "Chiffrer de bout en bout les souvenirs de l'agent IA",
-        models: ['AiMemoryKey'],
+        models: ['AiMemoryKey', 'AiMemoryCounter'],
         personal: 'pseudonymous', protection: ['server_encrypted', 'e2ee'],
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'setting', orgOverridable: false, summary: 'Tant que vous gardez votre mémoire' },
@@ -693,7 +693,10 @@ export const DATA_CATALOG = [
             'privacy/accountDeletion.ts (suppression du compte) : deleteMemoryOfUser',
             'services/aiRuntime/featurePolicyCleanup.ts (suppression de l\'organisation) : deleteOrganizationWithPolicies',
         ],
-        notes: ['Clé scellée pour la personne (RSA) et signée par elle ; liée à l\'organisation et à la personne (aimem:<org>:<utilisateur>)'],
+        notes: [
+            'Compteur de version (AiMemoryCounter) : plus haute version émise, gardé après « Tout effacer » (jamais une clé ni un contenu), effacé avec la mémoire',
+            'Clé scellée pour la personne (RSA) et signée par elle ; liée à l\'organisation et à la personne (aimem:<org>:<utilisateur>)',
+        ],
     },
     {
         id: 'ai.authorizations', ref: 47, theme: 'ai',
