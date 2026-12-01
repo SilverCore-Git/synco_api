@@ -1,5 +1,5 @@
 import type { Request, Response, Router } from 'express';
-import { claimPlan, decidePlan, getPlanView, progressAction, stopPlan, type UserScope } from '@/services/aiRuntime/actionPlanService.js';
+import { claimPlan, decidePlan, getDevicePhaseResults, getPlanView, progressAction, stopPlan, type UserScope } from '@/services/aiRuntime/actionPlanService.js';
 import { claimSchema, decisionSchema, progressSchema, stopSchema } from '@/services/aiRuntime/actionPlanSchemas.js';
 import type { ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { errorTag, makeCtx, sendL03Error } from '@/services/aiRuntime/conversationResult.js';
@@ -13,6 +13,7 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
  * (120 / min, runtimeHttpPolicy.ts).
  *
  *   GET  /plans/:planId            → 200 PlanView
+ *   GET  /plans/:planId/device-results → 200 { results: [{ phase, value }] } (plan_result scellés déjà déposés, reprise)
  *   POST /plans/:planId/decision   → 200 PlanView   { decision: 'accept', accepted: [n…] } | { decision: 'reject', reason? }
  *   POST /plans/:planId/claim      → 200 { phase, claimExpiresAt }   { deviceId, phase }
  *   POST /plans/:planId/progress   → 200 PlanView   { deviceId, n, state: 'executing' | 'done' | 'failed' }
@@ -44,6 +45,18 @@ export function registerPlanRoutes(router: Router, deps: ConversationDeps): void
             res.json(r.value);
         } catch (error) {
             fail(res, 'GET /plans/:planId', error);
+        }
+    });
+
+    router.get('/plans/:planId/device-results', async (req: Request, res: Response) => {
+        try {
+            const planId = planIdOf(req);
+            if (!planId) return sendL03Error(res, 'not_found');
+            const r = await getDevicePhaseResults(await makeCtx(deps), scope(req), planId);
+            if (!r.ok) return sendL03Error(res, r.code);
+            res.json({ results: r.value });
+        } catch (error) {
+            fail(res, 'GET /plans/:planId/device-results', error);
         }
     });
 

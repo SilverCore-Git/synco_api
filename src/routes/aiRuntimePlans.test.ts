@@ -1405,3 +1405,54 @@ describe('abandonCases (vecteurs PC74)', () => {
         });
     }
 });
+
+// ---------------------------------------------------------------------------
+// Reprise depuis un autre appareil : GET …/device-results (L22)
+// ---------------------------------------------------------------------------
+
+describe('GET …/plans/:planId/device-results : plan_result scellés servis au propriétaire (L22)', () => {
+    beforeEach(() => {
+        seedPlan([{ executor: 'device' }, { executor: 'agent', after: [1] }, { executor: 'device', after: [2] }]);
+    });
+    const deposit = (sessionId: string, planId: string, phase: number, value: string) =>
+        fake.seed('aiChatInboxItem', { id: `plan:${planId}:${phase}`, sessionId, kind: 'plan_result', payload: JSON.stringify({ planId, phase, value }), source: 'api', createdAt: fake.now() });
+    const results = (id = PLAN, headers = asA, sessionPath = U) => call(sessionPath(`/plans/${id}/device-results`), 'GET', headers);
+
+    test('200 : phases du plan triées, scellées telles que déposées ; autre plan et autres types de lignes ignorés', async () => {
+        deposit(SES, PLAN, 2, gcm1('r2'));
+        deposit(SES, PLAN, 1, gcm1('r1'));
+        seedPlan([{ executor: 'device' }], { id: 'plan-c' });
+        deposit(SES, 'plan-c', 1, gcm1('autre'));
+        fake.seed('aiChatInboxItem', { id: 'm1', sessionId: SES, kind: 'message', payload: '{}', source: 'api', createdAt: fake.now() });
+        const r = await results();
+        expect(r.status).toBe(200);
+        expect(r.body).toEqual({ results: [{ phase: 1, value: gcm1('r1') }, { phase: 2, value: gcm1('r2') }] });
+    });
+
+    test('sans dépôt : liste vide', async () => {
+        expect((await results()).body).toEqual({ results: [] });
+    });
+
+    test('propriétaire seulement : autre utilisateur, autre conversation, autre org, plan inconnu → 404 ; jamais le runtime', async () => {
+        deposit(SES, PLAN, 1, gcm1('r1'));
+        expect((await results(PLAN, { 'x-test-user': W.B })).body).toEqual({ error: 'not_found' });
+        expect((await results(PLAN, { 'x-test-user': W.B }, (p) => `${users.url}/api/orgs/${W.O1}/ai/sessions/conv-b${p}`)).body).toEqual({ error: 'not_found' });
+        expect((await results(PLAN, asA, (p) => `${users.url}/api/orgs/${W.O2}/ai/sessions/${SES}${p}`)).body).toEqual({ error: 'not_found' });
+        expect((await results('inconnu')).body).toEqual({ error: 'not_found' });
+        // Plan d'une autre conversation de l'utilisateur B, résultats déposés là-bas : invisibles ici.
+        seedPlan([{ executor: 'device' }], { id: 'plan-b', sessionId: 'conv-b', userId: W.B });
+        deposit('conv-b', 'plan-b', 1, gcm1('b'));
+        expect((await results('plan-b')).body).toEqual({ error: 'not_found' });
+    });
+
+    test('une ligne d’une autre conversation portant le même planId n’est jamais servie', async () => {
+        deposit('conv-b', PLAN, 1, gcm1('intrus'));
+        expect((await results()).body).toEqual({ results: [] });
+    });
+
+    test('conversation repassée en local : toujours lisible par son propriétaire', async () => {
+        deposit(SES, PLAN, 1, gcm1('r1'));
+        session().regime = 'client';
+        expect((await results()).status).toBe(200);
+    });
+});
