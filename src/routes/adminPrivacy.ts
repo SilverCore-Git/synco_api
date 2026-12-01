@@ -179,16 +179,22 @@ export function createAdminPrivacyRouter(deps: PrivacyRouteDeps): Router {
             res.status(404).json({ error: 'user_unknown' });
             return;
         }
+        // Le référent est d'abord un admin : un compte sans rôle admin ne peut pas recevoir ce droit.
+        if (!(await db.adminGrant.findUnique({ where: { userId }, select: { userId: true } }))) {
+            res.status(409).json({ error: 'target_not_admin' });
+            return;
+        }
         const grantedBy = actor(req) ?? deps.superAdminId();
         await db.privacyGrant.upsert({ where: { userId }, create: { userId, grantedBy }, update: {} });
-        await logAdminAction(db, { actorId: grantedBy, action: 'referent.grant' }, deps.now());
+        await logAdminAction(db, { actorId: grantedBy, action: 'referent.grant', subjectRef: `user:${userId}` }, deps.now());
         res.status(204).end();
     }));
 
     router.delete('/referents/:userId', requireSuperAdmin, wrap(async (req, res) => {
         const db = await deps.db();
-        await db.privacyGrant.deleteMany({ where: { userId: param(req, 'userId') } });
-        await logAdminAction(db, { actorId: actor(req) ?? deps.superAdminId(), action: 'referent.revoke' }, deps.now());
+        const userId = param(req, 'userId');
+        await db.privacyGrant.deleteMany({ where: { userId } });
+        await logAdminAction(db, { actorId: actor(req) ?? deps.superAdminId(), action: 'referent.revoke', subjectRef: `user:${userId}` }, deps.now());
         res.status(204).end();
     }));
 

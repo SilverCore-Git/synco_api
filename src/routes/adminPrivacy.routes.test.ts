@@ -122,11 +122,15 @@ describe('référents : le super-admin seul', () => {
     });
 
     test('le super-admin donne et retire le droit, journalisé', async () => {
+        // Un compte sans rôle admin ne peut pas être référent.
+        expect((await api.call(SUPER, 'PUT', `${P}/referents/alice`)).status).toBe(409);
+        expect(bench.fake.rows('privacyGrant').map((row) => row.userId)).toEqual(['referent']);
+        bench.fake.seed('adminGrant', { userId: 'alice', grantedBy: SUPER });
         expect((await api.call(SUPER, 'PUT', `${P}/referents/alice`)).status).toBe(204);
         expect((await api.call('alice', 'GET', `${P}/requests`)).status).toBe(200);
         expect((await api.call(SUPER, 'DELETE', `${P}/referents/alice`)).status).toBe(204);
         expect((await api.call('alice', 'GET', `${P}/requests`)).status).toBe(403);
-        expect(bench.fake.rows('privacyAdminLog').map((row) => row.action)).toEqual(['referent.grant', 'referent.revoke']);
+        expect(bench.fake.rows('privacyAdminLog').map((row) => [row.action, row.subjectRef])).toEqual([['referent.grant', 'user:alice'], ['referent.revoke', 'user:alice']]);
         expect((await api.call(SUPER, 'PUT', `${P}/referents/inconnu`)).status).toBe(404);
         expect(((await api.call(SUPER, 'GET', `${P}/referents`)).body as { referents: unknown[] }).referents).toHaveLength(1);
     });
@@ -143,6 +147,15 @@ describe('montage dans index.ts', () => {
         expect(me).toBeLessThan(index.indexOf("app.use('/api', banMiddleware);"));
         expect(index.split('mePrivacyRouter').length - 1).toBe(2);
         expect(index.indexOf("'/api/admin/privacy'")).toBeLessThan(index.indexOf("app.use('/api/admin', "));
+    });
+});
+
+describe('retrait du rôle admin', () => {
+    test('retire aussi le droit « référent données » (routes/admin.ts)', () => {
+        const admin = readFileSync(new URL('./admin.ts', import.meta.url), 'utf8');
+        const removal = admin.indexOf('await prisma.adminGrant.deleteMany({ where: { userId } });');
+        expect(removal).toBeGreaterThan(0);
+        expect(admin.slice(removal, removal + 400)).toContain('prisma.privacyGrant.deleteMany({ where: { userId } })');
     });
 });
 
