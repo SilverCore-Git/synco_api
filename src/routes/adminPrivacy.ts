@@ -59,7 +59,7 @@ const REQUEST_STATUS: Readonly<Record<RequestErrorCode, number>> = {
 
 const PURGE_STATUS: Readonly<Record<string, number>> = {
     unknown_type: 404, not_purgeable: 400, org_not_supported: 400, unknown_org: 404, reason_required: 400,
-    invalid_preview: 409, nothing_to_purge: 409, busy: 409, failed: 500,
+    invalid_preview: 409, retention_changed: 409, nothing_to_purge: 409, busy: 409, failed: 500,
 };
 
 const RETENTION_STATUS: Readonly<Record<string, number>> = {

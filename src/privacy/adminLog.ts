@@ -31,6 +31,8 @@ export type PrivacyAdminAction =
 export const SUBJECT_FILE_ACTIONS: readonly PrivacyAdminAction[] = ['subject.open', 'subject.view'];
 
 export interface AdminLogEntry {
+    /** Identifiant imposé : sert de verrou à usage unique (un jeton d'aperçu consommé). */
+    id?: string;
     actorId: string;
     action: PrivacyAdminAction;
     dataTypeId?: string;
@@ -44,6 +46,7 @@ export interface AdminLogEntry {
 export async function logAdminAction(db: Pick<Db, 'privacyAdminLog'>, entry: AdminLogEntry, now: Date): Promise<void> {
     await db.privacyAdminLog.create({
         data: {
+            ...(entry.id ? { id: entry.id } : {}),
             actorId: entry.actorId,
             action: entry.action,
             dataTypeId: entry.dataTypeId ?? null,

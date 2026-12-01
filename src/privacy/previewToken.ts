@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
 /**
  * Jeton d'aperçu (R3, C2 §6) : un HMAC sur ce que l'aperçu a annoncé (type, org, nombre, date de
@@ -23,6 +23,10 @@ export interface PreviewClaims {
     cutoff?: string;
     /** Durée : nouvelle durée proposée. */
     days?: number;
+    /** Empreinte des durées et périmètres figés à l'aperçu (purge) : l'exécution refuse s'ils ont changé. */
+    plan?: string;
+    /** Identifiant unique du jeton : sert à l'usage unique. */
+    jti: string;
     exp: number;
 }
 
@@ -34,9 +38,9 @@ function secret(): Buffer {
 
 const mac = (payload: string): string => createHmac('sha256', secret()).update(`synco-privacy-preview-v1|${payload}`).digest('base64url');
 
-export function signPreview(claims: Omit<PreviewClaims, 'exp'>, now: Date): { token: string; expiresAt: Date } {
+export function signPreview(claims: Omit<PreviewClaims, 'exp' | 'jti'>, now: Date): { token: string; expiresAt: Date } {
     const exp = now.getTime() + PREVIEW_TTL_MS;
-    const payload = Buffer.from(JSON.stringify({ ...claims, exp })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ ...claims, jti: randomUUID(), exp })).toString('base64url');
     return { token: [payload, mac(payload)].join('.'), expiresAt: new Date(exp) };
 }
 
@@ -49,6 +53,8 @@ const isClaims = (value: unknown): value is PreviewClaims => {
         && (c.orgId === null || typeof c.orgId === 'string')
         && typeof c.count === 'number'
         && typeof c.exp === 'number'
+        && typeof c.jti === 'string'
+        && (c.plan === undefined || typeof c.plan === 'string')
         && (c.cutoff === undefined || typeof c.cutoff === 'string')
         && (c.days === undefined || typeof c.days === 'number');
 };

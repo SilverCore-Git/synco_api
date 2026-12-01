@@ -118,8 +118,8 @@ describe('exécution', () => {
         expect(await code(executePurge(ops, { previewToken, reason: '' }, 'admin'))).toBe('reason_required');
         expect(fake.rows('notification').length).toBe(1);
         expect(await code(executePurge(ops, { previewToken, reason: 'ok ok' }, 'admin'))).toBe('no_error');
-        // Rejoué : plus rien d'échu, rien de plus n'est supprimé.
-        expect(await executePurge(ops, { previewToken, reason: 'encore' }, 'admin')).toEqual({ deleted: 0, remaining: 0 });
+        // Rejoué : le jeton est à usage unique.
+        expect(await code(executePurge(ops, { previewToken, reason: 'encore' }, 'admin'))).toBe('invalid_preview');
     });
 
     test('un jeton de durée ne sert pas à purger', async () => {
@@ -145,5 +145,33 @@ describe('exécution', () => {
         const result = await executePurge(ops, { previewToken, reason: 'plafond' }, 'admin');
         expect(result.deleted).toBe(2);
         expect(fake.rows('notification').length).toBe(5);
+    });
+
+    test('jeton à usage unique : même avec de nouvelles lignes échues, un second usage ne supprime rien', async () => {
+        unread('a', ago(200));
+        const { previewToken } = await previewPurge(ops, { dataTypeId: 'notifications', orgId: null }, 'admin');
+        await executePurge(ops, { previewToken, reason: 'premier usage' }, 'admin');
+        unread('b', ago(200));
+        expect(await code(executePurge(ops, { previewToken, reason: 'second usage' }, 'admin'))).toBe('invalid_preview');
+        expect(fake.rows('notification').map((row) => row.id)).toEqual(['b']);
+    });
+
+    test("durées figées : si un réglage change entre l'aperçu et l'exécution, l'exécution refuse", async () => {
+        const { setRetention } = await import('./retentionAdmin.js');
+        fake.seed('organization', { id: 'o1', ownerId: 'x', name: 'o1' });
+        fake.seed('aiActionPlan', { id: 'p', orgId: 'o1', status: 'done', userId: 'u', sessionId: 's', updatedAt: ago(40) });
+        const { previewToken, count } = await previewPurge(ops, { dataTypeId: 'ai.actionPlans', orgId: null }, 'admin');
+        expect(count).toBe(1);
+        await setRetention(ops, { dataTypeId: 'ai.actionPlans', orgId: 'o1', days: 90, reason: 'allonger cette org' }, 'ref');
+        expect(await code(executePurge(ops, { previewToken, reason: 'trop tard' }, 'admin'))).toBe('retention_changed');
+        expect(fake.rows('aiActionPlan').length).toBe(1);
+        // Un jeton refusé pour changement de durées n'est pas consommé : un nouvel aperçu repart de zéro.
+        expect((await previewPurge(ops, { dataTypeId: 'ai.actionPlans', orgId: null }, 'admin')).count).toBe(0);
+    });
+
+    test('un jeton sans empreinte de durées est refusé', async () => {
+        const { signPreview } = await import('./previewToken.js');
+        const { token } = signPreview({ kind: 'purge', actorId: 'admin', dataTypeId: 'notifications', orgId: null, count: 1, cutoff: svc.now.toISOString() }, svc.now);
+        expect(await code(executePurge(ops, { previewToken: token, reason: 'sans plan' }, 'admin'))).toBe('retention_changed');
     });
 });
