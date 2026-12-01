@@ -14,6 +14,7 @@ import { createSpaceMeta, updateSpaceMeta, getSpace, updateSpaceMembers, leaveSp
 import { listSpaceFiles, listFolders, listFileReferences, deleteFile, deleteFolder, moveFiles, moveFolders, updateFolder } from '../services/filesService.js';
 import { listSpaceMemberKeys } from '../services/spaceMemberKeysService.js';
 import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
+import { lockSpaceRow } from '@/services/keyRotation/keyRotationService.js';
 
 const router = Router();
 
@@ -192,6 +193,10 @@ router.get('/:spaceId/members-keys', async (req: Request, res: Response): Promis
 
 // POST /api/spaces/:spaceId/key - Distribute a new WorkspaceKey version
 class KeyAlreadyExistsError extends Error {}
+/** Rotation ancienne manière refusée (docs/plan/14 §5.2) : les clients à jour ne passent que par /api/e2ee/key-rotations. */
+class LegacyKeyRefused extends Error {
+  constructor(public readonly code: 'key_rotation_required' | 'key_rotated') { super(code); }
+}
 
 const MAX_KEY_WRITE_ATTEMPTS = 5;
 
@@ -224,12 +229,6 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
       res.status(400).json({ error: 'Invalid payload' });
       return;
     }
-    // Rotation ancienne manière (docs/plan/14 §5.2) : refusée pour une version ≥ 2 quand l'espace a déjà un maillon ;
-    // les clients à jour ne passent que par /api/e2ee/key-rotations.
-    if (version >= 2 && await prisma.e2eeKeyChainLink.findFirst({ where: { kind: 'space', ref: spaceId }, select: { ref: true } })) {
-      res.status(409).json({ error: 'key_rotated' });
-      return;
-    }
     // FC4 §2 : enveloppe optionnelle (absente pour un compte pas encore
     // migré), mais bornée si présente.
     if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
@@ -258,6 +257,16 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
       for (let attempt = 1; ; attempt++) {
         try {
           await prisma.$transaction(async (tx) => {
+            // Rotation des clés (docs/plan/14 §5.2, PC118) : verrou de ligne de l'espace, puis refus sous la transaction —
+            // une rotation exigée non commitée (l'ancienne route ne renouvelle pas à sa place, `key_rotation_required`) ;
+            // une version ≥ 2 quand l'espace a déjà un maillon (`key_rotated`).
+            await lockSpaceRow(tx, spaceId);
+            if (await tx.e2eeKeyRotation.findFirst({ where: { kind: 'space', ref: spaceId, completedAt: null }, select: { id: true } })) {
+              throw new LegacyKeyRefused('key_rotation_required');
+            }
+            if (version >= 2 && await tx.e2eeKeyChainLink.findFirst({ where: { kind: 'space', ref: spaceId }, select: { ref: true } })) {
+              throw new LegacyKeyRefused('key_rotated');
+            }
             const existing = await tx.workspaceKey.findFirst({
               where: { workspaceId: spaceId, version },
               select: { id: true },
@@ -275,6 +284,10 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
         }
       }
     } catch (e: any) {
+      if (e instanceof LegacyKeyRefused) {
+        res.status(409).json({ error: e.code });
+        return;
+      }
       if (e instanceof KeyAlreadyExistsError || e?.code === 'P2002') {
         res.status(409).json({ error: 'Key already exists for this version' });
         return;
@@ -695,6 +708,8 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
         // FC4 §2 : une ThreadKey par entrée, donc une enveloppe par entrée.
         commitment: z.string().max(200).optional(),
         signature: z.string().max(200).optional(),
+        // Rotation des clés (docs/plan/14 §4.2) : version de la clé scellée, comparée à la version courante.
+        keyVersion: z.number().int().positive().optional(),
       })).optional()
     });
 

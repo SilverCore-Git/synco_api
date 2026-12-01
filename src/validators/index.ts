@@ -159,11 +159,14 @@ export const createMessageSchema = z.object({
   threadId: z.string().cuid(),
   content: z.string().min(1), // Encrypted content
   nonce: z.string().min(1),
+  // Rotation des clés (docs/plan/14 §4.2) : brut, validé par la garde d'écriture (400 invalid_body).
+  keyVersion: z.unknown().optional(),
 });
 
 export const updateMessageSchema = z.object({
   content: z.string().min(1).optional(),
   nonce: z.string().min(1).optional(),
+  keyVersion: z.unknown().optional(),
 });
 
 // User public key validator

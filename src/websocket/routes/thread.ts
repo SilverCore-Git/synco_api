@@ -1,4 +1,4 @@
-import { guardThreadWrite } from "@/services/keyRotation/keyRotationService.js";
+import { inGuardedWrite } from "@/services/keyRotation/keyRotationService.js";
 import { threadAccessReply } from "@/services/keyRotation/threadAccess.js";
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma.js";
@@ -211,7 +211,7 @@ export default (io: Server, socket: Socket) => {
         }
     });
 
-    socket.on("distribute-thread-keys", async ({ threadId, targetUserId, encryptedKey, commitment, signature }: { threadId: string, targetUserId: string, encryptedKey: string, commitment?: string, signature?: string }) => {
+    socket.on("distribute-thread-keys", async ({ threadId, targetUserId, encryptedKey, commitment, signature, keyVersion }: { threadId: string, targetUserId: string, encryptedKey: string, commitment?: string, signature?: string, keyVersion?: unknown }) => {
         try {
             const userId = socket.data.userId;
             if (!userId) return;
@@ -256,18 +256,18 @@ export default (io: Server, socket: Socket) => {
             // pas encore migré), bornée si présente.
             if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
                 || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) return;
-            // Rotation des clés (14 §4.1, §4.4) : la copie partagée est celle de la version courante ; pendant une
-            // rotation exigée, partager l'ancienne clé est une écriture refusée.
-            const state = await prisma.thread.findUnique({ where: { id: threadId }, select: { keyVersion: true } });
-            const guard = await guardThreadWrite(threadId, state?.keyVersion ?? 1);
-            if (!guard.ok) return;
-            const created = await prisma.threadKey.createMany({
+            // Rotation des clés (14 §4.1, §4.4, I1) : la copie partagée est celle de la version COURANTE, annoncée par le
+            // distributeur (`keyVersion`, absent = ancien client : accepté seulement sur un salon jamais renouvelé) ; pendant
+            // une rotation exigée, partager l'ancienne clé est une écriture refusée. Garde et écriture dans une transaction.
+            const written = await inGuardedWrite('thread', threadId, keyVersion, (tx, version) => tx.threadKey.createMany({
                 data: [{
-                    threadId, userId: targetUserId, version: guard.version, encryptedKey,
+                    threadId, userId: targetUserId, version, encryptedKey,
                     creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
                 }],
                 skipDuplicates: true,
-            });
+            }));
+            if (!written.ok) return;
+            const created = written.value;
             if (created.count === 0) return;
 
             // Notify the target user so they can retry joining
