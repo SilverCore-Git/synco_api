@@ -1753,3 +1753,4 @@ Questions Q1 à Q7 (plan §11.1) ; aucun schéma modifié ici ; `prisma db push`
 - Résumé `SYNCOAI_AGENTIQUE_FEATURE.md` mis à jour : autre fournisseur ou modèle sur autorisation de l'utilisateur (`AiModelGrant`, routes), clés personnelles effacées au blocage ou au retrait, politiques fermées par défaut, configuration de l'org par la conversation (`read_org_settings`, `kind` de réglage exécutés par l'appareil, `403 permission_required`, carte de saisie sécurisée), sous-lot L17-conf en vague 3.
 - Catalogue L14 (`SYNCOAI_TOOLS_CATALOGUE.md`) non modifié ici : EX-4 (politiques) et EX-5 levées dans le plan (15 §13.6), le fichier sera mis à jour par L17-conf.
 - Docs seulement ; question restante Q8.
+- PC151 : accord « Toujours autoriser » (`AiModelGrant.scope = always`, révocable, effacé à la désactivation ou au blocage du fournisseur et au départ de l'org), catalogue `ai.modelGrants` (ref 79) ; résumé mis à jour, plus de question ouverte.
