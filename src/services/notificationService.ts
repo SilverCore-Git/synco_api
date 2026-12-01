@@ -361,8 +361,8 @@ export async function sendPushNotification(
   // serveur. Ce champ part directement dans la notification système (image
   // FCM) sans jamais passer par un <img> que la victime choisirait d'ouvrir
   // — le simple affichage de la notification suffit à révéler son IP à
-  // l'expéditeur. Seules les URLs du CDN Synco sont acceptées ici ; le
-  // commentaire ci-dessous conserve le fallback existant (audit QW7).
+  // l'expéditeur. Seules les URLs du CDN Synco sont acceptées ici (audit QW7) ;
+  // sans photo de confiance, aucune image n'est envoyée (voir senderImage).
   const CDN_URL = process.env.CDN_URL;
   const isTrustedAvatar = (url: string | undefined): url is string => {
     if (!url || !CDN_URL) return false;
@@ -393,8 +393,8 @@ export async function sendPushNotification(
     data: pushData,
     badge: 1,
     sound: prefs.sound ? 'default' : undefined,
-    // Affiche l'avatar de l'expéditeur (ou ses initiales à défaut) sur la
-    // notification desktop/web au lieu de l'icône générique de l'app — c'est
+    // Affiche la photo de l'expéditeur (CDN Synco seulement) sur la notification desktop/web. Sans photo, aucune
+    // image : la notification garde l'icône de l'app (plus d'initiales générées par un tiers, lot R7). C'est
     // ce champ que le service worker (firebase-messaging-sw.js) lit pour le
     // champ `image`. Pas d'équivalent envoyé à APNS : une image riche y
     // exige une Notification Service Extension côté app iOS, absente de ce
