@@ -304,9 +304,13 @@ export const DATA_CATALOG = [
         personal: 'pseudonymous', protection: ['e2ee'],
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'container', orgOverridable: false, summary: 'Tant que le contenu indexé existe' },
-        earlyDeletion: ['suppression du message ou du fichier indexé'],
+        earlyDeletion: ['suppression du message indexé (clé de ressource calculée par l\'application)', 'suppression du salon', "suppression de l'espace ou du compte"],
         purgeStatus: 'cascade', processors: [], export: 'ciphertext_and_metadata',
-        gaps: [{ text: "L'entrée d'un message ou fichier supprimé reste (resourceId non déterministe)", lot: 'R7' }],
+        notes: [
+            "Lot R7 : chaque entrée porte une clé de ressource (HMAC calculé par l'application, que le serveur ne peut pas relier à la ressource) ; l'application la renvoie pour effacer l'entrée avec le message",
+            "Entrées antérieures au lot R7 (sans clé de ressource) : conservées et lisibles, mais non retrouvables à la suppression d'un message ; elles partent avec le salon, l'espace ou le compte",
+            "Suppression d'un message par un autre canal que l'application (agent, serveur seul) : l'entrée reste jusqu'à la suppression du salon",
+        ],
     },
     {
         id: 'content.tasks', ref: 23, theme: 'content',
