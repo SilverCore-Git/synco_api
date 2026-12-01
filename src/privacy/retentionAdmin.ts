@@ -141,6 +141,7 @@ export async function setRetention(
         if (!confirmed) {
             const count = await additionalDue(deps, input.dataTypeId, input.orgId, days);
             const { token, expiresAt } = signPreview({ kind: 'retention', actorId, dataTypeId: input.dataTypeId, orgId: input.orgId, count, days }, svc.now);
+            await logAdminAction(svc.db, { actorId, action: 'retention.preview', dataTypeId: input.dataTypeId, ...(input.orgId ? { orgId: input.orgId } : {}), reason, count }, svc.now);
             return { status: 'preview_required', count, previewToken: token, expiresAt: expiresAt.toISOString(), currentDays, newDays: days };
         }
         announced = claims.count;
@@ -174,14 +175,39 @@ async function additionalDue(deps: PurgeOpsDeps, dataTypeId: string, orgId: stri
     return Math.max(0, withNew - withCurrent);
 }
 
-export async function resetRetention(deps: PurgeOpsDeps, input: { dataTypeId: string; orgId: string | null; reason: unknown }, actorId: string): Promise<{ removed: number }> {
+export type ResetRetentionResult = { status: 'reset'; removed: number } | Extract<SetRetentionResult, { status: 'preview_required' }>;
+
+/**
+ * Retour à la durée du catalogue (ou à la durée globale, pour une org). Si la durée EFFECTIVE raccourcit
+ * (le réglage retiré était plus long), même règle que `setRetention` : aperçu d'abord, puis confirmation
+ * avec un jeton dont `days` vaut la durée résultante (PC126).
+ */
+export async function resetRetention(
+    deps: PurgeOpsDeps,
+    input: { dataTypeId: string; orgId: string | null; reason: unknown; previewToken?: unknown },
+    actorId: string,
+): Promise<ResetRetentionResult> {
     const { svc } = deps;
-    adjustableEntry(input.dataTypeId);
+    const entry = adjustableEntry(input.dataTypeId);
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (reason.length < 3 || reason.length > 500) throw new RetentionRefused('reason_required');
+    const plan = await resolveRetention(svc.db, input.dataTypeId);
+    const currentDays = input.orgId === null ? plan.globalDays : (plan.perOrg.get(input.orgId) ?? plan.globalDays);
+    // Durée une fois le réglage retiré : la globale pour une org, celle du catalogue pour le réglage global.
+    const resultingDays = input.orgId === null ? (entry.retention.days ?? currentDays) : plan.globalDays;
+    if (resultingDays < currentDays) {
+        const claims = verifyPreview(input.previewToken, 'retention', actorId, svc.now);
+        const confirmed = claims !== null && claims.dataTypeId === input.dataTypeId && claims.orgId === input.orgId && claims.days === resultingDays;
+        if (!confirmed) {
+            const count = await additionalDue(deps, input.dataTypeId, input.orgId, resultingDays);
+            const { token, expiresAt } = signPreview({ kind: 'retention', actorId, dataTypeId: input.dataTypeId, orgId: input.orgId, count, days: resultingDays }, svc.now);
+            await logAdminAction(svc.db, { actorId, action: 'retention.preview', dataTypeId: input.dataTypeId, ...(input.orgId ? { orgId: input.orgId } : {}), reason, count }, svc.now);
+            return { status: 'preview_required', count, previewToken: token, expiresAt: expiresAt.toISOString(), currentDays, newDays: resultingDays };
+        }
+    }
     const { count } = await svc.db.privacyRetentionOverride.deleteMany({ where: { dataTypeId: input.dataTypeId, orgId: input.orgId } });
     await logAdminAction(svc.db, { actorId, action: 'retention.reset', dataTypeId: input.dataTypeId, ...(input.orgId ? { orgId: input.orgId } : {}), reason, count }, svc.now);
-    return { removed: count };
+    return { status: 'reset', removed: count };
 }
 
 export { ManualPurgeRefused };

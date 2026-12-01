@@ -228,5 +228,6 @@ describe('purge manuelle et durées, par HTTP', () => {
         expect((await api.call('referent', 'PUT', `${P}/retention/notifications`, { days: 10, reason: 'décidée' })).status).toBe(403);
         expect((await api.call('referent', 'PUT', `${P}/retention/ai.actionPlans`, { days: 9999, reason: 'trop long' })).status).toBe(400);
         expect((await api.call('referent', 'DELETE', `${P}/retention/ai.actionPlans`, { reason: 'retour' })).status).toBe(200);
+        expect(((await api.call('referent', 'DELETE', `${P}/retention/ai.actionPlans`, { reason: 'retour' })).body as { status: string }).status).toBe('reset');
     });
 });

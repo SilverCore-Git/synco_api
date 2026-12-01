@@ -235,7 +235,7 @@ export function createAdminPrivacyRouter(deps: PrivacyRouteDeps): Router {
     router.put('/retention/:dataTypeId/orgs/:orgId', requireReferent, putRetention(true));
 
     const deleteRetention = (withOrg: boolean): RequestHandler => wrap(async (req, res) => {
-        res.json(await resetRetention(await ops(), { dataTypeId: param(req, 'dataTypeId'), orgId: withOrg ? param(req, 'orgId') : null, reason: bodyOf(req).reason }, actor(req)!));
+        res.json(await resetRetention(await ops(), { dataTypeId: param(req, 'dataTypeId'), orgId: withOrg ? param(req, 'orgId') : null, reason: bodyOf(req).reason, previewToken: bodyOf(req).previewToken }, actor(req)!));
     });
     router.delete('/retention/:dataTypeId', requireReferent, deleteRetention(false));
     router.delete('/retention/:dataTypeId/orgs/:orgId', requireReferent, deleteRetention(true));

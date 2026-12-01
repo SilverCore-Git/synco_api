@@ -113,11 +113,48 @@ describe('réglage', () => {
 });
 
 describe('retour à la durée du catalogue', () => {
-    test('supprime le réglage, journalise', async () => {
-        await setRetention(ops, { dataTypeId: TYPE, orgId: 'o1', days: 90, reason: 'org spécifique' }, 'ref');
-        expect(await resetRetention(ops, { dataTypeId: TYPE, orgId: 'o1', reason: 'retour' }, 'ref')).toEqual({ removed: 1 });
+    test('supprime un réglage plus court que le catalogue (la durée s\'allonge : aucun aperçu), journalise', async () => {
+        fake.seed('privacyRetentionOverride', { dataTypeId: TYPE, orgId: 'o1', days: 20, setById: 'x', reason: 'ancien' });
+        expect(await resetRetention(ops, { dataTypeId: TYPE, orgId: 'o1', reason: 'retour' }, 'ref')).toEqual({ status: 'reset', removed: 1 });
         expect((await describeOrgRetention(svc, TYPE, 'o1')).effectiveDays).toBe(30);
         expect(fake.rows('privacyAdminLog').some((row) => row.action === 'retention.reset')).toBe(true);
         expect(await code(resetRetention(ops, { dataTypeId: TYPE, orgId: 'o1', reason: '' }, 'ref'))).toBe('reason_required');
+    });
+
+    test('PC126 : retirer un réglage qui RACCOURCIT la durée passe par l\'aperçu (jeton dont days = durée résultante)', async () => {
+        await setRetention(ops, { dataTypeId: TYPE, orgId: 'o1', days: 90, reason: 'org spécifique' }, 'ref');
+        plan('p-60', 'o1', ago(60));
+        plan('p-20', 'o1', ago(20));
+        const first = await resetRetention(ops, { dataTypeId: TYPE, orgId: 'o1', reason: 'retour' }, 'ref');
+        expect(first.status).toBe('preview_required');
+        if (first.status !== 'preview_required') return;
+        expect(first).toMatchObject({ count: 1, currentDays: 90, newDays: 30 });
+        expect(fake.rows('privacyRetentionOverride').length).toBe(1);
+        // Un jeton pour une autre durée, ou d'une autre personne, ne confirme pas.
+        const { signPreview } = await import('./previewToken.js');
+        const wrong = signPreview({ kind: 'retention', actorId: 'ref', dataTypeId: TYPE, orgId: 'o1', count: 1, days: 45 }, svc.now).token;
+        expect((await resetRetention(ops, { dataTypeId: TYPE, orgId: 'o1', reason: 'retour', previewToken: wrong }, 'ref')).status).toBe('preview_required');
+        expect((await resetRetention(ops, { dataTypeId: TYPE, orgId: 'o1', reason: 'retour', previewToken: first.previewToken }, 'autre')).status).toBe('preview_required');
+        expect(fake.rows('privacyRetentionOverride').length).toBe(1);
+        const done = await resetRetention(ops, { dataTypeId: TYPE, orgId: 'o1', reason: 'retour', previewToken: first.previewToken }, 'ref');
+        expect(done).toEqual({ status: 'reset', removed: 1 });
+        expect(fake.rows('privacyRetentionOverride')).toEqual([]);
+    });
+
+    test('PC126 : retirer le réglage global qui raccourcit passe aussi par l\'aperçu ; un réglage plus court se retire sans aperçu', async () => {
+        await setRetention(ops, { dataTypeId: TYPE, orgId: null, days: 60, reason: 'allonger' }, 'ref');
+        expect((await resetRetention(ops, { dataTypeId: TYPE, orgId: null, reason: 'retour' }, 'ref')).status).toBe('preview_required');
+        // Un réglage plus COURT que le catalogue : le retirer allonge la durée, aucun aperçu.
+        fake.rows('privacyRetentionOverride').length = 0;
+        const short = await setRetention(ops, { dataTypeId: TYPE, orgId: 'o1', days: 10, reason: 'raccourcir' }, 'ref');
+        if (short.status !== 'preview_required') throw new Error('aperçu attendu');
+        await setRetention(ops, { dataTypeId: TYPE, orgId: 'o1', days: 10, reason: 'raccourcir', previewToken: short.previewToken }, 'ref');
+        expect(await resetRetention(ops, { dataTypeId: TYPE, orgId: 'o1', reason: 'retour' }, 'ref')).toEqual({ status: 'reset', removed: 1 });
+    });
+
+    test('les aperçus de durée sont journalisés (retention.preview)', async () => {
+        await setRetention(ops, { dataTypeId: TYPE, orgId: null, days: 10, reason: 'raccourcir' }, 'ref');
+        expect(fake.rows('privacyAdminLog').map((row) => row.action)).toEqual(['retention.preview']);
+        expect(fake.rows('privacyAdminLog')[0]).toMatchObject({ actorId: 'ref', dataTypeId: TYPE, reason: 'raccourcir' });
     });
 });
