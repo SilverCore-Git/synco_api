@@ -1724,3 +1724,15 @@ type-check : 4 erreurs préexistantes. Tests sans base (FakeDb et routeurs réel
 
 ### **Reste ouvert**
 `prisma db push`, puis le script de rattrapage, puis `searchIndexCleanup.db.test.ts`. Course résiduelle : un message supprimé entre la vérification d'existence et l'écriture d'une entrée laisse une entrée orpheline jusqu'à la suppression du salon.
+
+## L16 — conception agentique (étapes, sous-agents, ressources, mémoire, prompt, modèle léger), 2026-12-01
+
+### **Fait**
+- `vibe/features/SYNCOAI_AGENTIQUE_FEATURE.md` : résumé côté API de la conception L16 ; document qui fait foi : `docs/plan/15-agentique.md` dans `synco_ai_runtime`.
+- Modèles, routes et contrats annoncés (`AiMemoryKey`, `AiMemoryEntry`, `lightModelId`, `kind` `memory`, manifeste, source unique du prompt, catalogue RGPD `ai.memory` / `ai.memoryKeys`) au conditionnel, à figer par L17-spec.
+
+### **Vérifications**
+Docs seulement, aucun code ni test. Contenu relu contre la source.
+
+### **Reste ouvert**
+Décisions D8-1 à D8-6 à la porte F ; aucun schéma modifié, pas de `prisma db push`.
