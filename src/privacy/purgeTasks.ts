@@ -10,6 +10,7 @@ import {
 } from '../services/aiRuntime/runtimeMaintenance.js';
 import { AccountDeletionRefused, defaultAccountDeletionDeps, deleteAccount, type AccountDeletionDeps } from './accountDeletion.js';
 import { replayTombstones } from './tombstoneReplay.js';
+import { SUBJECT_FILE_ACTIONS } from './adminLog.js';
 import {
     DAY_MS,
     NO_RESULT,
@@ -112,7 +113,7 @@ const webhookAuditTask: PurgeTask = {
     async run(ctx, run) {
         const deleted = await purgeOldWebhookAuditLogs(run.days, { batchSize: ctx.batchSize, maxBatches: ctx.maxBatches, db: ctx.db, now: ctx.now.getTime(), gate: ctx.gate });
         const before = cutoffOf(ctx.now, run.days);
-        return { deleted, backlog: deleted >= ctx.batchSize * ctx.maxBatches ? await ctx.db.webhookAuditLog.count({ where: { timestamp: { lt: before } } }) : 0 };
+        return { deleted, backlog: ctx.dryRun || deleted >= ctx.batchSize * ctx.maxBatches ? await ctx.db.webhookAuditLog.count({ where: { timestamp: { lt: before } } }) : 0 };
     },
 };
 
@@ -478,6 +479,84 @@ async function defaultReplayDeps(db: PurgeCtx['db']): Promise<AccountDeletionDep
     return { ...(await defaultAccountDeletionDeps()), db };
 }
 
+// ───────────────────────── Demandes, journal, exports, mesures (R4 et R3) ─────────────────────────
+
+/** Demandes RGPD : 3 ans après la clôture (PC68, preuve [À VALIDER PAR UN JURISTE]). Une demande ouverte n'est jamais touchée. */
+const privacyRequestsTask: PurgeTask = {
+    id: 'privacy.requests',
+    dataTypeId: 'privacy.requests',
+    intervalMs: 24 * HOUR_MS,
+    async run(ctx) {
+        const where: Prisma.PrivacyRequestWhereInput = { closedAt: { lt: cutoffOf(ctx.now, catalogDays('privacy.requests')) } };
+        return purgeBatches(ctx, {
+            ids: async (take) => idsOf(await ctx.db.privacyRequest.findMany({ where, orderBy: [{ closedAt: 'asc' }, { id: 'asc' }], take, select: { id: true } })),
+            remove: async (ids) => (await ctx.db.privacyRequest.deleteMany({ where: { id: { in: ids }, ...where } })).count,
+            remaining: () => ctx.db.privacyRequest.count({ where }),
+        });
+    },
+};
+
+/** Journal admin : 1 an ; ouvertures de fiche : 3 ans (variante du catalogue). */
+const privacyAdminLogTask: PurgeTask = {
+    id: 'privacy.adminLog',
+    dataTypeId: 'privacy.adminLog',
+    intervalMs: 24 * HOUR_MS,
+    async run(ctx) {
+        const subjectActions = [...SUBJECT_FILE_ACTIONS];
+        const clauses: Prisma.PrivacyAdminLogWhereInput[] = [
+            { action: { notIn: subjectActions }, createdAt: { lt: cutoffOf(ctx.now, catalogDays('privacy.adminLog')) } },
+            { action: { in: subjectActions }, createdAt: { lt: cutoffOf(ctx.now, catalogVariantDays('privacy.adminLog', 'fiche')) } },
+        ];
+        let total = NO_RESULT;
+        for (const where of clauses) {
+            total = addResults(total, await purgeBatches(ctx, {
+                ids: async (take) => idsOf(await ctx.db.privacyAdminLog.findMany({ where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take, select: { id: true } })),
+                remove: async (ids) => (await ctx.db.privacyAdminLog.deleteMany({ where: { id: { in: ids } } })).count,
+                remaining: () => ctx.db.privacyAdminLog.count({ where }),
+            }));
+        }
+        return total;
+    },
+};
+
+/** Effacement d'un export après son téléchargement (catalogue `privacy.exports`, suppression anticipée). */
+export const EXPORT_AFTER_DOWNLOAD_MS = 24 * HOUR_MS;
+
+/** Exports : 7 jours après la création, 24 h après le téléchargement. */
+const privacyExportsTask: PurgeTask = {
+    id: 'privacy.exports',
+    dataTypeId: 'privacy.exports',
+    intervalMs: HOUR_MS,
+    async run(ctx) {
+        const where: Prisma.PrivacyExportWhereInput = {
+            OR: [
+                { createdAt: { lt: cutoffOf(ctx.now, catalogDays('privacy.exports')) } },
+                { downloadedAt: { lt: new Date(ctx.now.getTime() - EXPORT_AFTER_DOWNLOAD_MS) } },
+            ],
+        };
+        return purgeBatches(ctx, {
+            ids: async (take) => idsOf(await ctx.db.privacyExport.findMany({ where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take, select: { id: true } })),
+            remove: async (ids) => (await ctx.db.privacyExport.deleteMany({ where: { id: { in: ids } } })).count,
+            remaining: () => ctx.db.privacyExport.count({ where }),
+        });
+    },
+};
+
+/** Mesures de taille (`PrivacySizeSnapshot`) : 90 jours. `PrivacyJobRun` garde une ligne par tâche, rien à y purger. */
+const privacyJobRunsTask: PurgeTask = {
+    id: 'privacy.jobRuns',
+    dataTypeId: 'privacy.settings',
+    intervalMs: 24 * HOUR_MS,
+    async run(ctx) {
+        const where: Prisma.PrivacySizeSnapshotWhereInput = { measuredAt: { lt: cutoffOf(ctx.now, catalogVariantDays('privacy.settings', 'mesures')) } };
+        return purgeBatches(ctx, {
+            ids: async (take) => idsOf(await ctx.db.privacySizeSnapshot.findMany({ where, orderBy: [{ measuredAt: 'asc' }, { id: 'asc' }], take, select: { id: true } })),
+            remove: async (ids) => (await ctx.db.privacySizeSnapshot.deleteMany({ where: { id: { in: ids } } })).count,
+            remaining: () => ctx.db.privacySizeSnapshot.count({ where }),
+        });
+    },
+};
+
 export const PURGE_TASKS: readonly PurgeTask[] = [
     notificationsTask,
     webhookInboundTask,
@@ -500,6 +579,10 @@ export const PURGE_TASKS: readonly PurgeTask[] = [
     policyEventsTask,
     tombstonesTask,
     tombstoneReplayTask(),
+    privacyRequestsTask,
+    privacyAdminLogTask,
+    privacyExportsTask,
+    privacyJobRunsTask,
 ];
 
 /** Pour l'usage de R3 (aperçu, purge manuelle). */
