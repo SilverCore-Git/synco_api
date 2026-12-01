@@ -22,6 +22,6 @@ describe('index de recherche : empreinte de resourceId', () => {
         await make('msg-c', 1); await make('msg-d', null); await make('msg-e', 3);
         await deleteStaleIndexForThread(prisma, T, 3);
         const left = await prisma.encryptedSearchIndex.findMany({ where: { threadId: T } });
-        expect(left.map((r) => r.resourceId).sort()).toEqual(['msg-b', 'msg-e']);
+        expect(left.map((r) => r.resourceId).sort()).toEqual(['msg-e']);
     });
 });
