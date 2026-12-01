@@ -4,10 +4,11 @@
  *
  *   bun run ai:prompt [--app <dépôt synco_app>] [--runtime <dépôt synco_ai_runtime>] [--check]
  *
- * Défauts : dépôts frères (`../synco_app`, `../synco_ai_runtime`). `--check` n'écrit rien et échoue si un
+ * Défauts : dépôts frères de la racine git commune (depuis un worktree aussi). `--check` n'écrit rien et échoue si un
  * fichier généré diffère. Les cas (`input`, `expect`, `expectBlocks`) viennent de la copie du dépôt runtime
  * (`docs/plan/vectors/prompt-cases.json`) ; seuls `blocksSha256` et `expectSha256` sont écrits.
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -60,16 +61,21 @@ export function fillCases(file: CaseFile): CaseFile {
 /** Même mise en forme que le script de référence : `json.dumps(ensure_ascii=False, indent=2)` + retour à la ligne. */
 export const casesText = (file: CaseFile): string => `${JSON.stringify(file, null, 2)}\n`;
 
-const arg = (name: string, fallback: string): string => {
-    const i = process.argv.indexOf(`--${name}`);
-    return resolve(i >= 0 && process.argv[i + 1] ? (process.argv[i + 1] as string) : fallback);
-};
-
 if (import.meta.main) {
     const here = dirname(fileURLToPath(import.meta.url));
     const apiRoot = resolve(here, '../../..');
-    const app = arg('app', join(apiRoot, '../synco_app'));
-    const runtime = arg('runtime', join(apiRoot, '../synco_ai_runtime'));
+    const need = (name: 'app' | 'runtime'): string => {
+        const i = process.argv.indexOf(`--${name}`);
+        const given = i >= 0 ? process.argv[i + 1] : undefined;
+        if (given) return resolve(given);
+        // Dépôts frères de la racine git commune (le dépôt principal, même depuis un worktree).
+        const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: apiRoot, encoding: 'utf8' }).trim();
+        const sibling = join(dirname(dirname(common)), name === 'app' ? 'synco_app' : 'synco_ai_runtime');
+        if (!existsSync(sibling)) throw new Error(`dépôt introuvable (${sibling}) : passer --${name} <chemin>`);
+        return sibling;
+    };
+    const app = need('app');
+    const runtime = need('runtime');
     const check = process.argv.includes('--check');
 
     const runtimeCases = join(runtime, 'docs/plan/vectors/prompt-cases.json');
