@@ -42,9 +42,13 @@ function anchorsOf(entry: DataType): RetentionAnchor[] {
 }
 
 describe('catalogue : forme', () => {
-    test('75 types : 59 en base (§2.1 à §2.6, puis 75 pour les artefacts), 16 hors base (§2.7)', () => {
-        expect(entries.length).toBe(75);
-        expect(entries.map((entry) => entry.ref)).toEqual(Array.from({ length: 75 }, (_, i) => i + 1));
+    test('77 types : 59 en base (§2.1 à §2.6, puis 75 pour les artefacts), 16 hors base (§2.7)', () => {
+        expect(entries.length).toBe(77);
+        // L17-model+byok : refs 78 (ai.personalProviders) et 79 (ai.modelGrants) ; 76 et 77 sont à L17-mem-api (ai.memory,
+        // ai.memoryKeys) : après la fusion des deux branches, les refs forment 1..79 (l'orchestrateur ajuste ce test).
+        expect(entries.map((entry) => entry.ref)).toEqual([
+            ...Array.from({ length: 11 }, (_, i) => i + 1), 78, 79, ...Array.from({ length: 64 }, (_, i) => i + 12),
+        ]);
         expect(entries.filter((entry) => entry.theme === 'outside').map((entry) => entry.ref)).toEqual(
             Array.from({ length: 16 }, (_, i) => i + 59),
         );

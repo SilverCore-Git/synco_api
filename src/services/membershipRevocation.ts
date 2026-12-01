@@ -6,6 +6,7 @@ import getPermission, { invalidateUserPermissions } from '@/utils/getPermission.
 import { canActOnMember, svcFail, svcOk } from '@/services/roleService.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
+import { deletePersonalProvidersOf } from '@/services/ai/personalProviders.js';
 import { removeEntriesForSpace, revokeDelegations } from '@/services/aiRuntime/delegationService.js';
 import { lockSpaceRow, requireRotationsLocked, type RotationReason } from '@/services/keyRotation/keyRotationService.js';
 import { evictFromCalls } from '@/utils/LiveKit.js';
@@ -142,6 +143,9 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
       data: { status: 'REVOKED', respondedAt: new Date() },
     });
     await tx.agendaFeedToken.deleteMany({ where: { userId, organizationId: orgId } });
+    // Fournisseurs IA personnels et accords « toujours autoriser » du membre dans cette org (L17-model+byok, PC145) :
+    // AVANT les autres effacements IA ; clés effacées avec la ligne.
+    await deletePersonalProvidersOf(tx, orgId, userId);
     // Politiques d'org des fonctionnalités IA (L03h, 07 §10, sans @relation) : ses lignes de liste et son opt-in.
     await tx.aiFeaturePolicyMember.deleteMany({ where: { orgId, userId } });
     await tx.aiFeatureOptIn.deleteMany({ where: { orgId, userId } });

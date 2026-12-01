@@ -20,6 +20,7 @@ import {
     type WithdrawalDb,
     type WithdrawalEffects,
 } from './featurePolicyWithdrawal.js';
+import { withdrawPersonalProviders } from '../ai/personalProviders.js';
 import { orgWebProvider, type WebProvider } from './webAccessService.js';
 import { enforceOrgRuntimePolicy } from './delegationService.js';
 import type { Db } from './conversationDeps.js';
@@ -38,7 +39,7 @@ import type { Db } from './conversationDeps.js';
  *   écritures ≤ 100 identifiants).
  */
 
-type WriteDb = PolicyReadDb & WithdrawalDb & Pick<Db, 'orgMember' | 'user'>;
+type WriteDb = PolicyReadDb & WithdrawalDb & Pick<Db, 'orgMember' | 'user' | 'aiPersonalProvider'>;
 
 const TX_OPTIONS = { timeout: 20_000, maxWait: 5_000 } as const;
 
@@ -68,6 +69,12 @@ async function enabledCountOf(db: PolicyReadDb, ctx: ServiceCtx, orgId: string, 
         case 'runtime_mode':
             // Une délégation active par (utilisateur, runtime) et un runtime actif par org : une par personne.
             return db.aiRuntimeDelegation.count({ where: { orgId, status: 'active', expiresAt: { gt: ctx.now } } });
+        case 'subagents':
+        case 'agent_memory':
+            return memberCount; // sans opt-in : « activé » suit « autorisé »
+        case 'personal_ai_providers':
+            // Nombre de fournisseurs personnels en service (annoncé avant un retrait : leurs clés sont effacées, PC145).
+            return ctx.db.aiPersonalProvider.count({ where: { orgId, withdrawnAt: null, blockedAt: null } });
         case 'tool_auto_accept':
             return memberCount; // réglage local de l'app : le serveur ne le connaît pas, « activé » suit « autorisé »
     }
@@ -270,6 +277,7 @@ export async function setMode(
 ): Promise<Result<{ feature: ActiveFeature; mode: PolicyMode; revoked: number }>> {
     let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
     let web: WebAccessWithdrawal = EMPTY_WEB_WITHDRAWAL;
+    let personal = 0;
     let changed = false;
     await ctx.db.$transaction(async (tx) => {
         const eff = await readEffectivePolicy(tx, orgId, feature);
@@ -285,10 +293,13 @@ export async function setMode(
             effects = await withdrawAutonomy(tx, ctx.now, orgId, actorId, { removeOptIns: true });
         }
         if (feature === 'web_access' && shrinks(eff.mode, mode)) web = await withdrawWebAccess(tx, orgId, actorId, {});
+        if (feature === 'personal_ai_providers' && shrinks(eff.mode, mode)) {
+            personal = await withdrawPersonalProviders(tx, ctx.now, orgId, actorId, {});
+        }
     }, TX_OPTIONS);
     await runWithdrawalEffects(ctx, orgId, effects);
     await runWebAccessEffects(ctx, orgId, web);
-    let revoked = effects.delegations.length + web.userIds.length;
+    let revoked = effects.delegations.length + web.userIds.length + personal;
     if (feature === 'runtime_mode' && changed) revoked = await enforceRuntime(ctx, orgId);
     return ok({ feature, mode, revoked });
 }
@@ -308,6 +319,7 @@ export async function setModeList(
     const ids = unique(userIds);
     let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
     let web: WebAccessWithdrawal = EMPTY_WEB_WITHDRAWAL;
+    let personal = 0;
     let changed = false;
     let added = 0;
     try {
@@ -340,6 +352,9 @@ export async function setModeList(
             if (changed && feature === 'web_access' && eff.mode === 'all') {
                 web = await withdrawWebAccess(tx, orgId, actorId, { exceptUserIds: ids });
             }
+            if (changed && feature === 'personal_ai_providers' && eff.mode === 'all') {
+                personal = await withdrawPersonalProviders(tx, ctx.now, orgId, actorId, { exceptUserIds: ids });
+            }
         }, TX_OPTIONS);
     } catch (error) {
         if (error instanceof AbortTx) return err(error.code);
@@ -347,7 +362,7 @@ export async function setModeList(
     }
     await runWithdrawalEffects(ctx, orgId, effects);
     await runWebAccessEffects(ctx, orgId, web);
-    let revoked = effects.delegations.length + web.userIds.length;
+    let revoked = effects.delegations.length + web.userIds.length + personal;
     if (feature === 'runtime_mode' && changed) revoked = await enforceRuntime(ctx, orgId);
     return ok({ feature, mode: 'list', revoked, added });
 }
@@ -417,6 +432,7 @@ export async function removeMembers(
     const ids = unique(userIds);
     let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
     let web: WebAccessWithdrawal = EMPTY_WEB_WITHDRAWAL;
+    let personal = 0;
     let removed: string[] = [];
     await ctx.db.$transaction(async (tx) => {
         const eff = await readEffectivePolicy(tx, orgId, feature);
@@ -429,10 +445,11 @@ export async function removeMembers(
         await tx.aiFeaturePolicy.updateMany({ where: { orgId, feature }, data: { updatedBy: actorId } });
         if (feature === 'autonomous_mode') effects = await withdrawAutonomy(tx, ctx.now, orgId, actorId, { userIds: removed, removeOptIns: true });
         if (feature === 'web_access') web = await withdrawWebAccess(tx, orgId, actorId, { userIds: removed });
+        if (feature === 'personal_ai_providers') personal = await withdrawPersonalProviders(tx, ctx.now, orgId, actorId, { userIds: removed });
     }, TX_OPTIONS);
     await runWithdrawalEffects(ctx, orgId, effects);
     await runWebAccessEffects(ctx, orgId, web);
-    let revoked = effects.delegations.length + web.userIds.length;
+    let revoked = effects.delegations.length + web.userIds.length + personal;
     if (feature === 'runtime_mode' && removed.length) revoked = await enforceRuntime(ctx, orgId);
     return ok({ removed: removed.length, revoked });
 }

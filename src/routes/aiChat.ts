@@ -12,6 +12,7 @@ import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
 import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js';
 import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
 import type { ProviderAdapter } from '@/services/ai/providerAdapters/types.js';
+import { PersonalProviderError, personalIdOf, resolveUsable } from '@/services/ai/personalProviders.js';
 import {
     SERVER_ORCHESTRATED_PROVIDERS, getProviderApiKey, resolveProvider,
     type AiProviderId, type ReasoningEffort,
@@ -48,7 +49,7 @@ type OrgAiConfigResult =
 
 // `requestedProvider`/`requestedEffort` viennent du choix de l'utilisateur dans l'interface : ils ne
 // servent qu'à sélectionner parmi les providers que l'org a activés, jamais à en introduire un.
-async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, requestedEffort?: unknown): Promise<OrgAiConfigResult> {
+async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, requestedEffort?: unknown, userId?: string): Promise<OrgAiConfigResult> {
     const org = await prisma.organization.findUnique({
         where: { id: orgId },
         select: { features: true, activeModules: true, aiApiKey: true, aiProviderKeys: true },
@@ -63,6 +64,25 @@ async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, reque
     const activeModules = (org.activeModules as any) || {};
     if (activeModules.ai !== true) {
         return { error: "Le module Synco AI n'est pas activé pour cette organisation.", status: 403 };
+    }
+
+    // Fournisseur personnel du membre (15 §12.5) : `personal:<id>`, types cloud seulement, URL fixe du fournisseur,
+    // jamais une adresse du membre. Politique, type permis, ligne non bloquée/retirée du demandeur : relus à CHAQUE appel
+    // (un blocage arrête un tour en cours à l'appel suivant au fournisseur).
+    const personalId = personalIdOf(requestedProvider);
+    if (personalId) {
+        if (!userId) return { error: 'forbidden', status: 403 };
+        try {
+            const usable = await resolveUsable(prisma, orgId, userId, personalId, new Date());
+            const effort = resolveProvider(activeModules.aiConfig, undefined, requestedEffort);
+            return {
+                provider: usable.kind as AiProviderId, modelId: usable.config.modelId,
+                reasoningEffort: effort.ok ? effort.reasoningEffort : 'medium', apiKey: usable.apiKey,
+            };
+        } catch (e) {
+            if (e instanceof PersonalProviderError) return { error: e.code, status: e.status };
+            throw e;
+        }
     }
 
     const resolved = resolveProvider(activeModules.aiConfig, requestedProvider, requestedEffort);
@@ -126,7 +146,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
         const userId = req.user!.sub;
         const parsed = startTurnSchema.parse(req.body);
 
-        const config = await loadOrgAiConfig(orgId, parsed.provider, parsed.reasoningEffort);
+        const config = await loadOrgAiConfig(orgId, parsed.provider, parsed.reasoningEffort, userId);
         if ('error' in config) {
             res.status(config.status).json({ error: config.error });
             return;
@@ -186,7 +206,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
         const userId = req.user!.sub;
         const decision = toolResultSchema.parse(req.body);
 
-        const config = await loadOrgAiConfig(orgId, decision.provider, decision.reasoningEffort);
+        const config = await loadOrgAiConfig(orgId, decision.provider, decision.reasoningEffort, userId);
         if ('error' in config) {
             res.status(config.status).json({ error: config.error });
             return;

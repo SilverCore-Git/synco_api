@@ -76,6 +76,9 @@ const MODELS: Record<string, ModelDef> = {
     aiFeaturePolicyMember: { defaults: () => ({}), uniques: [['orgId', 'feature', 'userId']] },
     aiFeatureOptIn: { defaults: () => ({}), uniques: [['orgId', 'userId', 'feature']] },
     aiFeaturePolicyEvent: { defaults: () => ({ userId: null, fromMode: null, toMode: null }), uniques: [['id']], id: nextCuid },
+    // L17-model+byok (07 §13 et §14)
+    aiPersonalProvider: { defaults: () => ({ apiKey: null, blockedAt: null, blockedBy: null, withdrawnAt: null }), uniques: [['id']], id: nextCuid },
+    aiModelGrant: { defaults: () => ({ sessionId: null, consumedAt: null }), uniques: [['id']], id: randomUUID },
     aiThreadEnvelopeEvent: { defaults: () => ({ delegationId: null }), uniques: [['id']], id: nextCuid },
     organization: { defaults: () => ({ features: [], activeModules: {} }), uniques: [['id']] },
     orgMember: { defaults: () => ({}), uniques: [['id'], ['organizationId', 'userId']] },
@@ -283,7 +286,7 @@ export class UniqueViolation extends Error {
     }
 }
 
-interface FindArgs { where?: Record<string, unknown>; select?: Record<string, unknown>; orderBy?: unknown; take?: number; skip?: number; cursor?: Record<string, unknown> }
+interface FindArgs { where?: Record<string, unknown>; select?: Record<string, unknown>; orderBy?: unknown; take?: number; skip?: number; cursor?: Record<string, unknown>; distinct?: string[] }
 
 class FakeDelegate {
     constructor(private readonly db: FakeDb, private readonly model: string) {}
@@ -364,6 +367,15 @@ class FakeDelegate {
         if (args.cursor) {
             const at = rows.findIndex((r) => matchWhere(r, args.cursor));
             rows = at < 0 ? [] : rows.slice(at);
+        }
+        if (args.distinct?.length) {
+            const seen = new Set<string>();
+            rows = rows.filter((r) => {
+                const key = JSON.stringify(args.distinct!.map((f) => r[f]));
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
         }
         if (args.skip) rows = rows.slice(args.skip);
         if (args.take !== undefined) rows = rows.slice(0, args.take);
