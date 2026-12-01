@@ -304,9 +304,13 @@ export const DATA_CATALOG = [
         personal: 'pseudonymous', protection: ['e2ee'],
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'container', orgOverridable: false, summary: 'Tant que le contenu indexé existe' },
-        earlyDeletion: ['suppression du message ou du fichier indexé'],
+        earlyDeletion: ['suppression du message indexé', 'suppression du salon', 'rotation de la clé du salon', "suppression de l'espace ou du compte"],
         purgeStatus: 'cascade', processors: [], export: 'ciphertext_and_metadata',
-        gaps: [{ text: "L'entrée d'un message ou fichier supprimé reste (resourceId non déterministe)", lot: 'R7' }],
+        notes: [
+            "Lot R7 : le serveur garde une empreinte déterministe de l'identifiant de la ressource (resourceIdHash, SHA-256) pour effacer l'entrée avec son message ; il lisait déjà cet identifiant (chiffré par la clé du serveur), le contenu reste chiffré de bout en bout",
+            "Effacement par le serveur à chaque suppression de message (socket, modérateur, outil de l'agent), à la suppression du salon et à la rotation de sa clé (entrées chiffrées sous une version antérieure)",
+            "Entrées d'avant R7 : empreinte posée, et entrées de messages déjà supprimés effacées, par le script privacy:search-index-backfill (à lancer après la mise à jour du schéma)",
+        ],
     },
     {
         id: 'content.tasks', ref: 23, theme: 'content',
@@ -506,7 +510,7 @@ export const DATA_CATALOG = [
             summary: 'Lues : 35 jours · non lues : 180 jours',
         },
         earlyDeletion: ["suppression par l'utilisateur", 'ticket SAV supprimé'],
-        purgeJob: 'notifications', purgeStatus: 'running', processors: ['fcm', 'apns', 'ui_avatars'], export: 'full',
+        purgeJob: 'notifications', purgeStatus: 'running', processors: ['fcm', 'apns'], export: 'full',
         notes: ['Minimum de 35 jours : couvre le rapport mensuel', 'Lignes lues avant la date de lecture : ancre provisoire updatedAt (readAt nul)'],
     },
 
@@ -856,13 +860,12 @@ export const DATA_CATALOG = [
     {
         id: 'ext.avatarService', ref: 63, theme: 'outside',
         label: 'Image des notifications push', purpose: "Afficher l'initiale de l'expéditeur",
-        models: [], external: { where: "ui-avatars.com : nom de l'expéditeur dans l'URL de l'image", owner: 'provider' },
+        models: [], external: { where: "Aucun service d'images tiers : les initiales sont dessinées par l'application (push) ou par le client de messagerie (e-mail), le nom de l'expéditeur ne quitte pas Synco pour cela", owner: 'provider' },
         personal: 'direct', protection: ['clear'],
         legalBasis: 'legitimate_interest', legalReviewed: false,
-        retention: { kind: 'lifetime', lifetimeOf: 'provider_contract', orgOverridable: false, summary: 'Chez le fournisseur [À VALIDER PAR UN JURISTE]' },
+        retention: { kind: 'lifetime', lifetimeOf: 'provider_contract', orgOverridable: false, summary: "Rien n'est transmis ni conservé hors de Synco (ui-avatars.com retiré au lot R7)" },
         earlyDeletion: [],
-        purgeStatus: 'outside', processors: ['ui_avatars'], export: 'none',
-        gaps: [{ text: 'À remplacer par des initiales générées par Synco', lot: 'R7' }],
+        purgeStatus: 'outside', processors: [], export: 'none',
     },
     {
         id: 'ext.llm', ref: 64, theme: 'outside',

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { Prisma } from '@prisma/client';
 import {
     INBOX_RETENTION_MS,
@@ -310,5 +311,13 @@ describe('catalogue : sous-traitants', () => {
 
     test('aucune localisation inventée : à valider par un juriste', () => {
         for (const processor of Object.values(PROCESSORS)) expect(processor.location, processor.id).toContain('[À VALIDER PAR UN JURISTE]');
+    });
+
+    test("plus aucun service d'avatars tiers : ni sous-traitant, ni appel dans le code (lot R7)", () => {
+        expect(Object.keys(PROCESSORS)).not.toContain('ui_avatars');
+        expect(entries.find((entry) => entry.id === 'ext.avatarService')?.processors).toEqual([]);
+        for (const file of ['../services/notificationService.ts', '../services/emailBuilder.ts']) {
+            expect(readFileSync(new URL(file, import.meta.url), 'utf8'), file).not.toContain('https://ui-avatars');
+        }
     });
 });

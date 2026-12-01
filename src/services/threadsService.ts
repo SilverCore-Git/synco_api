@@ -11,6 +11,7 @@ import { inGuardedWrite, lockThreadRow, purgeRotationRows, requireRotationsLocke
 import { evictFromCalls } from '@/utils/LiveKit.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import type { Thread } from '@/types/types.js';
+import { deleteIndexForThread } from './searchIndexCleanup.js';
 
 /** Garde des outils IA : le salon doit appartenir à l'org de la conversation (l'identifiant vient du modèle, cf. audit QI8). */
 export async function ensureThreadInOrg(orgId: string, threadId: string): Promise<ServiceResult<null>> {
@@ -156,7 +157,12 @@ export async function deleteThread(userId: string, threadId: string, options: { 
         await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /threads] Failed to delete attachment file', file.id, err));
     }
 
-    await prisma.thread.delete({ where: { id: threadId } });
+    // Index de recherche du salon : `threadId` n'est pas une relation, aucune cascade ne l'efface. Même transaction
+    // que le salon : pas d'index orphelin si l'un des deux échoue (lot R7).
+    await prisma.$transaction(async (tx) => {
+        await tx.thread.delete({ where: { id: threadId } });
+        await deleteIndexForThread(tx, threadId);
+    });
     // Pas de @relation (14 §9) : ses rotations, copies préparées et maillons partent avec lui.
     await purgeRotationRows('thread', threadId);
 

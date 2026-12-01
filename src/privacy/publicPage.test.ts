@@ -64,7 +64,7 @@ describe('page RGPD publique (privacy:page)', () => {
     test('prestataires publics utilisés seulement, composants internes exclus', () => {
         const ids = publicProcessors().map((processor) => processor.id);
         expect(ids).toContain('fcm');
-        expect(ids).toContain('ui_avatars');
+        expect(ids).not.toContain('ui_avatars');
         expect(ids).not.toContain('cdn');
         expect(ids).not.toContain('keyguard');
         expect(renderProcessorsSection()).toContain('| Google Firebase (FCM) |');

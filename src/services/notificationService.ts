@@ -361,8 +361,8 @@ export async function sendPushNotification(
   // serveur. Ce champ part directement dans la notification système (image
   // FCM) sans jamais passer par un <img> que la victime choisirait d'ouvrir
   // — le simple affichage de la notification suffit à révéler son IP à
-  // l'expéditeur. Seules les URLs du CDN Synco sont acceptées ici ; le
-  // commentaire ci-dessous conserve le fallback existant (audit QW7).
+  // l'expéditeur. Seules les URLs du CDN Synco sont acceptées ici (audit QW7) ;
+  // sans photo de confiance, aucune image n'est envoyée (voir senderImage).
   const CDN_URL = process.env.CDN_URL;
   const isTrustedAvatar = (url: string | undefined): url is string => {
     if (!url || !CDN_URL) return false;
@@ -371,17 +371,12 @@ export async function sendPushNotification(
     } catch { return false; }
   };
 
-  // Même repli que partout côté client (ChatUserBtn.vue, Notifications.vue,
-  // ...) quand l'utilisateur n'a pas de photo de profil : des initiales
-  // générées plutôt que rien — sauf que là, l'image part directement chez
-  // Google/Apple, donc pas de <img @error> pour rattraper un avatarUrl vide.
-  // Pas limité à isMessage : MISSED_CALL/MISSED_MEET/WORKSPACE_ADDED (et tout
-  // futur type) portent eux aussi metadata.senderName/senderAvatar — sans
-  // quoi ces push-là retombaient sur l'icône générique de l'app au lieu de
-  // l'avatar de l'appelant/expéditeur.
-  const senderImage = isTrustedAvatar(metadata.senderAvatar) ? metadata.senderAvatar : (metadata.senderName
-    ? `https://ui-avatars.com/api/?name=${encodeURIComponent(metadata.senderName)}&background=128a60&color=fff`
-    : undefined);
+  // Photo de l'expéditeur seulement si elle est servie par le CDN Synco. Sans photo, aucune image : le nom de
+  // l'expéditeur ne part jamais vers un service tiers d'initiales (ui-avatars.com, retiré au lot R7) ; sur Android
+  // l'app dessine elle-même les initiales (avatarUrl ci-dessus), sur iOS la notification garde l'icône de l'app.
+  // Pas limité à isMessage : MISSED_CALL/MISSED_MEET/WORKSPACE_ADDED (et tout futur type) portent eux aussi
+  // metadata.senderName/senderAvatar.
+  const senderImage = isTrustedAvatar(metadata.senderAvatar) ? metadata.senderAvatar : undefined;
 
   // L'app mobile ouvre la notification au tap (nativePush.ts, synco_app) : elle a besoin de son id
   // (marquer comme lue) et de son type (route à suivre), en plus de data.route.
@@ -398,8 +393,8 @@ export async function sendPushNotification(
     data: pushData,
     badge: 1,
     sound: prefs.sound ? 'default' : undefined,
-    // Affiche l'avatar de l'expéditeur (ou ses initiales à défaut) sur la
-    // notification desktop/web au lieu de l'icône générique de l'app — c'est
+    // Affiche la photo de l'expéditeur (CDN Synco seulement) sur la notification desktop/web. Sans photo, aucune
+    // image : la notification garde l'icône de l'app (plus d'initiales générées par un tiers, lot R7). C'est
     // ce champ que le service worker (firebase-messaging-sw.js) lit pour le
     // champ `image`. Pas d'équivalent envoyé à APNS : une image riche y
     // exige une Notification Service Extension côté app iOS, absente de ce

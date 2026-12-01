@@ -1709,3 +1709,18 @@ type-check : 4 erreurs préexistantes. Tests sans base (FakeDb et routeurs réel
 - PC126 : retirer un réglage qui raccourcit passe par l'aperçu ; aperçus de durée journalisés.
 - Revue : purge manuelle avec durées figées dans le jeton (empreinte) et jeton à usage unique (ligne de journal `tok:<jti>`) ; référent réservé aux admins, journal avec la cible, retrait du rôle admin retire `PrivacyGrant` ; garde d'identité pour RECEIVED, export limité à ACCESS/PORTABILITY, notification après l'ouverture de la fiche (annulée si elle échoue), e-mails au mieux, relance d'effacement propre, demandes de la personne dans son export.
 - Tests sans base : 322 verts + mutations sur chaque nouveau contrôle détectées (la mutation « sans curseur » boucle à l'infini : détectée par expiration).
+
+## R7 — index de recherche (effacement serveur, PC130) et ui-avatars.com, 2026-12-01
+
+### **Fait**
+- `ui-avatars.com` retiré : push sans image sans photo CDN, e-mail avec pastille d'initiales HTML ; sous-traitant `ui_avatars` retiré du catalogue.
+- `EncryptedSearchIndex` : `resourceIdHash` (`@encryption:hash(resourceId)`, SHA-256 par prisma-field-encryption) et `keyVersion`, index `[threadId, resourceIdHash]` et `[threadId, keyVersion]`, `@@index([resourceId])` retiré.
+- `searchIndexCleanup.ts` : effacement serveur à la suppression d'un message (socket, route modérateur, outil de l'agent, même transaction), d'un salon (même transaction) et au commit d'une rotation de salon (entrées de version inférieure ou nulle).
+- `POST /api/search-index` : keyVersion de la garde, refus d'un MESSAGE absent du salon, salon du bon espace, remplacement à la réindexation ; `GET /workspace/:id` limité aux salons dont l'utilisateur a la clé. Route de purge retirée.
+- `bun run privacy:search-index-backfill [--apply]` : empreinte des anciennes entrées, entrées de messages déjà supprimés effacées.
+
+### **Vérifications**
+`bun run type-check` : 4 erreurs préexistantes. Tests sans base verts (routeur, cleanup, backfill). `searchIndexCleanup.db.test.ts` écrit, non exécuté (pas de base).
+
+### **Reste ouvert**
+`prisma db push`, puis le script de rattrapage, puis `searchIndexCleanup.db.test.ts`. Course résiduelle : un message supprimé entre la vérification d'existence et l'écriture d'une entrée laisse une entrée orpheline jusqu'à la suppression du salon.

@@ -1564,13 +1564,23 @@ model EncryptedSearchIndex {
   resourceId    String /// @encrypted // ID de la ressource liée (message, file, todo)
   encryptedBlob String     @db.Text /// @encrypted // { textContent, vector } chiffré en AES-GCM
   iv            String /// @encrypted // Vecteur d'initialisation pour AES-GCM
+  // Empreinte déterministe de resourceId, calculée par le serveur (prisma-field-encryption : SHA-256 de l'id en clair).
+  // `resourceId` est chiffré de façon non déterministe, donc inutilisable dans un `where` : on filtre sur l'empreinte
+  // (`where: { resourceId }` est réécrit en `resourceIdHash`). Elle sert à effacer l'entrée avec son message, quel que
+  // soit le chemin de suppression. Nul pour les entrées d'avant le lot R7 (script privacy:search-index-backfill).
+  // Le serveur lit déjà resourceId (clé serveur) : l'empreinte ne révèle rien de plus, le contenu reste E2EE.
+  resourceIdHash String? /// @encryption:hash(resourceId)
+  // Version de la clé du salon sous laquelle `encryptedBlob` est chiffré (guard.version). À la rotation du salon, les
+  // entrées de version inférieure (illisibles avec la nouvelle clé) sont supprimées ; nulle = entrée d'avant R7.
+  keyVersion     Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([workspaceId])
   @@index([userId])
-  @@index([resourceId])
+  @@index([threadId, resourceIdHash])
+  @@index([threadId, keyVersion])
   @@map("encrypted_search_indexes")
 }
 
