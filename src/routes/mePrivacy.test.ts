@@ -145,7 +145,7 @@ describe('historique des accès à ma fiche', () => {
 
 describe('compte banni (PC123) : « Mes données » reste ouverte, rien d\'autre', () => {
     test('banni → 200 sur /me/privacy, 403 ACCOUNT_BANNED ailleurs (ordre de montage de index.ts)', async () => {
-        mock.module('@/services/banService.js', () => ({ getBanState: async (userId: string) => ({ banned: userId === 'banni', bannedAt: null, reason: null }) }));
+        mock.module('@/services/banService.js', () => ({ getBanState: async (userId: string) => ({ banned: userId === 'banni', bannedAt: null, reason: null }), invalidateBanState: (_userId: string): void => undefined }));
         const { banMiddleware } = await import('../middleware/banMiddleware.js');
         const app = express();
         app.use(express.json());
