@@ -1,7 +1,7 @@
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
-import { CHAIN_PATTERN, commitPlan, parseKeyVersion, writeVerdict } from '@/services/keyRotation/logic.js';
+import { CHAIN_PATTERN, commitPlan, currentAccess, parseKeyVersion, writeVerdict, type AccessResource } from '@/services/keyRotation/logic.js';
 
 /**
  * Rotation des clés de salon et d'espace après un retrait (synco_ai_runtime/docs/plan/14 §4–§5).
@@ -43,30 +43,99 @@ export interface RotationRequirement {
     reason: RotationReason;
 }
 
-/** Client Prisma ou client de transaction : seul `e2eeKeyRotation.createMany` est utilisé. */
+/** Client d'une transaction interactive (celui que reçoit le rappel de `prisma.$transaction`). */
+export type TxClient = Parameters<Extract<Parameters<typeof prisma.$transaction>[0], (...args: never[]) => unknown>>[0];
+
+/** Client Prisma ou client de transaction (sous-ensemble des modèles utilisés ici). */
+export type RotationDb = Pick<typeof prisma, 'thread' | 'workSpace' | 'threadKey' | 'workspaceKey' | 'e2eeKeyRotation' | 'e2eeKeyRotationCopy' | 'e2eeKeyChainLink' | 'user' | 'orgMember' | 'organization'>;
 type RotationWriter = Pick<typeof prisma, 'e2eeKeyRotation'>;
 
 /**
  * Requête (non attendue) qui crée les rotations exigées : unique par `(kind, ref, fromVersion)`, un second retrait avant
- * le commit ne crée rien de plus (`skipDuplicates`). À placer DANS la transaction du retrait. Interrupteur coupé : aucune
- * écriture (`null`).
+ * le commit ne crée rien de plus (`skipDuplicates`). Interrupteur coupé : aucune écriture (`null`). Les retraits passent
+ * par `requireRotationsLocked`, qui verrouille d'abord les lignes ; ceci ne sert qu'aux tests et à la rotation manuelle.
  */
 export function requireRotationsOp(db: RotationWriter, reqs: RotationRequirement[]) {
     if (!rotationEnabled() || reqs.length === 0) return null;
     return db.e2eeKeyRotation.createMany({ data: reqs, skipDuplicates: true });
 }
 
-/** Salons de `threadIds` dont un des `userIds` détenait une copie : une rotation par salon, à `Thread.keyVersion`. */
-export async function threadRequirements(threadIds: string[], userIds: string[], reason: RotationReason): Promise<RotationRequirement[]> {
-    if (!rotationEnabled() || threadIds.length === 0 || userIds.length === 0) return [];
-    const held = await prisma.threadKey.findMany({
-        where: { threadId: { in: threadIds }, userId: { in: userIds } },
-        select: { threadId: true },
-        distinct: ['threadId'],
-    });
-    if (held.length === 0) return [];
-    const threads = await prisma.thread.findMany({
-        where: { id: { in: held.map((h) => h.threadId) } },
+// ---------------------------------------------------------------------------
+// Verrou de ligne (PC118, 14 §4.6)
+// ---------------------------------------------------------------------------
+
+/**
+ * Verrou de ligne sans SQL brut : un `updateMany` qui touche la ligne (valeur inchangée) la verrouille jusqu'à la fin de
+ * la transaction. Tout retrait, toute écriture chiffrée et tout commit d'un salon passent d'abord par ici : un commit et un
+ * retrait (ou une écriture) ne se croisent plus, et chacun relit l'état de l'autre APRÈS l'avoir attendu (READ COMMITTED).
+ * Rend `false` si le salon n'existe pas.
+ */
+export async function lockThreadRow(db: RotationDb, threadId: string): Promise<boolean> {
+    const r = await db.thread.updateMany({ where: { id: threadId }, data: { keyVersion: { increment: 0 } } });
+    return r.count === 1;
+}
+
+/** Même verrou pour un espace, sur son époque de clé (`WorkSpace.keyEpoch`). */
+export async function lockSpaceRow(db: RotationDb, spaceId: string): Promise<boolean> {
+    const r = await db.workSpace.updateMany({ where: { id: spaceId }, data: { keyEpoch: { increment: 0 } } });
+    return r.count === 1;
+}
+
+/** Ordre global des verrous (espaces, puis salons, chacun par identifiant) : deux retraits ne s'interbloquent pas. */
+async function lockAll(db: RotationDb, kind: RotationKind, ids: Iterable<string>, done: Set<string>): Promise<void> {
+    for (const id of [...new Set(ids)].sort()) {
+        if (done.has(id)) continue;
+        done.add(id);
+        if (kind === 'thread') await lockThreadRow(db, id); else await lockSpaceRow(db, id);
+    }
+}
+
+async function heldThreads(db: RotationDb, threadIds: string[], userIds: string[]): Promise<string[]> {
+    if (threadIds.length === 0) return [];
+    const rows = await db.threadKey.findMany({ where: { threadId: { in: threadIds }, userId: { in: userIds } }, select: { threadId: true }, distinct: ['threadId'] });
+    return rows.map((r) => r.threadId);
+}
+
+async function heldSpaces(db: RotationDb, spaceIds: string[], userIds: string[]): Promise<string[]> {
+    if (spaceIds.length === 0) return [];
+    const rows = await db.workspaceKey.findMany({ where: { workspaceId: { in: spaceIds }, userId: { in: userIds } }, select: { workspaceId: true }, distinct: ['workspaceId'] });
+    return rows.map((r) => r.workspaceId);
+}
+
+/**
+ * À appeler EN PREMIER dans la transaction interactive d'un retrait (PC118) : verrouille les espaces et les salons dont un
+ * retiré détient une copie, relit sous la transaction leur version et leurs détenteurs, puis crée les rotations exigées.
+ * Les copies du retiré sont supprimées ensuite, dans la même transaction. Un commit concurrent attend ce retrait (sa
+ * relecture des détenteurs ne voit plus le retiré) ou le précède (le retrait voit alors la nouvelle version et exige
+ * la rotation suivante).
+ */
+export async function requireRotationsLocked(
+    db: RotationDb,
+    input: { spaceIds: string[]; threadIds: string[]; userIds: string[]; reason: RotationReason },
+): Promise<RotationRequirement[]> {
+    if (!rotationEnabled() || input.userIds.length === 0) return [];
+    const lockedSpaces = new Set<string>();
+    const lockedThreads = new Set<string>();
+    await lockAll(db, 'space', await heldSpaces(db, input.spaceIds, input.userIds), lockedSpaces);
+    await lockAll(db, 'thread', await heldThreads(db, input.threadIds, input.userIds), lockedThreads);
+    // Relecture sous verrou : une copie apparue entre la première lecture et le verrou (ajout concurrent) est verrouillée aussi.
+    const spaces = await heldSpaces(db, input.spaceIds, input.userIds);
+    const threads = await heldThreads(db, input.threadIds, input.userIds);
+    await lockAll(db, 'space', spaces, lockedSpaces);
+    await lockAll(db, 'thread', threads, lockedThreads);
+    const reqs = [
+        ...(await spaceRequirements(db, spaces, input.reason)),
+        ...(await threadRequirements(db, threads, input.reason)),
+    ];
+    if (reqs.length > 0) await db.e2eeKeyRotation.createMany({ data: reqs, skipDuplicates: true });
+    return reqs;
+}
+
+/** Une rotation par salon de `threadIds` (déjà verrouillés), à `Thread.keyVersion` relu sous la transaction. */
+async function threadRequirements(db: RotationDb, threadIds: string[], reason: RotationReason): Promise<RotationRequirement[]> {
+    if (threadIds.length === 0) return [];
+    const threads = await db.thread.findMany({
+        where: { id: { in: threadIds } },
         select: { id: true, keyVersion: true, organizationId: true, workspace: { select: { orgId: true } } },
     });
     return threads.flatMap((t) => {
@@ -75,20 +144,12 @@ export async function threadRequirements(threadIds: string[], userIds: string[],
     });
 }
 
-/** Espaces de `spaceIds` dont un des `userIds` détenait une copie : une rotation par espace, à la version la plus haute. */
-export async function spaceRequirements(spaceIds: string[], userIds: string[], reason: RotationReason): Promise<RotationRequirement[]> {
-    if (!rotationEnabled() || spaceIds.length === 0 || userIds.length === 0) return [];
-    const held = await prisma.workspaceKey.findMany({
-        where: { workspaceId: { in: spaceIds }, userId: { in: userIds } },
-        select: { workspaceId: true },
-        distinct: ['workspaceId'],
-    });
+/** Une rotation par espace de `spaceIds` (déjà verrouillés), à la version la plus haute relue sous la transaction. */
+async function spaceRequirements(db: RotationDb, spaceIds: string[], reason: RotationReason): Promise<RotationRequirement[]> {
     const out: RotationRequirement[] = [];
-    for (const { workspaceId } of held) {
-        const [top, space] = await Promise.all([
-            prisma.workspaceKey.aggregate({ where: { workspaceId }, _max: { version: true } }),
-            prisma.workSpace.findUnique({ where: { id: workspaceId }, select: { orgId: true } }),
-        ]);
+    for (const workspaceId of spaceIds) {
+        const top = await db.workspaceKey.aggregate({ where: { workspaceId }, _max: { version: true } });
+        const space = await db.workSpace.findUnique({ where: { id: workspaceId }, select: { orgId: true } });
         if (space && top._max.version) out.push({ kind: 'space', ref: workspaceId, orgId: space.orgId, fromVersion: top._max.version, reason });
     }
     return out;
@@ -98,44 +159,76 @@ export async function spaceRequirements(spaceIds: string[], userIds: string[], r
 // Garde d'écriture (14 §4.2)
 // ---------------------------------------------------------------------------
 
-export type WriteGuard = { ok: true; version: number } | { ok: false; status: 400 | 409; error: 'invalid_body' | 'key_rotation_required' | 'key_rotated' };
+export type WriteGuardFailure = { ok: false; status: 400 | 409; error: 'invalid_body' | 'key_rotation_required' | 'key_rotated' };
+export type WriteGuard = { ok: true; version: number } | WriteGuardFailure;
 
-/** Version courante d'un salon et rotation exigée non commitée. */
-async function threadState(threadId: string): Promise<{ current: number; pending: boolean } | null> {
-    const t = await prisma.thread.findUnique({ where: { id: threadId }, select: { keyVersion: true } });
-    if (!t) return null;
-    const pending = await prisma.e2eeKeyRotation.findFirst({
+/**
+ * Garde d'un salon SOUS la transaction de l'écriture (I1) : verrou de ligne, puis version et rotation exigée relues
+ * par `db`. L'écriture qui suit dans la même transaction ne peut plus croiser un retrait ni un commit.
+ */
+export async function guardThreadWriteTx(db: RotationDb, threadId: string, keyVersion: unknown): Promise<WriteGuard> {
+    if (!(await lockThreadRow(db, threadId))) {
+        const parsed = parseKeyVersion(keyVersion);
+        return parsed.ok ? { ok: true, version: 1 } : { ok: false, status: 400, error: 'invalid_body' };
+    }
+    const t = await db.thread.findUniqueOrThrow({ where: { id: threadId }, select: { keyVersion: true } });
+    const pending = await db.e2eeKeyRotation.findFirst({
         where: { kind: 'thread', ref: threadId, fromVersion: t.keyVersion, completedAt: null },
         select: { id: true },
     });
-    return { current: t.keyVersion, pending: pending !== null };
-}
-
-/** Écriture sous la clé d'un salon : message, pièce jointe, ajout de membres, appel chiffré. `keyVersion` brut du client. */
-export async function guardThreadWrite(threadId: string, keyVersion: unknown): Promise<WriteGuard> {
-    const state = await threadState(threadId);
-    if (!state) return { ok: true, version: 1 };
-    const verdict = writeVerdict({ ...state, keyVersion });
+    const verdict = writeVerdict({ current: t.keyVersion, pending: pending !== null, keyVersion });
     if (verdict !== 'ok') return { ok: false, status: verdict === 'invalid_body' ? 400 : 409, error: verdict };
-    return { ok: true, version: state.current };
+    return { ok: true, version: t.keyVersion };
 }
 
-/** Écriture sous la clé d'un espace (fichier ou dossier chiffré par `resolveFileKek`). */
-export async function guardSpaceWrite(spaceId: string, keyVersion: unknown): Promise<WriteGuard> {
-    const top = await prisma.workspaceKey.aggregate({ where: { workspaceId: spaceId }, _max: { version: true } });
+/** Garde d'un espace sous la transaction de l'écriture (fichier ou dossier chiffré par `resolveFileKek`). */
+export async function guardSpaceWriteTx(db: RotationDb, spaceId: string, keyVersion: unknown): Promise<WriteGuard> {
+    await lockSpaceRow(db, spaceId);
+    const top = await db.workspaceKey.aggregate({ where: { workspaceId: spaceId }, _max: { version: true } });
     // Espace sans aucune copie de clé (jamais initialisée) : rien à renouveler, la règle ne s'applique pas encore.
     if (top._max.version === null) {
         const parsed = parseKeyVersion(keyVersion);
         return parsed.ok ? { ok: true, version: parsed.version ?? 1 } : { ok: false, status: 400, error: 'invalid_body' };
     }
     const current = top._max.version;
-    const pending = await prisma.e2eeKeyRotation.findFirst({
+    const pending = await db.e2eeKeyRotation.findFirst({
         where: { kind: 'space', ref: spaceId, fromVersion: current, completedAt: null },
         select: { id: true },
     });
     const verdict = writeVerdict({ current, pending: pending !== null, keyVersion });
     if (verdict !== 'ok') return { ok: false, status: verdict === 'invalid_body' ? 400 : 409, error: verdict };
     return { ok: true, version: current };
+}
+
+/** Refus de la garde levé depuis une transaction d'écriture : annule tout (aucune ligne écrite). */
+export class WriteRefused extends Error {
+    constructor(public readonly guard: WriteGuardFailure) { super(guard.error); }
+}
+
+/** Garde puis écriture dans UNE transaction interactive (I1). Le refus de la garde n'écrit rien. */
+export async function inGuardedWrite<T>(
+    kind: RotationKind, ref: string, keyVersion: unknown,
+    write: (db: TxClient, version: number) => Promise<T>,
+): Promise<{ ok: true; value: T; version: number } | WriteGuardFailure> {
+    try {
+        return await prisma.$transaction(async (tx) => {
+            const guard = kind === 'thread' ? await guardThreadWriteTx(tx, ref, keyVersion) : await guardSpaceWriteTx(tx, ref, keyVersion);
+            if (!guard.ok) throw new WriteRefused(guard);
+            return { ok: true as const, value: await write(tx, guard.version), version: guard.version };
+        });
+    } catch (e) {
+        if (e instanceof WriteRefused) return e.guard;
+        throw e;
+    }
+}
+
+/** Contrôle seul (aucune écriture à protéger : jeton d'appel, prévalidation). */
+export async function guardThreadWrite(threadId: string, keyVersion: unknown): Promise<WriteGuard> {
+    return prisma.$transaction((tx) => guardThreadWriteTx(tx, threadId, keyVersion));
+}
+
+export async function guardSpaceWrite(spaceId: string, keyVersion: unknown): Promise<WriteGuard> {
+    return prisma.$transaction((tx) => guardSpaceWriteTx(tx, spaceId, keyVersion));
 }
 
 export { parseKeyVersion };
@@ -150,33 +243,60 @@ async function access(userId: string, kind: RotationKind, ref: string) {
 }
 
 /** Version courante de la ressource ; `null` si elle n'existe pas. */
-async function currentVersion(kind: RotationKind, ref: string): Promise<number | null> {
-    if (kind === 'thread') return (await prisma.thread.findUnique({ where: { id: ref }, select: { keyVersion: true } }))?.keyVersion ?? null;
-    const top = await prisma.workspaceKey.aggregate({ where: { workspaceId: ref }, _max: { version: true } });
+async function currentVersion(db: RotationDb, kind: RotationKind, ref: string): Promise<number | null> {
+    if (kind === 'thread') return (await db.thread.findUnique({ where: { id: ref }, select: { keyVersion: true } }))?.keyVersion ?? null;
+    const top = await db.workspaceKey.aggregate({ where: { workspaceId: ref }, _max: { version: true } });
     return top._max.version;
 }
 
 /** L'appelant détient-il la copie de la version courante ? */
 async function holdsCurrent(userId: string, kind: RotationKind, ref: string, version: number): Promise<boolean> {
-    const row = kind === 'thread'
-        ? await prisma.threadKey.findUnique({ where: { threadId_userId: { threadId: ref, userId } }, select: { version: true } })
-        : await prisma.workspaceKey.findUnique({ where: { workspaceId_userId_version: { workspaceId: ref, userId, version } }, select: { id: true } });
-    if (!row) return false;
-    return kind === 'thread' ? (row as { version: number }).version === version : true;
+    if (kind === 'thread') {
+        const row = await prisma.threadKey.findUnique({ where: { threadId_userId: { threadId: ref, userId } }, select: { version: true } });
+        return row?.version === version;
+    }
+    const row = await prisma.workspaceKey.findUnique({ where: { workspaceId_userId_version: { workspaceId: ref, userId, version } }, select: { id: true } });
+    return row !== null;
 }
 
-/** Détenteurs actuels de la clé courante (membres qui la détiennent encore), triés, paginés. */
-async function holders(kind: RotationKind, ref: string, version: number, after?: string, take?: number): Promise<string[]> {
+/** Détenteurs de la clé `version` (copie présente), triés, paginés. */
+async function holders(db: RotationDb, kind: RotationKind, ref: string, version: number, after?: string, take?: number): Promise<string[]> {
     const rows = kind === 'thread'
-        ? await prisma.threadKey.findMany({ where: { threadId: ref, version, ...(after ? { userId: { gt: after } } : {}) }, select: { userId: true }, orderBy: { userId: 'asc' }, ...(take ? { take } : {}) })
-        : await prisma.workspaceKey.findMany({ where: { workspaceId: ref, version, ...(after ? { userId: { gt: after } } : {}) }, select: { userId: true }, orderBy: { userId: 'asc' }, ...(take ? { take } : {}) });
+        ? await db.threadKey.findMany({ where: { threadId: ref, version, ...(after ? { userId: { gt: after } } : {}) }, select: { userId: true }, orderBy: { userId: 'asc' }, ...(take ? { take } : {}) })
+        : await db.workspaceKey.findMany({ where: { workspaceId: ref, version, ...(after ? { userId: { gt: after } } : {}) }, select: { userId: true }, orderBy: { userId: 'asc' }, ...(take ? { take } : {}) });
     return rows.map((r) => r.userId);
 }
 
-async function holderCount(kind: RotationKind, ref: string, version: number): Promise<number> {
-    return kind === 'thread'
-        ? prisma.threadKey.count({ where: { threadId: ref, version } })
-        : prisma.workspaceKey.count({ where: { workspaceId: ref, version } });
+/**
+ * Détenteurs ∩ accès actuel (PC119, I3) : même règle que `requireThreadAccess` / `requireSpaceAccess`, évaluée en lot
+ * (`currentAccess`, pure). Une copie restée chez un ex-membre (retrait sans suppression de copie, réinitialisation
+ * partielle) ne lui vaut ni d'être destinataire, ni d'être exigé au commit.
+ */
+async function withCurrentAccess(db: RotationDb, kind: RotationKind, ref: string, candidates: string[]): Promise<string[]> {
+    if (candidates.length === 0) return [];
+    let resource: AccessResource;
+    let orgId: string | null;
+    if (kind === 'thread') {
+        const t = await db.thread.findUnique({
+            where: { id: ref },
+            select: { isPrivate: true, membersId: true, organizationId: true, workspaceId: true, workspace: { select: { orgId: true, membersId: true } } },
+        });
+        if (!t) return [];
+        orgId = t.organizationId ?? t.workspace?.orgId ?? null;
+        resource = { kind: 'thread', isPrivate: t.isPrivate, threadMembers: t.membersId, spaceMembers: t.workspaceId ? (t.workspace?.membersId ?? []) : null };
+    } else {
+        const s = await db.workSpace.findUnique({ where: { id: ref }, select: { orgId: true, membersId: true } });
+        if (!s) return [];
+        orgId = s.orgId;
+        resource = { kind: 'space', spaceMembers: s.membersId };
+    }
+    if (!orgId) return [];
+    const [org, members] = await Promise.all([
+        db.organization.findUnique({ where: { id: orgId }, select: { ownerId: true } }),
+        db.orgMember.findMany({ where: { organizationId: orgId, userId: { in: candidates } }, select: { userId: true } }),
+    ]);
+    const orgMembers = new Set(members.map((m) => m.userId));
+    return candidates.filter((uid) => currentAccess(uid, { ...resource, orgMembers, orgOwnerId: org?.ownerId ?? null }));
 }
 
 async function canRotateManually(userId: string, kind: RotationKind, ref: string, perm: { isOwner: boolean; permissions: Record<string, boolean> }): Promise<boolean> {
@@ -206,9 +326,11 @@ export interface ClaimResult {
 }
 
 export async function claimRotation(userId: string, kind: RotationKind, ref: string, manual: boolean, now = new Date()): Promise<RotationResult<ClaimResult>> {
+    // Interrupteur coupé (PC115) : aucune rotation, manuelle comprise, tant que la version minimale de l'app n'est pas relevée.
+    if (!rotationEnabled()) return fail(404, 'no_rotation');
     const acc = await access(userId, kind, ref);
     if (!acc) return fail(403, 'forbidden');
-    const version = await currentVersion(kind, ref);
+    const version = await currentVersion(prisma, kind, ref);
     if (version === null || !(await holdsCurrent(userId, kind, ref, version))) return fail(403, 'forbidden');
 
     let rotation = await prisma.e2eeKeyRotation.findUnique({ where: { kind_ref_fromVersion: { kind, ref, fromVersion: version } } });
@@ -216,7 +338,7 @@ export async function claimRotation(userId: string, kind: RotationKind, ref: str
         if (!manual || !(await canRotateManually(userId, kind, ref, acc.perm))) return fail(404, 'no_rotation');
         const orgId = await orgOf(kind, ref);
         if (!orgId) return fail(403, 'forbidden');
-        await prisma.e2eeKeyRotation.createMany({ data: [{ kind, ref, orgId, fromVersion: version, reason: 'manual' }], skipDuplicates: true });
+        await requireRotationsOp(prisma, [{ kind, ref, orgId, fromVersion: version, reason: 'manual' }]);
         rotation = await prisma.e2eeKeyRotation.findUnique({ where: { kind_ref_fromVersion: { kind, ref, fromVersion: version } } });
         if (!rotation) return fail(404, 'no_rotation');
     }
@@ -236,13 +358,14 @@ export async function claimRotation(userId: string, kind: RotationKind, ref: str
     if (!mine || mine.claimedBy !== userId) return fail(409, 'rotation_claimed', 1);
     // Les copies des époques précédentes sont effacées à la prise, jamais mélangées.
     await prisma.e2eeKeyRotationCopy.deleteMany({ where: { rotationId: rotation.id, epoch: { lt: mine.claimEpoch } } });
+    const recipients = await withCurrentAccess(prisma, kind, ref, await holders(prisma, kind, ref, version));
     return ok({
         rotationId: rotation.id,
         epoch: mine.claimEpoch,
         fromVersion: version,
         toVersion: version + 1,
         claimExpiresAt: expires.toISOString(),
-        recipientCount: await holderCount(kind, ref, version),
+        recipientCount: recipients.length,
     });
 }
 
@@ -261,11 +384,13 @@ export async function listRecipients(userId: string, rotationId: string, cursor:
     if (!r) return fail(409, 'rotation_lost');
     const kind = r.kind as RotationKind;
     if (!(await access(userId, kind, r.ref))) return fail(403, 'forbidden');
-    const ids = await holders(kind, r.ref, r.fromVersion, cursor, PAGE_SIZE);
+    const page = await holders(prisma, kind, r.ref, r.fromVersion, cursor, PAGE_SIZE);
+    // Détenteurs ∩ accès actuel (PC119) ; le curseur avance sur les détenteurs bruts.
+    const ids = await withCurrentAccess(prisma, kind, r.ref, page);
     const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, publicKey: true } });
     const keys = new Map(users.map((u) => [u.id, u.publicKey]));
     const recipients = ids.flatMap((id) => { const k = keys.get(id); return k ? [{ userId: id, publicKey: k }] : []; });
-    return ok({ recipients, next: ids.length === PAGE_SIZE ? ids[ids.length - 1]! : null });
+    return ok({ recipients, next: page.length === PAGE_SIZE ? page[page.length - 1]! : null });
 }
 
 export interface CopyInput { userId: string; encryptedKey: string }
@@ -299,6 +424,9 @@ class CommitAbort extends Error {
     constructor(public readonly failure: RotationFailure) { super(failure.error); }
 }
 
+/** Délai de la transaction du commit : jusqu'à 1 000 copies et l'attente d'un verrou de ligne. */
+const COMMIT_TX_TIMEOUT_MS = 20_000;
+
 export async function commitRotation(userId: string, rotationId: string, input: CommitInput, now = new Date()): Promise<RotationResult<{ version: number }>> {
     const { commitment, signature, chain, epoch } = input;
     if (!Number.isSafeInteger(epoch)) return fail(400, 'invalid_body');
@@ -309,21 +437,32 @@ export async function commitRotation(userId: string, rotationId: string, input: 
     let committed: { kind: RotationKind; ref: string; version: number } | null = null;
     try {
         committed = await prisma.$transaction(async (tx) => {
+            const r = await tx.e2eeKeyRotation.findUnique({ where: { id: rotationId } });
+            if (!r) throw new CommitAbort(fail(409, 'rotation_lost'));
+            const kind = r.kind as RotationKind;
+            const next = r.fromVersion + 1;
+
+            // PC118 : le verrou de la ressource D'ABORD. Salon : compare-and-set de la version (count = 1 exigé), qui
+            // verrouille la ligne ; un retrait ou une écriture concurrents attendent la fin de ce commit, ou l'ont précédé
+            // et sont visibles dans les relectures qui suivent. Espace : l'époque est incrémentée, puis la version relue.
+            if (kind === 'thread') {
+                const cas = await tx.thread.updateMany({ where: { id: r.ref, keyVersion: r.fromVersion }, data: { keyVersion: next } });
+                if (cas.count !== 1) throw new CommitAbort(fail(409, 'rotation_lost'));
+            } else {
+                const bumped = await tx.workSpace.updateMany({ where: { id: r.ref }, data: { keyEpoch: { increment: 1 } } });
+                if (bumped.count !== 1 || (await currentVersion(tx, 'space', r.ref)) !== r.fromVersion) throw new CommitAbort(fail(409, 'rotation_lost'));
+            }
+
             // Bail et époque valides : la complétion est atomique (updateMany conditionné), un commit tardif échoue.
             const done = await tx.e2eeKeyRotation.updateMany({
                 where: { id: rotationId, claimedBy: userId, claimEpoch: epoch, completedAt: null, claimExpiresAt: { gt: now } },
                 data: { completedAt: now },
             });
             if (done.count !== 1) throw new CommitAbort(fail(409, 'rotation_lost'));
-            const r = await tx.e2eeKeyRotation.findUniqueOrThrow({ where: { id: rotationId } });
-            const kind = r.kind as RotationKind;
-            const next = r.fromVersion + 1;
 
-            // Membres relus SOUS la transaction : un retiré pendant la préparation n'est plus détenteur.
-            const holderRows = kind === 'thread'
-                ? await tx.threadKey.findMany({ where: { threadId: r.ref, version: r.fromVersion }, select: { userId: true } })
-                : await tx.workspaceKey.findMany({ where: { workspaceId: r.ref, version: r.fromVersion }, select: { userId: true } });
-            const members = holderRows.map((h) => h.userId);
+            // Destinataires relus SOUS la transaction, après le verrou : détenteurs ∩ accès actuel (PC119). Un retiré pendant
+            // la préparation n'est plus détenteur ni membre : sa copie préparée est écartée.
+            const members = await withCurrentAccess(tx, kind, r.ref, await holders(tx, kind, r.ref, r.fromVersion));
             const users = await tx.user.findMany({ where: { id: { in: members } }, select: { id: true, publicKey: true } });
             const withoutPublicKey = users.filter((u) => !u.publicKey).map((u) => u.id);
             const staged = await tx.e2eeKeyRotationCopy.findMany({ where: { rotationId, epoch }, select: { userId: true, encryptedKey: true } });
@@ -335,7 +474,6 @@ export async function commitRotation(userId: string, rotationId: string, input: 
             if (kind === 'thread') {
                 await tx.threadKey.deleteMany({ where: { threadId: r.ref } });
                 await tx.threadKey.createMany({ data: data.map((d) => ({ threadId: r.ref, ...d, version: next, creatorId: userId, commitment, signature })) });
-                await tx.thread.update({ where: { id: r.ref }, data: { keyVersion: next } });
             } else {
                 await tx.workspaceKey.createMany({ data: data.map((d) => ({ workspaceId: r.ref, ...d, version: next, creatorId: userId, commitment, signature })) });
                 await tx.workspaceKey.deleteMany({ where: { workspaceId: r.ref, version: r.fromVersion } });
@@ -343,7 +481,7 @@ export async function commitRotation(userId: string, rotationId: string, input: 
             await tx.e2eeKeyChainLink.create({ data: { kind, ref: r.ref, version: next, chain, createdBy: userId } });
             await tx.e2eeKeyRotationCopy.deleteMany({ where: { rotationId } });
             return { kind, ref: r.ref, version: next };
-        });
+        }, { timeout: COMMIT_TX_TIMEOUT_MS });
     } catch (e) {
         if (e instanceof CommitAbort) return e.failure;
         // Maillon déjà présent (unicité) : un autre commit a eu lieu, ce bail est perdu.
@@ -363,7 +501,7 @@ export interface ChainPage { links: Array<{ version: number; chain: string }>; n
 
 export async function listChain(userId: string, kind: RotationKind, ref: string, from: number | undefined, limit: number): Promise<RotationResult<ChainPage>> {
     if (!(await access(userId, kind, ref))) return fail(403, 'forbidden');
-    const current = await currentVersion(kind, ref);
+    const current = await currentVersion(prisma, kind, ref);
     if (current === null || !(await holdsCurrent(userId, kind, ref, current))) return fail(403, 'forbidden');
     const top = Math.min(from ?? current, current);
     const rows = await prisma.e2eeKeyChainLink.findMany({

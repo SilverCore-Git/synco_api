@@ -43,3 +43,23 @@ export function commitPlan(input: { members: string[]; withoutPublicKey: string[
 
 /** Maillon `skc1` : forme seulement (l'API ne peut pas l'ouvrir), 85 caractères exactement. */
 export const CHAIN_PATTERN = /^skc1\.[A-Za-z0-9_-]{80}$/;
+
+/** Ressource dont on évalue l'accès actuel, en lot (PC119). `spaceMembers` : `null` pour un salon de l'accueil. */
+export type AccessResource =
+    | { kind: 'thread'; isPrivate: boolean; threadMembers: string[]; spaceMembers: string[] | null }
+    | { kind: 'space'; spaceMembers: string[] };
+
+/**
+ * Accès actuel d'un utilisateur, même règle que `requireThreadAccess` / `requireSpaceAccess` (utils/access.ts) : membre de
+ * l'org ; le propriétaire de l'org passe partout ; salon privé → membre explicite ; salon d'espace → membre du salon ou de
+ * l'espace ; espace → membre de l'espace. Destinataires d'une rotation = détenteurs ∩ accès actuel.
+ */
+export function currentAccess(userId: string, r: AccessResource & { orgMembers: Set<string>; orgOwnerId: string | null }): boolean {
+    if (!r.orgMembers.has(userId)) return false;
+    if (r.orgOwnerId === userId) return true;
+    if (r.kind === 'space') return r.spaceMembers.includes(userId);
+    const inThread = r.threadMembers.includes(userId);
+    if (r.isPrivate) return inThread;
+    if (r.spaceMembers !== null) return inThread || r.spaceMembers.includes(userId);
+    return true;
+}

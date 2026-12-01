@@ -7,9 +7,11 @@ import { canActOnMember, svcFail, svcOk } from '@/services/roleService.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForSpace, revokeDelegations } from '@/services/aiRuntime/delegationService.js';
-import {
-  requireRotationsOp, spaceRequirements, threadRequirements, type RotationReason,
-} from '@/services/keyRotation/keyRotationService.js';
+import { lockSpaceRow, requireRotationsLocked, type RotationReason } from '@/services/keyRotation/keyRotationService.js';
+import { evictFromCalls } from '@/utils/LiveKit.js';
+
+/** Délai des transactions de révocation : verrous de ligne de chaque ressource touchée (org de 1 000 membres ou plus). */
+const REVOCATION_TX_TIMEOUT_MS = 30_000;
 
 /**
  * Révocation d'appartenance — un seul chemin pour l'expulsion d'une
@@ -51,30 +53,27 @@ export async function revokeSpaceMembership(spaceId: string, userIds: string[], 
     t.membersId.some(id => removed.has(id)) || t.writersId.some(id => removed.has(id))
   );
 
-  // Rotation des clés (docs/plan/14 §4.1) : l'espace et chaque salon où un retiré avait une copie, calculés AVANT
-  // la suppression des copies et créés DANS la même transaction (aucune écriture sous l'ancienne clé entre-temps).
-  const rotations = requireRotationsOp(prisma, [
-    ...(await spaceRequirements([spaceId], userIds, reason)),
-    ...(await threadRequirements(threads.map(t => t.id), userIds, reason)),
-  ]);
+  // PC118 : transaction interactive qui verrouille d'abord l'espace et chaque salon où un retiré détient une copie, relit
+  // versions et détenteurs sous la transaction et crée les rotations exigées (docs/plan/14 §4.1), puis retire l'accès et
+  // les copies. Les listes de membres sont relues sous verrou (un retrait concurrent n'écrase pas l'autre).
+  await prisma.$transaction(async (tx) => {
+    await lockSpaceRow(tx, spaceId);
+    await requireRotationsLocked(tx, { spaceIds: [spaceId], threadIds: threads.map(t => t.id), userIds, reason });
+    const freshSpace = await tx.workSpace.findUnique({ where: { id: spaceId }, select: { membersId: true } });
+    await tx.workSpace.update({ where: { id: spaceId }, data: { membersId: without(freshSpace?.membersId ?? space.membersId, removed) } });
+    for (const c of categories) {
+      await tx.category.update({ where: { id: c.id }, data: { membersId: without(c.membersId, removed) } });
+    }
+    const freshThreads = await tx.thread.findMany({ where: { id: { in: touchedThreads.map(t => t.id) } }, select: { id: true, membersId: true, writersId: true } });
+    for (const t of freshThreads) {
+      await tx.thread.update({ where: { id: t.id }, data: { membersId: without(t.membersId, removed), writersId: without(t.writersId, removed) } });
+    }
+    await tx.threadKey.deleteMany({ where: { userId: { in: userIds }, thread: { workspaceId: spaceId } } });
+    await tx.workspaceKey.deleteMany({ where: { userId: { in: userIds }, workspaceId: spaceId } });
+  }, { timeout: REVOCATION_TX_TIMEOUT_MS });
 
-  await prisma.$transaction([
-    ...(rotations ? [rotations] : []),
-    prisma.workSpace.update({
-      where: { id: spaceId },
-      data: { membersId: without(space.membersId, removed) },
-    }),
-    ...categories.map(c => prisma.category.update({
-      where: { id: c.id },
-      data: { membersId: without(c.membersId, removed) },
-    })),
-    ...touchedThreads.map(t => prisma.thread.update({
-      where: { id: t.id },
-      data: { membersId: without(t.membersId, removed), writersId: without(t.writersId, removed) },
-    })),
-    prisma.threadKey.deleteMany({ where: { userId: { in: userIds }, thread: { workspaceId: spaceId } } }),
-    prisma.workspaceKey.deleteMany({ where: { userId: { in: userIds }, workspaceId: spaceId } }),
-  ]);
+  // PC120 : les retirés sortent des appels en cours des salons de l'espace.
+  void evictFromCalls(threads.map(t => t.id), userIds);
 
   // Synco AI Runtime (docs/plan/03 §8) : les clés de l'espace et de ses salons sortent des
   // délégations de ces utilisateurs ; le runtime est notifié (delegation.entries_removed).
@@ -112,45 +111,44 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
   const memberSpaces = spaces.filter(s => s.membersId.includes(userId));
   const touchedThreads = threads.filter(t => t.membersId.includes(userId) || t.writersId.includes(userId));
 
-  // Rotation des clés (14 §4.1, PC116) : toutes les clés détenues (espaces, salons privés et publics de l'accueil),
-  // créées dans la même transaction ; le renouvellement est paresseux (§4.5).
-  const rotations = requireRotationsOp(prisma, [
-    ...(await spaceRequirements(spaces.map(s => s.id), [userId], reason)),
-    ...(await threadRequirements(threads.map(t => t.id), [userId], reason)),
-  ]);
-
-  await prisma.$transaction([
-    ...(rotations ? [rotations] : []),
-    prisma.orgMember.delete({ where: { id: orgMemberId } }),
+  // PC118, PC116 : transaction interactive qui verrouille d'abord chaque espace et chaque salon (privés et publics de
+  // l'accueil) où il détient une copie, relit versions et détenteurs sous la transaction et crée les rotations exigées ;
+  // le renouvellement est paresseux (14 §4.5). Les copies ne sont supprimées qu'APRÈS, dans la même transaction : un échec
+  // annule tout (ni clés effacées sans rotation, ni rotation sans retrait).
+  await prisma.$transaction(async (tx) => {
+    await requireRotationsLocked(tx, { spaceIds: spaces.map(s => s.id), threadIds: threads.map(t => t.id), userIds: [userId], reason });
+    await tx.orgMember.delete({ where: { id: orgMemberId } });
     // L'OrgKey survivante ré-inscrivait le socket à la room de l'org (L4).
-    prisma.orgKey.deleteMany({ where: { userId, orgId } }),
-    ...memberSpaces.map(s => prisma.workSpace.update({
-      where: { id: s.id },
-      data: { membersId: without(s.membersId, removed) },
-    })),
-    ...categories.map(c => prisma.category.update({
-      where: { id: c.id },
-      data: { membersId: without(c.membersId, removed) },
-    })),
-    ...touchedThreads.map(t => prisma.thread.update({
-      where: { id: t.id },
-      data: { membersId: without(t.membersId, removed), writersId: without(t.writersId, removed) },
-    })),
-    prisma.threadKey.deleteMany({ where: { userId, thread: inOrg } }),
-    prisma.workspaceKey.deleteMany({ where: { userId, workspace: { orgId } } }),
-    prisma.calendarAccessGrant.updateMany({
+    await tx.orgKey.deleteMany({ where: { userId, orgId } });
+    const freshSpaces = await tx.workSpace.findMany({ where: { id: { in: memberSpaces.map(s => s.id) } }, select: { id: true, membersId: true } });
+    for (const s of freshSpaces) {
+      await tx.workSpace.update({ where: { id: s.id }, data: { membersId: without(s.membersId, removed) } });
+    }
+    for (const c of categories) {
+      await tx.category.update({ where: { id: c.id }, data: { membersId: without(c.membersId, removed) } });
+    }
+    const freshThreads = await tx.thread.findMany({ where: { id: { in: touchedThreads.map(t => t.id) } }, select: { id: true, membersId: true, writersId: true } });
+    for (const t of freshThreads) {
+      await tx.thread.update({ where: { id: t.id }, data: { membersId: without(t.membersId, removed), writersId: without(t.writersId, removed) } });
+    }
+    await tx.threadKey.deleteMany({ where: { userId, thread: inOrg } });
+    await tx.workspaceKey.deleteMany({ where: { userId, workspace: { orgId } } });
+    await tx.calendarAccessGrant.updateMany({
       where: {
         organizationId: orgId,
         status: { in: ['PENDING', 'ACCEPTED'] },
         OR: [{ granteeId: userId }, { ownerId: userId }],
       },
       data: { status: 'REVOKED', respondedAt: new Date() },
-    }),
-    prisma.agendaFeedToken.deleteMany({ where: { userId, organizationId: orgId } }),
+    });
+    await tx.agendaFeedToken.deleteMany({ where: { userId, organizationId: orgId } });
     // Politiques d'org des fonctionnalités IA (L03h, 07 §10, sans @relation) : ses lignes de liste et son opt-in.
-    prisma.aiFeaturePolicyMember.deleteMany({ where: { orgId, userId } }),
-    prisma.aiFeatureOptIn.deleteMany({ where: { orgId, userId } }),
-  ]);
+    await tx.aiFeaturePolicyMember.deleteMany({ where: { orgId, userId } });
+    await tx.aiFeatureOptIn.deleteMany({ where: { orgId, userId } });
+  }, { timeout: REVOCATION_TX_TIMEOUT_MS });
+
+  // PC120 : il sort des appels en cours de l'org.
+  void evictFromCalls(threads.map(t => t.id), [userId]);
 
   invalidateUserPermissions(userId);
 

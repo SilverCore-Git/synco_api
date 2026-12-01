@@ -555,6 +555,11 @@ model WorkSpace {
   ownerId   String
   membersId String[]
 
+  // Rotation des clés (docs/plan/14 §4.6, PC118) : époque de la clé de l'espace. Chaque retrait, écriture chiffrée et
+  // commit verrouille d'abord cette ligne (`updateMany` qui la touche) ; un commit ou une rotation ancienne manière
+  // l'incrémente. La version courante reste la plus haute `WorkspaceKey.version`.
+  keyEpoch Int @default(0)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

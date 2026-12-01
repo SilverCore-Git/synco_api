@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CHAIN_PATTERN, commitPlan, writeVerdict } from './logic.js';
+import { CHAIN_PATTERN, commitPlan, currentAccess, writeVerdict } from './logic.js';
 
 interface Vectors {
     writeCases: Array<{ name: string; current: number; pending: boolean; keyVersion: number | null; expect: string }>;
@@ -37,5 +37,29 @@ describe('rotation des clés : vecteurs figés (14 §10)', () => {
         expect(CHAIN_PATTERN.test(ok.chain.slice(0, -1))).toBe(false);
         expect(CHAIN_PATTERN.test(ok.chain.replace('skc1.', 'skc2.'))).toBe(false);
         expect(CHAIN_PATTERN.test(`${ok.chain}=`)).toBe(false);
+    });
+});
+
+describe('accès actuel des destinataires (PC119)', () => {
+    const base = { orgMembers: new Set(['owner', 'a', 'b', 'gone']), orgOwnerId: 'owner' };
+    test('hors de l org : jamais, même détenteur d une copie', () => {
+        expect(currentAccess('x', { ...base, kind: 'thread', isPrivate: false, threadMembers: ['x'], spaceMembers: null })).toBe(false);
+    });
+    test('salon privé : membre explicite seulement ; le propriétaire de l org passe', () => {
+        const r = { ...base, kind: 'thread' as const, isPrivate: true, threadMembers: ['a'], spaceMembers: ['a', 'b'] };
+        expect(currentAccess('a', r)).toBe(true);
+        expect(currentAccess('b', r)).toBe(false);
+        expect(currentAccess('owner', r)).toBe(true);
+    });
+    test('salon d espace : membre du salon ou de l espace ; salon de l accueil : tout membre de l org', () => {
+        const r = { ...base, kind: 'thread' as const, isPrivate: false, threadMembers: ['a'], spaceMembers: ['b'] };
+        expect(currentAccess('a', r)).toBe(true);
+        expect(currentAccess('b', r)).toBe(true);
+        expect(currentAccess('gone', r)).toBe(false);
+        expect(currentAccess('gone', { ...r, spaceMembers: null })).toBe(true);
+    });
+    test('espace : membre de l espace seulement', () => {
+        expect(currentAccess('a', { ...base, kind: 'space', spaceMembers: ['a'] })).toBe(true);
+        expect(currentAccess('gone', { ...base, kind: 'space', spaceMembers: ['a'] })).toBe(false);
     });
 });
