@@ -9,6 +9,7 @@ import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForSpace, revokeDelegations } from '@/services/aiRuntime/delegationService.js';
 import { lockSpaceRow, requireRotationsLocked, type RotationReason } from '@/services/keyRotation/keyRotationService.js';
 import { evictFromCalls } from '@/utils/LiveKit.js';
+import { deleteMemoryOf } from '@/services/ai/memory/memoryLifecycle.js';
 
 /** Délai des transactions de révocation : verrous de ligne de chaque ressource touchée (org de 1 000 membres ou plus). */
 const REVOCATION_TX_TIMEOUT_MS = 30_000;
@@ -145,6 +146,8 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
     // Politiques d'org des fonctionnalités IA (L03h, 07 §10, sans @relation) : ses lignes de liste et son opt-in.
     await tx.aiFeaturePolicyMember.deleteMany({ where: { orgId, userId } });
     await tx.aiFeatureOptIn.deleteMany({ where: { orgId, userId } });
+    // Mémoire de l'agent (15 §4.6, PC135) : ses souvenirs et sa clé dans CETTE org partent avec lui.
+    await deleteMemoryOf(tx, orgId, userId);
   }, { timeout: REVOCATION_TX_TIMEOUT_MS });
 
   // PC120 : il sort des appels en cours de l'org.

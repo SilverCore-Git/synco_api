@@ -7,6 +7,7 @@ import {
     THREAD_ENVELOPE_EVENT_RETENTION_MS,
     FEATURE_POLICY_EVENT_RETENTION_MS,
 } from '../services/aiRuntime/runtimeMaintenance.js';
+import { MEMORY_RETENTION_DAYS } from '../services/ai/memory/memoryContract.js';
 import { DATA_CATALOG } from './catalog.js';
 import type { DataType, RetentionAnchor } from './catalogTypes.js';
 import { PROCESSORS } from './processors.js';
@@ -42,9 +43,10 @@ function anchorsOf(entry: DataType): RetentionAnchor[] {
 }
 
 describe('catalogue : forme', () => {
-    test('75 types : 59 en base (§2.1 à §2.6, puis 75 pour les artefacts), 16 hors base (§2.7)', () => {
-        expect(entries.length).toBe(75);
-        expect(entries.map((entry) => entry.ref)).toEqual(Array.from({ length: 75 }, (_, i) => i + 1));
+    test('77 types : 61 en base (§2.1 à §2.6, puis 75 pour les artefacts, 76 et 77 pour la mémoire), 16 hors base (§2.7)', () => {
+        expect(entries.length).toBe(77);
+        // Les refs 76 et 77 (mémoire, L17-mem-api) suivent les délégations : l'ordre du tableau n'est plus celui des refs.
+        expect(entries.map((entry) => entry.ref).sort((a, b) => a - b)).toEqual(Array.from({ length: 77 }, (_, i) => i + 1));
         expect(entries.filter((entry) => entry.theme === 'outside').map((entry) => entry.ref)).toEqual(
             Array.from({ length: 16 }, (_, i) => i + 59),
         );
@@ -242,6 +244,7 @@ describe('catalogue : durées', () => {
             'ai.sessionEvents': { decision: 'PC22', days: 90, variants: [] },
             'ai.envelopeEvents': { decision: 'PC29', days: 365, variants: [] },
             'ai.policyEvents': { decision: 'PC48', days: 365, variants: [] },
+            'ai.memory': { decision: 'PC135', days: 365, variants: [] },
             'support.tickets': { decision: 'PC68', days: 365, variants: [] },
             'privacy.requests': { decision: 'PC68', days: 1095, variants: [] },
             'privacy.adminLog': { decision: 'PC68', days: 365, variants: [['PENDING_LEGAL', 1095]] },
@@ -295,6 +298,8 @@ describe('catalogue : durées', () => {
         expect(SESSION_EVENT_RETENTION_MS).toBe((days('ai.sessionEvents') ?? -1) * DAY_MS);
         expect(THREAD_ENVELOPE_EVENT_RETENTION_MS).toBe((days('ai.envelopeEvents') ?? -1) * DAY_MS);
         expect(FEATURE_POLICY_EVENT_RETENTION_MS).toBe((days('ai.policyEvents') ?? -1) * DAY_MS);
+        // Mémoire de l'agent : `expiresAt` est calculé à l'écriture avec cette durée, la purge lit `expiresAt`.
+        expect(MEMORY_RETENTION_DAYS).toBe(days('ai.memory') ?? -1);
     });
 
     test('rien n\'est présenté comme relu par un juriste', () => {

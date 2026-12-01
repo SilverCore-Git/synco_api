@@ -112,6 +112,8 @@ export const SUBJECT_COLUMNS: Readonly<Partial<Record<ModelName, Readonly<Record
     AiActionPlan: { userId: via('AiChatSession') },
     AiFeaturePolicy: { updatedBy: kept("Dernier auteur du réglage de l'organisation ; remplacé à la prochaine modification") },
     AiFeaturePolicyMember: { userId: explicit },
+    AiMemoryKey: { userId: explicit },
+    AiMemoryEntry: { userId: explicit },
     AiFeatureOptIn: { userId: explicit },
     AiFeaturePolicyEvent: {
         actorId: kept("Journal des politiques d'organisation : 1 an (PC48, C2 §9)"),
