@@ -1,5 +1,58 @@
 import { z } from 'zod';
 import { TOOL_DOMAINS, type ToolSpec } from '../toolSpec.js';
+import { fail, ok } from '../serviceResult.js';
+
+// --- update_steps (15 §1.3) -------------------------------------------------------------------------------------
+// Étapes visibles tenues par l'agent : purement informatives (aucun effet sur l'organisation, aucun accord). Même
+// validation que le worker du runtime (`tools/agent/steps.rs`), vecteurs partagés `docs/plan/vectors/steps-cases.json`.
+
+export const STEPS_MAX = 20;
+export const STEP_TITLE_MAX = 120;
+export const STEP_ID_MAX = 16;
+export const STEP_SUBAGENTS_MAX = 8;
+export const STEP_STATES = ['pending', 'in_progress', 'done', 'skipped', 'failed'] as const;
+export type StepState = (typeof STEP_STATES)[number];
+
+/** Caractères de contrôle, invisibles, bidirectionnels ou « tag » (PC111) : refusés sans nettoyage. */
+// eslint-disable-next-line no-control-regex
+const HIDDEN_CHARS = /[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0D\uFEFF\uFFA0\uFFF9-\uFFFB]|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
+
+export interface StepsSummary { done: number; total: number }
+export type StepsValidation = { ok: true; summary: StepsSummary } | { ok: false; code: string };
+
+const idOk = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && [...v].length <= max && /^[a-z0-9]+$/.test(v);
+
+/** Valide les arguments d'un appel `update_steps`. Les codes d'erreur sont stables et sans contenu. */
+export function validateSteps(args: unknown): StepsValidation {
+    const fail = (code: string): StepsValidation => ({ ok: false, code });
+    const list = (args as { steps?: unknown } | null)?.steps;
+    if (!Array.isArray(list)) return fail('bad_steps');
+    if (list.length > STEPS_MAX) return fail('too_many_steps');
+    const ids = new Set<string>();
+    let done = 0;
+    let busy = 0;
+    for (const raw of list) {
+        if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return fail('bad_steps');
+        const s = raw as Record<string, unknown>;
+        if (Object.keys(s).some((k) => !['id', 'title', 'state', 'subagentIds', 'planRef'].includes(k))) return fail('unknown_field');
+        if (!idOk(s.id, STEP_ID_MAX)) return fail('bad_id');
+        if (typeof s.title !== 'string' || s.title.trim() === '' || [...s.title].length > STEP_TITLE_MAX) return fail('bad_title');
+        if (HIDDEN_CHARS.test(s.title)) return fail('hidden_chars');
+        if (!(STEP_STATES as readonly string[]).includes(s.state as string)) return fail('bad_state');
+        let carried = false;
+        if (s.subagentIds !== undefined) {
+            if (!Array.isArray(s.subagentIds) || s.subagentIds.length > STEP_SUBAGENTS_MAX || !s.subagentIds.every((x) => idOk(x, STEP_ID_MAX))) return fail('bad_subagents');
+            carried = s.subagentIds.length > 0;
+        }
+        if (s.planRef !== undefined && !(typeof s.planRef === 'string' && s.planRef.length > 0 && s.planRef.length <= 64 && /^[A-Za-z0-9_-]+$/.test(s.planRef))) return fail('bad_plan_ref');
+        if (ids.has(s.id)) return fail('duplicate_id');
+        ids.add(s.id);
+        if (s.state === 'done' || s.state === 'skipped') done++;
+        else if (s.state === 'in_progress' && !carried) busy++;
+    }
+    if (busy > 1) return fail('several_in_progress');
+    return { ok: true, summary: { done, total: list.length } };
+}
 
 export const agentTools: ToolSpec[] = [
     // Les trois outils de documentation sont category:'client' : les fichiers
@@ -125,6 +178,37 @@ export const agentTools: ToolSpec[] = [
             const { loadDeniedTools } = await import('../orgToolPolicy.js');
             const refused = denied ?? await loadDeniedTools(orgId);
             return { ok: true, data: findTools({ query: args.query, domain: args.domain, limit: args.limit }, undefined, { denied: refused, runtime }) };
+        },
+    },
+    {
+        // Server et non « client » : l'exécution est un simple contrôle de forme, sans état de conversation, donc
+        // sans aller-retour par l'appareil (régimes `server` et `client`) ; le worker du runtime le valide lui-même.
+        name: 'update_steps',
+        thirdPartyText: false,
+        domain: 'agent',
+        risk: 'R0',
+        defaultPolicy: 'auto',
+        keywords: ['étapes', 'plan', 'progression', 'liste', 'avancement', 'steps'],
+        core: true,
+        runtime: 'yes',
+        description: "Tenir à jour la liste des étapes d'une demande qui en demande au moins trois (affichée à l'utilisateur, "
+            + "informative : elle n'engage rien et ne remplace pas un plan d'action). Chaque appel REMPLACE la liste entière : "
+            + "20 étapes au plus, titre de 120 caractères au plus, identifiant de 16 caractères au plus (minuscules et chiffres), "
+            + "état parmi pending, in_progress, done, skipped, failed. Une seule étape in_progress à la fois.",
+        parameters: z.object({
+            steps: z.array(z.object({
+                id: z.string().describe("Identifiant stable de l'étape (a-z0-9, 16 caractères au plus)."),
+                title: z.string().describe("Titre court (120 caractères au plus)."),
+                state: z.enum(STEP_STATES),
+                subagentIds: z.array(z.string()).max(STEP_SUBAGENTS_MAX).optional(),
+                planRef: z.string().optional().describe("Identifiant du plan d'action lié, le cas échéant."),
+            })).max(STEPS_MAX),
+        }),
+        category: 'server',
+        mutating: false,
+        execute: async ({ args }) => {
+            const v = validateSteps(args);
+            return v.ok ? ok({ ok: true, ...v.summary }) : fail(400, `invalid_steps: ${v.code}`);
         },
     },
 ];

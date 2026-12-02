@@ -171,7 +171,8 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             };
             messages.push(toolMsg);
             await persistence.persist({ appendMessages: [assistantMsg, toolMsg], status: 'idle', pendingToolCall: null });
-            yield { type: 'tool_call_result', toolCallId: pendingCall.id, name: pendingCall.name, mutating: false, result: toolResult };
+            // `args` accompagne le résultat : la carte « Étapes » (update_steps, 15 §1.4) se dessine depuis les arguments.
+            yield { type: 'tool_call_result', toolCallId: pendingCall.id, name: pendingCall.name, args, mutating: false, result: toolResult };
             continue;
         }
 
