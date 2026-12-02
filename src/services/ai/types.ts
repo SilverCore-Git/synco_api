@@ -46,7 +46,7 @@ export type WireEvent =
     | { type: 'text'; delta: string }
     | { type: 'thinking'; delta: string }
     | { type: 'usage' } & UsageInfo
-    | { type: 'tool_call_result'; toolCallId: string; name: string; mutating: false; result: any }
+    | { type: 'tool_call_result'; toolCallId: string; name: string; args?: any; mutating: false; result: any }
     | { type: 'tool_call_pending'; toolCallId: string; name: string; args: any }
     | { type: 'tool_call_client_required'; toolCallId: string; name: string; args: any; mutating: boolean; interactive: boolean }
     | { type: 'done'; sessionId: string }
