@@ -12,7 +12,7 @@ import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
 import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js';
 import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
 import type { ProviderAdapter } from '@/services/ai/providerAdapters/types.js';
-import { PersonalProviderError, personalIdOf, resolveUsable } from '@/services/ai/personalProviders.js';
+import { PERSONAL_PREFIX, PersonalProviderError, personalIdOf, resolveUsable } from '@/services/ai/personalProviders.js';
 import {
     SERVER_ORCHESTRATED_PROVIDERS, getProviderApiKey, resolveProvider,
     type AiProviderId, type ReasoningEffort,
@@ -128,12 +128,13 @@ async function pumpToSse(res: Response, gen: AsyncGenerator<any>) {
     }
 }
 
+// `provider` : un identifiant de l'org (≤ 32) ou `personal:<id>` (15 §12.5 ; id ≤ 200).
 const choiceSchema = {
-    provider: z.string().max(32).optional(),
+    provider: z.string().max(PERSONAL_PREFIX.length + 200).optional(),
     reasoningEffort: z.string().max(16).optional(),
 };
 
-const startTurnSchema = z.object({
+export const startTurnSchema = z.object({
     sessionId: z.string().optional(),
     message: z.string().min(1),
     ...choiceSchema,

@@ -102,11 +102,15 @@ const pickDefault = (providers: NormalizedAiConfig['providers'], wanted: unknown
     return AI_PROVIDER_IDS.find(id => providers[id]?.enabled) ?? 'local';
 };
 
-/** Lecture tolérante de `personalProviders` : types inconnus ignorés ; absent ou illisible = pas de restriction. */
+/**
+ * Lecture tolérante de `personalProviders` : types inconnus ignorés ; objet absent = pas de restriction ;
+ * `allowedKinds` PRÉSENT mais illisible (pas un tableau) = aucun type (jamais « tout permis » sur une valeur corrompue).
+ */
 export function normalizePersonalProviders(raw: unknown): PersonalProvidersConfig | undefined {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
     const kinds = (raw as { allowedKinds?: unknown }).allowedKinds;
-    if (!Array.isArray(kinds)) return undefined;
+    if (kinds === undefined) return undefined;
+    if (!Array.isArray(kinds)) return { allowedKinds: [] };
     const allowedKinds = [...new Set(kinds.filter(isPersonalProviderKind))];
     return { allowedKinds };
 }
