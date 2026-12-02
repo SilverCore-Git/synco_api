@@ -154,3 +154,52 @@ describe('erreurs', () => {
         }
     });
 });
+
+describe('revue sécurité L17-anthropic (m3) et raisonnement signé', () => {
+    test('error.type : liste fermée, jamais le texte du fournisseur — échoue sans safeErrorType', async () => {
+        const fetchImpl = (async () => new Response(JSON.stringify({ error: { type: `sk-ant-RECOPIE-${KEY}` } }), { status: 400 })) as unknown as typeof fetch;
+        const err = await collect(createAnthropicAdapter({ fetchImpl, sleep: async () => {} }).createCompletion(params())).catch((e) => e);
+        expect(err).toBeInstanceOf(AnthropicApiError);
+        expect(err.errorType).toBe('unknown');
+        expect(err.message).not.toContain(KEY);
+        const ok = (async () => new Response(JSON.stringify({ error: { type: 'authentication_error' } }), { status: 401 })) as unknown as typeof fetch;
+        const e2 = await collect(createAnthropicAdapter({ fetchImpl: ok }).createCompletion(params())).catch((e) => e);
+        expect(e2.errorType).toBe('authentication_error');
+    });
+
+    test('tampon SSE borné : une ligne sans fin au-delà de 1 Mio est refusée — échoue sans la borne', async () => {
+        const huge = `data: ${'x'.repeat(2 * 1024 * 1024)}`;
+        const fetchImpl = (async () => new Response(streamOf(huge, 64 * 1024), { status: 200 })) as unknown as typeof fetch;
+        const err = await collect(createAnthropicAdapter({ fetchImpl }).createCompletion(params())).catch((e) => e);
+        expect(err).toBeInstanceOf(AnthropicApiError);
+        expect(err.errorType).toBe('stream_too_large');
+    });
+
+    test('blocs thinking signés du tour d\'outils renvoyés tels quels avant le tool_use — échoue sans la conservation', async () => {
+        const fetchImpl = (async () => new Response(streamOf(sse(
+            { type: 'message_start', message: { usage: { input_tokens: 1 } } },
+            { type: 'content_block_start', index: 0, content_block: { type: 'thinking' } },
+            { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'je vois' } },
+            { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'SIG-OPAQUE==' } },
+            { type: 'content_block_stop', index: 0 },
+            { type: 'content_block_start', index: 1, content_block: { type: 'redacted_thinking', data: 'ENC' } },
+            { type: 'content_block_stop', index: 1 },
+            { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'toolu_SIGTEST', name: 'list_spaces' } },
+            { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '{}' } },
+            { type: 'content_block_stop', index: 2 },
+            { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+            { type: 'message_stop' },
+        )), { status: 200 })) as unknown as typeof fetch;
+        await collect(createAnthropicAdapter({ fetchImpl }).createCompletion(params()));
+        const wire = toAnthropicMessages([
+            msg({ role: 'user', content: 'a' }),
+            msg({ role: 'assistant', toolCalls: [{ id: 'toolu_SIGTEST', name: 'list_spaces', arguments: {}, category: 'server', mutating: false, status: 'done' }] }),
+        ]);
+        const blocks = wire[1].content as any[];
+        expect(blocks[0]).toEqual({ type: 'thinking', thinking: 'je vois', signature: 'SIG-OPAQUE==' });
+        expect(blocks[1]).toEqual({ type: 'redacted_thinking', data: 'ENC' });
+        expect(blocks[2].type).toBe('tool_use');
+        const other = toAnthropicMessages([msg({ role: 'assistant', toolCalls: [{ id: 'toolu_AUTRE', name: 'n', arguments: {}, category: 'server', mutating: false, status: 'done' }] })]);
+        expect((other[0].content as any[])).toHaveLength(1);
+    });
+});
