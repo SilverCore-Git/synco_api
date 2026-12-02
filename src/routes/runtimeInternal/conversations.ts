@@ -28,6 +28,7 @@ import { ID_PATTERN } from '@/services/aiRuntime/conversationValidation.js';
 import { inboxFrameSchema } from '@/services/aiRuntime/conversationValidation.js';
 import { executeServerTool } from '@/services/aiRuntime/conversationTools.js';
 import { buildVersionedManifest } from '@/services/ai/toolManifest.js';
+import { withConfigTool } from '@/services/aiRuntime/actionPlanConfig.js';
 import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import { PUSH_STATUS } from '@/services/aiRuntime/conversationState.js';
 import { WEB_TOOL_NAMES, memberNamesForGuard, webAllowedFor } from '@/services/aiRuntime/webAccessService.js';
@@ -169,7 +170,9 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
         // Manifeste versionné `{ version, tools }` (le worker lit aussi l'ancien tableau), sans les outils `device_only`.
         // `web_search` / `web_fetch` seulement si `webAllowed` (12 §11.2 ; la version reste celle du manifeste complet).
         const webAllowed = await webAllowedFor(ctx, conv.session.orgId, conv.session.userId);
-        const manifest = buildVersionedManifest(await ctx.deps.listTools(), { forRuntime: true });
+        const tools = await ctx.deps.listTools();
+        // L17-conf : `change_org_settings` (`device_only`) y figure, pour que les kinds de configuration soient proposables.
+        const manifest = withConfigTool(buildVersionedManifest(tools, { forRuntime: true }), tools);
         res.json(webAllowed ? manifest : { ...manifest, tools: manifest.tools.filter((t) => !WEB_TOOL_NAMES.includes(t.name)) });
     });
 
@@ -209,6 +212,8 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
         const body = createPlanSchema.safeParse(getRuntimeContext(req).body);
         if (!body.success) return sendRuntimeError(res, 'invalid_body');
         const r = await createPlan(ctx, getRuntimeContext(req).runtimeId, conv, body.data);
+        // 12 §4.2 bis : `n` de la première action de configuration refusée (permission absente).
+        if (!r.ok && 'n' in r) return void res.status(403).json({ error: r.code, n: r.n });
         if (!r.ok) return sendL03Error(res, r.code);
         res.status(201).json(r.value);
     });
