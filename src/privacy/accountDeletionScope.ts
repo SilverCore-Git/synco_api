@@ -116,6 +116,12 @@ export const SUBJECT_COLUMNS: Readonly<Partial<Record<ModelName, Readonly<Record
     AiMemoryEntry: { userId: explicit },
     AiMemoryCounter: { userId: explicit },
     AiFeatureOptIn: { userId: explicit },
+    // L17-model+byok (07 §13, §14) : sans @relation vers User, effacés par deletePersonalProvidersOf (accountDeletion.ts)
+    AiPersonalProvider: {
+        userId: explicit,
+        blockedBy: kept("Administrateur qui a bloqué la ligne d'un autre membre ; part avec la ligne"),
+    },
+    AiModelGrant: { userId: explicit },
     AiFeaturePolicyEvent: {
         actorId: kept("Journal des politiques d'organisation : 1 an (PC48, C2 §9)"),
         userId: kept("Journal des politiques d'organisation : 1 an (PC48, C2 §9)"),

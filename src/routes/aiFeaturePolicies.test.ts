@@ -75,6 +75,9 @@ describe('GET /feature-policies', () => {
             ['runtime_mode', 'all', 3, 0, null, null], // aiConfig {} : « tous » (members absent), sans ligne
             ['tool_auto_accept', 'all', 3, 3, null, null],
             ['web_access', 'none', 0, 0, null, null], // L00i, PC92 : fermé par défaut
+            ['subagents', 'none', 0, 0, null, null], // L17 (PC146) : fermées par défaut
+            ['agent_memory', 'none', 0, 0, null, null],
+            ['personal_ai_providers', 'none', 0, 0, null, null],
         ]);
     });
 
@@ -167,7 +170,7 @@ describe('PUT /feature-policies/:feature', () => {
     test('404 : fonctionnalité hors liste ; 409 feature_reserved : fonctionnalité réservée, rien d\'écrit (PC42)', async () => {
         expect(await call(url('/inconnue'), 'PUT', as(W.A), { mode: 'all' })).toEqual({ status: 404, body: { error: 'not_found' } });
         expect(await call(url('/me'), 'PUT', as(W.A), { mode: 'all' })).toEqual({ status: 404, body: { error: 'not_found' } });
-        for (const f of ['subagents', 'agent_memory', 'runtime_transcription', 'rich_push']) {
+        for (const f of ['runtime_transcription', 'rich_push']) {
             expect(await call(url(`/${f}`), 'PUT', as(W.A), { mode: 'all' })).toEqual({ status: 409, body: { error: 'feature_reserved' } });
         }
         expect(fake.rows('aiFeaturePolicy')).toHaveLength(0);
@@ -256,7 +259,7 @@ describe('membres', () => {
     });
 
     test('404 : fonctionnalité inconnue ou réservée (aucun écran, aucune liste)', async () => {
-        for (const f of ['inconnue', 'subagents']) {
+        for (const f of ['inconnue', 'rich_push']) {
             expect((await call(url(`/${f}/members`), 'GET', as(W.A))).status).toBe(404);
             expect((await call(url(`/${f}/members`), 'POST', as(W.A), { userIds: [W.B] })).status).toBe(404);
             expect((await call(url(`/${f}/members/remove`), 'POST', as(W.A), { userIds: [W.B] })).status).toBe(404);
@@ -295,6 +298,9 @@ describe('/me et opt-in', () => {
             { feature: 'runtime_mode', allowed: false, enabled: false, warningVersion: null },
             { feature: 'tool_auto_accept', allowed: true, enabled: true, warningVersion: null },
             { feature: 'web_access', allowed: false, enabled: false, warningVersion: WEB_ACCESS_WARNING_VERSION, provider: null },
+            { feature: 'subagents', allowed: false, enabled: false, warningVersion: null },
+            { feature: 'agent_memory', allowed: false, enabled: false, warningVersion: null },
+            { feature: 'personal_ai_providers', allowed: false, enabled: false, warningVersion: null },
         ]);
     });
 
@@ -318,7 +324,7 @@ describe('/me et opt-in', () => {
     });
 
     test('opt-in : 404 pour toute fonctionnalité sauf autonomous_mode (PUT et DELETE), réservées comprises', async () => {
-        for (const f of ['runtime_mode', 'tool_auto_accept', 'subagents', 'inconnue']) {
+        for (const f of ['runtime_mode', 'tool_auto_accept', 'subagents', 'agent_memory', 'personal_ai_providers', 'inconnue']) {
             expect(await call(url(`/me/${f}/opt-in`), 'PUT', as(W.B), { warningVersion: 1 })).toEqual({ status: 404, body: { error: 'not_found' } });
             expect(await call(url(`/me/${f}/opt-in`), 'DELETE', as(W.B))).toEqual({ status: 404, body: { error: 'not_found' } });
         }

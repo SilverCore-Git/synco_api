@@ -43,10 +43,10 @@ function anchorsOf(entry: DataType): RetentionAnchor[] {
 }
 
 describe('catalogue : forme', () => {
-    test('77 types : 61 en base (§2.1 à §2.6, puis 75 pour les artefacts, 76 et 77 pour la mémoire), 16 hors base (§2.7)', () => {
-        expect(entries.length).toBe(77);
-        // Les refs 76 et 77 (mémoire, L17-mem-api) suivent les délégations : l'ordre du tableau n'est plus celui des refs.
-        expect(entries.map((entry) => entry.ref).sort((a, b) => a - b)).toEqual(Array.from({ length: 77 }, (_, i) => i + 1));
+    test('79 types : 63 en base (§2.1 à §2.6, 75 artefacts, 76-77 mémoire, 78-79 fournisseurs personnels et accords), 16 hors base (§2.7)', () => {
+        expect(entries.length).toBe(79);
+        // Refs 76-77 (L17-mem-api) et 78-79 (L17-model+byok) : l'ordre du tableau n'est plus celui des refs.
+        expect(entries.map((entry) => entry.ref).sort((a, b) => a - b)).toEqual(Array.from({ length: 79 }, (_, i) => i + 1));
         expect(entries.filter((entry) => entry.theme === 'outside').map((entry) => entry.ref)).toEqual(
             Array.from({ length: 16 }, (_, i) => i + 59),
         );

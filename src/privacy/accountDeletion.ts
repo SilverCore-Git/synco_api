@@ -1,5 +1,6 @@
 import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 import type { Db } from '@/services/aiRuntime/conversationDeps.js';
+import { deletePersonalProvidersOf } from '@/services/ai/personalProviders.js';
 import { deleteUserPolicyRows } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import { deleteMemoryOfUser } from '@/services/ai/memory/memoryLifecycle.js';
 import { subjectHash } from './subjectHash.js';
@@ -162,6 +163,7 @@ async function deleteLocalRows(db: Db, userId: string): Promise<void> {
         await tx.adminGrant.deleteMany({ where: { userId } });
         await tx.moderatorGrant.deleteMany({ where: { userId } });
         await tx.privacyGrant.deleteMany({ where: { userId } });
+        await deletePersonalProvidersOf(tx, undefined, userId); // L17-model+byok : fournisseurs personnels et accords (PC145, PC151)
         await deleteUserPolicyRows(tx, userId);
         // Mémoire de l'agent (15 §4.6) : souvenirs et clés de la personne, dans toutes ses orgs.
         await deleteMemoryOfUser(tx, userId);

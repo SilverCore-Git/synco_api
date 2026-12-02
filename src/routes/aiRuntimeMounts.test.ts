@@ -70,6 +70,22 @@ const USER_SPEC: Record<keyof AiRuntimeUserRouters, { owner: string; prefix: str
         prefix: '/api/orgs/o1/ai/memory',
         routes: [['get', '/key'], ['post', '/key'], ['get', '/entries'], ['put', '/entries/:id'], ['post', '/entries/:id/keep'], ['delete', '/entries/:id'], ['delete', '/']],
     },
+    personalProviders: {
+        owner: 'L17:aiPersonalProviders',
+        prefix: '/api/orgs/o1/ai/personal-providers',
+        routes: [
+            ['get', '/'], ['post', '/'], ['get', '/admin'], ['get', '/:id/secret'], ['patch', '/:id'], ['delete', '/:id'],
+            ['post', '/:id/block'], ['post', '/:id/unblock'],
+        ],
+    },
+    modelGrants: {
+        owner: 'L17:aiModelGrants',
+        prefix: '/api/orgs/o1/ai',
+        routes: [
+            ['post', '/sessions/:sessionId/model-grants'], ['delete', '/sessions/:sessionId/model-grants/:id'],
+            ['get', '/model-grants'], ['delete', '/model-grants/:id'],
+        ],
+    },
     tickets: {
         owner: 'L02:aiRuntimeTickets',
         prefix: '/api/orgs/o1/ai',
@@ -107,6 +123,10 @@ const CHANNEL_SPEC: Record<keyof RuntimeInternalRouters, { owner: string; routes
     memory: {
         owner: 'L17:runtimeInternal/memory',
         routes: [['get', '/conversations/:sessionId/memory']],
+    },
+    modelGrants: {
+        owner: 'L17:runtimeInternal/modelGrants',
+        routes: [['get', '/conversations/:sessionId/model-grants'], ['post', '/conversations/:sessionId/model-grants/:id/consume']],
     },
     e2ee: {
         owner: 'L03:runtimeInternal/e2ee',
@@ -156,6 +176,8 @@ function userProbes(): AiRuntimeUserRouters {
         policies: probe(USER_SPEC.policies.owner, USER_SPEC.policies.routes),
         plans: probe(USER_SPEC.plans.owner, USER_SPEC.plans.routes),
         memory: probe(USER_SPEC.memory.owner, USER_SPEC.memory.routes),
+        personalProviders: probe(USER_SPEC.personalProviders.owner, USER_SPEC.personalProviders.routes),
+        modelGrants: probe(USER_SPEC.modelGrants.owner, USER_SPEC.modelGrants.routes),
         tickets: probe(USER_SPEC.tickets.owner, USER_SPEC.tickets.routes),
     };
 }
@@ -167,6 +189,7 @@ function channelProbes(): RuntimeInternalRouters {
         conversations: probe(CHANNEL_SPEC.conversations.owner, CHANNEL_SPEC.conversations.routes),
         e2ee: probe(CHANNEL_SPEC.e2ee.owner, CHANNEL_SPEC.e2ee.routes),
         memory: probe(CHANNEL_SPEC.memory.owner, CHANNEL_SPEC.memory.routes),
+        modelGrants: probe(CHANNEL_SPEC.modelGrants.owner, CHANNEL_SPEC.modelGrants.routes),
     };
 }
 

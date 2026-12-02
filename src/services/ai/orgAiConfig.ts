@@ -12,10 +12,26 @@ export const KEYED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mi
 
 export interface AiProviderEntry {
     enabled: boolean;
+    /** Palier `main` (15 §6.3) : le modèle habituel, obligatoire comme avant. */
     modelId?: string;
+    /** Palier `light` (facultatif ; absent = `main`). */
+    lightModelId?: string;
+    /** Palier `strong` (facultatif ; absent = `main`). */
+    strongModelId?: string;
     endpointUrl?: string;
     gatewayUrl?: string;
     hasApiKey?: boolean;
+}
+
+/** Types de fournisseur qu'un membre peut ajouter lui-même (15 §12.2) : jamais `local`, qui n'a rien à ajouter. */
+export const PERSONAL_PROVIDER_KINDS = ['openai', 'mistral', 'gemini', 'custom', 'gateway'] as const;
+export type PersonalProviderKind = (typeof PERSONAL_PROVIDER_KINDS)[number];
+export const isPersonalProviderKind = (v: unknown): v is PersonalProviderKind =>
+    typeof v === 'string' && (PERSONAL_PROVIDER_KINDS as readonly string[]).includes(v);
+
+/** `aiConfig.personalProviders` : types permis par l'admin ; absent = les cinq (15 §12.2). */
+export interface PersonalProvidersConfig {
+    allowedKinds?: PersonalProviderKind[];
 }
 
 export interface NormalizedAiConfig {
@@ -24,6 +40,8 @@ export interface NormalizedAiConfig {
     providers: Partial<Record<AiProviderId, AiProviderEntry>>;
     /** Politique du mode runtime (synco_ai_runtime/docs/plan/07 §6), forme de runtimePolicy.ts ; absente = désactivé. */
     runtime?: StoredOrgRuntimePolicy;
+    /** Fournisseurs personnels (15 §12.2) ; absent = tous les types. Conservé comme `runtime`. */
+    personalProviders?: PersonalProvidersConfig;
 }
 
 export type ProviderKeys = Partial<Record<AiProviderId, string>>;
@@ -63,13 +81,17 @@ export function canonicalGatewayUrl(raw: string): string | null {
 const str = (v: unknown, max = MAX_FIELD): string | undefined =>
     typeof v === 'string' && v.length > 0 ? v.slice(0, max) : undefined;
 
-const cleanEntry = (raw: any): AiProviderEntry => {
+export const cleanEntry = (raw: any): AiProviderEntry => {
     const entry: AiProviderEntry = { enabled: raw?.enabled === true };
     const modelId = str(raw?.modelId);
     const endpointUrl = str(raw?.endpointUrl);
     const rawGateway = str(raw?.gatewayUrl);
     const gatewayUrl = rawGateway && (canonicalGatewayUrl(rawGateway) ?? undefined);
+    const lightModelId = str(raw?.lightModelId);
+    const strongModelId = str(raw?.strongModelId);
     if (modelId) entry.modelId = modelId;
+    if (lightModelId) entry.lightModelId = lightModelId;
+    if (strongModelId) entry.strongModelId = strongModelId;
     if (endpointUrl) entry.endpointUrl = endpointUrl;
     if (gatewayUrl) entry.gatewayUrl = gatewayUrl;
     return entry;
@@ -78,6 +100,37 @@ const cleanEntry = (raw: any): AiProviderEntry => {
 const pickDefault = (providers: NormalizedAiConfig['providers'], wanted: unknown): AiProviderId => {
     if (isProviderId(wanted) && providers[wanted]?.enabled) return wanted;
     return AI_PROVIDER_IDS.find(id => providers[id]?.enabled) ?? 'local';
+};
+
+/**
+ * Lecture tolérante de `personalProviders` : types inconnus ignorés ; objet absent = pas de restriction ;
+ * `allowedKinds` PRÉSENT mais illisible (pas un tableau) = aucun type (jamais « tout permis » sur une valeur corrompue).
+ */
+export function normalizePersonalProviders(raw: unknown): PersonalProvidersConfig | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const kinds = (raw as { allowedKinds?: unknown }).allowedKinds;
+    if (kinds === undefined) return undefined;
+    if (!Array.isArray(kinds)) return { allowedKinds: [] };
+    const allowedKinds = [...new Set(kinds.filter(isPersonalProviderKind))];
+    return { allowedKinds };
+}
+
+/** Types qu'un membre peut ajouter dans cette org (absent = les cinq). */
+export const allowedPersonalKinds = (cfg: NormalizedAiConfig): readonly PersonalProviderKind[] =>
+    cfg.personalProviders?.allowedKinds ?? PERSONAL_PROVIDER_KINDS;
+
+export type ModelTier = 'light' | 'main' | 'strong';
+
+/** Modèles des trois paliers d'une entrée : `light` et `strong` absents valent `main` (15 §6.3). */
+export function tierModels(entry: Pick<AiProviderEntry, 'modelId' | 'lightModelId' | 'strongModelId'> | undefined): Record<ModelTier, string | undefined> {
+    const main = entry?.modelId;
+    return { light: entry?.lightModelId ?? main, main, strong: entry?.strongModelId ?? main };
+}
+
+/** Ensemble des modèles autorisés d'une entrée (dédoublonné), jamais un nom hors liste de l'admin. */
+export const allowedModelIds = (entry: AiProviderEntry | undefined): string[] => {
+    const t = tierModels(entry);
+    return [...new Set([t.light, t.main, t.strong].filter((m): m is string => !!m))];
 };
 
 /** true si la config stockée est encore au format historique (un seul provider, une seule clé). */
@@ -94,7 +147,12 @@ export function normalizeAiConfig(raw: any): NormalizedAiConfig {
     // La sous-clé `runtime` (L02) est conservée quel que soit le format, sinon elle serait perdue
     // au premier enregistrement de la config.
     const runtime = normalizeStoredRuntimePolicy(raw?.runtime);
-    const withRuntime = (cfg: NormalizedAiConfig): NormalizedAiConfig => (runtime ? { ...cfg, runtime } : cfg);
+    const personalProviders = normalizePersonalProviders(raw?.personalProviders);
+    const withRuntime = (cfg: NormalizedAiConfig): NormalizedAiConfig => ({
+        ...cfg,
+        ...(runtime && { runtime }),
+        ...(personalProviders && { personalProviders }),
+    });
 
     if (isLegacyAiConfig(raw)) {
         const provider: AiProviderId = isProviderId(raw?.provider) ? raw.provider : 'local';
@@ -157,6 +215,8 @@ export function getProviderApiKey(
 }
 
 export interface AiConfigUpdate {
+    /** Configuration normalisée écrite : sert à effacer les accords `always` devenus caducs (PC151), dans la même transaction. */
+    normalized: NormalizedAiConfig;
     /** Valeur à écrire dans activeModules.aiConfig (v2 + champs à plat du provider par défaut). */
     storedConfig: Record<string, unknown>;
     /** Nouveau contenu de aiProviderKeys (JSON chiffré par prisma-field-encryption). */
@@ -181,6 +241,7 @@ const toStored = (cfg: NormalizedAiConfig, keys: ProviderKeys): Record<string, u
         ...(def?.gatewayUrl && { gatewayUrl: def.gatewayUrl }),
         hasApiKey: !!keys[cfg.defaultProvider],
         ...(cfg.runtime && { runtime: cfg.runtime }),
+        ...(cfg.personalProviders && { personalProviders: cfg.personalProviders }),
     };
 };
 
@@ -215,6 +276,13 @@ export function applyAiConfigUpdate(
         if (storedRuntime) cfg = { ...cfg, runtime: storedRuntime };
     }
 
+    // Même règle pour `personalProviders` (15 §12.2) : un client ancien qui renvoie aiConfig sans le champ ne
+    // l'efface pas ; seul `personalProviders: null` explicite le retire.
+    if (incoming?.personalProviders === undefined && !cfg.personalProviders) {
+        const stored = normalizePersonalProviders(current.activeModulesAiConfig?.personalProviders);
+        if (stored) cfg = { ...cfg, personalProviders: stored };
+    }
+
     if (isLegacyAiConfig(current.activeModulesAiConfig) && current.aiApiKey) {
         const legacy = normalizeAiConfig(current.activeModulesAiConfig).defaultProvider;
         if (!keys[legacy]) keys[legacy] = current.aiApiKey;
@@ -229,6 +297,7 @@ export function applyAiConfigUpdate(
     // Les providers absents du payload gardent aussi leur clé.
 
     return {
+        normalized: cfg,
         storedConfig: toStored(cfg, keys),
         providerKeysJson: Object.keys(keys).length ? JSON.stringify(keys) : null,
     };

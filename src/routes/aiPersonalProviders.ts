@@ -1,0 +1,200 @@
+import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
+import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { errorTag } from '@/services/aiRuntime/conversationResult.js';
+import {
+    PersonalProviderError,
+    adminList,
+    block,
+    create,
+    listMine,
+    remove,
+    secret,
+    unblock,
+    update,
+} from '@/services/ai/personalProviders.js';
+import type { PermissionResult } from '@/utils/getPermission.js';
+
+/**
+ * Fournisseurs IA personnels (synco_ai_runtime/docs/plan/15 §12, 07 §13, PC138, PC143 à PC145).
+ *
+ * Monté sur `/api/orgs/:orgId/ai/personal-providers` (aiRuntimeMounts.ts, après le garde d'appartenance d'aiChat.ts).
+ *
+ *   GET    /                    membre   ses lignes, sans clé : { providers: [{ id, kind, label, config, hasApiKey, state, … }] }
+ *   POST   /                    membre   { kind, label, config, apiKey?, warningVersion } → 201
+ *   GET    /admin               admin    ?cursor&memberId&kind → { items, next } (50 par page, jamais la clé, aucune date d'usage)
+ *   POST   /:id/block|unblock   admin    204 ; journal provider_blocked / provider_unblocked ; clé effacée au blocage (PC145)
+ *   GET    /:id/secret          membre   `custom` seulement, Cache-Control: no-store ; refus si bloqué ou retiré
+ *   PATCH  /:id, DELETE /:id    membre   propriétaire de la ligne
+ *
+ * Admin = propriétaire de l'org ou `ORG_AI`. `/admin` est déclaré avant `/:id` : le segment fixe prime.
+ */
+
+const isAdmin = (perm: PermissionResult | null): boolean => !!perm && (perm.isOwner || perm.permissions['ORG_AI'] === true);
+
+const ID = /^[A-Za-z0-9_:.@+-]{1,200}$/;
+const createBody = z.object({
+    kind: z.string().max(20),
+    label: z.string().max(200),
+    config: z.record(z.string(), z.unknown()),
+    apiKey: z.string().max(4096).nullable().optional(),
+    warningVersion: z.number().int(),
+}).strict();
+const patchBody = z.object({
+    label: z.string().max(200).optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
+    apiKey: z.string().max(4096).nullable().optional(),
+    warningVersion: z.number().int().optional(),
+}).strict();
+const adminQuery = z.object({
+    cursor: z.string().regex(ID).optional(),
+    memberId: z.string().regex(ID).optional(),
+    kind: z.enum(['openai', 'mistral', 'gemini', 'custom', 'gateway']).optional(),
+});
+
+const flat = (query: Request['query']): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(query).map(([k, v]) => [k, typeof v === 'string' ? v : v === undefined ? undefined : null]));
+
+/** Informe le membre en direct (état de sa ligne) ; ne lève jamais. */
+async function emitState(userId: string, payload: { orgId: string; id: string; state: 'blocked' | 'active' }): Promise<void> {
+    try {
+        const { io } = await import('@/websocket/ws.js');
+        io.to(`user:${userId}`).emit('ai:personal-provider-state', payload);
+    } catch (error) {
+        console.error('[aiPersonalProviders] état non émis:', errorTag(error));
+    }
+}
+
+export function createAiPersonalProvidersRouter(
+    deps: ConversationDeps = defaultConversationDeps,
+    notify: typeof emitState = emitState,
+): Router {
+    const router = Router({ mergeParams: true });
+    const orgOf = (req: Request): string => String(req.params.orgId);
+    const userOf = (req: Request): string => req.user!.sub;
+
+    const fail = (res: Response, route: string, error: unknown): void => {
+        if (error instanceof PersonalProviderError) {
+            res.status(error.status).json({ error: error.code });
+            return;
+        }
+        console.error(`[aiPersonalProviders] ${route}:`, errorTag(error));
+        if (!res.headersSent) res.status(500).json({ error: 'internal' });
+    };
+
+    /** Membre de l'org (le routeur d'IA l'exige déjà ; relu ici pour ne pas dépendre de l'ordre de montage). */
+    const member = async (req: Request, res: Response): Promise<PermissionResult | null> => {
+        const perm = await deps.getPermission(userOf(req), { orgId: orgOf(req) });
+        if (!perm) res.status(403).json({ error: 'forbidden' });
+        return perm;
+    };
+    const admin = async (req: Request, res: Response): Promise<boolean> => {
+        const perm = await member(req, res);
+        if (!perm) return false;
+        if (!isAdmin(perm)) {
+            res.status(403).json({ error: 'forbidden' });
+            return false;
+        }
+        return true;
+    };
+
+    router.get('/', async (req, res) => {
+        try {
+            if (!(await member(req, res))) return;
+            res.json({ providers: await listMine(await deps.db(), orgOf(req), userOf(req)) });
+        } catch (error) {
+            fail(res, 'GET /', error);
+        }
+    });
+
+    router.post('/', async (req, res) => {
+        try {
+            if (!(await member(req, res))) return;
+            const body = createBody.safeParse(req.body);
+            if (!body.success) return void res.status(400).json({ error: 'invalid_body' });
+            const view = await create(await deps.db(), orgOf(req), userOf(req), body.data, deps.now());
+            res.status(201).json(view);
+        } catch (error) {
+            fail(res, 'POST /', error);
+        }
+    });
+
+    router.get('/admin', async (req, res) => {
+        try {
+            if (!(await admin(req, res))) return;
+            const query = adminQuery.safeParse(flat(req.query));
+            if (!query.success) return void res.status(400).json({ error: 'invalid_body' });
+            res.json(await adminList(await deps.db(), orgOf(req), query.data));
+        } catch (error) {
+            fail(res, 'GET /admin', error);
+        }
+    });
+
+    router.get('/:id/secret', async (req, res) => {
+        try {
+            if (!(await member(req, res))) return;
+            const id = String(req.params.id);
+            if (!ID.test(id)) return void res.status(404).json({ error: 'not_found' });
+            const r = await secret(await deps.db(), orgOf(req), userOf(req), id, deps.now());
+            res.setHeader('Cache-Control', 'no-store');
+            res.json(r);
+        } catch (error) {
+            fail(res, 'GET /:id/secret', error);
+        }
+    });
+
+    router.patch('/:id', async (req, res) => {
+        try {
+            if (!(await member(req, res))) return;
+            const id = String(req.params.id);
+            if (!ID.test(id)) return void res.status(404).json({ error: 'not_found' });
+            const body = patchBody.safeParse(req.body);
+            if (!body.success) return void res.status(400).json({ error: 'invalid_body' });
+            res.json(await update(await deps.db(), orgOf(req), userOf(req), id, body.data, deps.now()));
+        } catch (error) {
+            fail(res, 'PATCH /:id', error);
+        }
+    });
+
+    router.delete('/:id', async (req, res) => {
+        try {
+            if (!(await member(req, res))) return;
+            const id = String(req.params.id);
+            if (!ID.test(id)) return void res.status(404).json({ error: 'not_found' });
+            await remove(await deps.db(), orgOf(req), userOf(req), id);
+            res.status(204).end();
+        } catch (error) {
+            fail(res, 'DELETE /:id', error);
+        }
+    });
+
+    router.post('/:id/block', async (req, res) => {
+        try {
+            if (!(await admin(req, res))) return;
+            const id = String(req.params.id);
+            if (!ID.test(id)) return void res.status(404).json({ error: 'not_found' });
+            const memberId = await block(await deps.db(), orgOf(req), id, userOf(req), deps.now());
+            await notify(memberId, { orgId: orgOf(req), id, state: 'blocked' });
+            res.status(204).end();
+        } catch (error) {
+            fail(res, 'POST /:id/block', error);
+        }
+    });
+
+    router.post('/:id/unblock', async (req, res) => {
+        try {
+            if (!(await admin(req, res))) return;
+            const id = String(req.params.id);
+            if (!ID.test(id)) return void res.status(404).json({ error: 'not_found' });
+            const memberId = await unblock(await deps.db(), orgOf(req), id, userOf(req));
+            await notify(memberId, { orgId: orgOf(req), id, state: 'active' });
+            res.status(204).end();
+        } catch (error) {
+            fail(res, 'POST /:id/unblock', error);
+        }
+    });
+
+    return router;
+}
+
+export default createAiPersonalProvidersRouter();

@@ -4,10 +4,14 @@
  */
 
 /** Fonctionnalités actives en v1 : seules celles-ci ont une politique lisible et modifiable. */
-export const ACTIVE_FEATURES = ['autonomous_mode', 'runtime_mode', 'tool_auto_accept', 'web_access'] as const;
+export const ACTIVE_FEATURES = [
+    'autonomous_mode', 'runtime_mode', 'tool_auto_accept', 'web_access',
+    // L17-model+byok (PC146) : fermées par défaut, sans opt-in (« activé » suit « autorisé »)
+    'subagents', 'agent_memory', 'personal_ai_providers',
+] as const;
 
 /** Réservées (PC42) : ni écran ni écriture, `PUT` → `409 feature_reserved`. */
-export const RESERVED_FEATURES = ['subagents', 'agent_memory', 'runtime_transcription', 'rich_push'] as const;
+export const RESERVED_FEATURES = ['runtime_transcription', 'rich_push'] as const;
 
 export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 export type ReservedFeature = (typeof RESERVED_FEATURES)[number];
@@ -42,6 +46,15 @@ export const warningVersionOf = (feature: string): number | null =>
 
 /** Retrait de l'accès web (12 §11.4) : trame du flux et notification. */
 export const WEB_ACCESS_FEATURE = 'web_access';
+
+/**
+ * Version courante de l'avertissement d'un fournisseur IA personnel (15 §12.4) : acceptée à l'ajout, portée par
+ * la ligne `AiPersonalProvider` ; une version plus récente redemande l'acceptation avant le prochain usage.
+ */
+export const PERSONAL_PROVIDER_WARNING_VERSION = 1;
+
+/** Au plus 5 fournisseurs personnels par membre et par org (15 §12.3). */
+export const PERSONAL_PROVIDER_LIMIT = 5;
 
 /** Liste `list` : au plus 1 000 membres par politique (PC30). */
 export const FEATURE_LIST_MAX_MEMBERS = 1000;
