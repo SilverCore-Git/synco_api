@@ -5,7 +5,9 @@ import { W, seedWorld } from '@/services/aiRuntime/conversationFixtures.js';
 import { PERSONAL_PROVIDER_WARNING_VERSION } from '@/services/aiRuntime/featurePolicyContract.js';
 import { createAiFeaturePoliciesRouter } from './aiFeaturePolicies.js';
 import { createAiPersonalProvidersRouter } from './aiPersonalProviders.js';
-import { resolveUsable, deletePersonalProvidersOf } from '@/services/ai/personalProviders.js';
+import { resolveUsable, deletePersonalProvidersOf, withdrawDisallowedKinds } from '@/services/ai/personalProviders.js';
+import { normalizeAiConfig } from '@/services/ai/orgAiConfig.js';
+import { startTurnSchema } from './aiChat.js';
 
 // Fournisseurs IA personnels (15 §12, 07 §13, PC138, PC143-PC145). Sans base (FakeDb). Chaque garde de sécurité a son test ;
 // le commentaire « échoue sans » dit quelle protection le test verrouille.
@@ -337,5 +339,94 @@ describe('usage (régime server) : resolveUsable et effacement', () => {
         await deletePersonalProvidersOf(fake.asDb(), undefined, W.B);
         expect(rowsOf()).toHaveLength(0);
         expect(fake.rows('aiModelGrant')).toHaveLength(0);
+    });
+});
+
+describe('un blocage survit à la suppression par le membre (I1)', () => {
+    let lineId: string;
+    beforeEach(async () => {
+        openPolicy();
+        lineId = String(((await add(W.B, customBody())).body as { id: string }).id);
+        await call(pp(`/${lineId}/block`), 'POST', as(W.A));
+    });
+
+    test('supprimer une ligne bloquée la masque sans la détruire ; ré-ajouter le même type → 403 personal_provider_blocked — échoue sans le contrôle de blocage à la création', async () => {
+        expect((await call(pp(`/${lineId}`), 'DELETE', as(W.B))).status).toBe(204);
+        const row = rowsOf().find((r) => r.id === lineId)!;
+        expect(row).toBeTruthy();
+        expect(row.blockedAt).toBeInstanceOf(Date);
+        expect(row.apiKey).toBeNull();
+        expect(((await call(pp(), 'GET', as(W.B))).body as { providers: unknown[] }).providers).toHaveLength(0);
+        expect(await add(W.B, customBody())).toEqual({ status: 403, body: { error: 'personal_provider_blocked' } });
+        expect(rowsOf().filter((r) => r.userId === W.B)).toHaveLength(1);
+        // un autre type reste permis ; la ligne bloquée reste visible de l'admin
+        expect((await add(W.B, openaiBody())).status).toBe(201);
+        const items = ((await call(pp('/admin'), 'GET', as(W.A))).body as { items: Array<{ id: string; state: string }> }).items;
+        expect(items.find((i) => i.id === lineId)?.state).toBe('blocked');
+    });
+
+    test('seul l\'admin débloque : la ligne masquée disparaît et le membre peut de nouveau ajouter ce type', async () => {
+        await call(pp(`/${lineId}`), 'DELETE', as(W.B));
+        expect((await call(pp(`/${lineId}/unblock`), 'POST', as(W.A))).status).toBe(204);
+        expect(rowsOf().find((r) => r.id === lineId)).toBeUndefined();
+        expect((await add(W.B, customBody())).status).toBe(201);
+    });
+
+    test('la ligne bloquée masquée ne compte plus dans la borne de 5', async () => {
+        await call(pp(`/${lineId}`), 'DELETE', as(W.B));
+        for (let i = 0; i < 5; i++) expect((await add(W.B, openaiBody({ label: `p${i}` }))).status).toBe(201);
+    });
+});
+
+describe('course politique / création (I2)', () => {
+    test('un retrait d\'autorisation validé pendant la création est vu DANS la transaction : refus, aucune ligne — échoue sans la relecture verrouillée', async () => {
+        openPolicy('all');
+        const policies = fake.delegate('aiFeaturePolicy');
+        const original = policies.updateMany.bind(policies);
+        let locked = 0;
+        policies.updateMany = async (args: Parameters<typeof original>[0]) => {
+            // simule la fin d'un retrait concurrent entre le contrôle initial et le verrou
+            if (!locked++) fake.rows('aiFeaturePolicy')[0].mode = 'none';
+            return original(args);
+        };
+        expect(await add(W.B, openaiBody())).toEqual({ status: 403, body: { error: 'feature_not_allowed' } });
+        expect(rowsOf()).toHaveLength(0);
+        expect(locked).toBeGreaterThan(0);
+    });
+});
+
+describe('types permis illisibles, choix personal:<id>, retrait d\'un type (m3, m4, m5)', () => {
+    test('m4 : allowedKinds présent mais illisible → aucun type (jamais « tout permis »)', async () => {
+        openPolicy();
+        expect(normalizeAiConfig({ personalProviders: { allowedKinds: 'openai' } }).personalProviders).toEqual({ allowedKinds: [] });
+        fake.rows('organization').find((o) => o.id === W.O1)!.activeModules = { ai: true, aiConfig: { personalProviders: { allowedKinds: 'openai' } } };
+        expect(await add(W.B, openaiBody())).toEqual({ status: 403, body: { error: 'personal_provider_kind' } });
+    });
+
+    test('m3 : le champ provider accepte personal:<id> (id de 25 caractères) et refuse l\'excès', () => {
+        expect(startTurnSchema.safeParse({ message: 'x', provider: `personal:${'c'.repeat(25)}` }).success).toBe(true);
+        expect(startTurnSchema.safeParse({ message: 'x', provider: `personal:${'c'.repeat(201)}` }).success).toBe(false);
+    });
+
+    test('m3 : de bout en bout sans base, personal:<id> résout la ligne du demandeur et pas celle d\'un autre membre', async () => {
+        openPolicy();
+        const id = String(((await add(W.B, openaiBody())).body as { id: string }).id);
+        const choice = startTurnSchema.parse({ message: 'x', provider: `personal:${id}` }).provider as string;
+        await expect(resolveUsable(fake.asDb(), W.O1, W.B, choice.slice('personal:'.length), fake.now())).resolves.toMatchObject({ kind: 'openai', apiKey: SECRET });
+        await expect(resolveUsable(fake.asDb(), W.O1, 'user-d', choice.slice('personal:'.length), fake.now())).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    test('m5 : retirer un type des types permis efface les clés de ses lignes (withdrawn), pas celles des autres types — échoue sans withdrawDisallowedKinds', async () => {
+        openPolicy();
+        await add(W.B, openaiBody());
+        await add(W.B, customBody());
+        const n = await withdrawDisallowedKinds(fake.asDb(), fake.now(), W.O1, normalizeAiConfig({ personalProviders: { allowedKinds: ['custom'] } }));
+        expect(n).toBe(1);
+        const openai = rowsOf().find((r) => r.kind === 'openai')!;
+        expect(openai.apiKey).toBeNull();
+        expect(openai.withdrawnAt).toBeInstanceOf(Date);
+        expect(rowsOf().find((r) => r.kind === 'custom')!.apiKey).toBe(SECRET);
+        const mine = (await call(pp(), 'GET', as(W.B))).body as { providers: Array<{ kind: string; state: string }> };
+        expect(mine.providers.find((p) => p.kind === 'openai')?.state).toBe('withdrawn');
     });
 });

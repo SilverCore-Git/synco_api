@@ -3122,6 +3122,8 @@ model AiPersonalProvider {
   blockedBy      String?
   /// autorisation retirée : inutilisable, apiKey effacée tout de suite (PC145)
   withdrawnAt    DateTime?
+  /// retirée de la vue du membre alors qu'elle est bloquée : la ligne bloquée survit (sans clé) pour que le blocage tienne
+  hiddenAt       DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 

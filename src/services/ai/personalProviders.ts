@@ -12,6 +12,7 @@ import {
     normalizeAiConfig,
     tierModels,
     type AiProviderEntry,
+    type NormalizedAiConfig,
     type PersonalProviderKind,
 } from './orgAiConfig.js';
 
@@ -171,7 +172,7 @@ const SELECT = {
 
 export async function listMine(db: RowDb, orgId: string, userId: string): Promise<MemberView[]> {
     const rows = await db.aiPersonalProvider.findMany({
-        where: { orgId, userId }, orderBy: { createdAt: 'asc' }, take: PERSONAL_PROVIDER_LIMIT, select: SELECT,
+        where: { orgId, userId, hiddenAt: null }, orderBy: { createdAt: 'asc' }, take: PERSONAL_PROVIDER_LIMIT, select: SELECT,
     });
     return rows.map(memberView);
 }
@@ -212,7 +213,16 @@ export async function create(db: PersonalDb & Pick<Db, '$transaction'>, orgId: s
     if (!(await allowedKindsOf(db, orgId)).includes(kind)) throw new PersonalProviderError('personal_provider_kind');
 
     return db.$transaction(async (tx) => {
-        const count = await tx.aiPersonalProvider.count({ where: { orgId, userId } });
+        // Verrou de la ligne de politique (comme les écritures de `featurePolicyService`) : un retrait d'autorisation
+        // concurrent attend la fin de cette création, puis efface la ligne créée ; un retrait déjà validé est vu ici.
+        await tx.aiFeaturePolicy.updateMany({ where: { orgId, feature: 'personal_ai_providers' }, data: { updatedAt: now } });
+        await requireAllowed(tx, orgId, userId, now);
+        if (!(await allowedKindsOf(tx, orgId)).includes(kind)) throw new PersonalProviderError('personal_provider_kind');
+        // Un blocage survit à la suppression par le membre : tant qu'une ligne bloquée de ce type existe, pas de nouvelle
+        // ligne (la configuration est chiffrée : le contrôle porte sur le type). Seul l'administrateur débloque.
+        const blocked = await tx.aiPersonalProvider.count({ where: { orgId, userId, kind, blockedAt: { not: null } } });
+        if (blocked > 0) throw new PersonalProviderError('personal_provider_blocked');
+        const count = await tx.aiPersonalProvider.count({ where: { orgId, userId, hiddenAt: null } });
         if (count >= PERSONAL_PROVIDER_LIMIT) throw new PersonalProviderError('personal_provider_limit');
         const row = await tx.aiPersonalProvider.create({
             data: { orgId, userId, kind, label, config: JSON.stringify(config), apiKey, warningVersion: PERSONAL_PROVIDER_WARNING_VERSION },
@@ -270,9 +280,19 @@ export async function update(db: PersonalDb, orgId: string, userId: string, id: 
     return memberView(fresh);
 }
 
-export async function remove(db: RowDb, orgId: string, userId: string, id: string): Promise<void> {
-    const r = await db.aiPersonalProvider.deleteMany({ where: { id, orgId, userId } });
-    if (r.count === 0) throw new PersonalProviderError('not_found');
+/**
+ * Suppression par le membre. Une ligne BLOQUÉE n'est jamais supprimée (sinon « supprimer puis ré-ajouter » contournerait
+ * le blocage) : elle est seulement masquée au membre, sans clé ; seul l'administrateur la débloque (alors elle disparaît).
+ */
+export async function remove(db: RowDb, orgId: string, userId: string, id: string, now: Date = new Date()): Promise<void> {
+    const hidden = await db.aiPersonalProvider.updateMany({ where: { id, orgId, userId, blockedAt: { not: null }, hiddenAt: null }, data: { hiddenAt: now, apiKey: null } });
+    if (hidden.count > 0) return;
+    const r = await db.aiPersonalProvider.deleteMany({ where: { id, orgId, userId, blockedAt: null } });
+    if (r.count === 0) {
+        // Déjà masquée (bloquée) : idempotent ; sinon inconnue.
+        const kept = await db.aiPersonalProvider.count({ where: { id, orgId, userId, blockedAt: { not: null } } });
+        if (kept === 0) throw new PersonalProviderError('not_found');
+    }
 }
 
 /**
@@ -414,10 +434,12 @@ export async function block(db: BlockDb, orgId: string, id: string, actorId: str
 /** Déblocage : la ligne redevient utilisable APRÈS ressaisie de la clé par le membre (la clé a été effacée). */
 export async function unblock(db: BlockDb, orgId: string, id: string, actorId: string): Promise<string> {
     return db.$transaction(async (tx) => {
-        const row = await tx.aiPersonalProvider.findFirst({ where: { id, orgId }, select: { userId: true, blockedAt: true } });
+        const row = await tx.aiPersonalProvider.findFirst({ where: { id, orgId }, select: { userId: true, blockedAt: true, hiddenAt: true } });
         if (!row) throw new PersonalProviderError('not_found');
         if (!row.blockedAt) return row.userId;
-        await tx.aiPersonalProvider.updateMany({ where: { id, orgId, blockedAt: { not: null } }, data: { blockedAt: null, blockedBy: null } });
+        // Ligne masquée par le membre : le déblocage lève l'interdiction du type, la ligne (sans clé) disparaît.
+        if (row.hiddenAt) await tx.aiPersonalProvider.deleteMany({ where: { id, orgId, hiddenAt: { not: null } } });
+        else await tx.aiPersonalProvider.updateMany({ where: { id, orgId, blockedAt: { not: null } }, data: { blockedAt: null, blockedBy: null } });
         await tx.aiFeaturePolicyEvent.create({
             data: { orgId, feature: 'personal_ai_providers', type: 'provider_unblocked', actorId, userId: row.userId },
         });
@@ -462,6 +484,25 @@ export async function withdrawPersonalProviders(
         });
     }
     return userIds.length;
+}
+
+/**
+ * Un type retiré des types permis (`aiConfig.personalProviders.allowedKinds`) efface les clés des lignes de ce type
+ * tout de suite, dans la transaction de l'écriture d'`aiConfig` (PC145) : lignes marquées `withdrawnAt` (le membre voit
+ * « interdit par l'administrateur »). Les lignes déjà bloquées ou retirées sont laissées telles quelles.
+ */
+export async function withdrawDisallowedKinds(
+    tx: Pick<Db, 'aiPersonalProvider'>,
+    now: Date,
+    orgId: string,
+    cfg: NormalizedAiConfig,
+): Promise<number> {
+    const allowed = [...allowedPersonalKinds(cfg)];
+    const r = await tx.aiPersonalProvider.updateMany({
+        where: { orgId, kind: { notIn: allowed }, withdrawnAt: null, blockedAt: null },
+        data: { withdrawnAt: now, apiKey: null },
+    });
+    return r.count;
 }
 
 /**

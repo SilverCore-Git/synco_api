@@ -3,6 +3,7 @@ import getPermission from '@/utils/getPermission.js';
 import { publicProfileFields } from '@/utils/userProfile.js';
 import { applyAiConfigUpdate, AiConfigError, type NormalizedAiConfig } from '@/services/ai/orgAiConfig.js';
 import { pruneAlwaysGrants } from '@/services/ai/modelGrants.js';
+import { withdrawDisallowedKinds } from '@/services/ai/personalProviders.js';
 import { ORG_MEMBER_LIMIT } from '@/config/orgLimits.js';
 import { svcFail, svcOk } from '@/services/roleService.js';
 
@@ -85,7 +86,11 @@ export async function updateOrganization(
       },
       select: { id: true, name: true, logo: true },
     });
-    if (writtenAiConfig) await pruneAlwaysGrants(tx, orgId, writtenAiConfig);
+    if (writtenAiConfig) {
+      await pruneAlwaysGrants(tx, orgId, writtenAiConfig);
+      // m5 : un type retiré des types permis efface les clés de ses lignes (PC145).
+      await withdrawDisallowedKinds(tx, new Date(), orgId, writtenAiConfig);
+    }
     return updated;
   });
 
