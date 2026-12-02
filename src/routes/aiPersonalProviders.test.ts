@@ -469,6 +469,7 @@ describe('Claude (anthropic) : type de fournisseur personnel (PC153)', () => {
 
 describe('POST /test-key : test de clé guidé (PC152)', () => {
     const post = (u: string, body: unknown) => call(pp('/test-key'), 'POST', as(u), body);
+    beforeEach(() => { openPolicy('all'); });
 
     test('un membre teste une clé : { ok, code } seulement, la clé n\'est ni renvoyée ni stockée — échoue si la réponse reprenait la clé', async () => {
         const r = await post(W.B, { kind: 'anthropic', apiKey: SECRET });
@@ -493,6 +494,41 @@ describe('POST /test-key : test de clé guidé (PC152)', () => {
         const r = await call(pp('/test-key', W.O2), 'POST', as(W.B), { kind: 'anthropic', apiKey: SECRET });
         expect(r.status).toBe(403);
         expect(keyTests).toHaveLength(0);
+    });
+
+    test('sans politique personal_ai_providers accordée, un membre ne teste rien (403) ; un admin de l\'org le peut — échoue sans le contrôle d\'autorisation', async () => {
+        fake.rows('aiFeaturePolicy').length = 0;
+        expect(await post(W.B, { kind: 'anthropic', apiKey: SECRET })).toEqual({ status: 403, body: { error: 'feature_not_allowed' } });
+        expect(keyTests).toHaveLength(0);
+        expect((await post(W.A, { kind: 'anthropic', apiKey: SECRET })).status).toBe(200);
+        openPolicy('none');
+        expect((await post(W.B, { kind: 'anthropic', apiKey: SECRET })).status).toBe(403);
+    });
+
+    test('type non permis par l\'admin : 403 pour un membre — échoue sans le contrôle du type', async () => {
+        fake.rows('organization').find((o) => o.id === W.O1)!.activeModules = { ai: true, aiConfig: { personalProviders: { allowedKinds: ['openai'] } } };
+        expect(await post(W.B, { kind: 'anthropic', apiKey: SECRET })).toEqual({ status: 403, body: { error: 'personal_provider_kind' } });
+        expect(keyTests).toHaveLength(0);
+        expect((await post(W.B, { kind: 'openai', apiKey: SECRET })).status).toBe(200);
+    });
+
+    test('plafond journalier par membre et par org (429 sans appel au fournisseur) — échoue sans le quota', async () => {
+        const { createKeyTestQuota } = await import('@/services/ai/keyTestQuota.js');
+        const q = createKeyTestQuota(3, 4);
+        const day = new Date('2026-12-02T10:00:00Z');
+        expect([1, 2, 3, 4].map(() => q.take('o', 'u1', day))).toEqual([true, true, true, false]);
+        expect(q.take('o', 'u2', day)).toBe(true);
+        expect(q.take('o', 'u3', day)).toBe(false); // plafond de l'org (4)
+        expect(q.take('o2', 'u1', day)).toBe(true);
+        expect(q.take('o', 'u1', new Date('2026-12-03T00:00:01Z'))).toBe(true); // nouveau jour
+        // Branché sur la route : un quota épuisé refuse avant tout appel sortant.
+        await server.close();
+        const t = makeTestDeps(fake, { realFeaturePolicy: true });
+        const tight = createKeyTestQuota(1, 10);
+        server = await startUserApp([['/api/orgs/:orgId/ai/personal-providers', createAiPersonalProvidersRouter(t.deps, async () => {}, async (kind, apiKey) => { keyTests.push({ kind, apiKey }); return { ok: true, code: 'ok' }; }, tight)]]);
+        expect((await post(W.B, { kind: 'openai', apiKey: SECRET })).status).toBe(200);
+        expect(await post(W.B, { kind: 'openai', apiKey: SECRET })).toEqual({ status: 429, body: { error: 'rate_limited' } });
+        expect(keyTests).toHaveLength(1);
     });
 
     test('plafonné à 10 tests par minute et par membre', async () => {

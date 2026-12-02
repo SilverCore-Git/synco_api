@@ -15,6 +15,9 @@ import {
     update,
 } from '@/services/ai/personalProviders.js';
 import { isPlausibleKey, isTestableKind, testProviderKey } from '@/services/ai/providerKeyTest.js';
+import { createKeyTestQuota, type KeyTestQuota } from '@/services/ai/keyTestQuota.js';
+import { allowedPersonalKinds, normalizeAiConfig } from '@/services/ai/orgAiConfig.js';
+import { isFeatureAllowed, readOrgAiConfig } from '@/services/aiRuntime/featurePolicy.js';
 import type { PermissionResult } from '@/utils/getPermission.js';
 
 /**
@@ -26,7 +29,8 @@ import type { PermissionResult } from '@/utils/getPermission.js';
  *   POST   /                    membre   { kind, label, config, apiKey?, warningVersion } → 201
  *   GET    /admin               admin    ?cursor&memberId&kind → { items, next } (50 par page, jamais la clé, aucune date d'usage)
  *   POST   /:id/block|unblock   admin    204 ; journal provider_blocked / provider_unblocked ; clé effacée au blocage (PC145)
- *   POST   /test-key            membre   { kind, apiKey } → { ok, code } : GET fixe chez le fournisseur (jamais une URL du client), rien de stocké, clé jamais renvoyée
+ *   POST   /test-key            membre   { kind, apiKey } → { ok, code } : GET fixe chez le fournisseur (jamais une URL du client), rien de stocké, clé jamais renvoyée ;
+ *                                 exige la politique personal_ai_providers ET le type permis (ou admin IA) ; 30/jour/membre, 300/jour/org (en mémoire)
  *   GET    /:id/secret          membre   `custom` seulement, Cache-Control: no-store ; refus si bloqué ou retiré
  *   PATCH  /:id, DELETE /:id    membre   propriétaire de la ligne
  *
@@ -74,6 +78,7 @@ export function createAiPersonalProvidersRouter(
     deps: ConversationDeps = defaultConversationDeps,
     notify: typeof emitState = emitState,
     testKey: typeof testProviderKey = testProviderKey,
+    quota: KeyTestQuota = createKeyTestQuota(),
 ): Router {
     const router = Router({ mergeParams: true });
     // Chaque test est un appel sortant : plafonné par membre.
@@ -136,11 +141,23 @@ export function createAiPersonalProvidersRouter(
 
     router.post('/test-key', testLimiter, async (req, res) => {
         try {
-            if (!(await member(req, res))) return;
+            const perm = await member(req, res);
+            if (!perm) return;
             const body = testKeyBody.safeParse(req.body);
             if (!body.success || !isTestableKind(body.data.kind) || !isPlausibleKey(body.data.apiKey)) {
                 return void res.status(400).json({ error: 'invalid_body' });
             }
+            // Un test est un appel sortant avec la clé de l'appelant : même autorisation que l'ajout du fournisseur
+            // (politique accordée ET type permis), ou administrateur de l'IA de l'org (test d'une clé d'org).
+            if (!isAdmin(perm)) {
+                const db = await deps.db();
+                const now = deps.now();
+                const policy = await isFeatureAllowed(db, orgOf(req), userOf(req), 'personal_ai_providers', now);
+                const kinds: readonly string[] = allowedPersonalKinds(normalizeAiConfig(await readOrgAiConfig(db, orgOf(req))));
+                if (!policy.allowed) return void res.status(403).json({ error: 'feature_not_allowed' });
+                if (!kinds.includes(body.data.kind)) return void res.status(403).json({ error: 'personal_provider_kind' });
+            }
+            if (!quota.take(orgOf(req), userOf(req), deps.now())) return void res.status(429).json({ error: 'rate_limited' });
             const result = await testKey(body.data.kind, body.data.apiKey);
             res.setHeader('Cache-Control', 'no-store');
             res.json({ ok: result.ok, code: result.code });
