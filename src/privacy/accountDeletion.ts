@@ -1,6 +1,7 @@
 import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 import type { Db } from '@/services/aiRuntime/conversationDeps.js';
 import { deleteUserPolicyRows } from '@/services/aiRuntime/featurePolicyCleanup.js';
+import { deleteMemoryOfUser } from '@/services/ai/memory/memoryLifecycle.js';
 import { subjectHash } from './subjectHash.js';
 
 /**
@@ -162,6 +163,8 @@ async function deleteLocalRows(db: Db, userId: string): Promise<void> {
         await tx.moderatorGrant.deleteMany({ where: { userId } });
         await tx.privacyGrant.deleteMany({ where: { userId } });
         await deleteUserPolicyRows(tx, userId);
+        // Mémoire de l'agent (15 §4.6) : souvenirs et clés de la personne, dans toutes ses orgs.
+        await deleteMemoryOfUser(tx, userId);
 
         // Liens d'invitation créés par la personne (org et salon) : ils portent son identifiant, ils partent avec elle.
         await tx.orgInvite.deleteMany({ where: { creatorId: userId } });

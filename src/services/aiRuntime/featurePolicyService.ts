@@ -8,6 +8,7 @@ import {
     type PolicyFeature,
     type PolicyMode,
 } from './featurePolicyContract.js';
+import { withdrawMemoryDelegations } from '@/services/ai/memory/memoryLifecycle.js';
 import { isFeatureAllowed, readEffectivePolicy, type EffectivePolicy, type PolicyReadDb } from './featurePolicy.js';
 import {
     EMPTY_WEB_WITHDRAWAL,
@@ -271,11 +272,13 @@ export async function setMode(
     let effects: WithdrawalEffects = EMPTY_WITHDRAWAL;
     let web: WebAccessWithdrawal = EMPTY_WEB_WITHDRAWAL;
     let changed = false;
+    let prevMode: PolicyMode = mode;
     await ctx.db.$transaction(async (tx) => {
         const eff = await readEffectivePolicy(tx, orgId, feature);
         await ensureRow(tx, orgId, feature, eff, actorId);
         if (eff.mode === mode) return;
         changed = true;
+        prevMode = eff.mode;
         await tx.aiFeaturePolicy.updateMany({ where: { orgId, feature }, data: { mode, updatedBy: actorId } });
         // Hors de `list`, la liste n'a plus de sens : elle est vidée (jamais de membres périmés au retour en `list`).
         // Le nombre de membres retirés figure au journal.
@@ -288,6 +291,8 @@ export async function setMode(
     }, TX_OPTIONS);
     await runWithdrawalEffects(ctx, orgId, effects);
     await runWebAccessEffects(ctx, orgId, web);
+    // Mémoire de l'agent (L17-mem-api) : fermer la politique retire l'entrée `memory` des délégations actives.
+    if ((feature as PolicyFeature) === 'agent_memory' && changed && shrinks(prevMode, mode)) await withdrawMemoryDelegations(ctx, orgId, {});
     let revoked = effects.delegations.length + web.userIds.length;
     if (feature === 'runtime_mode' && changed) revoked = await enforceRuntime(ctx, orgId);
     return ok({ feature, mode, revoked });
@@ -310,6 +315,7 @@ export async function setModeList(
     let web: WebAccessWithdrawal = EMPTY_WEB_WITHDRAWAL;
     let changed = false;
     let added = 0;
+    let memoryShrunk = false;
     try {
         await ctx.db.$transaction(async (tx) => {
             const members = await tx.orgMember.findMany({ where: { organizationId: orgId, userId: { in: ids } }, select: { userId: true } });
@@ -340,6 +346,7 @@ export async function setModeList(
             if (changed && feature === 'web_access' && eff.mode === 'all') {
                 web = await withdrawWebAccess(tx, orgId, actorId, { exceptUserIds: ids });
             }
+            memoryShrunk = changed && eff.mode === 'all';
         }, TX_OPTIONS);
     } catch (error) {
         if (error instanceof AbortTx) return err(error.code);
@@ -347,6 +354,7 @@ export async function setModeList(
     }
     await runWithdrawalEffects(ctx, orgId, effects);
     await runWebAccessEffects(ctx, orgId, web);
+    if ((feature as PolicyFeature) === 'agent_memory' && memoryShrunk) await withdrawMemoryDelegations(ctx, orgId, { exceptUserIds: ids });
     let revoked = effects.delegations.length + web.userIds.length;
     if (feature === 'runtime_mode' && changed) revoked = await enforceRuntime(ctx, orgId);
     return ok({ feature, mode: 'list', revoked, added });
@@ -432,6 +440,7 @@ export async function removeMembers(
     }, TX_OPTIONS);
     await runWithdrawalEffects(ctx, orgId, effects);
     await runWebAccessEffects(ctx, orgId, web);
+    if ((feature as PolicyFeature) === 'agent_memory' && removed.length) await withdrawMemoryDelegations(ctx, orgId, { userIds: removed });
     let revoked = effects.delegations.length + web.userIds.length;
     if (feature === 'runtime_mode' && removed.length) revoked = await enforceRuntime(ctx, orgId);
     return ok({ removed: removed.length, revoked });

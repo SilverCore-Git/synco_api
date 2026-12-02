@@ -11,6 +11,10 @@ export async function deleteOrganizationWithPolicies(orgId: string): Promise<voi
         prisma.aiFeaturePolicy.deleteMany({ where: { orgId } }),
         prisma.aiFeaturePolicyMember.deleteMany({ where: { orgId } }),
         prisma.aiFeatureOptIn.deleteMany({ where: { orgId } }),
+        // Mémoire de l'agent (L17-mem-api, 15 §4.6) : sans @relation vers Organization, comme les politiques.
+        prisma.aiMemoryEntry.deleteMany({ where: { orgId } }),
+        prisma.aiMemoryKey.deleteMany({ where: { orgId } }),
+        prisma.aiMemoryCounter.deleteMany({ where: { orgId } }),
         prisma.organization.delete({ where: { id: orgId } }),
     ]);
 }

@@ -349,6 +349,27 @@ const closedGrantsTask: PurgeTask = {
     },
 };
 
+// ───────────────────────── Mémoire de l'agent (PC135) ─────────────────────────
+
+/**
+ * Souvenirs échus : `expiresAt` (updatedAt + 365 j, repoussé par « Garder ») dépassé. La durée est portée par la ligne,
+ * calculée à l'écriture avec `MEMORY_RETENTION_DAYS` (égal au catalogue, vérifié par catalog.test.ts). Bornée, une fois par jour.
+ */
+const memoryTask: PurgeTask = {
+    id: 'ai.memory',
+    dataTypeId: 'ai.memory',
+    intervalMs: DAY_MS,
+    async run(ctx) {
+        const where: Prisma.AiMemoryEntryWhereInput = { expiresAt: { lt: ctx.now } };
+        return purgeBatches(ctx, {
+            ids: async (take) => idsOf(await ctx.db.aiMemoryEntry.findMany({ where, orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }], take, select: { id: true } })),
+            // Condition rejouée : un souvenir gardé (« Garder ») entre la lecture et la suppression reste.
+            remove: async (ids) => (await ctx.db.aiMemoryEntry.deleteMany({ where: { id: { in: ids }, ...where } })).count,
+            remaining: () => ctx.db.aiMemoryEntry.count({ where }),
+        });
+    },
+};
+
 // ───────────────────────── Plans d'action (PC56) : seule durée réglable par org ─────────────────────────
 
 /**
@@ -579,6 +600,7 @@ export const PURGE_TASKS: readonly PurgeTask[] = [
     revokedAuthorizationsTask,
     closedGrantsTask,
     actionPlansTask(),
+    memoryTask,
     inboxTask,
     sessionEventsTask,
     envelopeEventsTask,

@@ -65,6 +65,11 @@ const USER_SPEC: Record<keyof AiRuntimeUserRouters, { owner: string; prefix: str
         prefix: '/api/orgs/o1/ai/plans',
         routes: [['get', '/summary']],
     },
+    memory: {
+        owner: 'L17:aiMemory',
+        prefix: '/api/orgs/o1/ai/memory',
+        routes: [['get', '/key'], ['post', '/key'], ['get', '/entries'], ['put', '/entries/:id'], ['post', '/entries/:id/keep'], ['delete', '/entries/:id'], ['delete', '/']],
+    },
     tickets: {
         owner: 'L02:aiRuntimeTickets',
         prefix: '/api/orgs/o1/ai',
@@ -98,6 +103,10 @@ const CHANNEL_SPEC: Record<keyof RuntimeInternalRouters, { owner: string; routes
             ['get', '/conversations/:sessionId/tools'], ['post', '/conversations/:sessionId/tools/:name/execute'],
             ['post', '/conversations/:sessionId/push'],
         ],
+    },
+    memory: {
+        owner: 'L17:runtimeInternal/memory',
+        routes: [['get', '/conversations/:sessionId/memory']],
     },
     e2ee: {
         owner: 'L03:runtimeInternal/e2ee',
@@ -146,6 +155,7 @@ function userProbes(): AiRuntimeUserRouters {
         admin: probe(USER_SPEC.admin.owner, USER_SPEC.admin.routes),
         policies: probe(USER_SPEC.policies.owner, USER_SPEC.policies.routes),
         plans: probe(USER_SPEC.plans.owner, USER_SPEC.plans.routes),
+        memory: probe(USER_SPEC.memory.owner, USER_SPEC.memory.routes),
         tickets: probe(USER_SPEC.tickets.owner, USER_SPEC.tickets.routes),
     };
 }
@@ -156,6 +166,7 @@ function channelProbes(): RuntimeInternalRouters {
         delegations: probe(CHANNEL_SPEC.delegations.owner, CHANNEL_SPEC.delegations.routes),
         conversations: probe(CHANNEL_SPEC.conversations.owner, CHANNEL_SPEC.conversations.routes),
         e2ee: probe(CHANNEL_SPEC.e2ee.owner, CHANNEL_SPEC.e2ee.routes),
+        memory: probe(CHANNEL_SPEC.memory.owner, CHANNEL_SPEC.memory.routes),
     };
 }
 

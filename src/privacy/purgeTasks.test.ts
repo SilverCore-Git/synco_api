@@ -305,6 +305,39 @@ describe('purges existantes, déclarées sans changer leur signature', () => {
     });
 });
 
+describe('mémoire de l\'agent (PC135) : 1 an sans modification', () => {
+    const entry = (id: string, expiresAt: Date): void => {
+        fake.seed('aiMemoryEntry', { id, userId: 'u', orgId: 'o', mkVersion: 1, content: 'gcm1:x', length: 1, expiresAt });
+    };
+
+    test('échus supprimés, les autres restent ; la clé de mémoire n\'est pas touchée', async () => {
+        fake.seed('aiMemoryKey', { userId: 'u', orgId: 'o', mkVersion: 1, encryptedKey: 'k', commitment: 'c', signature: 's' });
+        entry('old', ago(1));
+        entry('edge', ahead(1));
+        entry('kept', ahead(300));
+        await run('ai.memory');
+        expect(ids('aiMemoryEntry')).toEqual(['edge', 'kept']);
+        expect(fake.rows('aiMemoryKey')).toHaveLength(1);
+    });
+
+    test('1 an après la dernière modification : écrit à J, échu à J + 365 j, pas avant', async () => {
+        const { MEMORY_RETENTION_MS } = await import('../services/ai/memory/memoryContract.js');
+        entry('written', new Date(fake.now().getTime() + MEMORY_RETENTION_MS));
+        fake.advance(364 * DAY_MS);
+        await run('ai.memory');
+        expect(ids('aiMemoryEntry')).toEqual(['written']);
+        fake.advance(2 * DAY_MS);
+        await run('ai.memory');
+        expect(ids('aiMemoryEntry')).toEqual([]);
+    });
+
+    test('bornée : par lots', async () => {
+        for (let i = 0; i < 2300; i++) entry(`m${i}`, ago(1));
+        const task = PURGE_TASKS.find((candidate) => candidate.id === 'ai.memory')!;
+        expect(await runPurgeTask(task, await makeCtx(deps), { batchSize: 1000, maxBatches: 2 })).toEqual({ status: 'ran', deleted: 2000, backlog: 300 });
+    });
+});
+
 describe('moteur complet', () => {
     test('un tick lance toutes les tâches une fois, puis aucune avant leur intervalle', async () => {
         notif('old', { isRead: false, createdAt: ago(200) });

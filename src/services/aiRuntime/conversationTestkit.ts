@@ -70,6 +70,10 @@ const MODELS: Record<string, ModelDef> = {
         }),
         uniques: [['id']],
     },
+    // Mémoire de l'agent (L17-mem-api) ; `userId_orgId_mkVersion` = clé primaire composite de `AiMemoryKey`.
+    aiMemoryKey: { defaults: () => ({}), uniques: [['userId', 'orgId', 'mkVersion']] },
+    aiMemoryCounter: { defaults: () => ({}), uniques: [['userId', 'orgId']] },
+    aiMemoryEntry: { defaults: () => ({}), uniques: [['id']] },
     aiChatArtifact: { defaults: () => ({}), uniques: [['sessionId', 'artifactId']], id: nextCuid },
     aiActionPlanAction: { defaults: () => ({ after: [], accepted: false, state: 'pending', output: null }), uniques: [['planId', 'n']], id: nextCuid },
     aiFeaturePolicy: { defaults: () => ({}), uniques: [['orgId', 'feature']] },

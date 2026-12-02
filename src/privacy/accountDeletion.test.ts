@@ -148,6 +148,13 @@ describe('effacement du compte (R2)', () => {
         fake.seed('moderatorGrant', { userId: U, grantedBy: OTHER });
         fake.seed('aiFeaturePolicyMember', { orgId: 'o', feature: 'chat', userId: U });
         fake.seed('aiFeatureOptIn', { orgId: 'o', feature: 'chat', userId: U });
+        // Mémoire de l'agent (L17-mem-api) : souvenirs et clés de la personne, dans toutes ses orgs ; ceux d'un autre restent.
+        for (const org of ['o', 'o2']) {
+            fake.seed('aiMemoryKey', { userId: U, orgId: org, mkVersion: 1, encryptedKey: 'k', commitment: 'c', signature: 's' });
+            fake.seed('aiMemoryEntry', { id: `me-${org}`, userId: U, orgId: org, mkVersion: 1, content: 'gcm1:x', length: 1, expiresAt: new Date() });
+        }
+        fake.seed('aiMemoryKey', { userId: OTHER, orgId: 'o', mkVersion: 1, encryptedKey: 'k', commitment: 'c', signature: 's' });
+        fake.seed('aiMemoryEntry', { id: 'me-other', userId: OTHER, orgId: 'o', mkVersion: 1, content: 'gcm1:x', length: 1, expiresAt: new Date() });
 
         await deleteAccount(U, { identity: 'required' }, deps);
 
@@ -160,6 +167,8 @@ describe('effacement du compte (R2)', () => {
             expect(rows(model), model).toEqual([]);
         }
         expect(rows('filePermission').map((p) => p.userId)).toEqual([OTHER]);
+        expect(rows('aiMemoryEntry').map((m) => m.id)).toEqual(['me-other']);
+        expect(rows('aiMemoryKey').map((m) => m.userId)).toEqual([OTHER]);
     });
 
     test('historique des tâches pseudonymisé, pas supprimé', async () => {

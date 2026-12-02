@@ -2068,6 +2068,67 @@ model AiChatArtifact {
 }
 
 // ============================================
+// Mémoire durable de l'agent (L17-mem-api ; synco_ai_runtime/docs/plan/15 §4, 07 §12)
+// Aucun @relation vers Organization ni User (même choix que 07 §10) : effacement explicite au départ de l'org
+// (revokeOrgMembership), à la suppression du compte et de l'org, et purge à 1 an sans modification (catalogue ai.memory).
+// Texte, catégorie et conversation d'origine sont DANS le chiffré (gcm1 sous MK) ; `prisma db push` requis.
+// ============================================
+
+/// Clé de mémoire MK d'un utilisateur dans une org, scellée pour lui (FC4, contexte aimem:<orgId>:<userId>).
+/// « Tout effacer » supprime la ligne ; la suivante prend mkVersion + 1.
+model AiMemoryKey {
+  userId       String
+  orgId        String
+  /// version de MK, ≥ 1
+  mkVersion    Int
+  /// RSA-OAEP-SHA256, b64
+  encryptedKey String   @db.Text /// @encrypted
+  /// FC4 (memory-envelope.json) : obligatoires, signature vérifiée à l'écriture contre la clé de signature du compte
+  commitment   String
+  signature    String
+  createdAt    DateTime @default(now())
+
+  @@id([userId, orgId, mkVersion])
+  @@index([orgId])
+  @@map("ai_memory_keys")
+}
+
+/// Un souvenir : gcm1 sous MK, AAD aimem:<orgId>:<userId>:<id>:memory. Écrit par l'appareil seulement.
+model AiMemoryEntry {
+  /// UUID v4 tiré par l'appareil (il entre dans l'AAD)
+  id        String   @id @default(uuid())
+  userId    String
+  orgId     String
+  mkVersion Int
+  /// gcm1 sous MK, 2 Kio au plus
+  content   String   @db.Text /// @encrypted
+  /// longueur du clair (octets), pour l'affichage sans déchiffrer
+  length    Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  /// updatedAt + 365 j, repoussé par « Garder » (PC135)
+  expiresAt DateTime
+
+  @@index([userId, orgId])
+  @@index([expiresAt])
+  @@map("ai_memory_entries")
+}
+
+/// Plus haute version de MK déjà émise pour (utilisateur, org) : survit à « Tout effacer » (la ligne AiMemoryKey part,
+/// pas ce compteur), pour qu'une ancienne enveloppe ne soit jamais rejouée sous la même version. Aucun secret ici.
+/// Effacé au départ de l'org, à la suppression du compte et de l'org.
+model AiMemoryCounter {
+  userId        String
+  orgId         String
+  lastMkVersion Int
+  updatedAt     DateTime @updatedAt
+
+  @@id([userId, orgId])
+  @@index([orgId])
+  @@map("ai_memory_counters")
+}
+
+// ============================================
 // Politiques d'org des fonctionnalités IA (L03h ; synco_ai_runtime/docs/plan/07 §10, 12 §11)
 // Aucun @relation vers Organization ni User (clés composées, comme les modèles de L03g) : les lignes d'un
 // membre sont supprimées à son départ (revokeOrgMembership), celles d'une org avec elle (routes de suppression).

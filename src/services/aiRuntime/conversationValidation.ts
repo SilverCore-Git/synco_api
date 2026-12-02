@@ -156,7 +156,7 @@ export function serializedSize(value: unknown): number {
 // Délégations (03 §2, §5, §7 ; 09 §1, §4)
 // ---------------------------------------------------------------------------
 
-export const DELEGABLE_KINDS = ['thread', 'space', 'conv'] as const;
+export const DELEGABLE_KINDS = ['thread', 'space', 'conv', 'memory'] as const;
 export type DelegableKind = (typeof DELEGABLE_KINDS)[number];
 
 export const MAX_ENTRIES_PER_DELEGATION = 5_000;
@@ -202,7 +202,7 @@ export interface DelegationEntryInput {
 }
 
 /**
- * Liste blanche de 03 §2 : `thread`, `space`, `conv`. `org` et `ai` sont réservés et refusés en
+ * Liste blanche de 03 §2 : `thread`, `space`, `conv`, `memory` (L17-mem-api, 15 §4.4). `org` et `ai` sont réservés et refusés en
  * v1, tout le reste (DM, support, compte, identité…) n'existe pas.
  */
 export function checkEntryKind(entry: RawEntry): DelegationEntryInput | null {
@@ -212,6 +212,8 @@ export function checkEntryKind(entry: RawEntry): DelegationEntryInput | null {
     // Rotation des clés (14 §7) : une clé de salon a une version ≥ 1 (celle de la copie détenue) ; la `CK` reste en version 1.
     if (kind === 'conv' && entry.version !== 1) return null;
     if (kind === 'thread' && !(Number.isSafeInteger(entry.version) && entry.version >= 1)) return null;
+    // Mémoire (03 §2) : `ref` = userId du délégant (contrôlé par `checkEntries`), version = `mkVersion` ≥ 1.
+    if (kind === 'memory' && !(Number.isSafeInteger(entry.version) && entry.version >= 1)) return null;
     return { kind, ref: entry.ref, version: entry.version, ciphertext: entry.ciphertext };
 }
 

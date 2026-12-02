@@ -45,7 +45,7 @@ export function runtimeChannelLogPath(originalUrl: string): string {
 /** Limite par minute et par utilisateur du compteur « mode runtime » d'aiLimiter. */
 export const AI_RUNTIME_USER_LIMIT_PER_MIN = 120;
 
-const RUNTIME_USER_PATH = /^\/(?:runtime(?:\/.*)?|feature-policies(?:\/.*)?|gateway-ticket|sessions\/[^/]+\/(?:key|switch-to-runtime|switch-to-local|inbox|runtime-ticket|plans(?:\/.*)?|artifacts(?:\/.*)?))\/?$/;
+const RUNTIME_USER_PATH = /^\/(?:runtime(?:\/.*)?|feature-policies(?:\/.*)?|memory(?:\/.*)?|gateway-ticket|sessions\/[^/]+\/(?:key|switch-to-runtime|switch-to-local|inbox|runtime-ticket|plans(?:\/.*)?|artifacts(?:\/.*)?))\/?$/;
 
 /** `path` relatif à `/api/orgs/:orgId/ai` (req.path dans aiLimiter). */
 export const isAiRuntimeUserApiPath = (path: string): boolean => RUNTIME_USER_PATH.test(path);
