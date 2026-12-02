@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { orgConfigTools, looksLikeSecret } from './orgConfig.js';
+import { orgConfigTools, looksLikeSecret, originOnly } from './orgConfig.js';
 import { isSensitiveTool } from '../toolSpec.js';
 import { sanitizeToolPolicy } from '../toolPolicyGuard.js';
 import { buildVersionedManifest } from '../toolManifest.js';
@@ -61,4 +61,14 @@ describe('détection de clé (vecteur secret-paste-cases.json)', () => {
             expect(looksLikeSecret(c.text ?? (c.parts ?? []).join(''))).toBe(c.secret);
         });
     }
+});
+
+describe('adresse lue par l’agent : schéma et hôte seulement (relecture m8)', () => {
+    test('identifiants, chemin et paramètres retirés', () => {
+        expect(originOnly('https://alice:pw@llm.example:8443/v1/chat?key=abc#x')).toBe('https://llm.example:8443');
+        expect(originOnly('http://llm.exemple.fr/v1')).toBe('http://llm.exemple.fr');
+        expect(originOnly('pas une adresse')).toBe('[masqué]');
+        expect(originOnly('javascript:alert(1)')).toBe('[masqué]');
+        expect(originOnly(undefined)).toBeUndefined();
+    });
 });

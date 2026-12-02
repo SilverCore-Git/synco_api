@@ -40,10 +40,27 @@ function entropyBits(token: string): number {
 }
 export function tokenIsSecret(token: string): boolean {
     if (PREFIXES.some((p) => token.startsWith(p)) && token.length >= 20) return true;
+    if (/^[0-9a-f]{32,}$/.test(token)) return true;
     if (token.length < 32) return false;
     return /[A-Z]/.test(token) && /[a-z]/.test(token) && /[0-9]/.test(token) && entropyBits(token) >= 4.0;
 }
-export const looksLikeSecret = (text: string): boolean => text.split(/[^A-Za-z0-9_-]+/).some(tokenIsSecret);
+/** Adresses d'hôtes connus dont les identifiants ne sont pas des clés (Google Docs, Drive). */
+const IGNORED_URL = /https?:\/\/(?:docs|drive)\.google\.com(?=[/?#\s]|$)\S*/g;
+export const looksLikeSecret = (text: string): boolean => text.replace(IGNORED_URL, ' ').split(/[^A-Za-z0-9_-]+/).some(tokenIsSecret);
+
+/**
+ * Adresse réduite au schéma et à l'hôte (relecture m8) : ni identifiants, ni chemin, ni paramètres (une clé y est
+ * parfois recopiée). Illisible : `[masqué]`.
+ */
+export function originOnly(v: string | undefined): string | undefined {
+    if (v === undefined) return undefined;
+    try {
+        const u = new URL(v);
+        return u.protocol === 'https:' || u.protocol === 'http:' ? `${u.protocol}//${u.host}` : '[masqué]';
+    } catch {
+        return '[masqué]';
+    }
+}
 const masked = (v: string | undefined): string | undefined => (v === undefined ? undefined : looksLikeSecret(v) ? '[masqué]' : v);
 
 /** Entrée de fournisseur lisible : champs de la liste blanche seulement, `hasApiKey` recalculé, jamais la clé. */
@@ -53,8 +70,8 @@ function providerView(entry: AiProviderEntry, hasApiKey: boolean) {
         ...(entry.modelId && { modelId: masked(entry.modelId) }),
         ...(entry.lightModelId && { lightModelId: masked(entry.lightModelId) }),
         ...(entry.strongModelId && { strongModelId: masked(entry.strongModelId) }),
-        ...(entry.endpointUrl && { endpointUrl: masked(entry.endpointUrl) }),
-        ...(entry.gatewayUrl && { gatewayUrl: masked(entry.gatewayUrl) }),
+        ...(entry.endpointUrl && { endpointUrl: originOnly(entry.endpointUrl) }),
+        ...(entry.gatewayUrl && { gatewayUrl: originOnly(entry.gatewayUrl) }),
         hasApiKey,
     };
 }
