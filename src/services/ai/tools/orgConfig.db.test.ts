@@ -48,7 +48,7 @@ run('read_org_settings (outil server, R0)', () => {
                         defaultProvider: 'openai', reasoningEffort: 'low',
                         providers: {
                             openai: { enabled: true, modelId: 'gpt-4o-mini', apiKey: KEY_IN_CONFIG, hasApiKey: false },
-                            custom: { enabled: true, modelId: 'llama', endpointUrl: `https://llm.example/v1?key=${KEY_IN_URL}` },
+                            custom: { enabled: true, modelId: 'llama', endpointUrl: `https://alice:motdepasse@llm.example:8443/v1/chat?key=${KEY_IN_URL}` },
                         },
                     },
                 },
@@ -76,7 +76,10 @@ run('read_org_settings (outil server, R0)', () => {
         const ai = (r.data as { ai: { providers: Record<string, { hasApiKey: boolean; endpointUrl?: string }> } }).ai;
         expect(ai.providers.openai.hasApiKey).toBe(true);
         expect(ai.providers.custom.hasApiKey).toBe(false);
-        expect(ai.providers.custom.endpointUrl).toBe('[masqué]');
+        // Relecture m8 : schéma et hôte seulement (ni identifiants, ni chemin, ni paramètres).
+        expect(ai.providers.custom.endpointUrl).toBe('https://llm.example:8443');
+        expect(json).not.toContain('motdepasse');
+        expect(json).not.toContain('/v1/chat');
     });
 
     test('droits canEdit : propriétaire tout, membre rien ; politiques en nombre seulement', async () => {
