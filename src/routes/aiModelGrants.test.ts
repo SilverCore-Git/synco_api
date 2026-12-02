@@ -85,6 +85,17 @@ describe('écriture : seul l\'appareil de l\'utilisateur, jamais le runtime', ()
         expect(grantRows()).toHaveLength(1);
     });
 
+    test('409 grant_conflict : la même carte (toolCallId) avec un autre couple fournisseur/modèle — échoue sans le contrôle de conflit', async () => {
+        expect((await call(u('/sessions/conv-a/model-grants'), 'POST', as(W.A), body({ toolCallId: 'tc-x' }))).status).toBe(201);
+        expect(await call(u('/sessions/conv-a/model-grants'), 'POST', as(W.A), body({ toolCallId: 'tc-x', provider: 'openai', modelId: 'gpt-mini' })))
+            .toEqual({ status: 409, body: { error: 'grant_conflict' } });
+        expect(await call(u('/sessions/conv-a/model-grants'), 'POST', as(W.A), body({ toolCallId: 'tc-x', modelId: 'mistral-main' })))
+            .toEqual({ status: 409, body: { error: 'grant_conflict' } });
+        expect(grantRows()).toHaveLength(1);
+        expect((await call(u('/sessions/conv-a/model-grants'), 'POST', as(W.A), body({ toolCallId: 'tc-x' }))).status).toBe(201);
+        expect(grantRows()).toHaveLength(1);
+    });
+
     test('404 : conversation d\'un AUTRE utilisateur (même org), inconnue, ou d\'une autre org — échoue sans le filtre userId de la session', async () => {
         expect((await call(u('/sessions/conv-b/model-grants'), 'POST', as(W.A), body())).status).toBe(404);
         expect((await call(u('/sessions/inconnue/model-grants'), 'POST', as(W.A), body())).status).toBe(404);

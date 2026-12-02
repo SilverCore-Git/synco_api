@@ -22,8 +22,8 @@ export type GrantScope = 'once' | 'conversation' | 'always';
 export const GRANT_SCOPES: readonly GrantScope[] = ['once', 'conversation', 'always'];
 export const isGrantScope = (v: unknown): v is GrantScope => typeof v === 'string' && (GRANT_SCOPES as readonly string[]).includes(v);
 
-export type GrantErrorCode = 'invalid_body' | 'not_found' | 'model_not_allowed' | 'grant_consumed';
-const STATUS: Record<GrantErrorCode, number> = { invalid_body: 400, not_found: 404, model_not_allowed: 403, grant_consumed: 409 };
+export type GrantErrorCode = 'invalid_body' | 'not_found' | 'model_not_allowed' | 'grant_consumed' | 'grant_conflict';
+const STATUS: Record<GrantErrorCode, number> = { invalid_body: 400, not_found: 404, model_not_allowed: 403, grant_consumed: 409, grant_conflict: 409 };
 
 export class GrantError extends Error {
     constructor(readonly code: GrantErrorCode) {
@@ -69,6 +69,16 @@ export async function createGrant(
     }
     if (!isModelListed(normalizeAiConfig(aiConfig), input.provider, input.modelId)) throw new GrantError('model_not_allowed');
     const { provider, modelId, scope, toolCallId } = input as { provider: string; modelId: string; scope: GrantScope; toolCallId: string };
+
+    // Une carte (`toolCallId`) = un couple (fournisseur, modèle) : un autre couple pour la même carte est un conflit
+    // (rejeu falsifié ou carte confondue), jamais une réécriture silencieuse.
+    for (const sessionId of [session.id, null]) {
+        const prior = await db.aiModelGrant.findFirst({
+            where: { orgId: session.orgId, userId: session.userId, toolCallId, sessionId },
+            select: { provider: true, modelId: true },
+        });
+        if (prior && (prior.provider !== provider || prior.modelId !== modelId)) throw new GrantError('grant_conflict');
+    }
 
     const same = scope === 'always'
         ? { orgId: session.orgId, userId: session.userId, scope, provider, modelId, sessionId: null }
