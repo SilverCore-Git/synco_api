@@ -22,6 +22,14 @@ export function isGcm1(value: unknown): value is string {
 }
 export const gcm1Schema = z.string().max(8 * 1024 * 1024).refine(isGcm1, { message: 'gcm1 attendu' });
 
+/**
+ * Pièces jointes d'un message (15 §3.2, §3.6) : JSON `{ v, contextRefs?, dmExcerpt? }` chiffré sous `CK`
+ * (AAD `sessionId:id:attachments`). Même borne que le runtime (trame de 256 Kio) : 240 Kio de `gcm1:`.
+ * L'API ne le lit pas : elle ne sait ni quelle ressource ni quel MP est joint.
+ */
+export const MAX_ATTACHMENTS_CHARS = 240 * 1024;
+export const attachmentsSchema = gcm1Schema.refine((v) => v.length <= MAX_ATTACHMENTS_CHARS, { message: 'attachments trop gros' });
+
 // ---------------------------------------------------------------------------
 // Statuts et régimes (08)
 // ---------------------------------------------------------------------------
@@ -113,10 +121,13 @@ export const encryptedStoredMessageSchema = z
         toolCalls: z.array(toolCallSchema).max(64).optional(),
         toolCallId: idSchema.optional(),
         toolResult: gcm1Schema.optional(),
+        /** Message `user` seulement : recopié de la boîte par le worker (15 §3). */
+        attachments: attachmentsSchema.optional(),
         createdAt: z.string().min(1).max(40),
         usage: usageSchema.optional(),
     })
-    .strict();
+    .strict()
+    .refine((m) => m.attachments === undefined || m.role === 'user', { message: 'attachments réservé aux messages user' });
 
 /** Outil interne du plan d'action (12 §2). */
 export const PROPOSE_ACTIONS_TOOL = 'propose_actions';
@@ -261,7 +272,7 @@ export const entriesAddSchema = z
 // ---------------------------------------------------------------------------
 
 export const inboxFrameSchema = z.discriminatedUnion('t', [
-    z.object({ t: z.literal('message'), id: idSchema, content: gcm1Schema, createdAt: z.string().min(1).max(40) }).strict(),
+    z.object({ t: z.literal('message'), id: idSchema, content: gcm1Schema, createdAt: z.string().min(1).max(40), attachments: attachmentsSchema.optional() }).strict(),
     z.object({ t: z.literal('confirm'), toolCallId: idSchema, decision: z.enum(['accept', 'reject']) }).strict(),
     z.object({ t: z.literal('answer'), toolCallId: idSchema, value: gcm1Schema }).strict(),
     z.object({ t: z.literal('upload'), toolCallId: idSchema, ref: z.string().min(1).max(512) }).strict(),

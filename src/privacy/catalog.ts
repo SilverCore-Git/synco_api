@@ -555,6 +555,7 @@ export const DATA_CATALOG = [
         notes: [
             'Régime server : le fournisseur choisi par l\'org reçoit le texte de la conversation',
             'Accès web (régime runtime, L15-web) : requêtes, adresses et résultats ne vivent que dans la conversation chiffrée ; le service de recherche de l\'org reçoit le texte des recherches',
+            'Peut contenir des extraits de MP copiés par l\'utilisateur (mots d\'une autre personne, non prévenue) : ils vivent avec la conversation et s\'effacent avec elle (PC137, PC142)',
         ],
     },
     {

@@ -44,8 +44,8 @@ describe('recherche transversale : parties pures', () => {
 describe('catalogue du domaine Recherche (L14 §3.2)', () => {
     const byName = (n: string) => searchTools.find(t => t.name === n)!;
 
-    test('quatre outils R0 auto ; les trois nouveaux sont serveur, search_messages reste client', () => {
-        expect(searchTools.map(t => t.name).sort()).toEqual(['get_context_item', 'resolve_mentions', 'search_everything', 'search_messages']);
+    test('six outils R0 auto ; trois serveur, search_messages et les deux outils de ressource côté worker (client)', () => {
+        expect(searchTools.map(t => t.name).sort()).toEqual(['get_context_item', 'read_resource', 'resolve_mentions', 'search_everything', 'search_in_resource', 'search_messages']);
         for (const t of searchTools) {
             expect([t.domain, t.risk, t.defaultPolicy, t.mutating]).toEqual(['search', 'R0', 'auto', false]);
             expect(shouldAutoExecute(t)).toBe(true);
@@ -57,6 +57,30 @@ describe('catalogue du domaine Recherche (L14 §3.2)', () => {
             expect(byName(n).untrusted).toBeTruthy();
         }
         expect(byName('search_messages').category).toBe('client');
+        for (const n of ['read_resource', 'search_in_resource']) {
+            expect(byName(n).category).toBe('client');
+            expect(byName(n).runtime).toBe('yes');
+            expect(byName(n).thirdPartyText).toBe(true);
+            expect(byName(n).untrusted).toBeTruthy();
+        }
+    });
+
+    test('ressources (15 §3) : jamais un MP, un ticket de support ni un membre ; référence bornée', () => {
+        for (const n of ['read_resource', 'search_in_resource']) {
+            const p = byName(n).parameters;
+            const extra = n === 'search_in_resource' ? { query: 'x' } : {};
+            for (const kind of ['thread', 'space', 'file', 'folder', 'task', 'event', 'report']) {
+                expect(p.safeParse({ ref: `${kind}:abc`, ...extra }).success).toBe(true);
+            }
+            for (const bad of ['dm:abc', 'support:abc', 'ticket:abc', 'member:abc', 'url:abc', 'thread', 'thread:', 'thread:a|b', `thread:${'x'.repeat(101)}`]) {
+                expect(p.safeParse({ ref: bad, ...extra }).success).toBe(false);
+            }
+        }
+        const read = byName('read_resource').parameters;
+        expect(read.safeParse({ ref: 'thread:abc', range: { limit: 101 } }).success).toBe(false);
+        expect(read.safeParse({ ref: 'file:abc', range: { maxBytes: 262_145 } }).success).toBe(false);
+        expect(read.safeParse({ ref: 'thread:abc', range: { admin: true } }).success).toBe(false);
+        expect(byName('search_in_resource').parameters.safeParse({ ref: 'thread:abc', query: 'x'.repeat(201) }).success).toBe(false);
     });
 
     test('bornes des paramètres : 200 caractères de requête, 30 résultats', () => {

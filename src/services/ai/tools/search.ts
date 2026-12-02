@@ -13,6 +13,18 @@ const searchEverythingParams = z.object({
     limit: z.number().int().min(1).max(SEARCH_MAX_RESULTS).optional(),
 });
 const getContextItemParams = z.object({ ref: z.string().min(1).max(200) });
+/** `kind:id` d'une ressource attachée (15 §3.1) : jamais `dm`, `support`, `ticket` ni `member` (15 §3.5). */
+const resourceRef = z.string().min(3).max(200).regex(/^(thread|space|file|folder|task|event|report):[A-Za-z0-9_\-.~@+]{1,100}$/);
+const readResourceParams = z.object({
+    ref: resourceRef,
+    range: z.object({
+        before: z.string().max(64).optional(),
+        after: z.string().max(64).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        maxBytes: z.number().int().min(1).max(262_144).optional(),
+    }).strict().optional(),
+});
+const searchInResourceParams = z.object({ ref: resourceRef, query: z.string().trim().min(1).max(200) });
 const resolveMentionsParams = z.object({
     query: z.string().trim().min(1).max(100),
     kinds: z.array(z.enum(['member', 'file', 'folder', 'thread'])).min(1).max(4).optional(),
@@ -85,6 +97,42 @@ export const searchTools: ToolSpec[] = [
         mutating: false,
         execute: run(resolveMentionsParams, ({ orgId, userId }, a) =>
             resolveNames(userId, orgId, a.query, a.kinds ?? ['member', 'file', 'folder', 'thread'])),
+    },
+    {
+        name: 'read_resource',
+        thirdPartyText: true,
+        untrusted: 'search',
+        domain: 'search',
+        risk: 'R0',
+        defaultPolicy: 'auto',
+        keywords: ['ressource', 'jointe', 'joindre', 'lire', 'salon', 'fichier', 'contexte', 'resource', 'attached'],
+        core: false,
+        runtime: 'yes',
+        description: "Lire une ressource jointe à la conversation (ou rendue par search_everything) à partir de sa référence `type:identifiant` "
+            + "(thread, space, file, folder, task, event, report). Lecture par pages (64 Kio au plus) : pour un salon, `range` = { before | after (identifiant de message), limit } ; "
+            + "pour un fichier texte, `range.maxBytes`. Lit avec les droits ACTUELS de l'utilisateur, relus à chaque appel : une ressource dont il a perdu l'accès répond « introuvable ». "
+            + "Les messages privés (MP) ne sont jamais lisibles ainsi : seul un extrait copié par l'utilisateur dans son message est visible. "
+            + "Disponible avec le serveur IA de l'organisation ; ailleurs, utilise get_context_item, read_file ou read_thread_messages.",
+        parameters: readResourceParams,
+        category: 'client',
+        mutating: false,
+    },
+    {
+        name: 'search_in_resource',
+        thirdPartyText: true,
+        untrusted: 'search',
+        domain: 'search',
+        risk: 'R0',
+        defaultPolicy: 'auto',
+        keywords: ['ressource', 'chercher', 'dans', 'salon', 'fichier', 'rechercher', 'search', 'resource'],
+        core: false,
+        runtime: 'yes',
+        description: "Chercher un mot ou une expression (recherche par mots-clés, pas sémantique) dans UNE ressource jointe : salon (`thread:ID`), espace (`space:ID`) ou fichier texte (`file:ID`). "
+            + "Rend au plus 5 extraits. Même contrôle des droits que read_resource, à chaque appel ; ne cherche que dans ce que l'utilisateur voit encore. "
+            + "Disponible avec le serveur IA de l'organisation ; ailleurs, utilise search_messages ou search_everything.",
+        parameters: searchInResourceParams,
+        category: 'client',
+        mutating: false,
     },
     {
         name: 'search_messages',
