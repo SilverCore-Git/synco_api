@@ -49,6 +49,8 @@ const patchBody = z.object({
 const adminQuery = z.object({
     cursor: z.string().regex(ID).optional(),
     memberId: z.string().regex(ID).optional(),
+    /** Une ligne précise (l'appareil nomme le propriétaire d'un fournisseur à débloquer, 15 §13.3, relecture I4). */
+    id: z.string().regex(ID).optional(),
     kind: z.enum(['openai', 'mistral', 'gemini', 'custom', 'gateway']).optional(),
 });
 

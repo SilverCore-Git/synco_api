@@ -212,6 +212,10 @@ describe('administration : liste sans clé, blocage et déblocage (PC145)', () =
         expect(p2.next).toBeNull();
         const byMember = (await call(pp(`/admin?memberId=${W.B}`), 'GET', as(W.A))).body as { items: unknown[] };
         expect(byMember.items).toHaveLength(1);
+        // Une ligne par son identifiant (relecture I4 : l'appareil nomme le propriétaire), jamais une autre org.
+        const one = (await call(pp(`/admin?id=${p1.items[3].id}`), 'GET', as(W.A))).body as { items: Array<{ id: string }> };
+        expect(one.items.map(i => i.id)).toEqual([p1.items[3].id]);
+        expect(((await call(pp(`/admin?id=${p1.items[3].id}`, W.O2), 'GET', as(W.A))).status)).toBe(403);
         expect(((await call(pp('/admin?kind=gateway'), 'GET', as(W.A))).body as { items: unknown[] }).items).toHaveLength(0);
         expect((await call(pp('/admin?kind=nimporte'), 'GET', as(W.A))).status).toBe(400);
     });
