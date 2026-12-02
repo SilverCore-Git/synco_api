@@ -68,7 +68,7 @@ type RowDb = Pick<Db, 'aiPersonalProvider'>;
 
 const MAX_LABEL = 60;
 const MAX_KEY = 4096;
-const CLOUD_KINDS: readonly PersonalProviderKind[] = ['openai', 'mistral', 'gemini'];
+const CLOUD_KINDS: readonly PersonalProviderKind[] = ['openai', 'mistral', 'gemini', 'anthropic'];
 export const isCloudKind = (kind: string): boolean => (CLOUD_KINDS as readonly string[]).includes(kind);
 
 /** Contenu de `config` (JSON chiffré en base), format courant : `{ v: 1, modelId, lightModelId?, strongModelId?, endpointUrl?, gatewayUrl? }`. */

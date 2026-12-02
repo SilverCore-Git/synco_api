@@ -209,3 +209,24 @@ describe('URL de passerelle canonique ≤ 255 caractères (relecture M7)', () =>
         expect((applyAiConfigUpdate({ providers: { gateway: { enabled: true, gatewayUrl: ok } } }, { activeModulesAiConfig: undefined }).storedConfig.providers as Record<string, { gatewayUrl?: string }>).gateway?.gatewayUrl).toBe(ok);
     });
 });
+
+describe('anthropic (PC153)', () => {
+    test('ancien aiConfig sans anthropic : lu sans erreur, rien d\'ajouté ; le défaut ne devient jamais anthropic', () => {
+        const old = { defaultProvider: 'openai', providers: { openai: { enabled: true, modelId: 'gpt-4o' }, local: { enabled: true } } };
+        const cfg = normalizeAiConfig(old);
+        expect(cfg.providers.anthropic).toBeUndefined();
+        expect(cfg.defaultProvider).toBe('openai');
+        expect(resolveProvider(old, 'anthropic')).toMatchObject({ ok: false, status: 400 });
+    });
+
+    test('v2 avec anthropic : paliers et clé suivent les autres fournisseurs', () => {
+        const res = applyAiConfigUpdate(
+            { defaultProvider: 'anthropic', providers: { anthropic: { enabled: true, modelId: 'claude-sonnet-5-5', lightModelId: 'claude-haiku-5-5', strongModelId: 'claude-opus-5-5', apiKey: 'sk-ant-x' } } },
+            { activeModulesAiConfig: undefined },
+        );
+        expect(JSON.parse(res.providerKeysJson!)).toEqual({ anthropic: 'sk-ant-x' });
+        expect((res.storedConfig.providers as any).anthropic).toMatchObject({ enabled: true, lightModelId: 'claude-haiku-5-5', hasApiKey: true });
+        expect(res.normalized.defaultProvider).toBe('anthropic');
+        expect(getProviderApiKey({ activeModulesAiConfig: res.storedConfig, aiProviderKeys: res.providerKeysJson }, 'anthropic')).toBe('sk-ant-x');
+    });
+});

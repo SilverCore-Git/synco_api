@@ -551,7 +551,7 @@ export const DATA_CATALOG = [
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'container', decision: 'PC65', minDays: 30, orgOverridable: false, summary: 'Tant que vous les gardez' },
         earlyDeletion: ["suppression par l'utilisateur", 'suppression du compte'],
-        purgeStatus: 'cascade', processors: ['openai', 'mistral', 'gemini', 'web_search'], export: 'ciphertext_and_metadata',
+        purgeStatus: 'cascade', processors: ['openai', 'mistral', 'gemini', 'anthropic', 'web_search'], export: 'ciphertext_and_metadata',
         notes: [
             'Régime server : le fournisseur choisi par l\'org reçoit le texte de la conversation',
             'Accès web (régime runtime, L15-web) : requêtes, adresses et résultats ne vivent que dans la conversation chiffrée ; le service de recherche de l\'org reçoit le texte des recherches',
@@ -694,7 +694,7 @@ export const DATA_CATALOG = [
             summary: '1 an après la dernière modification ou le dernier « Garder » [À VALIDER PAR UN JURISTE]',
         },
         earlyDeletion: ["suppression d'un souvenir ou « Tout effacer »", "départ ou exclusion de l'organisation", 'suppression du compte', "suppression de l'organisation"],
-        purgeJob: 'ai.memory', purgeStatus: 'running', processors: ['openai', 'mistral', 'gemini'], export: 'ciphertext_and_metadata',
+        purgeJob: 'ai.memory', purgeStatus: 'running', processors: ['openai', 'mistral', 'gemini', 'anthropic'], export: 'ciphertext_and_metadata',
         deletedBy: [
             "services/membershipRevocation.ts (départ ou exclusion) : deleteMemoryOf, dans la transaction de révocation",
             'privacy/accountDeletion.ts (suppression du compte) : deleteMemoryOfUser',
@@ -942,12 +942,12 @@ export const DATA_CATALOG = [
     {
         id: 'ext.llm', ref: 64, theme: 'outside',
         label: "Conversations envoyées aux fournisseurs d'IA", purpose: "L'assistant IA (régime serveur)",
-        models: [], external: { where: 'OpenAI, Mistral, Google Gemini : contenu des conversations, en clair pour le fournisseur', owner: 'provider' },
+        models: [], external: { where: 'OpenAI, Mistral, Google Gemini, Anthropic (Claude) : contenu des conversations, en clair pour le fournisseur', owner: 'provider' },
         personal: 'pseudonymous', protection: ['clear'],
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'provider_contract', orgOverridable: false, summary: 'Chez le fournisseur [À VALIDER PAR UN JURISTE]' },
         earlyDeletion: [],
-        purgeStatus: 'outside', processors: ['openai', 'mistral', 'gemini'], export: 'none',
+        purgeStatus: 'outside', processors: ['openai', 'mistral', 'gemini', 'anthropic'], export: 'none',
     },
     {
         id: 'ext.google', ref: 65, theme: 'outside',

@@ -11,6 +11,7 @@ import type { ToolDomain } from '@/services/ai/toolSpec.js';
 import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
 import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js';
 import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
+import { createAnthropicAdapter } from '@/services/ai/providerAdapters/anthropic.js';
 import type { ProviderAdapter } from '@/services/ai/providerAdapters/types.js';
 import { PERSONAL_PREFIX, PersonalProviderError, personalIdOf, resolveUsable } from '@/services/ai/personalProviders.js';
 import {
@@ -40,6 +41,7 @@ function getAdapterForProvider(provider: string): ProviderAdapter | null {
     if (provider === 'openai') return createOpenAiAdapter();
     if (provider === 'mistral') return createMistralAdapter();
     if (provider === 'gemini') return createGeminiAdapter();
+    if (provider === 'anthropic') return createAnthropicAdapter();
     return null;
 }
 

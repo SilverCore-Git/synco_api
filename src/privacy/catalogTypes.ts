@@ -139,6 +139,7 @@ export type ProcessorId =
     | 'openai'
     | 'mistral'
     | 'gemini'
+    | 'anthropic'
     | 'google_calendar'
     | 'livekit'
     | 'cdn'
