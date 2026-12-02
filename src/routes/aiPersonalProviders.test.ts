@@ -216,6 +216,8 @@ describe('administration : liste sans clé, blocage et déblocage (PC145)', () =
         const one = (await call(pp(`/admin?id=${p1.items[3].id}`), 'GET', as(W.A))).body as { items: Array<{ id: string }> };
         expect(one.items.map(i => i.id)).toEqual([p1.items[3].id]);
         expect(((await call(pp(`/admin?id=${p1.items[3].id}`, W.O2), 'GET', as(W.A))).status)).toBe(403);
+        // `id` et `cursor` ensemble : refusé (le curseur remplacerait le filtre par identifiant) — échoue sans le refine.
+        expect(await call(pp(`/admin?id=${p1.items[3].id}&cursor=${p1.items[0].id}`), 'GET', as(W.A))).toEqual({ status: 400, body: { error: 'invalid_body' } });
         expect(((await call(pp('/admin?kind=gateway'), 'GET', as(W.A))).body as { items: unknown[] }).items).toHaveLength(0);
         expect((await call(pp('/admin?kind=nimporte'), 'GET', as(W.A))).status).toBe(400);
     });

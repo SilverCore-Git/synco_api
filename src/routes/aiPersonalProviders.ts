@@ -52,7 +52,7 @@ const adminQuery = z.object({
     /** Une ligne précise (l'appareil nomme le propriétaire d'un fournisseur à débloquer, 15 §13.3, relecture I4). */
     id: z.string().regex(ID).optional(),
     kind: z.enum(['openai', 'mistral', 'gemini', 'custom', 'gateway']).optional(),
-});
+}).refine((q) => !(q.id && q.cursor), { message: 'id_with_cursor' }); // `id` + `cursor` : le curseur écraserait le filtre
 
 const flat = (query: Request['query']): Record<string, unknown> =>
     Object.fromEntries(Object.entries(query).map(([k, v]) => [k, typeof v === 'string' ? v : v === undefined ? undefined : null]));
