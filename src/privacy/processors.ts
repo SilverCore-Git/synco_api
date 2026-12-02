@@ -48,6 +48,14 @@ export const PROCESSORS = {
         location: TO_VALIDATE,
         publicListed: true,
     },
+    anthropic: {
+        id: 'anthropic',
+        name: 'Anthropic (Claude)',
+        purpose: 'Synco AI, quand votre organisation choisit ce fournisseur',
+        receives: 'Le texte de la conversation',
+        location: TO_VALIDATE,
+        publicListed: true,
+    },
     google_calendar: {
         id: 'google_calendar',
         name: 'Google Agenda',

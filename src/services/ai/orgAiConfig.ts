@@ -1,14 +1,14 @@
 import { sanitizeToolPolicy } from './toolPolicyGuard.js';
 import { normalizeStoredRuntimePolicy, type StoredOrgRuntimePolicy } from '../aiRuntime/runtimePolicy.js';
 
-export const AI_PROVIDER_IDS = ['local', 'custom', 'gateway', 'openai', 'gemini', 'mistral'] as const;
+export const AI_PROVIDER_IDS = ['local', 'custom', 'gateway', 'openai', 'gemini', 'mistral', 'anthropic'] as const;
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number];
 export type ReasoningEffort = 'low' | 'medium' | 'high';
 
 // Providers dont la boucle d'agent tourne côté serveur (clé API stockée ici, tool-calling natif).
-export const SERVER_ORCHESTRATED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini']);
+export const SERVER_ORCHESTRATED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini', 'anthropic']);
 // Providers qui exigent une clé API stockée côté serveur.
-export const KEYED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini']);
+export const KEYED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini', 'anthropic']);
 
 export interface AiProviderEntry {
     enabled: boolean;
@@ -24,12 +24,12 @@ export interface AiProviderEntry {
 }
 
 /** Types de fournisseur qu'un membre peut ajouter lui-même (15 §12.2) : jamais `local`, qui n'a rien à ajouter. */
-export const PERSONAL_PROVIDER_KINDS = ['openai', 'mistral', 'gemini', 'custom', 'gateway'] as const;
+export const PERSONAL_PROVIDER_KINDS = ['openai', 'mistral', 'gemini', 'anthropic', 'custom', 'gateway'] as const;
 export type PersonalProviderKind = (typeof PERSONAL_PROVIDER_KINDS)[number];
 export const isPersonalProviderKind = (v: unknown): v is PersonalProviderKind =>
     typeof v === 'string' && (PERSONAL_PROVIDER_KINDS as readonly string[]).includes(v);
 
-/** `aiConfig.personalProviders` : types permis par l'admin ; absent = les cinq (15 §12.2). */
+/** `aiConfig.personalProviders` : types permis par l'admin ; absent = tous (15 §12.2). */
 export interface PersonalProvidersConfig {
     allowedKinds?: PersonalProviderKind[];
 }
@@ -115,7 +115,7 @@ export function normalizePersonalProviders(raw: unknown): PersonalProvidersConfi
     return { allowedKinds };
 }
 
-/** Types qu'un membre peut ajouter dans cette org (absent = les cinq). */
+/** Types qu'un membre peut ajouter dans cette org (absent = tous). */
 export const allowedPersonalKinds = (cfg: NormalizedAiConfig): readonly PersonalProviderKind[] =>
     cfg.personalProviders?.allowedKinds ?? PERSONAL_PROVIDER_KINDS;
 

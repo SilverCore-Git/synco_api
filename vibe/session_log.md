@@ -1754,3 +1754,17 @@ Questions Q1 à Q7 (plan §11.1) ; aucun schéma modifié ici ; `prisma db push`
 - Catalogue L14 (`SYNCOAI_TOOLS_CATALOGUE.md`) non modifié ici : EX-4 (politiques) et EX-5 levées dans le plan (15 §13.6), le fichier sera mis à jour par L17-conf.
 - Docs seulement ; question restante Q8.
 - PC151 : accord « Toujours autoriser » (`AiModelGrant.scope = always`, révocable, effacé à la désactivation ou au blocage du fournisseur et au départ de l'org), catalogue `ai.modelGrants` (ref 79) ; résumé mis à jour, plus de question ouverte.
+
+## L17-anthropic — fournisseur Claude (API Messages) et test de clé guidé, 2026-12-02
+
+### **Fait**
+- `anthropic` dans `aiConfig` v2 (`AI_PROVIDER_IDS`, régime server, clés `aiProviderKeys`, paliers) et dans les types de fournisseurs personnels (`allowedKinds` absent = tous les types, dont anthropic) ; lecture de l'ancien format inchangée.
+- Adaptateur natif de l'API Messages (`providerAdapters/anthropic.ts`) : URL fixe, `x-api-key` + `anthropic-version`, outils `tool_use`, flux SSE, réflexion adaptative, erreurs réessayables (429, 529, 5xx) rejouées deux fois, erreurs sans texte du fournisseur.
+- Route `POST /api/orgs/:orgId/ai/personal-providers/test-key` (`{ kind, apiKey }` → `{ ok, code }`) : `GET` vers une URL fixe (Anthropic, OpenAI, Mistral, Gemini), jamais d'URL du client, 10 tests par minute et par membre, clé jamais renvoyée ni journalisée ni stockée.
+- `aiProxy.ts` refuse `anthropic` (sa clé ne doit pas partir vers un autre hôte) ; catalogue RGPD : Anthropic ajouté aux sous-traitants.
+
+### **Vérifications**
+`bun test` 2355/0 ; `bun run type-check` : 4 erreurs préexistantes. Aucun appel réel à Anthropic (pas de clé) : à recetter.
+
+### **Reste ouvert**
+Pas de changement de schéma. La route de test est dans `aiPersonalProviders.ts` (le fichier de montage est gelé).

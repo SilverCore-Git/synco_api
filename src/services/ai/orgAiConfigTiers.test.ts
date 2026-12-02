@@ -55,8 +55,8 @@ describe('paliers : ancien format lu light = strong = main, réécrit sans perte
 describe('aiConfig.personalProviders (15 §12.2)', () => {
     const stored = { defaultProvider: 'openai', providers: { openai: { enabled: true, modelId: 'a' } }, personalProviders: { allowedKinds: ['openai', 'custom'] } };
 
-    test('absent = les cinq types', () => {
-        expect(allowedPersonalKinds(normalizeAiConfig({ providers: { openai: { enabled: true, modelId: 'a' } } }))).toEqual(['openai', 'mistral', 'gemini', 'custom', 'gateway']);
+    test('absent = tous les types (dont anthropic, PC153)', () => {
+        expect(allowedPersonalKinds(normalizeAiConfig({ providers: { openai: { enabled: true, modelId: 'a' } } }))).toEqual(['openai', 'mistral', 'gemini', 'anthropic', 'custom', 'gateway']);
     });
 
     test('types inconnus ou `local` ignorés ; dédoublonné', () => {
