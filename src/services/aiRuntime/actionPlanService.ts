@@ -32,6 +32,7 @@ import { afterWorkerWrite, classifyConflict, workerEventRows, type AuthorizedCon
 import { depositInboxItem, findActiveAuthorization, pushApiTransition, recordStatusChange, type InboxDepositResult } from './conversationLifecycle.js';
 import { orgWaitLimits } from './orgWaitLimits.js';
 import { checkTextDeclarations } from './textDeclaration.js';
+import { firstForbiddenConfigAction } from './actionPlanConfig.js';
 
 /**
  * Plans d'action côté API (synco_ai_runtime/docs/plan/12 §7 à §9, §12) : création par le runtime, lecture, décision
@@ -185,7 +186,7 @@ export async function createPlan(
     runtimeId: string,
     conv: AuthorizedConversation,
     body: CreatePlanBody,
-): Promise<Result<{ rev: number; planId: string }>> {
+): Promise<Result<{ rev: number; planId: string }> | { ok: false; code: 'permission_required'; n: number }> {
     const { plan, pendingToolCall } = body;
     if (plan.planId !== pendingToolCall.planId || plan.toolCallId !== pendingToolCall.id) return err('invalid_body');
     if (!checkPlanShape(plan.actionCount, plan.actions, plan.serverDigests)) return err('invalid_body');
@@ -196,6 +197,16 @@ export async function createPlan(
     const { confirmationTimeoutSecs } = await orgWaitLimits(ctx, conv.session.orgId);
     const now = ctx.now.getTime();
     if (expiresAt.getTime() <= now || expiresAt.getTime() > now + (confirmationTimeoutSecs + 300) * 1000) return err('invalid_body');
+
+    // PC147 (15 §13.3 point 1) : une action de configuration que le propriétaire ne pourrait pas faire à l'écran est
+    // refusée au dépôt, rien n'est écrit. Permissions et politiques relues en base, pour le propriétaire de l'autorisation.
+    if (plan.actions.some((a) => a.config)) {
+        const { userId, orgId } = conv.session;
+        const perm = await ctx.deps.getPermission(userId, { orgId });
+        const n = await firstForbiddenConfigAction(plan.actions, perm, async (feature) =>
+            (await ctx.deps.isFeatureAllowed(orgId, userId, feature)).allowed);
+        if (n !== null) return { ok: false, code: 'permission_required', n };
+    }
 
     const sessionId = conv.session.id;
     // `plan_exists` ne sort que pour un plan de CETTE conversation et de cette org : un identifiant pris ailleurs ne doit pas

@@ -12,6 +12,7 @@ import { supportTools } from './tools/support.js';
 import { searchTools } from './tools/search.js';
 import { webTools } from './tools/web.js';
 import { agentTools } from './tools/agent.js';
+import { orgConfigTools } from './tools/orgConfig.js';
 
 export type {
     ToolCategory, ToolExecutionContext, ToolSpec, ToolDomain, ToolRisk, ToolDefaultPolicy, ToolRuntime, RuntimeToolSpec,
@@ -39,6 +40,7 @@ export const toolRegistry: ToolSpec[] = [
     ...searchTools,
     ...webTools,
     ...agentTools,
+    ...orgConfigTools,
 ];
 
 /**

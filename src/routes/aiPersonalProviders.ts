@@ -56,8 +56,10 @@ const patchBody = z.object({
 const adminQuery = z.object({
     cursor: z.string().regex(ID).optional(),
     memberId: z.string().regex(ID).optional(),
+    /** Une ligne précise (l'appareil nomme le propriétaire d'un fournisseur à débloquer, 15 §13.3, relecture I4). */
+    id: z.string().regex(ID).optional(),
     kind: z.enum(['openai', 'mistral', 'gemini', 'anthropic', 'custom', 'gateway']).optional(),
-});
+}).refine((q) => !(q.id && q.cursor), { message: 'id_with_cursor' }); // `id` + `cursor` : le curseur écraserait le filtre
 
 const testKeyBody = z.object({ kind: z.string().max(20), apiKey: z.string().max(4096) }).strict();
 

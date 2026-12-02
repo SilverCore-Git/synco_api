@@ -9,6 +9,7 @@ import {
     PROPOSE_ACTIONS_TOOL,
 } from './conversationValidation.js';
 import { workerEventsSchema } from './conversationLease.js';
+import { configMetaSchema } from './actionPlanConfig.js';
 
 /**
  * Formats d'entrée des plans d'action (synco_ai_runtime/docs/plan/12 §9, §12.1, §12.2). Strict : aucun champ
@@ -65,8 +66,12 @@ export const planMetaSchema = z
                         n: z.number().int(),
                         executor: z.enum(['device', 'agent']),
                         after: z.array(z.number().int()).max(PLAN_MAX_ACTIONS),
+                        // 12 §4.2 bis : kind de configuration en clair, pour le refus au dépôt (`permission_required`).
+                        config: configMetaSchema.optional(),
                     })
-                    .strict(),
+                    .strict()
+                    // 12 §4.2 bis, PC149 : une action de configuration est TOUJOURS exécutée par l'appareil (relecture m10).
+                    .refine((a) => !(a.config && a.executor === 'agent')),
             )
             .max(PLAN_MAX_ACTIONS),
         serverDigests: z.array(z.object({ n: z.number().int(), sha256Hex: z.string().regex(SHA256_HEX) }).strict()).max(PLAN_MAX_ACTIONS),

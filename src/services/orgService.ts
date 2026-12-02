@@ -64,6 +64,15 @@ export async function updateOrganization(
   const currentOrg = await prisma.organization.findUnique({ where: { id: orgId } });
   const features = (currentOrg?.features as string[]) || [];
 
+  // Fusion côté serveur (relecture m5) : une clé absente de la requête garde sa valeur. Changer les modules
+  // (`ORG_GENERAL`) n'efface donc plus `aiConfig` et n'oblige pas à le renvoyer (ce qui exigerait `ORG_AI`).
+  if (activeModules && !('aiConfig' in activeModules)) {
+    const stored = currentOrg?.activeModules;
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+      for (const [k, v] of Object.entries(stored as Record<string, unknown>)) if (!(k in activeModules)) activeModules[k] = v;
+    }
+  }
+
   if (activeModules) {
     if (!features.includes('todo')) activeModules.todo = false;
     if (!features.includes('files')) activeModules.files = false;

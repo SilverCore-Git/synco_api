@@ -395,12 +395,13 @@ export const adminView = (row: Row): AdminView => {
 export async function adminList(
     db: RowDb,
     orgId: string,
-    q: { cursor?: string; memberId?: string; kind?: string },
+    q: { cursor?: string; memberId?: string; id?: string; kind?: string },
 ): Promise<{ items: AdminView[]; next: string | null }> {
     const rows = await db.aiPersonalProvider.findMany({
         where: {
             orgId,
             ...(q.memberId && { userId: q.memberId }),
+            ...(q.id && { id: q.id }),
             ...(q.kind && { kind: q.kind }),
             ...(q.cursor && { id: { gt: q.cursor } }),
         },

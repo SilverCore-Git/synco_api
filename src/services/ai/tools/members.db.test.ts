@@ -13,14 +13,16 @@ wsMock();
 const sent: string[] = [];
 mock.module('@/services/emailService.js', () => ({ sendEmail: async ({ to }: { to: string }) => { sent.push(to); return true; } }));
 
-const MEMBERS_TOOLS = toolRegistry.filter((t) => t.domain === 'members');
+// Les outils de configuration de l'org (L17-conf, orgConfig.ts) partagent le domaine et ont leurs propres tests.
+const CONFIG_TOOL_NAMES = ['read_org_settings', 'change_org_settings'];
+const MEMBERS_TOOLS = toolRegistry.filter((t) => t.domain === 'members' && !CONFIG_TOOL_NAMES.includes(t.name));
 const MUTATING = ['update_org', 'remove_member', 'create_org_invite_link', 'send_org_invite_email', 'revoke_org_invite', 'create_role', 'update_role',
     'reorder_roles', 'delete_role', 'add_role_member', 'remove_role_member', 'set_member_role', 'set_permissions'];
 
 describe('registre du domaine members', () => {
     test('chargement sans erreur, manifeste généré, aucun outil exclu', () => {
         expect(registryProblems(toolRegistry)).toEqual([]);
-        const manifest = buildToolManifest(toolRegistry).filter((e) => e.domain === 'members');
+        const manifest = buildToolManifest(toolRegistry).filter((e) => e.domain === 'members' && !CONFIG_TOOL_NAMES.includes(e.name));
         expect(manifest.length).toBe(MEMBERS_TOOLS.length);
         const names = MEMBERS_TOOLS.map((t) => t.name);
         for (const excluded of ['update_org_config', 'create_org', 'delete_org', 'delete_account', 'set_platform_role', 'accept_org_invite']) expect(names).not.toContain(excluded);
