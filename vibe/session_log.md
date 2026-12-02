@@ -1754,3 +1754,16 @@ Questions Q1 à Q7 (plan §11.1) ; aucun schéma modifié ici ; `prisma db push`
 - Catalogue L14 (`SYNCOAI_TOOLS_CATALOGUE.md`) non modifié ici : EX-4 (politiques) et EX-5 levées dans le plan (15 §13.6), le fichier sera mis à jour par L17-conf.
 - Docs seulement ; question restante Q8.
 - PC151 : accord « Toujours autoriser » (`AiModelGrant.scope = always`, révocable, effacé à la désactivation ou au blocage du fournisseur et au départ de l'org), catalogue `ai.modelGrants` (ref 79) ; résumé mis à jour, plus de question ouverte.
+
+## L17-steps+ctx — outil `update_steps` côté API, 2026-12-02
+
+### **Fait**
+- `src/services/ai/tools/agent.ts` : outil `update_steps` (domaine `agent`, R0, `auto`, noyau, `runtime: 'yes'`, catégorie `server`, non mutant) : liste d'étapes visibles tenue par l'agent, informative (15 §1.3). Validation `validateSteps` (20 étapes, titre ≤ 120, id ≤ 16 en `[a-z0-9]`, états, une seule étape `in_progress` hors sous-agents, caractères invisibles refusés), codes d'erreur sans contenu. Catégorie `server` pour que les régimes `server` et `client` l'exécutent sans aller-retour par l'appareil ; le worker du runtime le valide lui-même (le texte des étapes ne va pas à l'API).
+- Vecteurs `steps-cases.json` (copie de `synco_ai_runtime/docs/plan/vectors/`), rejoués par `agentSteps.test.ts` et par le worker.
+- `aiTurnRunner.ts` inchangé : le manifeste `server` est complet, le bloc `steps` du prompt y est donc toujours justifié.
+
+### **Vérifications**
+`bun test` 2335/0 (5 ignorés) ; `bun run type-check` : 4 erreurs préexistantes (googleCalendar, orgBan, agendaFeed).
+
+### **Reste ouvert**
+Catalogue L14 (`SYNCOAI_TOOLS_CATALOGUE.md`, fichier de L17-conf) : ligne `update_steps` à ajouter à la fusion. Aucun schéma modifié, pas de `prisma db push`.
