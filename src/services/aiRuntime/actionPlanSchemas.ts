@@ -69,7 +69,9 @@ export const planMetaSchema = z
                         // 12 §4.2 bis : kind de configuration en clair, pour le refus au dépôt (`permission_required`).
                         config: configMetaSchema.optional(),
                     })
-                    .strict(),
+                    .strict()
+                    // 12 §4.2 bis, PC149 : une action de configuration est TOUJOURS exécutée par l'appareil (relecture m10).
+                    .refine((a) => !(a.config && a.executor === 'agent')),
             )
             .max(PLAN_MAX_ACTIONS),
         serverDigests: z.array(z.object({ n: z.number().int(), sha256Hex: z.string().regex(SHA256_HEX) }).strict()).max(PLAN_MAX_ACTIONS),

@@ -98,6 +98,13 @@ describe('POST …/plans : permission des actions de configuration (PC147)', () 
         expect((await create('conv-b', body([{ kind: 'ai.self.opt_in', feature: 'web_access', enabled: false }]))).status).toBe(201);
     });
 
+    test('action de configuration servie avec l’agent comme exécutant : invalid_body, rien d’écrit (m10)', async () => {
+        const b = body([{ kind: 'org.settings.update' }]) as { plan: { actions: Array<Record<string, unknown>> } };
+        b.plan.actions[0]!.executor = 'agent';
+        expect((await create('conv-a', b)).body).toEqual({ error: 'invalid_body' });
+        nothingWritten('conv-a');
+    });
+
     test('métadonnée mal formée (opt-in sans fonctionnalité, kind inconnu) : invalid_body', async () => {
         expect((await create('conv-a', body([{ kind: 'ai.self.opt_in' }]))).body).toEqual({ error: 'invalid_body' });
         expect((await create('conv-a', body([{ kind: 'server.call' }]))).body).toEqual({ error: 'invalid_body' });
