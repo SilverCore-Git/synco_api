@@ -439,6 +439,7 @@ export async function getContextItem(userId: string, orgId: string, ref: string)
                 ref, kind, id, name: sp.name, memberCount: (sp.membersId ?? []).length,
                 categories: (sp.categories ?? []).slice(0, 50).map((c: { id: string; name: string }) => ({ id: c.id, name: c.name })),
                 threads: (sp.threads ?? []).slice(0, 100).map((t: { id: string; name: string; type: string; isPrivate: boolean }) => ({ id: t.id, name: t.name, type: t.type, isPrivate: t.isPrivate })),
+                threadsTruncated: (sp.threads ?? []).length > 100,
             });
         }
         case 'member': {

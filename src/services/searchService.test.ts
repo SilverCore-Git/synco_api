@@ -78,7 +78,8 @@ describe('catalogue du domaine Recherche (L14 §3.2)', () => {
         }
         const read = byName('read_resource').parameters;
         expect(read.safeParse({ ref: 'thread:abc', range: { limit: 101 } }).success).toBe(false);
-        expect(read.safeParse({ ref: 'file:abc', range: { maxBytes: 262_145 } }).success).toBe(false);
+        expect(read.safeParse({ ref: 'file:abc', range: { maxBytes: 65_537 } }).success).toBe(false);
+        expect(read.safeParse({ ref: 'file:abc', range: { maxBytes: 65_536 } }).success).toBe(true);
         expect(read.safeParse({ ref: 'thread:abc', range: { admin: true } }).success).toBe(false);
         expect(byName('search_in_resource').parameters.safeParse({ ref: 'thread:abc', query: 'x'.repeat(201) }).success).toBe(false);
     });
