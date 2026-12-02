@@ -1754,3 +1754,9 @@ Questions Q1 à Q7 (plan §11.1) ; aucun schéma modifié ici ; `prisma db push`
 - Catalogue L14 (`SYNCOAI_TOOLS_CATALOGUE.md`) non modifié ici : EX-4 (politiques) et EX-5 levées dans le plan (15 §13.6), le fichier sera mis à jour par L17-conf.
 - Docs seulement ; question restante Q8.
 - PC151 : accord « Toujours autoriser » (`AiModelGrant.scope = always`, révocable, effacé à la désactivation ou au blocage du fournisseur et au départ de l'org), catalogue `ai.modelGrants` (ref 79) ; résumé mis à jour, plus de question ouverte.
+
+### L17-conf — configuration de l'org par la conversation, 2026-12-02
+- `read_org_settings` (R0, jamais de clé, `canEdit`, politiques en nombre) et `change_org_settings` (client, RP, `device_only`, jamais `auto`) dans `tools/orgConfig.ts`.
+- Refus au dépôt du plan (`403 permission_required`, `n`) depuis la métadonnée `config` des actions (`actionPlanConfig.ts`) ; `change_org_settings` servi au manifeste du runtime pour la disponibilité des kinds.
+- Bloc `org_config` du prompt ; catalogue L14 : G6, I3, EX-4 (levée pour I3), EX-5 (levée).
+- Vérifié : type-check 4 erreurs préexistantes, `bun test` 2381/0. Pas de changement de schéma.
