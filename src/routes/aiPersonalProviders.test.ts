@@ -15,6 +15,7 @@ import { startTurnSchema } from './aiChat.js';
 let fake: FakeDb;
 let server: TestServer;
 let notified: Array<{ userId: string; state: string }>;
+let keyTests: Array<{ kind: string; apiKey: string }>;
 const as = (u: string) => ({ 'x-test-user': u });
 const pp = (p = '', org: string = W.O1) => `${server.url}/api/orgs/${org}/ai/personal-providers${p}`;
 const pol = (p: string) => `${server.url}/api/orgs/${W.O1}/ai/feature-policies${p}`;
@@ -38,9 +39,10 @@ beforeEach(async () => {
     fake.seed('user', { id: 'user-d', name: 'D', pseudo: null });
     fake.seed('orgMember', { organizationId: W.O1, userId: 'user-d', role: 'MEMBER' });
     notified = [];
+    keyTests = [];
     const t = makeTestDeps(fake, { realFeaturePolicy: true });
     server = await startUserApp([
-        ['/api/orgs/:orgId/ai/personal-providers', createAiPersonalProvidersRouter(t.deps, async (userId, p) => { notified.push({ userId, state: p.state }); })],
+        ['/api/orgs/:orgId/ai/personal-providers', createAiPersonalProvidersRouter(t.deps, async (userId, p) => { notified.push({ userId, state: p.state }); }, async (kind, apiKey) => { keyTests.push({ kind, apiKey }); return apiKey.startsWith('bad') ? { ok: false, code: 'invalid_key' } : { ok: true, code: 'ok' }; })],
         ['/api/orgs/:orgId/ai/feature-policies', createAiFeaturePoliciesRouter(t.deps)],
     ]);
 });
@@ -428,5 +430,74 @@ describe('types permis illisibles, choix personal:<id>, retrait d\'un type (m3, 
         expect(rowsOf().find((r) => r.kind === 'custom')!.apiKey).toBe(SECRET);
         const mine = (await call(pp(), 'GET', as(W.B))).body as { providers: Array<{ kind: string; state: string }> };
         expect(mine.providers.find((p) => p.kind === 'openai')?.state).toBe('withdrawn');
+    });
+});
+
+describe('Claude (anthropic) : type de fournisseur personnel (PC153)', () => {
+    beforeEach(() => openPolicy('all'));
+    const claudeBody = (over: Record<string, unknown> = {}) => openaiBody({ kind: 'anthropic', label: 'Mon Claude', config: { modelId: 'claude-sonnet-5-5', lightModelId: 'claude-haiku-5-5' }, ...over });
+
+    test('ajout permis : type cloud, clé jamais renvoyée, utilisable en régime server — échoue si anthropic n\'est pas un type permis', async () => {
+        const r = await add(W.B, claudeBody());
+        expect(r.status).toBe(201);
+        expect(JSON.stringify(r.body)).not.toContain(SECRET);
+        expect((r.body as { hasApiKey: boolean }).hasApiKey).toBe(true);
+        const row = rowsOf()[0];
+        const usable = await resolveUsable(fake.asDb(), W.O1, W.B, row.id as string, fake.now());
+        expect(usable.kind).toBe('anthropic');
+        expect(usable.apiKey).toBe(SECRET);
+    });
+
+    test('clé obligatoire (cloud) ; secret refusé pour ce type (la clé ne sort jamais du serveur)', async () => {
+        expect((await add(W.B, claudeBody({ apiKey: null }))).status).toBe(400);
+        const created = (await add(W.B, claudeBody())).body as { id: string };
+        expect((await call(pp(`/${created.id}/secret`), 'GET', as(W.B))).status).toBe(404);
+    });
+
+    test('l\'admin peut retirer anthropic des types permis (la ligne est refusée)', async () => {
+        fake.rows('organization').find((o) => o.id === W.O1)!.activeModules = { ai: true, aiConfig: { personalProviders: { allowedKinds: ['openai'] } } };
+        expect(await add(W.B, claudeBody())).toEqual({ status: 403, body: { error: 'personal_provider_kind' } });
+    });
+
+    test('un ancien aiConfig (sans anthropic ni allowedKinds) se lit sans erreur et autorise anthropic', () => {
+        const cfg = normalizeAiConfig({ defaultProvider: 'openai', providers: { openai: { enabled: true, modelId: 'gpt' } } });
+        expect(cfg.providers.anthropic).toBeUndefined();
+        expect(cfg.personalProviders).toBeUndefined();
+        expect(normalizeAiConfig({ personalProviders: { allowedKinds: ['anthropic', 'inconnu'] } }).personalProviders).toEqual({ allowedKinds: ['anthropic'] });
+    });
+});
+
+describe('POST /test-key : test de clé guidé (PC152)', () => {
+    const post = (u: string, body: unknown) => call(pp('/test-key'), 'POST', as(u), body);
+
+    test('un membre teste une clé : { ok, code } seulement, la clé n\'est ni renvoyée ni stockée — échoue si la réponse reprenait la clé', async () => {
+        const r = await post(W.B, { kind: 'anthropic', apiKey: SECRET });
+        expect(r).toEqual({ status: 200, body: { ok: true, code: 'ok' } });
+        expect(keyTests).toEqual([{ kind: 'anthropic', apiKey: SECRET }]);
+        expect(rowsOf()).toHaveLength(0);
+        const bad = await post(W.B, { kind: 'mistral', apiKey: 'bad-0123456789' });
+        expect(bad).toEqual({ status: 200, body: { ok: false, code: 'invalid_key' } });
+    });
+
+    test('refuse tout ce qui n\'est pas un type cloud connu, une clé invalide ou un champ en trop (aucune URL du client) — échoue sans la liste fermée', async () => {
+        const bads: unknown[] = [
+            { kind: 'custom', apiKey: SECRET }, { kind: 'gateway', apiKey: SECRET }, { kind: 'https://evil.test', apiKey: SECRET },
+            { kind: 'anthropic', apiKey: 'court' }, { kind: 'anthropic', apiKey: `${SECRET}\r\nx-evil: 1` },
+            { kind: 'anthropic', apiKey: SECRET, url: 'https://evil.test/v1/models' }, { kind: 'anthropic', apiKey: SECRET, baseUrl: 'http://127.0.0.1' }, {}, [],
+        ];
+        for (const b of bads) expect((await post(W.B, b)).status).toBe(400);
+        expect(keyTests).toHaveLength(0);
+    });
+
+    test('réservé aux membres de l\'org (403 sinon)', async () => {
+        const r = await call(pp('/test-key', W.O2), 'POST', as(W.B), { kind: 'anthropic', apiKey: SECRET });
+        expect(r.status).toBe(403);
+        expect(keyTests).toHaveLength(0);
+    });
+
+    test('plafonné à 10 tests par minute et par membre', async () => {
+        for (let i = 0; i < 10; i++) expect((await post(W.B, { kind: 'openai', apiKey: SECRET })).status).toBe(200);
+        expect((await post(W.B, { kind: 'openai', apiKey: SECRET })).status).toBe(429);
+        expect((await post(W.A, { kind: 'openai', apiKey: SECRET })).status).toBe(200);
     });
 });
