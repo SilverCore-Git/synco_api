@@ -119,11 +119,6 @@ export async function revokeAlways(db: GrantDb, orgId: string, userId: string, i
     if (r.count === 0) throw new GrantError('not_found');
 }
 
-/**
- * `GET /api/runtime/v1/conversations/:sessionId/model-grants` : accords non consommés de la conversation ET accords
- * `always` du propriétaire dans cette org, filtrés sur la liste COURANTE de l'admin (un accord retiré n'est plus servi).
- * `provider` et `modelId` filtrent sur l'égalité stricte.
- */
 /** Accord servi au runtime, avec sa portée (`sessionId` nul pour `always`), que le superviseur recompare (échec fermé). */
 export interface RuntimeGrant { id: string; provider: string; modelId: string; scope: string; sessionId: string | null; userId: string }
 
@@ -141,6 +136,11 @@ export function inRuntimeScope(
     return (row.scope === 'once' || row.scope === 'conversation') && row.sessionId === session.id;
 }
 
+/**
+ * `GET /api/runtime/v1/conversations/:sessionId/model-grants` : accords non consommés de la conversation ET accords
+ * `always` du propriétaire dans cette org, filtrés sur la liste COURANTE de l'admin (un accord retiré n'est plus servi).
+ * `provider` et `modelId` filtrent sur l'égalité stricte.
+ */
 export async function listForRuntime(
     db: GrantDb,
     aiConfig: unknown,
