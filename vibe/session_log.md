@@ -1785,3 +1785,16 @@ Catalogue L14 (`SYNCOAI_TOOLS_CATALOGUE.md`, fichier de L17-conf) : ligne `updat
 - Refus au dépôt du plan (`403 permission_required`, `n`) depuis la métadonnée `config` des actions (`actionPlanConfig.ts`) ; `change_org_settings` servi au manifeste du runtime pour la disponibilité des kinds.
 - Bloc `org_config` du prompt ; catalogue L14 : G6, I3, EX-4 (levée pour I3), EX-5 (levée).
 - Vérifié : type-check 4 erreurs préexistantes, `bun test` 2381/0. Pas de changement de schéma.
+## L17-sub-rt-2 — sous-agents côté API (`mayMutate`, `subagentsAllowed`, portée des accords), 2026-12-07
+
+### **Fait**
+- `toolSpec.ts` : `mayMutate` (outil `auto`, non mutant au sens du plan, mais qui peut modifier l'org par ce qu'il lance : écriture anticipée et reprise comme un outil mutant, 15 §2.2) et `regimes` (`['runtime']` : absent du manifeste de l'app, du régime `server` et de `find_tools` hors runtime, PC133). `toolManifest.ts` : `mayMutate: true` dans l'entrée (seulement quand vrai), `isRuntimeOnlyTool` lit `regimes`.
+- `tools/agent.ts` : `spawn_subagent` (client, R1, `auto`, noyau, `untrusted: 'subagent'`, arguments stricts : `tier` refusé, 20 `refs`, titre ≤ 80, tâche ≤ 4 000), jamais exécuté par l'API.
+- `runtimeInternal/conversations.ts` : bail `features: { webAllowed, subagentsAllowed }` (politique `subagents` autorisée et activée, relue à chaque prise et renouvellement, fausse par défaut, PC146) ; manifeste du runtime sans `spawn_subagent` hors `subagentsAllowed`.
+- Accords de modèle : `listForRuntime` rend `sessionId` (nul pour `always`) et `userId`, recontrôle la portée (`inRuntimeScope`) ; le superviseur les recompare (échec fermé).
+
+### **Vérifications**
+`bun run type-check` : 4 erreurs préexistantes. Postgres arrêté : `bun test` 2002/80 sur 2100 lancés, les 80 échecs sont tous des tests à base (connexion refusée, `*.db.test.ts`, hooks, `find_tools` qui lit la politique en base). Nouveaux : `runtimeSubagents.test.ts` (6), `aiModelGrants.test.ts` (+2), `toolRegistry.test.ts` (règle `mayMutate`).
+
+### **Reste ouvert**
+Pas de changement de schéma, pas de `prisma db push`. Tests à base à relancer Postgres démarré.
