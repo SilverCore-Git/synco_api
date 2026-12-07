@@ -19,6 +19,9 @@ export type ToolCategory = 'server' | 'client';
 /** `device_only` : l'outil ne s'exécute pas dans le worker du runtime (remplace `UNAVAILABLE_IN_RUNTIME`). */
 export type ToolRuntime = 'yes' | 'device_only';
 
+/** Régime d'exécution d'une conversation (`client` : navigateur ; `server` : API ; `runtime` : runtime de l'org). */
+export type ToolRegime = 'client' | 'server' | 'runtime';
+
 export interface ToolExecutionContext {
     orgId: string;
     userId: string;
@@ -66,6 +69,13 @@ export interface ToolSpec {
     /** Étiquette `source` de l'enveloppe `<untrusted>` : le résultat contient du texte écrit par un autre que
      *  l'utilisateur (message, fichier, ticket, page web) et est donné au modèle comme une donnée (L14 §7.4). */
     untrusted?: string;
+    /** Outil non mutant au sens du plan (`auto` interne, jamais proposé ni confirmé) mais qui PEUT modifier l'org par
+     *  ce qu'il lance (15 §2.2, `spawn_subagent`) : écriture anticipée `executing` et reprise comme un outil mutant
+     *  (`unknown_outcome`, jamais relancé, 08 §5). Absent = faux. */
+    mayMutate?: boolean;
+    /** Régimes où l'outil existe ; absent = tous (sauf le domaine `web`, propre au runtime). `['runtime']` : absent du
+     *  manifeste de l'app, du régime `server` et de `find_tools` hors runtime (15 §2.8, PC133). */
+    regimes?: readonly ToolRegime[];
     /** Uniquement pour category:'server'. */
     execute?: (ctx: ToolExecutionContext) => Promise<ServiceResult<any>>;
 }

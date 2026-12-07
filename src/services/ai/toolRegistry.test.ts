@@ -61,6 +61,14 @@ describe('registre des outils', () => {
         for (const t of toolRegistry) {
             expect(TOOL_DOMAINS).toContain(t.domain);
             if (t.interactive) { expect(t.defaultPolicy).toBe('interactive'); continue; }
+            // `mayMutate` (15 §2.2, `spawn_subagent` seul) : `auto` interne, non mutant au sens du plan, propre au runtime.
+            if (t.mayMutate) {
+                expect(t.name).toBe('spawn_subagent');
+                expect(t.mutating).toBe(false);
+                expect(t.defaultPolicy).toBe('auto');
+                expect(t.regimes).toEqual(['runtime']);
+                continue;
+            }
             // Seule exception (12 §4.1, PC96) : web_search / web_fetch, sensibles mais auto, en liste fermée.
             if (isSensitiveRisk(t.risk) && !t.sensitiveAutoAllowed) expect(t.defaultPolicy).toBe('ask');
             if (t.sensitiveAutoAllowed) expect(['web_search', 'web_fetch']).toContain(t.name);
