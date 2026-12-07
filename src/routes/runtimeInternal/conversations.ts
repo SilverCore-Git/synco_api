@@ -32,6 +32,13 @@ import { withConfigTool } from '@/services/aiRuntime/actionPlanConfig.js';
 import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import { PUSH_STATUS } from '@/services/aiRuntime/conversationState.js';
 import { WEB_TOOL_NAMES, memberNamesForGuard, webAllowedFor } from '@/services/aiRuntime/webAccessService.js';
+import { SPAWN_SUBAGENT } from '@/services/ai/tools/agent.js';
+
+/** `isFeatureAllowed(subagents)` autorisé ET activé (12 §11.1, PC146 : fermée par défaut, relue à chaque bail). */
+async function subagentsAllowedFor(ctx: ServiceCtx, orgId: string, userId: string): Promise<boolean> {
+    const d = await ctx.deps.isFeatureAllowed(orgId, userId, 'subagents');
+    return d.allowed && d.enabled;
+}
 
 /**
  * Canal interne `/api/runtime/v1` — Conversations en régime runtime (04 §4.1, §4.2, 07 §4, 08).
@@ -44,13 +51,15 @@ import { WEB_TOOL_NAMES, memberNamesForGuard, webAllowedFor } from '@/services/a
  *   GET    /conversations?state=pending                     S    conversations qui demandent un worker
  *   GET    /conversations/:sessionId                        S+A  conversation chiffrée
  *   POST   /conversations/:sessionId/lease                  S+A  prendre (corps vide) ou renouveler ({ leaseEpoch }) le bail
- *                                                               → { leaseEpoch, expiresAt, features: { webAllowed } } (12 §11.2)
+ *                                                               → { leaseEpoch, expiresAt, features: { webAllowed, subagentsAllowed } }
+ *                                                               (12 §11.2 ; `subagentsAllowed` : politique `subagents`, fermée par défaut, PC146)
  *   DELETE /conversations/:sessionId/lease                  S+A  rendre le bail ({ leaseEpoch })
  *   PUT    /conversations/:sessionId/transcript             S+A  écriture conditionnée (07 §4.3)
  *   POST   /conversations/:sessionId/status                 S+A  changement d'état sans réécrire l'historique
  *   GET    /conversations/:sessionId/inbox                  S+A  éléments non consommés (?after=)
  *   POST   /conversations/:sessionId/inbox                  S+A  dépôt durable idempotent (05 §6)
- *   GET    /conversations/:sessionId/tools                  S+A  manifeste des outils (web_search / web_fetch seulement si webAllowed)
+ *   GET    /conversations/:sessionId/tools                  S+A  manifeste des outils (web_search / web_fetch seulement si webAllowed,
+ *                                                               spawn_subagent seulement si subagentsAllowed)
  *   GET    /conversations/:sessionId/web-guard/names        S+A  noms des membres pour la garde de fuite (10 §4.4) ; 403 sans webAllowed
  *   POST   /conversations/:sessionId/tools/:name/execute    S+A  outil server (04 §5) ; `plan: { planId, n }` : verrou des plans (12 §8.4)
  *   POST   /conversations/:sessionId/plans                  S+A  transcript + plan d'action, une transaction (12 §12.2, corps ≤ 1 Mio)
@@ -124,7 +133,12 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
         const r = await takeOrRenewLease(ctx, getRuntimeContext(req).runtimeId, conv.session.id, body.data.leaseEpoch);
         if (!r.ok) return sendL03Error(res, r.code);
         // L00i : accès web de l'utilisateur de l'autorisation, relu à chaque prise et renouvellement (socket `web`).
-        res.json({ ...r.value, features: { webAllowed: await webAllowedFor(ctx, conv.session.orgId, conv.session.userId) } });
+        // L17-sub-rt-2 : `subagentsAllowed` relu de même ; absent ou faux, le superviseur refuse tout `child_spawn`.
+        const { orgId, userId } = conv.session;
+        res.json({
+            ...r.value,
+            features: { webAllowed: await webAllowedFor(ctx, orgId, userId), subagentsAllowed: await subagentsAllowedFor(ctx, orgId, userId) },
+        });
     });
 
     sa('/conversations/:sessionId/lease', 'delete', async (req, res, ctx, conv) => {
@@ -170,10 +184,13 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
         // Manifeste versionné `{ version, tools }` (le worker lit aussi l'ancien tableau), sans les outils `device_only`.
         // `web_search` / `web_fetch` seulement si `webAllowed` (12 §11.2 ; la version reste celle du manifeste complet).
         const webAllowed = await webAllowedFor(ctx, conv.session.orgId, conv.session.userId);
+        // `spawn_subagent` seulement si la politique `subagents` est autorisée (PC146) : le worker ne l'offre qu'alors.
+        const subagentsAllowed = await subagentsAllowedFor(ctx, conv.session.orgId, conv.session.userId);
         const tools = await ctx.deps.listTools();
         // L17-conf : `change_org_settings` (`device_only`) y figure, pour que les kinds de configuration soient proposables.
         const manifest = withConfigTool(buildVersionedManifest(tools, { forRuntime: true }), tools);
-        res.json(webAllowed ? manifest : { ...manifest, tools: manifest.tools.filter((t) => !WEB_TOOL_NAMES.includes(t.name)) });
+        const hidden = (name: string) => (!webAllowed && WEB_TOOL_NAMES.includes(name)) || (!subagentsAllowed && name === SPAWN_SUBAGENT);
+        res.json({ ...manifest, tools: manifest.tools.filter((t) => !hidden(t.name)) });
     });
 
     sa('/conversations/:sessionId/web-guard/names', 'get', async (_req, res, ctx, conv) => {

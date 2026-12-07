@@ -5,7 +5,7 @@ import { W, encMessage, gcm1, seedWorld } from '@/services/aiRuntime/conversatio
 import { createAiModelGrantsRouter } from './aiModelGrants.js';
 import { createRuntimeModelGrantsRouter } from './runtimeInternal/modelGrants.js';
 import { applyAiConfigUpdate } from '@/services/ai/orgAiConfig.js';
-import { pruneAlwaysGrants } from '@/services/ai/modelGrants.js';
+import { inRuntimeScope, pruneAlwaysGrants } from '@/services/ai/modelGrants.js';
 import { normalizeAiConfig } from '@/services/ai/orgAiConfig.js';
 
 // Accords « autre fournisseur ou modèle pour une sous-tâche » (15 §6.6, 07 §14, PC140, PC151). Sans base (FakeDb).
@@ -134,7 +134,30 @@ describe('lecture par le runtime (S+A) : accords de la conversation et `always` 
     const seedGrant = (over: Record<string, unknown>) => fake.seed('aiModelGrant', {
         orgId: W.O1, userId: W.A, sessionId: 'conv-a', provider: 'mistral', modelId: 'mistral-big', scope: 'conversation', toolCallId: `t${grantRows().length}`, ...over,
     });
-    const read = async (q = '') => (await call(rt(`/conversations/conv-a/model-grants${q}`), 'GET', RT)).body as { grants: Array<{ id: string; provider: string; modelId: string; scope: string }> };
+    const read = async (q = '') => (await call(rt(`/conversations/conv-a/model-grants${q}`), 'GET', RT)).body as { grants: Array<{ id: string; provider: string; modelId: string; scope: string; sessionId: string | null; userId: string }> };
+
+    test('chaque accord porte sa portée (sessionId, userId) pour que le superviseur la recompare — échoue sans ces champs', async () => {
+        const mine = seedGrant({});
+        const always = seedGrant({ sessionId: null, scope: 'always' });
+        const r = await read();
+        const byId = new Map(r.grants.map((g) => [g.id, g]));
+        expect(byId.get(String(mine.id))).toMatchObject({ sessionId: 'conv-a', userId: W.A, scope: 'conversation' });
+        expect(byId.get(String(always.id))).toMatchObject({ sessionId: null, userId: W.A, scope: 'always' });
+    });
+
+    test('inRuntimeScope refuse tout accord hors portée, même servi par erreur par la requête — échoue sans le recontrôle', () => {
+        const session = { id: 'conv-a', orgId: W.O1, userId: W.A };
+        const row = (over: Record<string, unknown>) => ({ scope: 'conversation', sessionId: 'conv-a', userId: W.A, orgId: W.O1, ...over } as { scope: string; sessionId: string | null; userId: string; orgId: string });
+        expect(inRuntimeScope(row({}), session)).toBe(true);
+        expect(inRuntimeScope(row({ scope: 'once' }), session)).toBe(true);
+        expect(inRuntimeScope(row({ scope: 'always', sessionId: null }), session)).toBe(true);
+        expect(inRuntimeScope(row({ sessionId: 'conv-a2' }), session)).toBe(false);
+        expect(inRuntimeScope(row({ userId: W.B }), session)).toBe(false);
+        expect(inRuntimeScope(row({ orgId: W.O2 }), session)).toBe(false);
+        expect(inRuntimeScope(row({ scope: 'always', sessionId: 'conv-a' }), session)).toBe(false);
+        expect(inRuntimeScope(row({ sessionId: null }), session)).toBe(false);
+        expect(inRuntimeScope(row({ scope: 'forever' }), session)).toBe(false);
+    });
 
     test('sert ceux de la conversation et les always du propriétaire ; JAMAIS ceux d\'une autre conversation, d\'un autre utilisateur ou d\'une autre org — échoue sans les filtres', async () => {
         const mine = seedGrant({});

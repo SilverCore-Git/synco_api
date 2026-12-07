@@ -119,6 +119,23 @@ export async function revokeAlways(db: GrantDb, orgId: string, userId: string, i
     if (r.count === 0) throw new GrantError('not_found');
 }
 
+/** Accord servi au runtime, avec sa portée (`sessionId` nul pour `always`), que le superviseur recompare (échec fermé). */
+export interface RuntimeGrant { id: string; provider: string; modelId: string; scope: string; sessionId: string | null; userId: string }
+
+/**
+ * Portée d'un accord pour une conversation (15 §6.6, PC151) : propriétaire de la conversation, et cette conversation
+ * pour `once` / `conversation`, aucune pour `always`. Recontrôlé après la requête : un accord hors portée n'est jamais
+ * servi, même si un filtre de la requête venait à manquer.
+ */
+export function inRuntimeScope(
+    row: { scope: string; sessionId: string | null; userId: string; orgId: string },
+    session: { id: string; orgId: string; userId: string },
+): boolean {
+    if (row.userId !== session.userId || row.orgId !== session.orgId) return false;
+    if (row.scope === 'always') return row.sessionId === null;
+    return (row.scope === 'once' || row.scope === 'conversation') && row.sessionId === session.id;
+}
+
 /**
  * `GET /api/runtime/v1/conversations/:sessionId/model-grants` : accords non consommés de la conversation ET accords
  * `always` du propriétaire dans cette org, filtrés sur la liste COURANTE de l'admin (un accord retiré n'est plus servi).
@@ -129,7 +146,7 @@ export async function listForRuntime(
     aiConfig: unknown,
     session: { id: string; orgId: string; userId: string },
     filter: { provider?: string; modelId?: string } = {},
-): Promise<Array<{ id: string; provider: string; modelId: string; scope: string }>> {
+): Promise<RuntimeGrant[]> {
     const cfg = normalizeAiConfig(aiConfig);
     const match = { ...(filter.provider && { provider: filter.provider }), ...(filter.modelId && { modelId: filter.modelId }) };
     const rows = await db.aiModelGrant.findMany({
@@ -142,9 +159,11 @@ export async function listForRuntime(
         },
         orderBy: { createdAt: 'asc' },
         take: 200,
-        select: { id: true, provider: true, modelId: true, scope: true },
+        select: { id: true, provider: true, modelId: true, scope: true, sessionId: true, userId: true, orgId: true },
     });
-    return rows.filter((r) => isModelListed(cfg, r.provider, r.modelId));
+    return rows
+        .filter((r) => inRuntimeScope(r, session) && isModelListed(cfg, r.provider, r.modelId))
+        .map((r) => ({ id: r.id, provider: r.provider, modelId: r.modelId, scope: r.scope, sessionId: r.sessionId, userId: r.userId }));
 }
 
 /**

@@ -25,6 +25,8 @@ export interface ToolManifestEntry {
     keywords: string[];
     core: boolean;
     runtime: NonNullable<RuntimeToolSpec['runtime']>;
+    /** Peut modifier l'org par ce qu'il lance (`spawn_subagent`, 15 §2.2) : présent et vrai seulement dans ce cas. */
+    mayMutate?: true;
     parameters: unknown;
 }
 
@@ -45,6 +47,7 @@ export function toManifestEntry(spec: RuntimeToolSpec): ToolManifestEntry {
         keywords: spec.keywords ?? [],
         core: spec.core ?? false,
         runtime: spec.runtime ?? 'yes',
+        ...(spec.mayMutate === true ? { mayMutate: true as const } : {}),
         parameters: z.toJSONSchema(spec.parameters),
     };
 }
@@ -87,9 +90,11 @@ export interface VersionedManifest {
 
 /**
  * Outils propres au runtime (domaine `web`, L15-web) : le proxy `web` du superviseur est leur seul chemin ; ni
- * l'appareil ni le mode navigateur ne les exécutent (12 §11.3, v1).
+ * l'appareil ni le mode navigateur ne les exécutent (12 §11.3, v1). Aussi tout outil déclaré `regimes: ['runtime']`
+ * (`spawn_subagent` : pas de sous-agents en local ni en régime `server` en v1, PC133).
  */
-export const isRuntimeOnlyTool = (spec: { domain?: string }): boolean => spec.domain === 'web';
+export const isRuntimeOnlyTool = (spec: { domain?: string; regimes?: readonly string[] }): boolean =>
+    spec.domain === 'web' || (spec.regimes !== undefined && spec.regimes.every((r) => r === 'runtime'));
 
 export function buildVersionedManifest(tools: readonly RuntimeToolSpec[], filter: ManifestFilter = {}): VersionedManifest {
     const all = buildToolManifest(filter.forRuntime ? tools.filter((t) => !isHiddenFromRuntime(t)) : tools.filter((t) => !isRuntimeOnlyTool(t)));

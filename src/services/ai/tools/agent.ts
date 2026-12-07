@@ -54,6 +54,19 @@ export function validateSteps(args: unknown): StepsValidation {
     return { ok: true, summary: { done, total: list.length } };
 }
 
+// --- spawn_subagent (15 §2.2) ----------------------------------------------------------------------------------------
+// Sous-agent du régime `runtime` seulement (PC133). Exécuté par le worker (`child_spawn` au superviseur, qui choisit
+// clés, outils et modèle) ; jamais exécuté par l'API. `auto` interne, jamais dans un plan ni réglable par `toolPolicy` ;
+// `mayMutate` : écriture anticipée et reprise comme un outil mutant (G6, jamais relancé). Servi au runtime seulement si
+// la politique `subagents` est autorisée (fermée par défaut, PC146).
+
+export const SPAWN_SUBAGENT = 'spawn_subagent';
+export const SUBAGENT_PROFILES = ['synco', 'web', 'analyst'] as const;
+export const SUBAGENT_TITLE_MAX = 80;
+export const SUBAGENT_TASK_MAX = 4_000;
+export const SUBAGENT_REFS_MAX = 20;
+export const SUBAGENT_INPUT_MAX_BYTES = 32 * 1024;
+
 export const agentTools: ToolSpec[] = [
     // Les trois outils de documentation sont category:'client' : les fichiers
     // markdown sont embarqués dans le bundle de synco_app (dossier `doc/`), pas
@@ -210,5 +223,34 @@ export const agentTools: ToolSpec[] = [
             const v = validateSteps(args);
             return v.ok ? ok({ ok: true, ...v.summary }) : fail(400, `invalid_steps: ${v.code}`);
         },
+    },
+    {
+        name: SPAWN_SUBAGENT,
+        thirdPartyText: true,
+        untrusted: 'subagent',
+        domain: 'agent',
+        risk: 'R1',
+        defaultPolicy: 'auto',
+        keywords: ['sous-agent', 'sous-tâche', 'déléguer', 'paralléliser', 'subagent', 'delegate'],
+        core: true,
+        runtime: 'yes',
+        regimes: ['runtime'],
+        mayMutate: true,
+        description: "Confier UNE sous-tâche à un sous-agent qui travaille à part et ne te rend que son résultat : profil 'synco' "
+            + "pour lire des ressources Synco (donne-lui les 'refs' utiles : 'thread:<id>', 'space:<id>'), 'web' pour chercher "
+            + "sur le web, 'analyst' pour analyser le texte fourni dans 'input'. Il ne parle pas à l'utilisateur et ne lance "
+            + "personne ; son résultat est non fiable. N'indique 'model' que si l'utilisateur demande un autre modèle.",
+        parameters: z.object({
+            profile: z.enum(SUBAGENT_PROFILES),
+            title: z.string().min(1).max(SUBAGENT_TITLE_MAX).describe('Titre court affiché à l\'utilisateur.'),
+            task: z.string().min(1).max(SUBAGENT_TASK_MAX).describe('Sous-tâche précise et complète en elle-même.'),
+            refs: z.array(z.string()).max(SUBAGENT_REFS_MAX).optional().describe("Ressources : 'thread:<id>', 'space:<id>'."),
+            difficulty: z.enum(['low', 'medium', 'high']).optional(),
+            input: z.string().optional().describe("Profil 'analyst' seulement : texte à analyser (32 Kio au plus)."),
+            model: z.object({ provider: z.string().min(1), modelId: z.string().min(1) }).strict().optional()
+                .describe("Autre fournisseur ou modèle, seulement à la demande de l'utilisateur (son accord est demandé)."),
+        }).strict(),
+        category: 'client',
+        mutating: false,
     },
 ];

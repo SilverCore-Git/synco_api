@@ -10,9 +10,11 @@ import { GrantError, consumeGrant, listForRuntime } from '@/services/ai/modelGra
  * Canal interne `/api/runtime/v1` — Accords de modèle (04 §4, 15 §6.6, 07 §14, PC140, PC151). LECTURE SEULE : le runtime
  * ne crée, ne modifie ni ne supprime jamais un accord (seul l'appareil écrit, routes utilisateur de aiModelGrants.ts).
  *
- *   GET  /conversations/:sessionId/model-grants               S+A  ?provider&modelId → { grants: [{ id, provider, modelId, scope }] }
- *                                                                  (non consommés : ceux de la conversation et les `always` du
- *                                                                  propriétaire, dans l'org, encore dans la liste de l'admin)
+ *   GET  /conversations/:sessionId/model-grants               S+A  ?provider&modelId → { grants: [{ id, provider, modelId, scope,
+ *                                                                  sessionId, userId }] } (non consommés : ceux de la conversation
+ *                                                                  et les `always` du propriétaire, dans l'org, encore dans la liste
+ *                                                                  de l'admin ; `sessionId` nul pour `always`). Le superviseur
+ *                                                                  recompare la portée et refuse un accord sans `userId`.
  *   POST /conversations/:sessionId/model-grants/:id/consume   S+A  `once` : consommé une fois → 200 ; 409 grant_consumed ; 404
  */
 
