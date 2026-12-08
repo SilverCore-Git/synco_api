@@ -50,3 +50,19 @@ disparu. Un balayage périodique des entrées orphelines (déjà possible dans
 `searchIndexRouter` (test `.db`) : ouvrir la transaction d'indexation, la suspendre après le `findFirst` (dépendance
 injectée), supprimer le message dans une autre transaction, puis reprendre. Attendu : aucune ligne
 `encryptedSearchIndex` pour ce `resourceId`. Le test doit échouer sur le code actuel.
+
+## Correctif
+
+**Statut** : ✅ corrigé le 2026-12-08 (branche `syncoai/L20-cloture`), commit `synco_api` `9f8fa40`.
+
+`deleteMessageAndIndex` prend d'abord le verrou de la ligne `Thread` (`lockThreadRow`, `updateMany` sans SQL brut,
+déplacé dans `keyRotation/rowLocks.ts` et réexporté par `keyRotationService.ts`), le même que l'écriture d'index
+(`inGuardedWrite('thread', …)`). Les deux transactions se sérialisent : l'index écrit avant est effacé par la
+suppression, et une écriture après la suppression ne trouve plus le message. L'ordre des verrous est le même que pour
+l'écriture d'un message (salon, puis message).
+
+Tests :
+- `src/routes/searchIndexRace.db.test.ts` (avec base) : routeur et garde réels, indexation suspendue juste après son
+  `findFirst`, suppression lancée dans une autre transaction, reprise ; aucune entrée `encryptedSearchIndex` ne reste.
+  Échoue sans le verrou (`Expected: 0, Received: 1`), vérifié ;
+- `src/services/searchIndexCleanup.test.ts` : ordre `lock:T1`, `message`, `index`.

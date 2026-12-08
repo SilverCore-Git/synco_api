@@ -68,3 +68,25 @@ adaptateurs `crates/worker/src/provider/*.rs`.
   Ces trois tests doivent échouer sur le code actuel.
 - `crates/supervisor/tests/proxy.rs` : de bout en bout, un faux fournisseur ne reçoit rien quand le corps contient
   une URL de contenu.
+
+## Correctif
+
+**Statut** : ✅ corrigé le 2026-12-08 (branche `syncoai/L20-cloture`), commit `synco_ai_runtime` `95b1b51`.
+
+`check_body` relit le corps sans aucune clé dupliquée, à toute profondeur, puis contrôle `messages[].content` (et
+`system`) en **liste blanche**, `tool_result` (Anthropic) et `thinking` (Mistral) compris, jusqu'à quatre niveaux :
+- Anthropic : `text`, `thinking`, `redacted_thinking`, `tool_use`, `tool_result`, `image` en `source.type = base64`,
+  `document` en `base64` ou `text` ;
+- API compatibles OpenAI (`openai`, `mistral`, `gemini`, `gateway`, `custom`) : `text`, `thinking`, `image_url` en
+  `data:`.
+
+Tout le reste (`source.type = url` ou `file`, `image_url` http(s), `file`, `file_url`, `document_url`, `input_file`,
+`input_image`, type inconnu ou absent) donne `403 proxy_body_forbidden` (motif `url_content`), sans appel au
+fournisseur. Les adaptateurs du worker n'envoient que du texte : aucun changement côté worker. Documenté dans 10 §4.1.
+
+Tests (échouent sans le contrôle de `messages[]`, vérifié en le retirant) :
+- `crates/supervisor/src/sandbox/proxy.rs` `contenus_par_url_refuses_par_fournisseur` : Anthropic, OpenAI, Mistral,
+  Gemini, passerelle, `groq` (fournisseur `custom`) ; contenus inclus acceptés ; clé dupliquée dans un bloc, forme
+  inattendue et profondeur refusées ;
+- `crates/supervisor/tests/proxy.rs` `contenus_par_url_refuses_sans_appel` : de bout en bout, le faux fournisseur
+  (Anthropic et compatible OpenAI) n'est jamais appelé.

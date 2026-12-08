@@ -93,3 +93,34 @@ ce scénario, ne joue plus contre le serveur. Elle ne protège plus que contre l
 - Worker : `confirm` chiffré dont `digest` ne correspond pas à l'appel → refusé.
 - Vecteurs `synco-e2ee` : AAD `confirm` et test croisé TS (`synco_app`).
 - API : `conversationValidation` refuse un `confirm` sans `value` une fois l'interrupteur activé.
+
+## Correctif
+
+**Statut** : ✅ corrigé le 2026-12-08 (branche `syncoai/L20-cloture`).
+
+| Dépôt | Commit | Contenu |
+|---|---|---|
+| `synco_ai_runtime` | `494bf99` | Attente scellée (`pendingToolCall.args` sous l'AAD `sessionId:<toolCallId>:pending_tool_call`, clair `{ v: 2, id, name, args, nonce, guard, accepted }`) ; `confirm.value` sous l'AAD `sessionId:<toolCallId>:confirm:<nonce>`, seule décision lue par le worker ; reprise d'un appel `accepted` seulement avec `accepted` scellé ; ancien format lu, jamais écrit ; docs/plan 05 §6.2.1, 03, 10 §4.4 ; vecteurs et fixture croisée |
+| `synco_app` | `c78506e` | `pendingSeal.ts` : aléa lu dans le snapshot ou l'attente scellée, décision chiffrée ; motifs de garde lus dans l'attente scellée ; rien ne part sans attente vérifiable, envoi web sans garde scellée jamais accepté, « Envoyer » bloqué |
+| `synco_api` | `8284edf` | La boîte accepte `confirm.value` (`gcm1:`), facultatif comme dans `ClientFrame` |
+
+Écart avec le correctif proposé : à la place d'un condensat de l'appel affiché, l'appel est lié par l'attente scellée
+(`id` dans l'AAD, `name`, `args` et garde dans le clair) et la décision par l'aléa propre à l'attente. Le worker
+n'exécute que l'appel scellé, ce qui donne le même effet. `value` reste facultatif à l'analyse : un ancien client n'est
+pas coupé, et sa décision est consommée sans effet (`stale_decision`).
+
+Tests (chacun échoue sans le correctif, vérifié en le retirant) :
+- `crates/worker/tests/web.rs` : `confirm_en_clair_ou_d_une_autre_attente_rien_ne_part` (confirm en clair, décision
+  d'une autre attente, désaccord entre clair et valeur : rien ne part vers le proxy `web`) et
+  `statut_accepted_force_par_le_serveur_rien_ne_part` (variante trouvée pendant le correctif : statut `accepted` forgé
+  en clair dans l'historique, appel relancé à la reprise) ;
+- `crates/worker/src/transcript.rs` : `appel_en_attente_scelle_id_et_nom` (point 11), `decision_confirm_authentifiee`,
+  `vecteurs_de_l_app_attente_et_decision` ;
+- `synco_app` : `pendingSeal.test.ts`, `connection.test.ts` (« décision confirm (L20 SR1) »), `webGuard.test.ts`,
+  `useWebGuard.test.ts` ;
+- `synco_api` : `conversationConfirm.test.ts` ;
+- croisés : `conversation-fields.json` (+7 cas produits par l'app, rejoués à l'octet par la crate) et
+  `read-from-worker.ts` § 7 (attente écrite par le worker, relue par l'app) : OK.
+
+Limite : un serveur qui rejoue l'état entier d'une conversation (historique, attente et décision) rejoue aussi une
+décision déjà donnée pour cet appel. Il ne peut pas en fabriquer une.

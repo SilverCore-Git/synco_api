@@ -41,3 +41,24 @@ filtre sur cette liste reste appliqué). Pas de franchissement de frontière ent
 
 `modelGrants` (test `.db`) : créer `once` puis `always` pour le même modèle, révoquer `always`, et vérifier que
 `runtimeGrants` ne rend plus rien pour la conversation. Le test doit échouer sur le code actuel.
+
+## Correctif
+
+**Statut** : ✅ corrigé le 2026-12-08 (branche `syncoai/L20-cloture`), commit `synco_api` `93a2670`. Sans changement
+de schéma Prisma.
+
+- `revokeAlways` : dans la même transaction, la révocation d'un `always` supprime aussi les accords `once` non
+  consommés et `conversation` du même `(org, utilisateur, fournisseur, modèle)`. Un `once` déjà consommé, un autre
+  modèle ou un autre utilisateur ne sont pas touchés.
+- Expiration avec la conversation : déjà assurée (`AiModelGrant.session`, `onDelete: Cascade`).
+- `GET /api/orgs/:orgId/ai/sessions/:sessionId/model-grants` (propriétaire seulement, `404` sinon) : accords `once`
+  et `conversation` de la conversation, avec `consumed`, bornés à 200. Les identifiants rendus servent à la route de
+  retrait existante.
+
+Écart : la création d'un `always` ne supprime pas les `once` de la conversation. La révocation suffit à fermer la faille,
+et ce comportement garde le test des trois portées. L'écran « Autorisations de cette conversation » de l'app n'est pas
+fait : seule la route existe.
+
+Tests (`src/routes/aiModelGrants.test.ts`, « accord une fois orphelin (revue L20 SR5) ») : `once` puis `always`,
+révocation, plus rien n'est servi au runtime (échoue sans le correctif, vérifié) ; périmètre de la révocation ; route
+de lecture (propriétaire, `404` pour la conversation d'un autre).

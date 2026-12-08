@@ -1805,3 +1805,10 @@ Pas de changement de schéma, pas de `prisma db push`. Tests à base à relancer
 - **D4** : `llm-policy` sert `maxSubagentsPerTurn` (0 admis) et `maxStrongTokensPerTurn` (`OrgRuntimeLimits`, défauts 8 et 100 000, jamais relevés ; lecture tolérante d'une config sans eux).
 - **Mineur** : `subagentsAllowed` (bail et manifeste) exige `maxSubagentsPerTurn > 0`.
 - Aucun changement de schéma Prisma ; pas de SQL brut.
+### L20-fix — failles de la revue de sécurité finale (API), 2026-12-08
+
+- **SR1** : `inboxFrameSchema` accepte `confirm.value` (`gcm1:`, décision chiffrée lue par le worker seul), facultatif (`8284edf`).
+- **SR4** : `deleteMessageAndIndex` prend le verrou de la ligne du salon avant de supprimer (`rowLocks.ts`), test de course avec base `searchIndexRace.db.test.ts` (`9f8fa40`).
+- **SR5** : révoquer un `always` retire les `once` non consommés et `conversation` du même modèle ; `GET …/sessions/:sessionId/model-grants` (`93a2670`).
+- Fiches d'audit SR1, SR2, SR4, SR5 complétées d'une section « Correctif ». SR3 laissé à l'utilisateur.
+- Vérifié : `bun run type-check` 4 erreurs préexistantes ; `bun test` (`.env` chargé) 2485/0, 5 ignorés. Pas de schéma modifié, pas de SQL brut.
