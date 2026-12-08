@@ -14,6 +14,10 @@ import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
 import { createAnthropicAdapter } from '@/services/ai/providerAdapters/anthropic.js';
 import type { ProviderAdapter } from '@/services/ai/providerAdapters/types.js';
 import { PERSONAL_PREFIX, PersonalProviderError, personalIdOf, resolveUsable } from '@/services/ai/personalProviders.js';
+import { memoryContextSchema, type MemoryLine } from '@/services/ai/memory/memoryInject.js';
+import { memoryUsable } from '@/services/ai/memory/memoryService.js';
+import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import {
     SERVER_ORCHESTRATED_PROVIDERS, getProviderApiKey, resolveProvider,
     type AiProviderId, type ReasoningEffort,
@@ -136,11 +140,26 @@ const choiceSchema = {
     reasoningEffort: z.string().max(16).optional(),
 };
 
+// `memoryContext` (15 §4.4) : souvenirs choisis par l'appareil pour CE tour, injectés dans le prompt système, jamais persistés.
+const memoryField = { memoryContext: memoryContextSchema.optional() };
+
 export const startTurnSchema = z.object({
     sessionId: z.string().optional(),
     message: z.string().min(1),
     ...choiceSchema,
+    ...memoryField,
 });
+
+/** Souvenirs retenus pour le tour : rien si la politique `agent_memory` est fermée ou l'interrupteur du compte éteint. */
+export async function memoryForServerTurn(
+    orgId: string,
+    userId: string,
+    lines: readonly MemoryLine[] | undefined,
+    deps: ConversationDeps = defaultConversationDeps,
+): Promise<readonly MemoryLine[]> {
+    if (!lines?.length) return [];
+    return (await memoryUsable(await makeCtx(deps), orgId, userId)) ? lines : [];
+}
 
 // POST /api/orgs/:orgId/ai/chat — démarre ou continue une conversation
 router.post('/chat', async (req: Request, res: Response): Promise<void> => {
@@ -181,6 +200,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
             orgId, userId, sessionId: session.id,
             apiKey: config.apiKey, modelId: config.modelId, adapter,
             reasoningEffort: config.reasoningEffort,
+            memory: await memoryForServerTurn(orgId, userId, parsed.memoryContext),
         };
 
         writeSseHeaders(res);
@@ -199,6 +219,7 @@ const toolResultSchema = z.object({
     accepted: z.boolean().optional(),
     clientResult: z.any().optional(),
     ...choiceSchema,
+    ...memoryField,
 });
 
 // POST /api/orgs/:orgId/ai/chat/:sessionId/tool-result — reprend après confirmation/exécution client
@@ -237,6 +258,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
             orgId, userId, sessionId: session.id,
             apiKey: config.apiKey, modelId: config.modelId, adapter,
             reasoningEffort: config.reasoningEffort,
+            memory: await memoryForServerTurn(orgId, userId, decision.memoryContext),
         };
 
         writeSseHeaders(res);
