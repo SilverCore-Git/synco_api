@@ -32,12 +32,19 @@ import { withConfigTool } from '@/services/aiRuntime/actionPlanConfig.js';
 import { inboxDepositLimiter, pushLimiter, pushOnceLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import { PUSH_STATUS } from '@/services/aiRuntime/conversationState.js';
 import { WEB_TOOL_NAMES, memberNamesForGuard, webAllowedFor } from '@/services/aiRuntime/webAccessService.js';
-import { SPAWN_SUBAGENT } from '@/services/ai/tools/agent.js';
+import { PROPOSE_MEMORY, SPAWN_SUBAGENT } from '@/services/ai/tools/agent.js';
+import { memoryUsable } from '@/services/ai/memory/memoryService.js';
 
-/** `isFeatureAllowed(subagents)` autorisé ET activé (12 §11.1, PC146 : fermée par défaut, relue à chaque bail). */
+/**
+ * `isFeatureAllowed(subagents)` autorisé ET activé (12 §11.1, PC146 : fermée par défaut, relue à chaque bail), et
+ * `maxSubagentsPerTurn` de l'org supérieur à 0 (15 §5.2 : à 0, ni l'outil ni le bloc `subagents` ne sont offerts).
+ */
 async function subagentsAllowedFor(ctx: ServiceCtx, orgId: string, userId: string): Promise<boolean> {
     const d = await ctx.deps.isFeatureAllowed(orgId, userId, 'subagents');
-    return d.allowed && d.enabled;
+    if (!d.allowed || !d.enabled) return false;
+    const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { activeModules: true } });
+    const modules = (org?.activeModules ?? {}) as Record<string, unknown>;
+    return (await ctx.deps.readPolicy(modules.aiConfig)).limits.maxSubagentsPerTurn > 0;
 }
 
 /**
@@ -186,10 +193,12 @@ export function createRuntimeConversationsRouter(deps: ConversationDeps = defaul
         const webAllowed = await webAllowedFor(ctx, conv.session.orgId, conv.session.userId);
         // `spawn_subagent` seulement si la politique `subagents` est autorisée (PC146) : le worker ne l'offre qu'alors.
         const subagentsAllowed = await subagentsAllowedFor(ctx, conv.session.orgId, conv.session.userId);
+        // `propose_memory` seulement si la politique `agent_memory` est ouverte ET l'interrupteur du compte allumé (15 §4.4, PC160).
+        const memoryOffered = await memoryUsable(ctx, conv.session.orgId, conv.session.userId);
         const tools = await ctx.deps.listTools();
         // L17-conf : `change_org_settings` (`device_only`) y figure, pour que les kinds de configuration soient proposables.
         const manifest = withConfigTool(buildVersionedManifest(tools, { forRuntime: true }), tools);
-        const hidden = (name: string) => (!webAllowed && WEB_TOOL_NAMES.includes(name)) || (!subagentsAllowed && name === SPAWN_SUBAGENT);
+        const hidden = (name: string) => (!webAllowed && WEB_TOOL_NAMES.includes(name)) || (!subagentsAllowed && name === SPAWN_SUBAGENT) || (!memoryOffered && name === PROPOSE_MEMORY);
         res.json({ ...manifest, tools: manifest.tools.filter((t) => !hidden(t.name)) });
     });
 

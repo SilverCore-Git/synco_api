@@ -6,6 +6,8 @@ import { assemblePrompt } from '@/ai/prompt/assemble.js';
 import type { ProviderAdapter, UsageInfo } from './providerAdapters/types.js';
 import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
 import { isRuntimeOnlyTool } from './toolManifest.js';
+import { countAttachments, type AttachmentCounts } from './attachmentCounts.js';
+import { PROPOSE_MEMORY } from './tools/agent.js';
 import { renderMemoryBlock, type MemoryLine } from './memory/memoryInject.js';
 
 function newId(prefix: string) {
@@ -25,7 +27,7 @@ function safeJsonParse(text: string): any {
  * Les souvenirs du tour (15 §4.4, `memoryContext`) suivent les blocs, comme donnée (`memoryInject.ts`) : ils ne vivent
  * QUE dans la requête au fournisseur, jamais dans la transcription persistée.
  */
-export const serverSystemPrompt = (effort: 'low' | 'medium' | 'high' = 'medium', memory: readonly MemoryLine[] = []): string => {
+export const serverSystemPrompt = (effort: 'low' | 'medium' | 'high' = 'medium', memory: readonly MemoryLine[] = [], memoryOffered = false, counts: AttachmentCounts = { resources: 0, dmExcerpts: 0 }): string => {
     const head = assemblePrompt({
         role: 'parent',
         regime: 'server',
@@ -35,9 +37,10 @@ export const serverSystemPrompt = (effort: 'low' | 'medium' | 'high' = 'medium',
         profile: null,
         hasDeferredTools: false,
         subagentsAllowed: false,
-        resources: 0,
-        dmExcerpts: 0,
+        resources: counts.resources,
+        dmExcerpts: counts.dmExcerpts,
         memoriesInjected: memory.length,
+        memoryOffered,
     });
     const block = renderMemoryBlock(memory);
     return block ? `${head}\n\n${block}` : head;
@@ -50,6 +53,9 @@ const toolManifest = toolRegistry.filter((t) => !isRuntimeOnlyTool(t)).map((t) =
     parameters: z.toJSONSchema(t.parameters as any),
 }));
 
+/** Outils offerts au modèle pour ce tour : `propose_memory` seulement si la mémoire est utilisable (15 §4.4, PC160). */
+export const toolsForTurn = (memoryOffered: boolean) => (memoryOffered ? toolManifest : toolManifest.filter((t) => t.name !== PROPOSE_MEMORY));
+
 
 export interface TurnContext {
     orgId: string;
@@ -61,6 +67,8 @@ export interface TurnContext {
     reasoningEffort?: 'low' | 'medium' | 'high';
     /** Souvenirs choisis par l'appareil pour ce tour (15 §4.4) : prompt système seulement, jamais persistés. */
     memory?: readonly MemoryLine[];
+    /** Politique `agent_memory` ouverte ET interrupteur du compte allumé : `propose_memory` est offert (15 §4.4). */
+    memoryOffered?: boolean;
 }
 
 export interface TurnPersistence {
@@ -89,9 +97,9 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             for await (const ev of ctx.adapter.createCompletion({
                 apiKey: ctx.apiKey,
                 modelId: ctx.modelId,
-                systemPrompt: serverSystemPrompt(ctx.reasoningEffort, ctx.memory),
+                systemPrompt: serverSystemPrompt(ctx.reasoningEffort, ctx.memory, ctx.memoryOffered === true, countAttachments(messages)),
                 messages: messagesForModel(messages),
-                tools: toolManifest,
+                tools: toolsForTurn(ctx.memoryOffered === true),
             })) {
                 if (ev.type === 'text') {
                     textBuffer += ev.delta;
