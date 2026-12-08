@@ -27,6 +27,8 @@ export interface StoredMessage {
     /** Raisonnement accumulé du modèle pour ce message, quand le fournisseur l'expose. */
     thinking?: string;
     usage?: UsageInfo;
+    /** Pièces jointes d'un message de l'utilisateur (15 §3.2) : références et extrait de MP, comptés pour le prompt. */
+    attachments?: { contextRefs?: Array<{ kind?: unknown; id?: unknown }>; dmExcerpt?: unknown };
 }
 
 export interface PendingToolCall {
