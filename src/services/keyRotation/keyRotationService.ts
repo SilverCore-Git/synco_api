@@ -3,6 +3,7 @@ import { io } from '@/websocket/ws.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { CHAIN_PATTERN, commitPlan, currentAccess, parseKeyVersion, writeVerdict, type AccessResource } from '@/services/keyRotation/logic.js';
 import { deleteStaleIndexForThread } from '@/services/searchIndexCleanup.js';
+import { lockThreadRow } from './rowLocks.js';
 
 /**
  * Rotation des clés de salon et d'espace après un retrait (synco_ai_runtime/docs/plan/14 §4–§5).
@@ -65,16 +66,8 @@ export function requireRotationsOp(db: RotationWriter, reqs: RotationRequirement
 // Verrou de ligne (PC118, 14 §4.6)
 // ---------------------------------------------------------------------------
 
-/**
- * Verrou de ligne sans SQL brut : un `updateMany` qui touche la ligne (valeur inchangée) la verrouille jusqu'à la fin de
- * la transaction. Tout retrait, toute écriture chiffrée et tout commit d'un salon passent d'abord par ici : un commit et un
- * retrait (ou une écriture) ne se croisent plus, et chacun relit l'état de l'autre APRÈS l'avoir attendu (READ COMMITTED).
- * Rend `false` si le salon n'existe pas.
- */
-export async function lockThreadRow(db: RotationDb, threadId: string): Promise<boolean> {
-    const r = await db.thread.updateMany({ where: { id: threadId }, data: { keyVersion: { increment: 0 } } });
-    return r.count === 1;
-}
+// `lockThreadRow` vit dans `rowLocks.ts` (sans dépendance) : la suppression de message le prend aussi (L20 SR4).
+export { lockThreadRow };
 
 /** Même verrou pour un espace, sur son époque de clé (`WorkSpace.keyEpoch`). */
 export async function lockSpaceRow(db: RotationDb, spaceId: string): Promise<boolean> {

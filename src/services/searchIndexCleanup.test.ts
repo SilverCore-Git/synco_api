@@ -26,6 +26,7 @@ function makeDb(seed: Row[]) {
             },
         },
         message: { delete: async ({ where }: { where: { id: string } }) => { state.calls.push('message'); state.messages = state.messages.filter((m) => m !== where.id); } },
+        thread: { updateMany: async ({ where }: { where: { id: string } }) => { state.calls.push(`lock:${where.id}`); return { count: 1 }; } },
     };
     return { db: db as never, state };
 }
@@ -35,7 +36,8 @@ describe('effacement de l\'index', () => {
     test('message supprimé : ses entrées partent (tous les membres qui l\'ont indexé), pas celles des autres', async () => {
         const { db, state } = makeDb([row('a', 'M1', 2), row('b', 'M1', 2), row('c', 'M2', 2), row('d', 'M1', 2, 'T2')]);
         await deleteMessageAndIndex(db, 'T1', 'M1');
-        expect(state.calls).toEqual(['message', 'index']);
+        // L20 SR4 : verrou de la ligne du salon (le même que l'écriture d'index) avant de supprimer quoi que ce soit.
+        expect(state.calls).toEqual(['lock:T1', 'message', 'index']);
         expect(state.rows.map((r) => r.id)).toEqual(['c', 'd']);
     });
     test('deleteIndexForMessage seul ne touche que ce message', async () => {
