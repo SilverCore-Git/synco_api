@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { readOrgAiConfig } from '@/services/aiRuntime/featurePolicy.js';
-import { GrantError, createGrant, deleteSessionGrant, listAlways, revokeAlways } from '@/services/ai/modelGrants.js';
+import { GrantError, createGrant, deleteSessionGrant, listAlways, listSessionGrants, revokeAlways } from '@/services/ai/modelGrants.js';
 
 /**
  * Accords « autre fournisseur ou modèle pour une sous-tâche » (synco_ai_runtime/docs/plan/15 §6.6, 07 §14, PC140, PC151).
@@ -12,6 +12,7 @@ import { GrantError, createGrant, deleteSessionGrant, listAlways, revokeAlways }
  * Monté sur `/api/orgs/:orgId/ai` (aiRuntimeMounts.ts, après le garde d'appartenance d'aiChat.ts) :
  *
  *   POST   /sessions/:sessionId/model-grants       propriétaire de la conversation { provider, modelId, scope, toolCallId } → 201 { id }
+ *   GET    /sessions/:sessionId/model-grants       propriétaire : accords once/conversation de la conversation → { grants } (L20 SR5)
  *   DELETE /sessions/:sessionId/model-grants/:id   propriétaire → 204
  *   GET    /model-grants                           l'utilisateur : ses accords `always` dans l'org → { grants }
  *   DELETE /model-grants/:id                       l'utilisateur : révocation d'un accord `always` → 204
@@ -63,6 +64,24 @@ export function createAiModelGrantsRouter(deps: ConversationDeps = defaultConver
             res.status(201).json(created);
         } catch (error) {
             fail(res, 'POST /sessions/:sessionId/model-grants', error);
+        }
+    });
+
+    router.get('/sessions/:sessionId/model-grants', async (req, res) => {
+        try {
+            if (!(await member(req, res))) return;
+            const sessionId = String(req.params.sessionId);
+            if (!ID.test(sessionId)) return void res.status(404).json({ error: 'not_found' });
+            const db = await deps.db();
+            // Propriétaire seulement : la conversation d'un autre membre répond comme une conversation inconnue.
+            const session = await db.aiChatSession.findFirst({
+                where: { id: sessionId, userId: userOf(req), orgId: orgOf(req) },
+                select: { id: true, orgId: true, userId: true },
+            });
+            if (!session) return void res.status(404).json({ error: 'not_found' });
+            res.json({ grants: await listSessionGrants(db, session) });
+        } catch (error) {
+            fail(res, 'GET /sessions/:sessionId/model-grants', error);
         }
     });
 

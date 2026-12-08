@@ -259,6 +259,49 @@ describe('révocation par l\'utilisateur (réglages IA)', () => {
     });
 });
 
+describe('accord « une fois » orphelin (revue L20 SR5)', () => {
+    const post = (over: Record<string, unknown>) => call(u('/sessions/conv-a/model-grants'), 'POST', as(W.A), body(over));
+    const served = async () => ((await call(rt('/conversations/conv-a/model-grants'), 'GET', RT)).body as { grants: Array<{ scope: string }> }).grants;
+
+    test('once puis always, révocation de always : plus rien n\'est servi au runtime — échoue si le once survit', async () => {
+        expect((await post({ scope: 'once', toolCallId: 'tc-o' })).status).toBe(201);
+        const always = await post({ scope: 'always', toolCallId: 'tc-a' });
+        expect((await served()).map((g) => g.scope).sort()).toEqual(['always', 'once']);
+        expect((await call(u(`/model-grants/${(always.body as { id: string }).id}`), 'DELETE', as(W.A))).status).toBe(204);
+        expect(await served()).toEqual([]);
+        expect(grantRows()).toHaveLength(0);
+    });
+
+    test('la révocation ne touche ni un autre modèle, ni un autre utilisateur, ni un once déjà consommé', async () => {
+        await post({ scope: 'once', toolCallId: 'tc-o' });
+        await post({ scope: 'conversation', provider: 'openai', modelId: 'gpt-mini', toolCallId: 'tc-other' });
+        const used = fake.seed('aiModelGrant', { orgId: W.O1, userId: W.A, sessionId: 'conv-a2', provider: 'mistral', modelId: 'mistral-big', scope: 'once', toolCallId: 'tc-u', consumedAt: fake.now() });
+        const theirs = fake.seed('aiModelGrant', { orgId: W.O1, userId: W.B, sessionId: 'conv-b', provider: 'mistral', modelId: 'mistral-big', scope: 'once', toolCallId: 'tc-b' });
+        const always = await post({ scope: 'always', toolCallId: 'tc-a' });
+        expect((await call(u(`/model-grants/${(always.body as { id: string }).id}`), 'DELETE', as(W.A))).status).toBe(204);
+        expect(grantRows().map((g) => g.toolCallId).sort()).toEqual(['tc-b', 'tc-other', 'tc-u']);
+        expect(grantRows().some((g) => g.id === used.id) && grantRows().some((g) => g.id === theirs.id)).toBe(true);
+    });
+
+    test('GET /sessions/:sessionId/model-grants : accords once/conversation de la conversation, propriétaire seulement', async () => {
+        await post({ scope: 'once', toolCallId: 'tc-o' });
+        await post({ scope: 'conversation', provider: 'openai', modelId: 'gpt-mini', toolCallId: 'tc-c' });
+        await post({ scope: 'always', toolCallId: 'tc-a' });
+        fake.seed('aiModelGrant', { orgId: W.O1, userId: W.A, sessionId: 'conv-a2', provider: 'mistral', modelId: 'mistral-big', scope: 'once', toolCallId: 'tc-2' });
+        const r = await call(u('/sessions/conv-a/model-grants'), 'GET', as(W.A));
+        expect(r.status).toBe(200);
+        const grants = (r.body as { grants: Array<{ id: string; scope: string; provider: string; modelId: string; consumed: boolean }> }).grants;
+        expect(grants.map((g) => [g.scope, g.provider, g.modelId, g.consumed]).sort()).toEqual([
+            ['conversation', 'openai', 'gpt-mini', false], ['once', 'mistral', 'mistral-big', false],
+        ]);
+        // L'identifiant rendu permet le retrait par la route existante.
+        const once = grants.find((g) => g.scope === 'once')!;
+        expect((await call(u(`/sessions/conv-a/model-grants/${once.id}`), 'DELETE', as(W.A))).status).toBe(204);
+        expect((await call(u('/sessions/conv-b/model-grants'), 'GET', as(W.A))).status).toBe(404);
+        expect((await call(u('/sessions/inconnue/model-grants'), 'GET', as(W.A))).status).toBe(404);
+    });
+});
+
 describe('effacement des always à l\'écriture d\'aiConfig (PC151)', () => {
     const always = (provider: string, modelId: string, userId: string = W.A) =>
         fake.seed('aiModelGrant', { orgId: W.O1, userId, sessionId: null, provider, modelId, scope: 'always', toolCallId: `t-${modelId}-${userId}` });
