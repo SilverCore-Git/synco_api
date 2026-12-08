@@ -273,7 +273,10 @@ export const entriesAddSchema = z
 
 export const inboxFrameSchema = z.discriminatedUnion('t', [
     z.object({ t: z.literal('message'), id: idSchema, content: gcm1Schema, createdAt: z.string().min(1).max(40), attachments: attachmentsSchema.optional() }).strict(),
-    z.object({ t: z.literal('confirm'), toolCallId: idSchema, decision: z.enum(['accept', 'reject']) }).strict(),
+    // `value` (L20 SR1) : décision chiffrée sous `CK`, AAD `sessionId:<toolCallId>:confirm:<nonce>`, la seule que le
+    // worker applique. Optionnelle ici comme dans `ClientFrame` du runtime (un ancien client n'est pas coupé) : une
+    // trame sans `value` est consommée sans effet par le worker (`stale_decision`). L'API ne la lit pas.
+    z.object({ t: z.literal('confirm'), toolCallId: idSchema, decision: z.enum(['accept', 'reject']), value: gcm1Schema.optional() }).strict(),
     z.object({ t: z.literal('answer'), toolCallId: idSchema, value: gcm1Schema }).strict(),
     z.object({ t: z.literal('upload'), toolCallId: idSchema, ref: z.string().min(1).max(512) }).strict(),
     z.object({ t: z.literal('cancel'), id: idSchema }).strict(),
