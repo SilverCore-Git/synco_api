@@ -273,3 +273,33 @@ describe('invariant : aucun souvenir n\'est écrit sans action de l\'appareil, u
         expect(touchers).toEqual([]);
     });
 });
+
+describe('PC160 : interrupteur « Utiliser ma mémoire » éteint', () => {
+    const deposit = (entries: Array<{ kind: string; ref: string; version: number }>) => call(U('/'), 'POST', asA, depositBody(fake, D, entries));
+    const off = () => fake.seed('aiMemoryPreference', { userId: W.A, disabled: true });
+
+    test('la lecture du worker est refusée (403 feature_not_allowed), aucun contenu', async () => {
+        memKey(W.A, W.O1);
+        fake.seed('aiRuntimeDelegationEntry', { delegationId: 'deleg-a', kind: 'memory', ref: W.A, version: 1, ciphertext: `sre1.${'A'.repeat(80)}`, writtenBy: 'client' });
+        memEntry(E1, W.A, W.O1);
+        expect((await call(C('/conversations/conv-a/memory'), 'GET', HA)).status).toBe(200);
+        off();
+        expect(await call(C('/conversations/conv-a/memory'), 'GET', HA)).toEqual({ status: 403, body: { error: 'feature_not_allowed' } });
+    });
+
+    test('MK n\'est plus une clé « détenue » : ni demandée au dépôt, ni acceptée', async () => {
+        memKey(W.A, W.O1);
+        off();
+        const ctx = await makeCtx(makeTestDeps(fake, { featurePolicy: () => ({ allowed: true, enabled: true }) }).deps);
+        const r = await listMissingKeys(ctx, W.A, W.O1);
+        expect(r.ok && r.value.some((k) => k.kind === 'memory')).toBe(false);
+        expect(await deposit([{ kind: 'memory', ref: W.A, version: 1 }])).toEqual({ status: 403, body: { error: 'delegation_entry_forbidden' } });
+    });
+
+    test('éteint entre le contrôle et la transaction du dépôt : refusé', async () => {
+        memKey(W.A, W.O1);
+        fake.beforeTransaction = () => { off(); };
+        expect(await deposit([{ kind: 'memory', ref: W.A, version: 1 }])).toEqual({ status: 403, body: { error: 'delegation_entry_forbidden' } });
+        expect(fake.rows('aiRuntimeDelegation').filter((d) => d.id === D)).toHaveLength(0);
+    });
+});

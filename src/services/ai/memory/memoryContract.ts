@@ -55,6 +55,9 @@ export const memoryEntryBodySchema = z
     .refine((b) => gcm1PlainLength(b.content) === b.length, { message: 'length ne correspond pas au chiffré' });
 export type MemoryEntryBody = z.infer<typeof memoryEntryBodySchema>;
 
+/** Interrupteur « Utiliser ma mémoire » du compte (PC160). */
+export const memorySettingsBodySchema = z.object({ enabled: z.boolean() }).strict();
+
 export const memoryCursorSchema = z.string().regex(ENTRY_ID_PATTERN).optional();
 
 /** Codes d'erreur de la mémoire (le corps de réponse est `{ error: <code> }`, jamais un détail interne). */
@@ -72,9 +75,14 @@ export const MEMORY_ERROR_STATUS = {
 } as const;
 export type MemoryErrorCode = keyof typeof MEMORY_ERROR_STATUS;
 
-export type MemoryResult<T> = { ok: true; value: T } | { ok: false; code: MemoryErrorCode };
+/**
+ * `nextMkVersion` (PC158) : version que l'API attend au prochain `POST /key`, jointe au `404` de `GET /key` et au
+ * `409 memory_key_stale` du dépôt. L'appareil s'en sert au lieu de sonder version après version.
+ */
+export type MemoryResult<T> = { ok: true; value: T } | { ok: false; code: MemoryErrorCode; nextMkVersion?: number };
 export const memOk = <T>(value: T): MemoryResult<T> => ({ ok: true, value });
-export const memErr = <T = never>(code: MemoryErrorCode): MemoryResult<T> => ({ ok: false, code });
+export const memErr = <T = never>(code: MemoryErrorCode, extra: { nextMkVersion?: number } = {}): MemoryResult<T> =>
+    extra.nextMkVersion === undefined ? { ok: false, code } : { ok: false, code, nextMkVersion: extra.nextMkVersion };
 
 /** Contexte lié à l'org et à l'utilisateur (FC4, 15 §4.4) : une enveloppe d'une autre org ou d'un autre utilisateur ne s'ouvre pas. */
 export const memoryContext = (orgId: string, userId: string): string => `aimem:${orgId}:${userId}`;

@@ -54,12 +54,46 @@ async function memoryAllowed(ctx: ServiceCtx, orgId: string, userId: string): Pr
     return decision.allowed;
 }
 
+type PreferenceDb = Pick<ServiceCtx['db'], 'aiMemoryPreference'>;
+
+/** Interrupteur « Utiliser ma mémoire » du compte (PC160) : aucune ligne = allumé. */
+export async function isMemoryEnabledFor(db: PreferenceDb, userId: string): Promise<boolean> {
+    const pref = await db.aiMemoryPreference.findUnique({ where: { userId }, select: { disabled: true } });
+    return pref?.disabled !== true;
+}
+
+/**
+ * Change l'interrupteur du compte. Éteint : l'entrée `memory` sort AUSSITÔT des délégations actives de la personne,
+ * dans toutes ses orgs, et le runtime est prévenu (`delegation.entries_removed`) ; la lecture du worker est refusée
+ * tant qu'il reste éteint. Les souvenirs restent (lecture, modification et effacement par la personne).
+ */
+export async function setMemoryEnabled(ctx: ServiceCtx, userId: string, enabled: boolean): Promise<{ enabled: boolean }> {
+    await ctx.db.aiMemoryPreference.upsert({
+        where: { userId },
+        create: { userId, disabled: !enabled },
+        update: { disabled: !enabled },
+    });
+    if (!enabled) await removeMemoryDelegationEntries(ctx, userId);
+    return { enabled };
+}
+
+/** Politique `agent_memory` ouverte ET interrupteur allumé : condition de toute lecture ou injection pour le modèle. */
+export async function memoryUsable(ctx: ServiceCtx, orgId: string, userId: string): Promise<boolean> {
+    return (await isMemoryEnabledFor(ctx.db, userId)) && (await memoryAllowed(ctx, orgId, userId));
+}
+
 const latestKey = (ctx: ServiceCtx, userId: string, orgId: string) =>
     ctx.db.aiMemoryKey.findFirst({ where: { userId, orgId }, orderBy: { mkVersion: 'desc' } });
 
+const nextVersion = async (ctx: ServiceCtx, userId: string, orgId: string): Promise<number> => {
+    const counter = await ctx.db.aiMemoryCounter.findFirst({ where: { userId, orgId }, select: { lastMkVersion: true } });
+    return (counter?.lastMkVersion ?? 0) + 1;
+};
+
+/** Clé courante, ou `404` avec la version attendue au prochain dépôt (`nextMkVersion`, PC158). */
 export async function getKey(ctx: ServiceCtx, userId: string, orgId: string): Promise<MemoryResult<MemoryKeyView>> {
     const key = await latestKey(ctx, userId, orgId);
-    if (!key) return memErr('not_found');
+    if (!key) return memErr('not_found', { nextMkVersion: await nextVersion(ctx, userId, orgId) });
     return memOk({ mkVersion: key.mkVersion, encryptedKey: key.encryptedKey, commitment: key.commitment, signature: key.signature });
 }
 
@@ -82,7 +116,7 @@ export async function createKey(ctx: ServiceCtx, userId: string, orgId: string, 
             // Compteur qui survit à « Tout effacer » : jamais une version déjà émise (rejeu d'une ancienne enveloppe).
             const counter = await tx.aiMemoryCounter.findFirst({ where: { userId, orgId }, select: { lastMkVersion: true } });
             const last = counter?.lastMkVersion ?? 0;
-            if (body.mkVersion !== last + 1) return memErr('memory_key_stale');
+            if (body.mkVersion !== last + 1) return memErr('memory_key_stale', { nextMkVersion: last + 1 });
             await tx.aiMemoryKey.create({
                 data: { userId, orgId, mkVersion: body.mkVersion, encryptedKey: body.encryptedKey, commitment: body.commitment, signature: body.signature },
             });
@@ -96,7 +130,7 @@ export async function createKey(ctx: ServiceCtx, userId: string, orgId: string, 
             return memOk({ mkVersion: body.mkVersion });
         });
     } catch (error) {
-        if (error instanceof MemoryAbort) return memErr(error.code);
+        if (error instanceof MemoryAbort) return memErr(error.code, { nextMkVersion: await nextVersion(ctx, userId, orgId) });
         if (isUnique(error)) return memErr('memory_key_exists');
         throw error;
     }
@@ -113,10 +147,16 @@ function isUnique(error: unknown): boolean {
     return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
 }
 
-/** Page de souvenirs d'un utilisateur dans une org : 100 au plus, curseur = dernier `id`. */
+/**
+ * Page de souvenirs d'un utilisateur dans une org : 100 au plus, curseur = dernier `id`. Un souvenir expiré
+ * (`expiresAt` passé) n'est jamais servi, même avant le passage de la purge quotidienne.
+ */
 export async function listEntries(ctx: ServiceCtx, userId: string, orgId: string, cursor?: string, mkVersion?: number): Promise<MemoryPage> {
     const rows = await ctx.db.aiMemoryEntry.findMany({
-        where: { userId, orgId, ...(mkVersion !== undefined ? { mkVersion } : {}), ...(cursor ? { id: { gt: cursor } } : {}) },
+        where: {
+            userId, orgId, expiresAt: { gt: ctx.now },
+            ...(mkVersion !== undefined ? { mkVersion } : {}), ...(cursor ? { id: { gt: cursor } } : {}),
+        },
         orderBy: { id: 'asc' },
         take: MEMORY_PAGE_SIZE + 1,
         select: ENTRY_SELECT,
@@ -196,12 +236,13 @@ export async function deleteAll(ctx: ServiceCtx, userId: string, orgId: string):
 
 /**
  * Lecture du worker PARENT (04 §4.2, 07 §12) : souvenirs du PROPRIÉTAIRE de la conversation dans son org (jamais d'un
- * paramètre de la requête). Refusée politique fermée, et sans entrée `memory` à la version courante dans la délégation
- * de l'autorisation (la personne n'a pas confié `MK` à ce runtime).
+ * paramètre de la requête). Refusée politique fermée ou interrupteur « Utiliser ma mémoire » éteint (PC160, même code
+ * `feature_not_allowed`), et sans entrée `memory` à la version courante dans la délégation de l'autorisation (la
+ * personne n'a pas confié `MK` à ce runtime).
  */
 export async function listEntriesForRuntime(ctx: ServiceCtx, conv: AuthorizedConversation, cursor?: string): Promise<MemoryResult<MemoryPage>> {
     const { userId, orgId } = conv.session;
-    if (!(await memoryAllowed(ctx, orgId, userId))) return memErr('feature_not_allowed');
+    if (!(await memoryUsable(ctx, orgId, userId))) return memErr('feature_not_allowed');
     const key = await latestKey(ctx, userId, orgId);
     if (!key) return memErr('not_found');
     const delegated = await ctx.db.aiRuntimeDelegationEntry.findFirst({

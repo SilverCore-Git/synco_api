@@ -5,6 +5,7 @@ import { call, makeTestDeps, startUserApp, type TestServer, type Recorded } from
 import { MEMORY_MAX_ENTRIES, MEMORY_RETENTION_MS } from '@/services/ai/memory/memoryContract.js';
 import { memoryEnvelopeBytes } from '@/services/ai/memory/memoryEnvelope.js';
 import { createAiMemoryRouter } from './aiMemory.js';
+import { deleteMemoryOf } from '@/services/ai/memory/memoryLifecycle.js';
 
 // Mémoire de l'agent, routes utilisateur (07 §12, 15 §4) sur la base en mémoire, avec les identités de `memory-envelope.json`.
 // Sur la FakeDb : les tables `ai_memory_keys` et `ai_memory_entries` n'existent pas encore en base (prisma db push).
@@ -249,7 +250,7 @@ describe('PUT /entries/:id : écriture par l\'appareil', () => {
         expect(keys()).toHaveLength(0);
         // I1 : la version 1 a déjà été émise ; le compteur survit à « Tout effacer » (rejeu d'une ancienne enveloppe refusé).
         expect(fake.rows('aiMemoryCounter')).toHaveLength(1);
-        expect(await call(url('/key'), 'POST', asU, keyBody())).toEqual({ status: 409, body: { error: 'memory_key_stale' } });
+        expect(await call(url('/key'), 'POST', asU, keyBody())).toEqual({ status: 409, body: { error: 'memory_key_stale', nextMkVersion: 2 } });
         expect(keys()).toHaveLength(0);
         expect((await call(url('/key'), 'POST', asU, await signedEnvelope(3))).status).toBe(409);
         expect((await call(url('/key'), 'POST', asU, await signedEnvelope(2))).status).toBe(201);
@@ -277,5 +278,66 @@ describe('PUT /entries/:id : écriture par l\'appareil', () => {
         await call(url('/'), 'DELETE', asU);
         expect(fake.rows('aiRuntimeDelegationEntry').map((e) => e.kind)).toEqual(['thread']);
         expect(rec.notifications).toEqual([{ runtimeId: 'rt1', event: { type: 'delegation.entries_removed', delegationId: 'd1', entries: [{ kind: 'memory', ref: U, version: 1 }] } }]);
+    });
+});
+
+describe('relecture crypto L17-mem-fix', () => {
+    test('PC158 : le 404 de GET /key donne la version attendue, avant toute clé puis après « Tout effacer »', async () => {
+        expect(await call(url('/key'), 'GET', asU)).toEqual({ status: 404, body: { error: 'not_found', nextMkVersion: 1 } });
+        expect((await call(url('/key'), 'POST', asU, keyBody())).status).toBe(201);
+        expect((await call(url('/'), 'DELETE', asU)).status).toBe(204);
+        expect(await call(url('/key'), 'GET', asU)).toEqual({ status: 404, body: { error: 'not_found', nextMkVersion: 2 } });
+        // Dans l'autre org, le compteur est distinct.
+        expect(await call(url('/key', O2), 'GET', asU)).toEqual({ status: 404, body: { error: 'not_found', nextMkVersion: 1 } });
+    });
+
+    test('départ puis retour dans l\'org : le compteur survit, la réinscription reprend à la version suivante', async () => {
+        expect((await call(url('/key'), 'POST', asU, keyBody())).status).toBe(201);
+        await call(url(`/entries/${ENTRY}`), 'PUT', asU, entryBody());
+        // Départ (revokeOrgMembership appelle deleteMemoryOf dans sa transaction), puis réinscription.
+        await deleteMemoryOf(fake.asDb(), O1, U);
+        expect(keys()).toHaveLength(0);
+        expect(entries()).toHaveLength(0);
+        expect(fake.rows('aiMemoryCounter').map((c) => c.lastMkVersion)).toEqual([1]);
+        // L'ancienne enveloppe v1 (qu'un appareil a pu épingler) ne revient jamais sous le même numéro.
+        expect(await call(url('/key'), 'GET', asU)).toEqual({ status: 404, body: { error: 'not_found', nextMkVersion: 2 } });
+        expect(await call(url('/key'), 'POST', asU, keyBody())).toEqual({ status: 409, body: { error: 'memory_key_stale', nextMkVersion: 2 } });
+        expect((await call(url('/key'), 'POST', asU, await signedEnvelope(2))).status).toBe(201);
+        expect(keys().map((k) => k.mkVersion)).toEqual([2]);
+    });
+
+    test('GET /entries ne sert jamais un souvenir expiré, même avant la purge', async () => {
+        fake.seed('aiMemoryKey', { userId: U, orgId: O1, mkVersion: 1, encryptedKey: 'k', commitment: 'c', signature: 's' });
+        fake.seed('aiMemoryEntry', { id: ENTRY, userId: U, orgId: O1, mkVersion: 1, content: 'gcm1:x', length: 1, expiresAt: new Date(fake.now().getTime() - 1) });
+        fake.seed('aiMemoryEntry', { id: ENTRY2, userId: U, orgId: O1, mkVersion: 1, content: 'gcm1:y', length: 1, expiresAt: new Date(fake.now().getTime() + DAY) });
+        const page = (await call(url('/entries'), 'GET', asU)).body as { entries: Row[] };
+        expect(page.entries.map((e) => e.id)).toEqual([ENTRY2]);
+    });
+
+    test('PC160 : interrupteur du compte, allumé par défaut ; corps strict', async () => {
+        expect(await call(url('/settings'), 'GET', asU)).toEqual({ status: 200, body: { enabled: true } });
+        expect((await call(url('/settings'), 'PUT', asU, { enabled: 'non' })).status).toBe(400);
+        expect((await call(url('/settings'), 'PUT', asU, { enabled: false, userId: V })).status).toBe(400);
+        expect(await call(url('/settings'), 'PUT', asU, { enabled: false })).toEqual({ status: 200, body: { enabled: false } });
+        // Réglage du COMPTE : lu pareil depuis l'autre org, sans effet sur un autre membre.
+        expect(await call(url('/settings', O2), 'GET', asU)).toEqual({ status: 200, body: { enabled: false } });
+        expect(await call(url('/settings'), 'GET', asV)).toEqual({ status: 200, body: { enabled: true } });
+        expect(await call(url('/settings'), 'PUT', asU, { enabled: true })).toEqual({ status: 200, body: { enabled: true } });
+        expect(await call(url('/settings'), 'GET', asU)).toEqual({ status: 200, body: { enabled: true } });
+    });
+
+    test('PC160 : éteindre retire aussitôt l\'entrée memory des délégations actives, dans toutes les orgs, et prévient le runtime', async () => {
+        const exp = new Date(fake.now().getTime() + DAY);
+        fake.seed('aiRuntimeDelegation', { id: 'd1', userId: U, orgId: O1, runtimeId: 'rt1', status: 'active', scope: 'org', wrap: 'w', expiresAt: exp });
+        fake.seed('aiRuntimeDelegation', { id: 'd2', userId: U, orgId: O2, runtimeId: 'rt2', status: 'active', scope: 'org', wrap: 'w', expiresAt: exp });
+        fake.seed('aiRuntimeDelegation', { id: 'd3', userId: V, orgId: O1, runtimeId: 'rt1', status: 'active', scope: 'org', wrap: 'w', expiresAt: exp });
+        for (const [d, ref] of [['d1', U], ['d2', U], ['d3', V]] as const) {
+            fake.seed('aiRuntimeDelegationEntry', { delegationId: d, kind: 'memory', ref, version: 1, ciphertext: 'sre1.x', writtenBy: 'client' });
+        }
+        fake.seed('aiRuntimeDelegationEntry', { delegationId: 'd1', kind: 'thread', ref: 't1', version: 1, ciphertext: 'sre1.x', writtenBy: 'client' });
+        expect((await call(url('/settings'), 'PUT', asU, { enabled: false })).status).toBe(200);
+        expect(fake.rows('aiRuntimeDelegationEntry').map((e) => `${e.delegationId}:${e.kind}`).sort()).toEqual(['d1:thread', 'd3:memory']);
+        expect(rec.notifications.map((n) => n.runtimeId).sort()).toEqual(['rt1', 'rt2']);
+        expect(rec.notifications.every((n) => n.event.type === 'delegation.entries_removed')).toBe(true);
     });
 });

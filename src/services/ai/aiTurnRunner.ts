@@ -6,6 +6,7 @@ import { assemblePrompt } from '@/ai/prompt/assemble.js';
 import type { ProviderAdapter, UsageInfo } from './providerAdapters/types.js';
 import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
 import { isRuntimeOnlyTool } from './toolManifest.js';
+import { renderMemoryBlock, type MemoryLine } from './memory/memoryInject.js';
 
 function newId(prefix: string) {
     return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -19,9 +20,13 @@ function safeJsonParse(text: string): any {
     }
 }
 
-/** Prompt du régime `server` : source unique `src/ai/prompt` (15 §5), manifeste complet donc aucun outil à la demande. */
-const serverSystemPrompt = (effort: 'low' | 'medium' | 'high' = 'medium'): string =>
-    assemblePrompt({
+/**
+ * Prompt du régime `server` : source unique `src/ai/prompt` (15 §5), manifeste complet donc aucun outil à la demande.
+ * Les souvenirs du tour (15 §4.4, `memoryContext`) suivent les blocs, comme donnée (`memoryInject.ts`) : ils ne vivent
+ * QUE dans la requête au fournisseur, jamais dans la transcription persistée.
+ */
+export const serverSystemPrompt = (effort: 'low' | 'medium' | 'high' = 'medium', memory: readonly MemoryLine[] = []): string => {
+    const head = assemblePrompt({
         role: 'parent',
         regime: 'server',
         toolFormat: 'native',
@@ -32,8 +37,11 @@ const serverSystemPrompt = (effort: 'low' | 'medium' | 'high' = 'medium'): strin
         subagentsAllowed: false,
         resources: 0,
         dmExcerpts: 0,
-        memoriesInjected: 0,
+        memoriesInjected: memory.length,
     });
+    const block = renderMemoryBlock(memory);
+    return block ? `${head}\n\n${block}` : head;
+};
 
 // Mode navigateur (fournisseurs pilotés par le serveur) : jamais d'outil propre au runtime (domaine `web`).
 const toolManifest = toolRegistry.filter((t) => !isRuntimeOnlyTool(t)).map((t) => ({
@@ -51,6 +59,8 @@ export interface TurnContext {
     modelId: string;
     adapter: ProviderAdapter;
     reasoningEffort?: 'low' | 'medium' | 'high';
+    /** Souvenirs choisis par l'appareil pour ce tour (15 §4.4) : prompt système seulement, jamais persistés. */
+    memory?: readonly MemoryLine[];
 }
 
 export interface TurnPersistence {
@@ -79,7 +89,7 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             for await (const ev of ctx.adapter.createCompletion({
                 apiKey: ctx.apiKey,
                 modelId: ctx.modelId,
-                systemPrompt: serverSystemPrompt(ctx.reasoningEffort),
+                systemPrompt: serverSystemPrompt(ctx.reasoningEffort, ctx.memory),
                 messages: messagesForModel(messages),
                 tools: toolManifest,
             })) {
