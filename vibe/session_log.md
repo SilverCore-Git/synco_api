@@ -1798,3 +1798,10 @@ Catalogue L14 (`SYNCOAI_TOOLS_CATALOGUE.md`, fichier de L17-conf) : ligne `updat
 
 ### **Reste ouvert**
 Pas de changement de schéma, pas de `prisma db push`. Tests à base à relancer Postgres démarré.
+### L17-fix — corrections de la revue d'ensemble L17 (API), 2026-12-08
+
+- **D1** : outil `propose_memory` (`tools/agent.ts`, `client`, `auto`, 500 caractères, catégorie fermée), retiré du manifeste du runtime et de `toolsForTurn` (régime server) sauf si `memoryUsable` (politique `agent_memory` ouverte et interrupteur du compte allumé, PC160). Bloc `memory` : champ d'entrée `memoryOffered`, vecteurs et `prompt-blocks.json` régénérés (`bun run ai:prompt`).
+- **D3** : `countAttachments` (`attachmentCounts.ts`) alimente `resources` et `dmExcerpts` du prompt du régime server ; rien ne porte encore de pièce jointe dans ce régime (§3.6, hors périmètre).
+- **D4** : `llm-policy` sert `maxSubagentsPerTurn` (0 admis) et `maxStrongTokensPerTurn` (`OrgRuntimeLimits`, défauts 8 et 100 000, jamais relevés ; lecture tolérante d'une config sans eux).
+- **Mineur** : `subagentsAllowed` (bail et manifeste) exige `maxSubagentsPerTurn > 0`.
+- Aucun changement de schéma Prisma ; pas de SQL brut.
