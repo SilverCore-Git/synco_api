@@ -175,7 +175,7 @@ describe('sous-clé runtime (refonte Synco AI, 07 §6)', () => {
             enabled: true, members: 'list', memberIds: ['u1'], maxDelegationDays: 3, toolPolicy: { create_task: 'ask' },
             limits: {
                 maxStepsPerTurn: 10, maxTokensPerConversation: 2_000_000, maxTokensPerTurn: 300_000, maxTurnDurationSecs: 1_800, maxOutputTokensPerCall: 4_096,
-                confirmationTimeoutSecs: 604_800, keyTimeoutSecs: 604_800,
+                confirmationTimeoutSecs: 604_800, keyTimeoutSecs: 604_800, maxSubagentsPerTurn: 8, maxStrongTokensPerTurn: 100_000,
             },
         });
     });

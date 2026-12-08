@@ -21,6 +21,10 @@ export interface OrgRuntimeLimits {
     confirmationTimeoutSecs: number;
     /** 09 §3 (Q14 a = A) : `awaiting_key` au-delà → `failed` `key_timeout`. */
     keyTimeoutSecs: number;
+    /** 15 §2.5, 09 §2 : enfants lancés par tour ; 0 = sous-agents désactivés (l'outil n'est plus offert). */
+    maxSubagentsPerTurn: number;
+    /** 15 §6.8, 09 §2 : tokens du palier `strong` par tour ; atteint, le routeur redescend à `main`. */
+    maxStrongTokensPerTurn: number;
 }
 
 export interface OrgRuntimePolicy {
@@ -57,7 +61,12 @@ export const DEFAULT_ORG_RUNTIME_LIMITS: Readonly<OrgRuntimeLimits> = Object.fre
     maxOutputTokensPerCall: 4_096,
     confirmationTimeoutSecs: 604_800,
     keyTimeoutSecs: 604_800,
+    maxSubagentsPerTurn: 8,
+    maxStrongTokensPerTurn: 100_000,
 });
+
+/** Minimum accepté par limite (1 par défaut) : `maxSubagentsPerTurn` vaut 0 pour couper les sous-agents. */
+export const RUNTIME_LIMIT_MINIMUMS: Readonly<Partial<Record<keyof OrgRuntimeLimits, number>>> = Object.freeze({ maxSubagentsPerTurn: 0 });
 
 /** Politique d'une org sans sous-clé `runtime` : mode runtime désactivé (lecture tolérante, 07 §6). */
 export const DISABLED_ORG_RUNTIME_POLICY: Readonly<OrgRuntimePolicy> = Object.freeze({

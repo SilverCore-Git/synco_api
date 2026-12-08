@@ -43,6 +43,14 @@ describe('politique runtime de l\'org (07 §6, 09)', () => {
         expect(l.maxOutputTokensPerCall).toBe(DEFAULT_ORG_RUNTIME_LIMITS.maxOutputTokensPerCall);
     });
 
+    test('maxSubagentsPerTurn (0 admis) et maxStrongTokensPerTurn servis ; absents : défauts 8 et 100 000 (15 §2.5, §6.8)', () => {
+        expect(readOrgRuntimePolicy({ runtime: { limits: {} } }).limits).toMatchObject({ maxSubagentsPerTurn: 8, maxStrongTokensPerTurn: 100_000 });
+        expect(readOrgRuntimePolicy({ runtime: { limits: { maxSubagentsPerTurn: 0, maxStrongTokensPerTurn: 20_000 } } }).limits).toMatchObject({ maxSubagentsPerTurn: 0, maxStrongTokensPerTurn: 20_000 });
+        // Jamais relevés au-delà du défaut ; une valeur invalide retombe sur le défaut.
+        expect(readOrgRuntimePolicy({ runtime: { limits: { maxSubagentsPerTurn: 50, maxStrongTokensPerTurn: 9_999_999 } } }).limits).toMatchObject({ maxSubagentsPerTurn: 8, maxStrongTokensPerTurn: 100_000 });
+        expect(readOrgRuntimePolicy({ runtime: { limits: { maxSubagentsPerTurn: -1, maxStrongTokensPerTurn: 0 } } }).limits).toMatchObject({ maxSubagentsPerTurn: 8, maxStrongTokensPerTurn: 100_000 });
+    });
+
     test('liste de membres : dédoublonnée, identifiants invalides retirés', () => {
         const p = readOrgRuntimePolicy({ runtime: { enabled: true, members: 'list', memberIds: ['u1', 'u1', 'a|b', 42, 'u2'] } });
         expect(p.allowedMembers).toEqual(['u1', 'u2']);
