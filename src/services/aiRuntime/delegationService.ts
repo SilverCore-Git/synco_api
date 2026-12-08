@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { boundedConfigMembers } from './featurePolicy.js';
 import { AUTONOMY_WITHDRAWN } from './featurePolicyContract.js';
 import type { delegationDepositSchema } from './conversationValidation.js';
+import { isMemoryEnabledFor } from '@/services/ai/memory/memoryService.js';
 
 /**
  * Délégations (synco_ai_runtime/docs/plan/03) : dépôt, ajout d'entrées, clés manquantes (P11),
@@ -73,9 +74,10 @@ export async function listHeldKeys(ctx: ServiceCtx, userId: string, orgId: strin
               select: { sessionId: true, version: true },
           })
         : [];
-    // Mémoire (03 §2, 15 §4.4) : la `MK` courante de l'utilisateur dans CETTE org, seulement si la politique `agent_memory` l'autorise.
+    // Mémoire (03 §2, 15 §4.4) : la `MK` courante de l'utilisateur dans CETTE org, seulement si la politique `agent_memory`
+    // l'autorise ET si son interrupteur « Utiliser ma mémoire » est allumé (PC160).
     const memoryKeys: KeyRef[] = [];
-    if ((await ctx.deps.isFeatureAllowed(orgId, userId, 'agent_memory')).allowed) {
+    if ((await isMemoryEnabledFor(ctx.db, userId)) && (await ctx.deps.isFeatureAllowed(orgId, userId, 'agent_memory')).allowed) {
         const mk = await ctx.db.aiMemoryKey.findFirst({ where: { userId, orgId }, orderBy: { mkVersion: 'desc' }, select: { mkVersion: true } });
         if (mk) memoryKeys.push({ kind: 'memory', ref: userId, version: mk.mkVersion });
     }
@@ -172,6 +174,8 @@ export async function depositDelegation(
                 const mk = await tx.aiMemoryKey.findFirst({ where: { userId, orgId }, orderBy: { mkVersion: 'desc' }, select: { mkVersion: true } });
                 if (!mk || mk.mkVersion !== e.version) throw new AbortTx('delegation_entry_forbidden');
                 if (!(await ctx.deps.isFeatureAllowed(orgId, userId, 'agent_memory', tx)).allowed) throw new AbortTx('delegation_entry_forbidden');
+                // Interrupteur éteint entre le contrôle et la transaction (PC160) : l'entrée ne passe pas.
+                if (!(await isMemoryEnabledFor(tx, userId))) throw new AbortTx('delegation_entry_forbidden');
             }
             // Mode autonome : l'autorisation et l'opt-in sont relus DANS la transaction (course avec un retrait,
             // 12 §11.4) ; un retrait validé entre le contrôle ci-dessus et ici ne laisse pas de délégation `auto`.

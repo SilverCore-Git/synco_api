@@ -74,6 +74,7 @@ const MODELS: Record<string, ModelDef> = {
     aiMemoryKey: { defaults: () => ({}), uniques: [['userId', 'orgId', 'mkVersion']] },
     aiMemoryCounter: { defaults: () => ({}), uniques: [['userId', 'orgId']] },
     aiMemoryEntry: { defaults: () => ({}), uniques: [['id']] },
+    aiMemoryPreference: { defaults: () => ({ disabled: false }), uniques: [['userId']] },
     aiChatArtifact: { defaults: () => ({}), uniques: [['sessionId', 'artifactId']], id: nextCuid },
     aiActionPlanAction: { defaults: () => ({ after: [], accepted: false, state: 'pending', output: null }), uniques: [['planId', 'n']], id: nextCuid },
     aiFeaturePolicy: { defaults: () => ({}), uniques: [['orgId', 'feature']] },

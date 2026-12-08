@@ -711,7 +711,7 @@ export const DATA_CATALOG = [
     {
         id: 'ai.memoryKeys', ref: 77, theme: 'ai',
         label: 'Clés de la mémoire IA', purpose: "Chiffrer de bout en bout les souvenirs de l'agent IA",
-        models: ['AiMemoryKey', 'AiMemoryCounter'],
+        models: ['AiMemoryKey', 'AiMemoryCounter', 'AiMemoryPreference'],
         personal: 'pseudonymous', protection: ['server_encrypted', 'e2ee'],
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'setting', orgOverridable: false, summary: 'Tant que vous gardez votre mémoire' },
@@ -719,11 +719,12 @@ export const DATA_CATALOG = [
         purgeStatus: 'on_event', processors: [], export: 'ciphertext_and_metadata',
         deletedBy: [
             'services/membershipRevocation.ts (départ ou exclusion) : deleteMemoryOf',
-            'privacy/accountDeletion.ts (suppression du compte) : deleteMemoryOfUser',
+            'privacy/accountDeletion.ts (suppression du compte) : deleteMemoryOfUser (clés, compteurs et réglage)',
             'services/aiRuntime/featurePolicyCleanup.ts (suppression de l\'organisation) : deleteOrganizationWithPolicies',
         ],
         notes: [
-            'Compteur de version (AiMemoryCounter) : plus haute version émise, gardé après « Tout effacer » (jamais une clé ni un contenu), effacé avec la mémoire',
+            'Compteur de version (AiMemoryCounter) : plus haute version émise, gardé après « Tout effacer » et après le départ de l\'organisation (jamais une clé ni un contenu : une réinscription reprend à la version suivante), effacé avec le compte ou l\'organisation',
+            'Réglage « Utiliser ma mémoire » (AiMemoryPreference, PC160) : un booléen par compte, effacé avec le compte',
             'Clé scellée pour la personne (RSA) et signée par elle ; liée à l\'organisation et à la personne (aimem:<org>:<utilisateur>)',
         ],
     },

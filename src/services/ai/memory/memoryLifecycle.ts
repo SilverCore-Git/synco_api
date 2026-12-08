@@ -7,19 +7,24 @@ import type { ServiceCtx } from '@/services/aiRuntime/conversationResult.js';
  */
 
 type MemoryDb = Pick<Db, 'aiMemoryEntry' | 'aiMemoryKey' | 'aiMemoryCounter'>;
+type MemoryUserDb = MemoryDb & Pick<Db, 'aiMemoryPreference'>;
 
-/** Départ ou expulsion d'une org (`revokeOrgMembership`, dans sa transaction) : souvenirs et clé de la personne dans CETTE org. */
+/**
+ * Départ ou expulsion d'une org (`revokeOrgMembership`, dans sa transaction) : souvenirs et clé de la personne dans CETTE
+ * org. Le COMPTEUR de versions reste (aucun secret, aucun contenu) : une réinscription repart à la version suivante, et
+ * une ancienne enveloppe épinglée par un appareil ne peut jamais revenir sous le même numéro.
+ */
 export async function deleteMemoryOf(db: MemoryDb, orgId: string, userId: string): Promise<void> {
     await db.aiMemoryEntry.deleteMany({ where: { orgId, userId } });
     await db.aiMemoryKey.deleteMany({ where: { orgId, userId } });
-    await db.aiMemoryCounter.deleteMany({ where: { orgId, userId } });
 }
 
-/** Suppression du compte : souvenirs et clés de la personne dans TOUTES ses orgs. */
-export async function deleteMemoryOfUser(db: MemoryDb, userId: string): Promise<void> {
+/** Suppression du compte : souvenirs, clés, compteurs et réglage de la personne dans TOUTES ses orgs. */
+export async function deleteMemoryOfUser(db: MemoryUserDb, userId: string): Promise<void> {
     await db.aiMemoryEntry.deleteMany({ where: { userId } });
     await db.aiMemoryKey.deleteMany({ where: { userId } });
     await db.aiMemoryCounter.deleteMany({ where: { userId } });
+    await db.aiMemoryPreference.deleteMany({ where: { userId } });
 }
 
 /** Suppression de l'org : tous les souvenirs et toutes les clés de l'org. */
@@ -30,12 +35,13 @@ export async function deleteMemoryOfOrg(db: MemoryDb, orgId: string): Promise<vo
 }
 
 /**
- * Retire l'entrée `memory` des délégations ACTIVES de la personne dans l'org (« Tout effacer ») et prévient le runtime
+ * Retire l'entrée `memory` des délégations ACTIVES de la personne (« Tout effacer » : dans l'org ; interrupteur
+ * « Utiliser ma mémoire » éteint, PC160 : dans toutes ses orgs, `orgId` absent) et prévient le runtime
  * (`delegation.entries_removed`, comme le retrait d'un salon, 03 §8). Les délégations closes sont vidées par leur purge.
  */
-export async function removeMemoryDelegationEntries(ctx: ServiceCtx, userId: string, orgId: string): Promise<void> {
+export async function removeMemoryDelegationEntries(ctx: ServiceCtx, userId: string, orgId?: string): Promise<void> {
     const delegations = await ctx.db.aiRuntimeDelegation.findMany({
-        where: { userId, orgId, status: 'active' },
+        where: { userId, ...(orgId === undefined ? {} : { orgId }), status: 'active' },
         select: { id: true, runtimeId: true },
     });
     for (const d of delegations) {

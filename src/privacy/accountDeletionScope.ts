@@ -115,6 +115,7 @@ export const SUBJECT_COLUMNS: Readonly<Partial<Record<ModelName, Readonly<Record
     AiMemoryKey: { userId: explicit },
     AiMemoryEntry: { userId: explicit },
     AiMemoryCounter: { userId: explicit },
+    AiMemoryPreference: { userId: explicit },
     AiFeatureOptIn: { userId: explicit },
     // L17-model+byok (07 §13, §14) : sans @relation vers User, effacés par deletePersonalProvidersOf (accountDeletion.ts)
     AiPersonalProvider: {

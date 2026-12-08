@@ -22,14 +22,17 @@ beforeEach(() => {
 });
 
 describe('effacements explicites', () => {
-    test('départ de l\'org : souvenirs et clé de la personne dans CETTE org seulement', async () => {
+    test('départ de l\'org : souvenirs et clé de la personne dans CETTE org seulement ; le compteur de versions reste', async () => {
         await deleteMemoryOf(fake.asDb(), 'o1', 'a');
-        expect(counters()).toEqual(['a@o2', 'b@o1']);
+        expect(counters()).toEqual(['a@o1', 'a@o2', 'b@o1']);
         expect(left()).toEqual({ entries: ['a-o2', 'b-o1'], keys: ['a@o2', 'b@o1'] });
     });
 
-    test('suppression du compte : toutes ses orgs, jamais celles des autres', async () => {
+    test('suppression du compte : toutes ses orgs, jamais celles des autres ; son réglage aussi', async () => {
+        fake.seed('aiMemoryPreference', { userId: 'a', disabled: true });
+        fake.seed('aiMemoryPreference', { userId: 'b', disabled: true });
         await deleteMemoryOfUser(fake.asDb(), 'a');
+        expect(fake.rows('aiMemoryPreference').map((p) => p.userId)).toEqual(['b']);
         expect(counters()).toEqual(['b@o1']);
         expect(left()).toEqual({ entries: ['b-o1'], keys: ['b@o1'] });
     });

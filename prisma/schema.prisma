@@ -2117,7 +2117,8 @@ model AiMemoryEntry {
 
 /// Plus haute version de MK déjà émise pour (utilisateur, org) : survit à « Tout effacer » (la ligne AiMemoryKey part,
 /// pas ce compteur), pour qu'une ancienne enveloppe ne soit jamais rejouée sous la même version. Aucun secret ici.
-/// Effacé au départ de l'org, à la suppression du compte et de l'org.
+/// Gardé au départ de l'org (une réinscription reprend à la version suivante, jamais une version déjà émise) ;
+/// effacé à la suppression du compte et de l'org.
 model AiMemoryCounter {
   userId        String
   orgId         String
@@ -2127,6 +2128,17 @@ model AiMemoryCounter {
   @@id([userId, orgId])
   @@index([orgId])
   @@map("ai_memory_counters")
+}
+
+/// Réglage du compte « Utiliser ma mémoire » (PC160), pour toutes les orgs de la personne. Aucune ligne = allumé.
+/// Éteint : l'entrée `memory` sort aussitôt des délégations actives, le runtime ne lit plus les souvenirs, l'appareil
+/// ne délègue plus `MK`. Pas de `@relation` (comme la mémoire) : effacé explicitement avec le compte.
+model AiMemoryPreference {
+  userId    String   @id
+  disabled  Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+
+  @@map("ai_memory_preferences")
 }
 
 // ============================================
