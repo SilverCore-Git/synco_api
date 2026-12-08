@@ -3,6 +3,7 @@ import {
     DISABLED_ORG_RUNTIME_POLICY,
     RUNTIME_DELEGATION_MAX_DAYS,
     RUNTIME_DELEGATION_MIN_DAYS,
+    RUNTIME_LIMIT_MINIMUMS,
     RUNTIME_WAIT_TIMEOUT_KEYS,
     RUNTIME_WAIT_TIMEOUT_MIN_SECS,
     type OrgRuntimeLimits,
@@ -27,7 +28,8 @@ import { isIdentifier } from './runtimeFormats.js';
  *     "maxDelegationDays": 7,                // nombre (fraction admise : 1 h = 1/24), borné [1/24, 30]
  *     "toolPolicy": { "<outil>": "auto" | "ask" | "deny" },   // ≤ 200 entrées, nom ^[a-z0-9_]{1,64}$
  *     "limits": { "maxStepsPerTurn": 25, …,   // entiers ≥ 1, bornés par les défauts de 09 §2-§3 (abaissables seulement)
- *                 "confirmationTimeoutSecs": 604800, "keyTimeoutSecs": 604800 }  // délais awaiting_* (09 §3, Q14 a), ≥ 3600 (Q19)
+ *                 "confirmationTimeoutSecs": 604800, "keyTimeoutSecs": 604800,  // délais awaiting_* (09 §3, Q14 a), ≥ 3600 (Q19)
+ *                 "maxSubagentsPerTurn": 8 (≥ 0), "maxStrongTokensPerTurn": 100000 }  // 15 §2.5, §6.8 ; abaissables seulement
  *   }
  *
  * LECTURE TOLÉRANTE (formats rétrocompatibles) : `runtime` absent ou non objet = mode runtime désactivé ;
@@ -90,7 +92,7 @@ function readLimits(raw: unknown): OrgRuntimeLimits {
     const out = { ...DEFAULT_ORG_RUNTIME_LIMITS };
     for (const key of LIMIT_KEYS) {
         const v = src[key];
-        if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1) out[key] = Math.min(v, DEFAULT_ORG_RUNTIME_LIMITS[key]);
+        if (typeof v === 'number' && Number.isSafeInteger(v) && v >= (RUNTIME_LIMIT_MINIMUMS[key] ?? 1)) out[key] = Math.min(v, DEFAULT_ORG_RUNTIME_LIMITS[key]);
     }
     // Q19 (L03d) : délais awaiting_* jamais sous 1 h (une valeur valide plus basse est ramenée au plancher).
     for (const key of RUNTIME_WAIT_TIMEOUT_KEYS) out[key] = Math.max(out[key], RUNTIME_WAIT_TIMEOUT_MIN_SECS);

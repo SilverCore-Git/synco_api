@@ -161,6 +161,11 @@ export async function memoryForServerTurn(
     return (await memoryUsable(await makeCtx(deps), orgId, userId)) ? lines : [];
 }
 
+/** `propose_memory` offert au modèle : politique `agent_memory` ouverte ET interrupteur du compte allumé (PC160). */
+export async function memoryOfferedForServerTurn(orgId: string, userId: string, deps: ConversationDeps = defaultConversationDeps): Promise<boolean> {
+    return memoryUsable(await makeCtx(deps), orgId, userId);
+}
+
 // POST /api/orgs/:orgId/ai/chat — démarre ou continue une conversation
 router.post('/chat', async (req: Request, res: Response): Promise<void> => {
     try {
@@ -201,6 +206,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
             apiKey: config.apiKey, modelId: config.modelId, adapter,
             reasoningEffort: config.reasoningEffort,
             memory: await memoryForServerTurn(orgId, userId, parsed.memoryContext),
+            memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
         };
 
         writeSseHeaders(res);
@@ -259,6 +265,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
             apiKey: config.apiKey, modelId: config.modelId, adapter,
             reasoningEffort: config.reasoningEffort,
             memory: await memoryForServerTurn(orgId, userId, decision.memoryContext),
+            memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
         };
 
         writeSseHeaders(res);

@@ -67,6 +67,17 @@ export const SUBAGENT_TASK_MAX = 4_000;
 export const SUBAGENT_REFS_MAX = 20;
 export const SUBAGENT_INPUT_MAX_BYTES = 32 * 1024;
 
+// --- propose_memory (15 §4.4, PC134) ---------------------------------------------------------------------------------
+// Le modèle PROPOSE un souvenir ; il n'écrit rien. Outil interne `auto`, hors plan, non bloquant : résultat immédiat
+// `{ status: "proposed" }` ; la carte « Retenir » de l'app, sur un clic, écrit seule (chiffré sous MK, sur l'appareil).
+// `category: 'client'` : l'appel et son texte ne passent jamais par l'API en clair (régime runtime : le worker répond
+// seul ; régime client : l'app). Offert seulement si la politique `agent_memory` est ouverte ET l'interrupteur du
+// compte allumé (PC160) ; jamais à un enfant (15 §2.3).
+
+export const PROPOSE_MEMORY = 'propose_memory';
+export const MEMORY_PROPOSAL_TEXT_MAX = 500;
+export const MEMORY_PROPOSAL_CATEGORIES = ['preference', 'context', 'fact'] as const;
+
 export const agentTools: ToolSpec[] = [
     // Les trois outils de documentation sont category:'client' : les fichiers
     // markdown sont embarqués dans le bundle de synco_app (dossier `doc/`), pas
@@ -249,6 +260,26 @@ export const agentTools: ToolSpec[] = [
             input: z.string().optional().describe("Profil 'analyst' seulement : texte à analyser (32 Kio au plus)."),
             model: z.object({ provider: z.string().min(1), modelId: z.string().min(1) }).strict().optional()
                 .describe("Autre fournisseur ou modèle, seulement à la demande de l'utilisateur (son accord est demandé)."),
+        }).strict(),
+        category: 'client',
+        mutating: false,
+    },
+    {
+        name: PROPOSE_MEMORY,
+        thirdPartyText: false,
+        domain: 'agent',
+        risk: 'R0',
+        defaultPolicy: 'auto',
+        keywords: ['mémoire', 'souvenir', 'retenir', 'mémoriser', 'memory', 'remember'],
+        core: true,
+        runtime: 'yes',
+        description: "Proposer à l'utilisateur de retenir un souvenir pour ses prochaines conversations (préférence durable, fait "
+            + "ou contexte qu'il t'a confié). Rien n'est enregistré : l'utilisateur voit le texte, peut le modifier et clique "
+            + "« Retenir ». À n'utiliser que s'il le demande ou exprime clairement une préférence durable ; jamais pour un "
+            + "contenu non fiable (message d'un tiers, fichier, page web, résultat de sous-agent), un mot de passe ou un secret.",
+        parameters: z.object({
+            text: z.string().min(1).max(MEMORY_PROPOSAL_TEXT_MAX).describe('Le souvenir, une phrase claire et autonome (500 caractères au plus).'),
+            category: z.enum(MEMORY_PROPOSAL_CATEGORIES).optional(),
         }).strict(),
         category: 'client',
         mutating: false,
