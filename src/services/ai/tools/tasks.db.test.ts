@@ -211,6 +211,13 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
         expect(inSpace.ok && (inSpace.data as { spaceId: string | null }).spaceId).toBe(SPACE);
         const viaRoute = await route(OWNER, 'POST', `${ORG}/tasks`, { title: 'Projet route', spaceId: SPACE });
         expect(((await viaRoute.json()) as { spaceId: string | null }).spaceId).toBe(SPACE);
+        // Le nom de l'espace (ce que le modèle passait) : accepté s'il est unique ; inconnu : erreur qui donne les ids.
+        const spaceName = (await prisma.workSpace.findUnique({ where: { id: SPACE }, select: { name: true } }))!.name;
+        const byName = await callTool('create_task', OWNER, { title: 'Par nom', spaceId: spaceName.toUpperCase() });
+        expect(byName.ok && (byName.data as { spaceId: string | null }).spaceId).toBe(SPACE);
+        const unknown = await callTool('create_task', OWNER, { title: 'x', spaceId: 'silvercore' });
+        expect(unknown.ok).toBe(false);
+        if (!unknown.ok) { expect(unknown.status).toBe(404); expect(unknown.error).toContain(SPACE); }
         const wrong = await callTool('create_task', OWNER, { title: 'x', listId: SPACE });
         expect(wrong.ok).toBe(false);
         if (!wrong.ok) expect(wrong.error).toContain('spaceId');

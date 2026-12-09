@@ -7,6 +7,29 @@ import {
 } from '../../tasksService.js';
 import { fail, ok, type ServiceResult } from '../serviceResult.js';
 import type { ToolExecutionContext, ToolSpec } from '../toolSpec.js';
+import { listSpaces } from '../../orgInfoService.js';
+
+const normName = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+
+/**
+ * L'espace demandé, parmi ceux que l'utilisateur voit : par identifiant, sinon par nom exact (casse et accents
+ * ignorés). Le modèle passe souvent le nom affiché au lieu de l'id ; on l'accepte quand il est sans ambiguïté, et
+ * sinon on lui dit précisément quoi faire (au lieu d'un « pas d'accès » qui le faisait tourner en rond).
+ */
+async function resolveSpaceId(userId: string, orgId: string, wanted: string): Promise<ServiceResult<string>> {
+    const r = await listSpaces(userId, orgId);
+    if (!r.ok) return r;
+    const spaces = r.data as Array<{ id: string; name: string }>;
+    if (spaces.some((sp) => sp.id === wanted)) return ok(wanted);
+    const named = spaces.filter((sp) => normName(sp.name) === normName(wanted));
+    if (named.length === 1) return ok(named[0]!.id);
+    if (named.length > 1) {
+        return fail(409, `Plusieurs espaces s'appellent « ${wanted} » : ${named.map((sp) => sp.id).join(', ')}. `
+            + "Demande à l'utilisateur lequel (ask_question) puis passe son id comme spaceId.");
+    }
+    return fail(404, `Aucun espace « ${wanted} » parmi ceux de l'utilisateur. spaceId attend l'id rendu par list_spaces `
+        + `(espaces : ${spaces.map((sp) => `${sp.name} = ${sp.id}`).join(' ; ') || 'aucun'}).`);
+}
 
 /** Plafond de lecture des outils de liste : au-delà, le résultat est tronqué et signalé (`truncated`). */
 const READ_CAP = 200;
@@ -52,7 +75,7 @@ function run<S extends z.ZodTypeAny>(
 const createTaskParams = z.object({
     title: z.string().min(1).max(200),
     description: z.string().max(5000).optional(),
-    spaceId: id.optional().describe("Espace (projet) où créer la tâche : identifiant rendu par list_spaces."),
+    spaceId: z.string().min(1).max(200).optional().describe("Espace (projet) où créer la tâche : l'id rendu par list_spaces (le nom exact est accepté s'il est unique)."),
     listId: id.optional().describe("Liste de tâches d'un espace (list_task_lists), jamais un identifiant d'espace."),
     parentId: id.optional(),
     tagIds: z.array(id).max(20).optional(),
@@ -109,8 +132,14 @@ export const tasksTools: ToolSpec[] = [
         mutating: true,
         execute: run(createTaskParams, async ({ orgId, userId }, a) => {
             const input = { title: a.title, description: a.description, parentTaskId: a.parentId, tagIds: a.tagIds };
-            if (!a.listId) return createTask(userId, orgId, a.spaceId && !a.parentId ? { ...input, spaceId: a.spaceId } : input);
-            const r = await createTaskInList(userId, orgId, a.listId, a.spaceId ? { ...input, spaceId: a.spaceId } : input);
+            let spaceId: string | undefined;
+            if (a.spaceId && !a.parentId) {
+                const resolved = await resolveSpaceId(userId, orgId, a.spaceId);
+                if (!resolved.ok) return resolved;
+                spaceId = resolved.data;
+            }
+            if (!a.listId) return createTask(userId, orgId, spaceId ? { ...input, spaceId } : input);
+            const r = await createTaskInList(userId, orgId, a.listId, spaceId ? { ...input, spaceId } : input);
             // Erreur que le modèle peut corriger seul : il passait souvent l'identifiant d'un espace comme listId.
             if (!r.ok && r.status === 404) {
                 return fail(404, "Liste introuvable : listId désigne une liste de tâches (list_task_lists), pas un espace. "
