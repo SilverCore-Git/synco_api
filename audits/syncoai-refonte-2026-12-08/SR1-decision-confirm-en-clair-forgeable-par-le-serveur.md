@@ -103,17 +103,32 @@ ce scénario, ne joue plus contre le serveur. Elle ne protège plus que contre l
 | `synco_ai_runtime` | `494bf99` | Attente scellée (`pendingToolCall.args` sous l'AAD `sessionId:<toolCallId>:pending_tool_call`, clair `{ v: 2, id, name, args, nonce, guard, accepted }`) ; `confirm.value` sous l'AAD `sessionId:<toolCallId>:confirm:<nonce>`, seule décision lue par le worker ; reprise d'un appel `accepted` seulement avec `accepted` scellé ; ancien format lu, jamais écrit ; docs/plan 05 §6.2.1, 03, 10 §4.4 ; vecteurs et fixture croisée |
 | `synco_app` | `c78506e` | `pendingSeal.ts` : aléa lu dans le snapshot ou l'attente scellée, décision chiffrée ; motifs de garde lus dans l'attente scellée ; rien ne part sans attente vérifiable, envoi web sans garde scellée jamais accepté, « Envoyer » bloqué |
 | `synco_api` | `8284edf` | La boîte accepte `confirm.value` (`gcm1:`), facultatif comme dans `ClientFrame` |
+| `synco_ai_runtime` | `1cf43be`, `bbb3398` | Revue (bloquant) : reprise d'un appel `executing` forgé en clair, en échec fermé (voir ci-dessous) ; 05 §6.2.1 et journal |
 
 Écart avec le correctif proposé : à la place d'un condensat de l'appel affiché, l'appel est lié par l'attente scellée
 (`id` dans l'AAD, `name`, `args` et garde dans le clair) et la décision par l'aléa propre à l'attente. Le worker
 n'exécute que l'appel scellé, ce qui donne le même effet. `value` reste facultatif à l'analyse : un ancien client n'est
 pas coupé, et sa décision est consommée sans effet (`stale_decision`).
 
+Revue du correctif (défaut bloquant, prouvé par un test) : le serveur passait en clair un `web_fetch` retenu de
+`pending` à `executing`, puis relançait un worker ; la reprise (08 §5) relançait tout appel `executing` non mutant,
+sans garde ni décision. Même effet pour tout outil non mutant en politique `ask`, le drapeau `mutating` venant du
+manifeste servi par l'API. Correctif (`recover()`, échec fermé) : l'appel qui est l'attente en cours, non acceptée
+sous scellé, redevient `pending` quel que soit son statut en clair, et l'état d'attente est réécrit ; un appel
+`executing` non mutant n'est relancé que si sa politique effective est `auto` (sinon `tool_call_unverified`) ; un
+outil web repasse alors par la garde (`web_gate`), jamais relancé tel quel. `mutating` seul n'autorise plus aucune
+relance. Le `stale_decision` d'un `confirm` non authentifié est bien émis (par `absorb`, sur tout `None` de
+`decision`) : code commenté, assertion ajoutée pour le désaccord entre clair et valeur.
+
 Tests (chacun échoue sans le correctif, vérifié en le retirant) :
 - `crates/worker/tests/web.rs` : `confirm_en_clair_ou_d_une_autre_attente_rien_ne_part` (confirm en clair, décision
   d'une autre attente, désaccord entre clair et valeur : rien ne part vers le proxy `web`) et
   `statut_accepted_force_par_le_serveur_rien_ne_part` (variante trouvée pendant le correctif : statut `accepted` forgé
-  en clair dans l'historique, appel relancé à la reprise) ;
+  en clair dans l'historique, appel relancé à la reprise ; attente retirée : `tool_call_unverified`, attente gardée :
+  l'appel redevient en attente) et `statut_executing_force_par_le_serveur_rien_ne_part` (revue : statut `executing`
+  forgé, attente gardée ou retirée, rien ne part, la garde retient de nouveau l'envoi) ;
+- `crates/worker/tests/crash.rs` : `outil_ask_non_mutant_executing_jamais_relance` (revue : outil `ask` non mutant
+  passé `executing`, jamais relancé, `tool_call_unverified`) ;
 - `crates/worker/src/transcript.rs` : `appel_en_attente_scelle_id_et_nom` (point 11), `decision_confirm_authentifiee`,
   `vecteurs_de_l_app_attente_et_decision` ;
 - `synco_app` : `pendingSeal.test.ts`, `connection.test.ts` (« décision confirm (L20 SR1) »), `webGuard.test.ts`,
@@ -121,6 +136,10 @@ Tests (chacun échoue sans le correctif, vérifié en le retirant) :
 - `synco_api` : `conversationConfirm.test.ts` ;
 - croisés : `conversation-fields.json` (+7 cas produits par l'app, rejoués à l'octet par la crate) et
   `read-from-worker.ts` § 7 (attente écrite par le worker, relue par l'app) : OK.
+
+Limite résiduelle : le manifeste et la politique d'outils sont servis par l'API ; un serveur qui déclare `auto` un
+outil d'abord soumis à confirmation peut en obtenir la relance (lecture non mutante, ou garde web refaite). Il ne
+peut ni forger les arguments (scellés sous `CK`) ni contourner la garde de fuite.
 
 Limite : un serveur qui rejoue l'état entier d'une conversation (historique, attente et décision) rejoue aussi une
 décision déjà donnée pour cet appel. Il ne peut pas en fabriquer une.
