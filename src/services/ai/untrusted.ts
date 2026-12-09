@@ -1,5 +1,6 @@
 import type { StoredMessage } from './types.js';
 import { getToolSpec } from './toolRegistry.js';
+import { toolResultForModel } from './toolResultForModel.js';
 
 /**
  * Enveloppe `<untrusted source="…">…</untrusted>` (L14 §7.4) : tout résultat d'outil contenant du texte
@@ -41,15 +42,19 @@ export function wrapToolResult(source: string, result: unknown): string {
  */
 export function messagesForModel(messages: StoredMessage[]): StoredMessage[] {
     const sources = new Map<string, string>();
+    const names = new Map<string, string>();
     for (const m of messages) {
         for (const c of m.toolCalls ?? []) {
+            names.set(c.id, c.name);
             const src = getToolSpec(c.name)?.untrusted;
             if (src) sources.set(c.id, src);
         }
     }
-    if (sources.size === 0) return messages;
+    // Chaque résultat part allégé (vue de l'outil, sans binaire, borné) ; la conversation garde le résultat complet.
     return messages.map((m) => {
-        const src = m.role === 'tool' && m.toolCallId ? sources.get(m.toolCallId) : undefined;
-        return src === undefined ? m : { ...m, toolResult: wrapToolResult(src, m.toolResult) };
+        if (m.role !== 'tool' || !m.toolCallId) return m;
+        const slim = toolResultForModel(names.get(m.toolCallId), m.toolResult);
+        const src = sources.get(m.toolCallId);
+        return { ...m, toolResult: src === undefined ? slim : wrapToolResult(src, slim) };
     });
 }

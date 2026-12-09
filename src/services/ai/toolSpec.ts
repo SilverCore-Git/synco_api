@@ -76,6 +76,12 @@ export interface ToolSpec {
     /** Régimes où l'outil existe ; absent = tous (sauf le domaine `web`, propre au runtime). `['runtime']` : absent du
      *  manifeste de l'app, du régime `server` et de `find_tools` hors runtime (15 §2.8, PC133). */
     regimes?: readonly ToolRegime[];
+    /**
+     * Ce que le MODÈLE reçoit du résultat, s'il en faut moins que ce qu'affiche l'app : le résultat complet reste
+     * enregistré et montré à l'utilisateur ; seule cette vue part au fournisseur (`toolResultForModel`). Absent :
+     * le résultat, allégé par les règles générales (images, binaire, taille).
+     */
+    modelView?: (result: any) => unknown;
     /** Uniquement pour category:'server'. */
     execute?: (ctx: ToolExecutionContext) => Promise<ServiceResult<any>>;
 }

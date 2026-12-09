@@ -88,6 +88,11 @@ export const spacesTools: ToolSpec[] = [
         category: 'server',
         mutating: false,
         execute: async ({ orgId, userId }) => listSpaces(userId, orgId),
+        // Au modèle : l'identifiant et le nom ; l'icône seulement si c'est un nom Bootstrap (un logo importé est une
+        // image base64 de plusieurs centaines de milliers de caractères). L'app garde le résultat complet.
+        modelView: (spaces: Array<{ id: string; name: string; logo?: string | null }>) => spaces.map((sp) => ({
+            id: sp.id, name: sp.name, ...(sp.logo?.startsWith('bi-') ? { icon: sp.logo } : {}),
+        })),
     },
     {
         name: 'update_space',
