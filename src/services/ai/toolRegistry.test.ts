@@ -123,6 +123,13 @@ describe('find_tools', () => {
         expect(reports.map((t) => t.name)).toEqual(expect.arrayContaining(['create_email_report', 'list_email_reports']));
         expect(reports.every((t) => getToolSpec(t.name)?.domain === 'reports')).toBe(true);
         expect(findTools({ query: 'zzzzinconnu' }).tools).toEqual([]);
+        // Mauvais domaine deviné par le modèle (webhooks rangés dans `reports`) : la recherche s'élargit et le dit.
+        const guessed = findTools({ query: 'webhook', domain: 'support' });
+        expect(guessed.tools.map((t) => t.name)).toContain('create_webhook');
+        expect(guessed.note).toContain('support');
+        // Domaine juste : pas d'élargissement ; sans mots-clés, le domaine reste un filtre strict.
+        expect(findTools({ query: 'webhook', domain: 'reports' }).note).toBeUndefined();
+        expect(findTools({ domain: 'support' }).tools.every((t) => getToolSpec(t.name)?.domain === 'support')).toBe(true);
     });
 
     test('plafond de 20 résultats', () => {

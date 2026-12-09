@@ -24,13 +24,22 @@ export function findTools(
     input: { query?: string; domain?: ToolDomain; limit?: number },
     tools: readonly RuntimeToolSpec[] = toolRegistry,
     scope: { denied?: ReadonlySet<string>; runtime?: boolean; excluded?: readonly string[] } = {},
-): { tools: FoundTool[] } {
+): { tools: FoundTool[]; note?: string } {
     const limit = Math.max(1, Math.min(FIND_TOOLS_MAX, Math.trunc(input.limit ?? FIND_TOOLS_MAX)));
     // Un outil que l'org refuse (`deny`) ou que le runtime ne peut pas exécuter (`device_only`) n'est pas proposé.
     // Hors runtime, jamais d'outil propre au runtime (domaine `web`).
     const visible = tools.filter((t) => !scope.denied?.has(t.name) && !(scope.runtime && isHiddenFromRuntime(t)) && !(!scope.runtime && isRuntimeOnlyTool(t)));
-    const entries = buildToolManifest(visible, scope.excluded).filter((e) => input.domain === undefined || e.domain === input.domain);
+    const all = buildToolManifest(visible, scope.excluded);
     const q = words(input.query ?? '');
+    // Domaine = filtre. Mais une recherche par mots qui ne trouve rien dans le domaine demandé (le modèle devine mal :
+    // les webhooks sont dans `reports`, pas `support`) cherche partout plutôt que de conclure « pas d'outil ».
+    const inDomain = all.filter((e) => input.domain === undefined || e.domain === input.domain);
+    const matchesSomewhere = (list: ToolManifestEntry[]) => list.some((e) => q.some((w) => {
+        const hay = `${normalize(e.name.replace(/_/g, ' '))} ${e.keywords.map(normalize).join(' ')} ${normalize(e.description)}`;
+        return hay.includes(w);
+    }));
+    const widened = input.domain !== undefined && q.length > 0 && !matchesSomewhere(inDomain) && matchesSomewhere(all);
+    const entries = widened ? all : inDomain;
     let ranked: ToolManifestEntry[];
     if (q.length === 0) {
         ranked = entries;
@@ -53,6 +62,7 @@ export function findTools(
         ranked = scored.map((s) => s.e);
     }
     return {
+        ...(widened ? { note: `Aucun outil ne correspond dans le domaine « ${input.domain} » : résultats de tous les domaines.` } : {}),
         tools: ranked.slice(0, limit).map((e) => {
             // `propose_actions` n'existe que sur le runtime : ailleurs, l'outil s'appelle et la confirmation suit.
             const viaPlan = scope.runtime === true && e.mutating && !e.interactive && (e.defaultPolicy !== 'auto' || (e.sensitive && !e.sensitiveAutoAllowed));

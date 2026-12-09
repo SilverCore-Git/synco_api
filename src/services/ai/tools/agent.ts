@@ -192,7 +192,12 @@ export const agentTools: ToolSpec[] = [
             + "la mention « à proposer par propose_actions ».",
         parameters: z.object({
             query: z.string().max(200).optional(),
-            domain: z.enum(TOOL_DOMAINS).optional(),
+            domain: z.enum(TOOL_DOMAINS).optional().describe(
+                "Facultatif ; en cas de doute, ne passe que query. tasks : tâches, listes, étiquettes. agenda : évènements, rappels. "
+                + "spaces : espaces, statistiques. threads : salons, catégories. messages : messages des salons. files : fichiers, dossiers. "
+                + "members : membres, réglages de l'organisation. notifications : notifications, statut. reports : rapports par e-mail ET webhooks. "
+                + "support : tickets du support Synco. search : recherche. web : internet (runtime). agent : documentation, questions, étapes."
+            ),
             limit: z.number().int().min(1).max(20).optional(),
         }),
         category: 'server',
