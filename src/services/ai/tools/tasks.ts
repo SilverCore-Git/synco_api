@@ -52,7 +52,8 @@ function run<S extends z.ZodTypeAny>(
 const createTaskParams = z.object({
     title: z.string().min(1).max(200),
     description: z.string().max(5000).optional(),
-    listId: id.optional(),
+    spaceId: id.optional().describe("Espace (projet) où créer la tâche : identifiant rendu par list_spaces."),
+    listId: id.optional().describe("Liste de tâches d'un espace (list_task_lists), jamais un identifiant d'espace."),
     parentId: id.optional(),
     tagIds: z.array(id).max(20).optional(),
 });
@@ -100,13 +101,22 @@ export const tasksTools: ToolSpec[] = [
         keywords: ['tâche', 'todo', 'créer', 'ajouter', 'sous-tâche', 'subtask'],
         core: true,
         runtime: 'yes',
-        description: "Créer une tâche (Todo) pour l'organisation, éventuellement dans une liste (listId), comme sous-tâche d'une autre (parentId) et avec des étiquettes (tagIds).",
+        description: "Créer une tâche (Todo). Dans un espace/projet : spaceId (list_spaces) ; dans une liste précise de cet espace : "
+            + "listId (list_task_lists). Sans l'un ni l'autre : tâche de l'organisation. Sous-tâche : parentId (elle reste dans "
+            + "l'espace de sa parente). Étiquettes : tagIds.",
         parameters: createTaskParams,
         category: 'server',
         mutating: true,
-        execute: run(createTaskParams, ({ orgId, userId }, a) => {
+        execute: run(createTaskParams, async ({ orgId, userId }, a) => {
             const input = { title: a.title, description: a.description, parentTaskId: a.parentId, tagIds: a.tagIds };
-            return a.listId ? createTaskInList(userId, orgId, a.listId, input) : createTask(userId, orgId, input);
+            if (!a.listId) return createTask(userId, orgId, a.spaceId && !a.parentId ? { ...input, spaceId: a.spaceId } : input);
+            const r = await createTaskInList(userId, orgId, a.listId, a.spaceId ? { ...input, spaceId: a.spaceId } : input);
+            // Erreur que le modèle peut corriger seul : il passait souvent l'identifiant d'un espace comme listId.
+            if (!r.ok && r.status === 404) {
+                return fail(404, "Liste introuvable : listId désigne une liste de tâches (list_task_lists), pas un espace. "
+                    + "Pour créer la tâche dans un espace, passe spaceId (list_spaces) sans listId.");
+            }
+            return r;
         }),
     },
     {

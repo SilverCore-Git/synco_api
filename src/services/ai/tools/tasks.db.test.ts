@@ -206,6 +206,16 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
         expect(mismatch.status).toBe(400);
     });
 
+    test('espace : spaceId crée la tâche dans l\'espace ; un espace passé comme listId reçoit une erreur qui dit quoi faire', async () => {
+        const inSpace = await callTool('create_task', OWNER, { title: 'Projet', spaceId: SPACE });
+        expect(inSpace.ok && (inSpace.data as { spaceId: string | null }).spaceId).toBe(SPACE);
+        const viaRoute = await route(OWNER, 'POST', `${ORG}/tasks`, { title: 'Projet route', spaceId: SPACE });
+        expect(((await viaRoute.json()) as { spaceId: string | null }).spaceId).toBe(SPACE);
+        const wrong = await callTool('create_task', OWNER, { title: 'x', listId: SPACE });
+        expect(wrong.ok).toBe(false);
+        if (!wrong.ok) expect(wrong.error).toContain('spaceId');
+    });
+
     test('espace : sans TASK_CREATE dans l\'espace, liste et sous-tâche sont refusées (outil et route)', async () => {
         await prisma.spacePermission.create({ data: { spaceId: SPACE, userId: MEMBER, permission: 'TASK_CREATE', value: 'DENY' } });
         const { invalidateUserPermissions } = await import('@/utils/getPermission.js');
