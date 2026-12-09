@@ -11,6 +11,8 @@ export interface KeycloakJwtPayload {
     exp: number;
     /** Token issued-at (Unix timestamp) */
     iat: number;
+    /** Dernière authentification interactive (Unix, secondes) ; absent si le realm ne l'émet pas. */
+    auth_time?: number;
     /** Audience */
     aud?: string | string[];
     /** Keycloak email */

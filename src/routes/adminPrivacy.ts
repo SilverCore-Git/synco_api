@@ -1,3 +1,4 @@
+import { createRecentAuth } from '../middleware/recentAuthMiddleware.js';
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { buildCatalogPayload, buildRegister } from '../privacy/catalogExport.js';
 import { ADMIN_LOG_PAGE, listAdminLog, logAdminAction } from '../privacy/adminLog.js';
@@ -120,6 +121,9 @@ export function createAdminPrivacyRouter(deps: PrivacyRouteDeps): Router {
         }).catch((error: unknown) => respondError(res, error));
     };
 
+    /** Actions destructrices ou qui ouvrent des données personnelles : en-tête de réauthentification vérifié (PC167). */
+    const recentAuth = createRecentAuth(() => deps.now().getTime());
+
     const requireSuperAdmin: RequestHandler = (req, res, next) => {
         if (actor(req) === deps.superAdminId()) next();
         else res.status(403).json({ error: 'super_admin_required' });
@@ -212,7 +216,7 @@ export function createAdminPrivacyRouter(deps: PrivacyRouteDeps): Router {
         res.json(await previewPurge(await ops(), { dataTypeId: body.dataTypeId, orgId }, actor(req)!));
     }));
 
-    router.post('/purge/execute', requireReferent, wrap(async (req, res) => {
+    router.post('/purge/execute', requireReferent, recentAuth, wrap(async (req, res) => {
         const body = bodyOf(req);
         res.json(await executePurge(await ops(), { previewToken: body.previewToken, reason: body.reason }, actor(req)!));
     }));
@@ -237,14 +241,14 @@ export function createAdminPrivacyRouter(deps: PrivacyRouteDeps): Router {
             previewToken: body.previewToken,
         }, actor(req)!));
     });
-    router.put('/retention/:dataTypeId', requireReferent, putRetention(false));
-    router.put('/retention/:dataTypeId/orgs/:orgId', requireReferent, putRetention(true));
+    router.put('/retention/:dataTypeId', requireReferent, recentAuth, putRetention(false));
+    router.put('/retention/:dataTypeId/orgs/:orgId', requireReferent, recentAuth, putRetention(true));
 
     const deleteRetention = (withOrg: boolean): RequestHandler => wrap(async (req, res) => {
         res.json(await resetRetention(await ops(), { dataTypeId: param(req, 'dataTypeId'), orgId: withOrg ? param(req, 'orgId') : null, reason: bodyOf(req).reason, previewToken: bodyOf(req).previewToken }, actor(req)!));
     });
-    router.delete('/retention/:dataTypeId', requireReferent, deleteRetention(false));
-    router.delete('/retention/:dataTypeId/orgs/:orgId', requireReferent, deleteRetention(true));
+    router.delete('/retention/:dataTypeId', requireReferent, recentAuth, deleteRetention(false));
+    router.delete('/retention/:dataTypeId/orgs/:orgId', requireReferent, recentAuth, deleteRetention(true));
 
     // ───── Étude de taille précise (référent, PC125) ─────
 
@@ -286,7 +290,7 @@ export function createAdminPrivacyRouter(deps: PrivacyRouteDeps): Router {
         res.json(await updateRequest(await deps.requests(), param(req, 'id'), { status: body.status, statusCode: body.statusCode, extend: body.extend }, actor(req)!));
     }));
 
-    router.post('/requests/:id/subject-access', requireReferent, wrap(async (req, res) => {
+    router.post('/requests/:id/subject-access', requireReferent, recentAuth, wrap(async (req, res) => {
         res.json(await openSubjectFile(await deps.requests(), param(req, 'id'), bodyOf(req).reason, actor(req)!));
     }));
 
@@ -295,7 +299,7 @@ export function createAdminPrivacyRouter(deps: PrivacyRouteDeps): Router {
         res.json(await readSubjectFile(await deps.requests(), param(req, 'id'), actor(req)!));
     }));
 
-    router.post('/requests/:id/export', requireReferent, wrap(async (req, res) => {
+    router.post('/requests/:id/export', requireReferent, recentAuth, wrap(async (req, res) => {
         const exportDeps = await deps.exports();
         const requestDeps = await deps.requests();
         const { exportId } = await exportForRequest({ ...requestDeps, ...exportDeps }, param(req, 'id'), actor(req)!);
@@ -303,7 +307,7 @@ export function createAdminPrivacyRouter(deps: PrivacyRouteDeps): Router {
         res.status(202).json({ status: 'pending' });
     }));
 
-    router.post('/requests/:id/erase', requireReferent, wrap(async (req, res) => {
+    router.post('/requests/:id/erase', requireReferent, recentAuth, wrap(async (req, res) => {
         const body = bodyOf(req);
         const outcome = await eraseForRequest(await deps.erase(), param(req, 'id'), { reason: body.reason, confirmPhrase: body.confirmPhrase }, actor(req)!);
         res.status(outcome.status === 'erased' ? 200 : 202).json(outcome);

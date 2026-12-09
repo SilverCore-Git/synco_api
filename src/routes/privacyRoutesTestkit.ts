@@ -38,7 +38,7 @@ export interface Bench {
     flush(): Promise<void>;
     erased: string[];
     deps: PrivacyRouteDeps;
-    start(mount: (app: Express, deps: PrivacyRouteDeps) => void): Promise<{ call(user: string | null, method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown; text: string; headers: Headers }>; close(): void }>;
+    start(mount: (app: Express, deps: PrivacyRouteDeps) => void): Promise<{ call(user: string | null, method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: unknown; text: string; headers: Headers }>; close(): void }>;
 }
 
 export function makeBench(): Bench {
@@ -80,7 +80,8 @@ export function makeBench(): Bench {
             app.use(express.json());
             app.use((req: Request, _res: Response, next: NextFunction) => {
                 const user = req.header('x-user');
-                if (user) Object.assign(req, { user: { sub: user } });
+                const authTime = Number(req.header('x-auth-time'));
+                if (user) Object.assign(req, { user: { sub: user, ...(req.header('x-auth-time') && Number.isFinite(authTime) ? { auth_time: authTime } : {}) } });
                 next();
             });
             mount(app, deps);
@@ -88,10 +89,10 @@ export function makeBench(): Bench {
             await new Promise<void>((resolve) => server.once('listening', () => resolve()));
             const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
             return {
-                async call(user, method, path, body) {
+                async call(user, method, path, body, headers) {
                     const res = await fetch(`${base}${path}`, {
                         method,
-                        headers: { ...(user ? { 'x-user': user } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+                        headers: { ...(user ? { 'x-user': user } : {}), ...(headers ?? {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
                         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
                     });
                     const text = await res.text();

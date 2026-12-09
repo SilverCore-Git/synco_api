@@ -248,3 +248,48 @@ describe('purge manuelle et durées, par HTTP', () => {
         expect(((await api.call('referent', 'DELETE', `${P}/retention/ai.actionPlans`, { reason: 'retour' })).body as { status: string }).status).toBe('reset');
     });
 });
+
+describe('réauthentification récente (PC167) : en-tête X-Synco-Reauth + auth_time ≤ 5 min', () => {
+    const DESTRUCTIVE: Array<[string, string, unknown?]> = [
+        ['POST', '/purge/execute', { previewToken: 'x', reason: 'raison' }],
+        ['PUT', '/retention/ai.actionPlans', { days: 60, reason: 'raison' }],
+        ['PUT', '/retention/ai.actionPlans/orgs/o1', { days: 60, reason: 'raison' }],
+        ['DELETE', '/retention/ai.actionPlans', { reason: 'raison' }],
+        ['DELETE', '/retention/ai.actionPlans/orgs/o1', { reason: 'raison' }],
+        ['POST', '/requests/r1/subject-access', { reason: 'un motif assez long' }],
+        ['POST', '/requests/r1/export'],
+        ['POST', '/requests/r1/erase', { reason: 'raison', confirmPhrase: 'EFFACER R-1' }],
+    ];
+    const nowS = (): number => Math.floor(bench.fake.now().getTime() / 1000);
+    const hdr = (authTime?: number): Record<string, string> => ({ 'x-synco-reauth': '1', ...(authTime === undefined ? {} : { 'x-auth-time': String(authTime) }) });
+
+    for (const [method, path, body] of DESTRUCTIVE) {
+        test(`${method} ${path} : jeton sans auth_time ou ancien refusé (401 reauth_required), récent accepté`, async () => {
+            for (const headers of [hdr(), hdr(nowS() - 301), hdr(nowS() - 3600), hdr(nowS() + 3600)]) {
+                const res = await api.call('referent', method, `${P}${path}`, body, headers);
+                expect(res.status, JSON.stringify(headers)).toBe(401);
+                expect(res.body).toEqual({ error: 'reauth_required' });
+            }
+            const fresh = await api.call('referent', method, `${P}${path}`, body, hdr(nowS() - 10));
+            expect(fresh.body).not.toEqual({ error: 'reauth_required' });
+            // Sans l'en-tête, rien n'est exigé ici (l'app ne l'envoie que pour un coffre sans interaction).
+            const plain = await api.call('referent', method, `${P}${path}`, body);
+            expect(plain.body).not.toEqual({ error: 'reauth_required' });
+        });
+
+        test(`${method} ${path} : un non-référent reçoit referent_required avant tout contrôle d'auth_time`, async () => {
+            const res = await api.call('admin', method, `${P}${path}`, body, hdr());
+            expect(res.status).toBe(403);
+            expect(res.body).toEqual({ error: 'referent_required' });
+        });
+    }
+
+    test('les lectures et l\'aperçu ne demandent pas de réauthentification', async () => {
+        const res = await api.call('referent', 'POST', `${P}/purge/preview`, { dataTypeId: 'notifications' }, hdr());
+        expect(res.body).not.toEqual({ error: 'reauth_required' });
+    });
+
+    test('CORS : l\'en-tête X-Synco-Reauth est autorisé', () => {
+        expect(readFileSync(new URL('../index.ts', import.meta.url), 'utf8')).toContain("'X-Synco-Reauth'");
+    });
+});
