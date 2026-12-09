@@ -9,6 +9,9 @@ import { createSystemRoles, assignSystemRole } from '@/services/roleService.js';
 import { applyAiConfigUpdate, AiConfigError } from '@/services/ai/orgAiConfig.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
 
+/** Modules d'organisation (cf. middleware/*Module.ts et synco_app). */
+const ORG_MODULES = ['todo', 'files', 'ai', 'agenda'] as const;
+
 
 const router = Router();
 
@@ -158,7 +161,10 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
           ownerId: user.id,
           maxUsers: user.orgMaxUsers,
           maxStorage: user.orgMaxStorage,
-          features: ['todo', 'files', 'ai'],
+          // Offre gratuite : 1 Gio (user.orgMaxStorage) et tous les modules
+          // disponibles ET activés dès la création.
+          features: [...ORG_MODULES],
+          activeModules: Object.fromEntries(ORG_MODULES.map((m) => [m, true])),
           members: {
             create: {
               userId: user.id,
@@ -275,6 +281,7 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         if (!features.includes('todo')) activeModules.todo = false;
         if (!features.includes('files')) activeModules.files = false;
         if (!features.includes('ai')) activeModules.ai = false;
+        if (!features.includes('agenda')) activeModules.agenda = false;
       }
 
       const org = await prisma.organization.update({
