@@ -41,6 +41,18 @@ export function revokeUserTickets(userId: string): Promise<boolean> {
     return call('POST', '/internal/v1/revocations', { sub: userId, until: Math.floor(Date.now() / 1000) });
 }
 
+/** `sub` des tickets émis pour un lien de téléchargement (≤ 64 caractères). */
+export const linkTicketSub = (linkId: string) => `link:${linkId}`;
+
+/**
+ * Coupe les tickets déjà émis pour un lien (révocation, retrait d'un
+ * destinataire, suspension). Les destinataires restants redemandent un
+ * ticket, revérifié par l'API.
+ */
+export function revokeLinkTickets(linkId: string): Promise<boolean> {
+    return call('POST', '/internal/v1/revocations', { sub: linkTicketSub(linkId), until: Math.floor(Date.now() / 1000) });
+}
+
 /** Annule un envoi en cours côté CDN (session et octets reçus supprimés). */
 export function abortCdnUpload(tid: string): Promise<boolean> {
     return call('DELETE', `/internal/v1/uploads/${tid}`);

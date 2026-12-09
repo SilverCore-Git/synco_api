@@ -111,6 +111,8 @@ model User {
   supportTicketsAssigned  SupportTicket[]          @relation("SupportTicketsAssigned")
   supportMessagesSent     SupportMessage[]         @relation("SupportMessagesSent")
   supportMessageReactions SupportMessageReaction[]
+  shareLinksCreated       ShareLink[]              @relation("ShareLinkCreator")
+  shareLinksReceived      ShareLinkRecipient[]
 
   // Quotas & Pricing
   maxOrgs       Int    @default(1) // Nombre max d'organisations qu'il peut créer (tout le monde peut en créer une par défaut)
@@ -344,6 +346,7 @@ model Organization {
   externalCalendarConnections ExternalCalendarConnection[]
   agendaFeedTokens            AgendaFeedToken[]
   activityReports             ActivityReport[]
+  shareLinks                  ShareLink[]
 
   // Un ticket de support peut référencer une organisation à titre de contexte
   // (facultatif) — jamais pour y donner accès : les admins d'organisation ne
@@ -936,6 +939,8 @@ model StoredFile {
   updatedAt       DateTime         @updatedAt
   filePermissions FilePermission[]
   taskLinks       TaskFileLink[]
+  shareLinks      ShareLink[]
+  shareLinkItems  ShareLinkItem[]
 
   @@index([ownerId])
   @@index([orgId])
@@ -1041,6 +1046,7 @@ model Folder {
   // Contenu
   files             StoredFile[]
   folderPermissions FolderPermission[]
+  shareLinks        ShareLink[]
 
   ownerId   String
   createdAt DateTime @default(now())
@@ -2324,4 +2330,114 @@ model SupportTicketTag {
 
   @@id([ticketId, tagId])
   @@map("support_ticket_tags")
+}
+
+// ============================================
+// Liens de téléchargement (vibe/features/DOWNLOAD_LINKS_FEATURE.md)
+// ============================================
+
+enum ShareLinkMode {
+  PUBLIC // l'URL complète suffit (secret dans le fragment)
+  PASSWORD // URL complète + mot de passe
+  USERS // comptes Synco choisis, aucun secret dans l'URL
+}
+
+/// Lien de téléchargement d'un fichier ou d'un dossier d'espace. Le serveur
+/// ne connaît jamais le secret du lien : il ne stocke que des chiffrés et
+/// l'empreinte de la preuve d'accès (authHash).
+model ShareLink {
+  id   String        @id // 16 octets aléatoires en base64url, tirés par le client
+  mode ShareLinkMode
+
+  orgId        String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdById  String
+  createdBy    User         @relation("ShareLinkCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  // Exactement un des deux.
+  fileId   String?
+  file     StoredFile? @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  folderId String?
+  folder   Folder?     @relation(fields: [folderId], references: [id], onDelete: Cascade)
+
+  // Espace dont la clé emballe wrappedSecret (S ‖ P) : les membres qui
+  // peuvent gérer le lien le réaffichent et le maintiennent.
+  workspaceId   String
+  keyVersion    Int
+  wrappedSecret String  @db.Text /// @encrypted
+  // SHA-256(AUTH_lien) en hex ; null pour USERS (accès par compte).
+  authHash      String?
+  // PBKDF2-SHA256 du mot de passe (PASSWORD seulement).
+  kdfSalt       String?
+  kdfIterations Int?
+
+  expiresAt     DateTime
+  maxDownloads  Int?
+  downloadCount Int       @default(0)
+  revokedAt     DateTime?
+  // Trop d'échecs de preuve d'accès : lien suspendu (§6.3).
+  suspendedAt   DateTime?
+  lastAccessAt  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  items      ShareLinkItem[]
+  recipients ShareLinkRecipient[]
+
+  @@index([orgId])
+  @@index([createdById])
+  @@index([fileId])
+  @@index([folderId])
+  @@map("share_links")
+}
+
+model ShareLinkItem {
+  id         String     @id @default(uuid())
+  linkId     String
+  link       ShareLink  @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  fileId     String
+  file       StoredFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  // DEK du fichier sous KEK_lien ("l1:…"), liée au lien et au fichier.
+  wrappedDek String     @db.Text /// @encrypted
+  // { name, mime, size, path } sous KEK_lien.
+  sealedMeta String     @db.Text /// @encrypted
+  // Contenu remplacé depuis l'emballage : plus servi tant qu'il n'est pas
+  // ré-emballé (la DEK a changé).
+  stale      Boolean    @default(false)
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  @@unique([linkId, fileId])
+  @@index([fileId])
+  @@map("share_link_items")
+}
+
+model ShareLinkRecipient {
+  id             String    @id @default(uuid())
+  linkId         String
+  link           ShareLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // S sous la clé publique RSA-OAEP du destinataire (label lié au lien et à l'utilisateur).
+  wrappedSecret  String    @db.Text /// @encrypted
+  keyFingerprint String
+  createdAt      DateTime  @default(now())
+
+  @@unique([linkId, userId])
+  @@index([userId])
+  @@map("share_link_recipients")
+}
+
+/// Journal d'accès d'un lien. Pas de relation : il survit à la suppression du
+/// lien le temps de sa purge. Aucune adresse IP n'est conservée.
+model ShareLinkEvent {
+  id        String   @id @default(uuid())
+  linkId    String
+  type      String // OPEN | DOWNLOAD | AUTH_FAILED | SUSPENDED | REVOKED
+  itemId    String?
+  userId    String?
+  createdAt DateTime @default(now())
+
+  @@index([linkId, createdAt])
+  @@map("share_link_events")
 }
