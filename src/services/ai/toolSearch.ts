@@ -54,7 +54,8 @@ export function findTools(
     }
     return {
         tools: ranked.slice(0, limit).map((e) => {
-            const viaPlan = e.mutating && !e.interactive && (e.defaultPolicy !== 'auto' || (e.sensitive && !e.sensitiveAutoAllowed));
+            // `propose_actions` n'existe que sur le runtime : ailleurs, l'outil s'appelle et la confirmation suit.
+            const viaPlan = scope.runtime === true && e.mutating && !e.interactive && (e.defaultPolicy !== 'auto' || (e.sensitive && !e.sensitiveAutoAllowed));
             return viaPlan ? { ...e, note: 'À proposer par propose_actions : cet outil passe par un plan d’action validé par l’utilisateur.' } : e;
         }),
     };

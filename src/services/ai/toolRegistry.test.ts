@@ -112,10 +112,12 @@ describe('manifeste', () => {
 
 describe('find_tools', () => {
     test('cherche par mots-clés et par domaine, avec schémas', () => {
-        const r = findTools({ query: 'supprimer une tâche' });
+        const r = findTools({ query: 'supprimer une tâche' }, undefined, { runtime: true });
         expect(r.tools[0]?.name).toBe('delete_task');
         expect(r.tools[0]?.parameters).toBeDefined();
         expect(r.tools[0]?.note).toContain('propose_actions');
+        // Hors runtime, pas de propose_actions : l'outil s'appelle, la confirmation suit.
+        expect(findTools({ query: 'supprimer une tâche' }).tools[0]?.note).toBeUndefined();
         // Sous-ensemble : chaque lot L15 ajoute des outils à son domaine.
         const reports = findTools({ domain: 'reports' }).tools;
         expect(reports.map((t) => t.name)).toEqual(expect.arrayContaining(['create_email_report', 'list_email_reports']));
