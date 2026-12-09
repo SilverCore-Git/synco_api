@@ -1,4 +1,5 @@
 import type { prisma } from '@/lib/prisma.js';
+import { lockThreadRow } from './keyRotation/rowLocks.js';
 
 /**
  * Effacement serveur de l'index de recherche chiffré (lot R7, PC130).
@@ -10,7 +11,7 @@ import type { prisma } from '@/lib/prisma.js';
  */
 
 type IndexDb = Pick<typeof prisma, 'encryptedSearchIndex'>;
-type MessageIndexDb = IndexDb & Pick<typeof prisma, 'message'>;
+type MessageIndexDb = IndexDb & Pick<typeof prisma, 'message' | 'thread'>;
 
 /** Supprime les entrées d'index d'un message (une par membre qui l'a indexé, avant R7). */
 export function deleteIndexForMessage(db: IndexDb, threadId: string, messageId: string) {
@@ -35,8 +36,14 @@ export function deleteStaleIndexForThread(db: IndexDb, threadId: string, current
 /**
  * Supprime un message ET son index dans la même transaction (à appeler avec le client de transaction) : point
  * d'entrée unique de toute suppression de message (socket, route modérateur, outil de l'agent).
+ *
+ * Revue L20 SR4 : prend d'abord le verrou de la ligne du salon, celui que l'écriture d'index tient pendant son contrôle
+ * d'existence puis sa création (`inGuardedWrite('thread', …)`, `searchIndexRouter.ts`). Les deux transactions se
+ * sérialisent : soit l'index est écrit avant et la suppression l'efface, soit la suppression passe avant et l'écriture
+ * ne trouve plus le message. Même ordre de verrous que l'écriture d'un message (salon, puis message).
  */
 export async function deleteMessageAndIndex(db: MessageIndexDb, threadId: string, messageId: string): Promise<void> {
+    await lockThreadRow(db, threadId);
     await db.message.delete({ where: { id: messageId } });
     await deleteIndexForMessage(db, threadId, messageId);
 }
