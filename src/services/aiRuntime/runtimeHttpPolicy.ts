@@ -51,6 +51,32 @@ const RUNTIME_USER_PATH = /^\/(?:runtime(?:\/.*)?|feature-policies(?:\/.*)?|memo
 export const isAiRuntimeUserApiPath = (path: string): boolean => RUNTIME_USER_PATH.test(path);
 
 /**
+ * Quotas par utilisateur des routes `/api/orgs/:orgId/ai` (aiLimiter), en trois compteurs :
+ *  - `model`   : un appel au fournisseur, payé sur le budget de l'org (proxy, chat, retour d'outil) ;
+ *  - `tooling` : exécution d'outils et lectures de la boucle de l'agent, sans appel au fournisseur ;
+ *  - `runtime` : routes utilisateur du mode runtime (docs/plan/09 §4).
+ * Une longue exécution enchaîne un appel au modèle et une exécution d'outil par étape : 30/min communs la
+ * figeaient au bout de quelques dizaines d'étapes.
+ */
+export type AiLimitBucket = 'runtime' | 'model' | 'tooling';
+export const AI_LIMIT_PER_MIN: Readonly<Record<AiLimitBucket, number>> = { runtime: AI_RUNTIME_USER_LIMIT_PER_MIN, model: 60, tooling: 240 };
+const MODEL_CALL_PATH = /^\/(?:proxy|chat(?:\/[^/]+\/tool-result)?)\/?$/;
+
+/** `path` relatif à `/api/orgs/:orgId/ai` (req.path dans aiLimiter). */
+export const aiLimitBucket = (path: string): AiLimitBucket =>
+    (isAiRuntimeUserApiPath(path) ? 'runtime' : MODEL_CALL_PATH.test(path) ? 'model' : 'tooling');
+
+const AI_API_PATH = /^\/orgs\/[^/]+\/ai(?:\/|$)/;
+
+/**
+ * Requête IA portant un jeton (`path` relatif à `/api`) : le quota global par IP la laisse passer, aiLimiter la
+ * compte par utilisateur après authMiddleware. Derrière un NAT, tout un bureau partageait sinon 300 requêtes par
+ * 15 min avec les exécutions de l'agent. Sans jeton, elle reste comptée par IP (et refusée par authMiddleware).
+ */
+export const isAuthenticatedAiApiRequest = (req: Pick<Request, 'path' | 'headers'>): boolean =>
+    AI_API_PATH.test(req.path) && /^Bearer\s+\S+/i.test(String(req.headers.authorization ?? ''));
+
+/**
  * Adresse du client d'une requête hors Express (mise à niveau WebSocket), avec la même règle que
  * `app.set('trust proxy', N)` (proxy-addr, confiance numérique `(adresse, i) => i < N`) : chaîne
  * [adresse de la socket, X-Forwarded-For lu de droite à gauche], on retient l'élément d'indice

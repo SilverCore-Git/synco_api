@@ -90,7 +90,7 @@ import activityReportsRouter from './routes/activityReports.js';
 import supportRouter from './routes/support.js';
 import { isAiRuntimeChannelApiPath, mountAiRuntimeBeforeAuth, mountAiRuntimeUserRoutes } from './routes/aiRuntimeMounts.js';
 import { attachRuntimeStream } from './services/aiRuntime/runtimeStream.js';
-import { AI_RUNTIME_USER_LIMIT_PER_MIN, createAiKeySyncLimiters, isAiKeySyncExpressRequest, isAiRuntimeUserApiPath, isRuntimeChannelPath, runtimeChannelLogPath } from './services/aiRuntime/runtimeHttpPolicy.js';
+import { AI_LIMIT_PER_MIN, aiLimitBucket, createAiKeySyncLimiters, isAiKeySyncExpressRequest, isAuthenticatedAiApiRequest, isRuntimeChannelPath, runtimeChannelLogPath } from './services/aiRuntime/runtimeHttpPolicy.js';
 import { startAiRuntimeMaintenance } from './services/aiRuntime/runtimeMaintenance.js';
 
 import './websocket/ws.js';
@@ -243,7 +243,8 @@ const apiLimiter = rateLimit({
   // Runtime aussi (par runtimeId, runtimeChannelGuards) : un runtime légitime dépasserait 300 / 15 min.
   // La synchro des clés du mode runtime (P11) est comptée par utilisateur (aiKeySyncLimiters) : derrière
   // un NAT, tout un bureau partageait sinon ce quota (PC19).
-  skip: (req) => req.path.startsWith('/cdn/') || isAiRuntimeChannelApiPath(req.path) || isAiKeySyncExpressRequest(req),
+  // Les requêtes IA authentifiées sont comptées par utilisateur (aiLimiter), pas par IP.
+  skip: (req) => req.path.startsWith('/cdn/') || isAiRuntimeChannelApiPath(req.path) || isAiKeySyncExpressRequest(req) || isAuthenticatedAiApiRequest(req),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -277,8 +278,9 @@ const passwordLimiter = rateLimit({
 // leur propre compteur, plus large (docs/plan/09 §4) : elles ne consomment pas le quota du chat.
 const aiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: (req) => (isAiRuntimeUserApiPath(req.path) ? AI_RUNTIME_USER_LIMIT_PER_MIN : 30),
-  keyGenerator: (req) => `${req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown')}${isAiRuntimeUserApiPath(req.path) ? ':runtime' : ''}`,
+  // Trois compteurs (aiLimitBucket) : appels au modèle (budget de l'org), outils de la boucle, routes runtime.
+  max: (req) => AI_LIMIT_PER_MIN[aiLimitBucket(req.path)],
+  keyGenerator: (req) => `${req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown')}:${aiLimitBucket(req.path)}`,
   message: { error: 'Trop de requêtes IA, réessayez dans un instant.' },
   standardHeaders: true,
   legacyHeaders: false,

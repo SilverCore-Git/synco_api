@@ -145,3 +145,27 @@ describe('PC19 (L03d) : synchro des clés derrière un NAT', () => {
         }
     });
 });
+
+describe('quotas des routes IA : trois compteurs, et hors du quota global par IP une fois authentifiées', () => {
+    test('appels au modèle, outils de la boucle, routes runtime', async () => {
+        const { aiLimitBucket, AI_LIMIT_PER_MIN } = await import('./runtimeHttpPolicy.js');
+        expect(aiLimitBucket('/proxy')).toBe('model');
+        expect(aiLimitBucket('/chat')).toBe('model');
+        expect(aiLimitBucket('/chat/s1/tool-result')).toBe('model');
+        expect(aiLimitBucket('/tools/list_tasks/execute')).toBe('tooling');
+        expect(aiLimitBucket('/tools')).toBe('tooling');
+        expect(aiLimitBucket('/sessions/s1/plans/p1')).toBe('runtime');
+        // Le budget du fournisseur reste le compteur le plus serré.
+        expect(AI_LIMIT_PER_MIN.model).toBeLessThan(AI_LIMIT_PER_MIN.tooling);
+    });
+
+    test('quota global : une requête IA avec jeton est comptée par utilisateur, sans jeton par IP', async () => {
+        const { isAuthenticatedAiApiRequest } = await import('./runtimeHttpPolicy.js');
+        const bearer = { authorization: 'Bearer abc' };
+        expect(isAuthenticatedAiApiRequest({ path: '/orgs/o1/ai/proxy', headers: bearer })).toBe(true);
+        expect(isAuthenticatedAiApiRequest({ path: '/orgs/o1/ai/tools/x/execute', headers: bearer })).toBe(true);
+        expect(isAuthenticatedAiApiRequest({ path: '/orgs/o1/ai/proxy', headers: {} })).toBe(false);
+        expect(isAuthenticatedAiApiRequest({ path: '/orgs/o1/spaces', headers: bearer })).toBe(false);
+        expect(isAuthenticatedAiApiRequest({ path: '/orgs/o1/aircraft', headers: bearer })).toBe(false);
+    });
+});
