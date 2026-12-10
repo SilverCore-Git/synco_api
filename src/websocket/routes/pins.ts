@@ -49,7 +49,7 @@ async function resolveConversation(userId: string, target: Target): Promise<Reso
                 kind: "thread",
                 threadId,
                 key: `thread:${threadId}`,
-                canPin: access.perm.isOwner || !!perms["MESSAGE_PIN"],
+                canPin: access.perm.isOwner || !!access.perm.permissions['MESSAGE_PIN'],
             },
         };
     }

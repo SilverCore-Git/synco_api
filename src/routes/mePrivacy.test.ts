@@ -145,7 +145,17 @@ describe('historique des accès à ma fiche', () => {
 
 describe('compte banni (PC123) : « Mes données » reste ouverte, rien d\'autre', () => {
     test('banni → 200 sur /me/privacy, 403 ACCOUNT_BANNED ailleurs (ordre de montage de index.ts)', async () => {
-        mock.module('@/services/banService.js', () => ({ getBanState: async (userId: string) => ({ banned: userId === 'banni', bannedAt: null, reason: null }), invalidateBanState: (_userId: string): void => undefined }));
+        // mock.module vaut pour tout le processus de test : les autres comptes passent par le vrai service
+        // (sinon security/account-deletion.db.test.ts ne voit plus `deleted`).
+        const real = await import('@/services/banService.js');
+        const realGetBanState = real.getBanState;
+        const realInvalidate = real.invalidateBanState;
+        mock.module('@/services/banService.js', () => ({
+            getBanState: async (userId: string) => (userId === 'banni' || userId === 'alice'
+                ? { banned: userId === 'banni', bannedAt: null, reason: null }
+                : realGetBanState(userId)),
+            invalidateBanState: (userId: string): void => realInvalidate(userId),
+        }));
         const { banMiddleware } = await import('../middleware/banMiddleware.js');
         const app = express();
         app.use(express.json());
