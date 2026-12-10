@@ -53,7 +53,7 @@ const dmMessageInclude = {
 // utilisateurs des réactions ne sont utiles — il les retrouve par id. Chaque
 // champ omis est aussi un déchiffrement prisma-field-encryption de moins.
 // Les anciens clients (qui écoutent dm:history) gardent dmMessageInclude.
-const dmHistorySelect = {
+export const dmHistorySelect = {
     id: true,
     senderId: true,
     recipientId: true,
@@ -70,6 +70,8 @@ const dmHistorySelect = {
     voiceInviteThreadName: true,
     edited: true,
     createdAt: true,
+    pinnedAt: true,
+    pinnedById: true,
     replyMessage: {
         select: {
             id: true,
@@ -88,7 +90,7 @@ const dmHistorySelect = {
     reactions: { select: { emoji: true, userId: true } },
 } as const;
 
-function dmConversationWhere(userId: string, otherUserId: string) {
+export function dmConversationWhere(userId: string, otherUserId: string) {
     return {
         OR: [
             { senderId: userId, recipientId: otherUserId },

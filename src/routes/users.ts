@@ -15,6 +15,7 @@ import { safeEquals } from '@/utils/safeCompare.js';
 import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinResetDoneNotice, syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
 import { buildEmailChangedEmail } from '@/services/securityEmails.js';
+import { getDeletionPreview, deleteAccount } from '@/services/accountDeletion.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
 import { signPeerTicket } from '@/utils/peerTicket.js';
@@ -995,7 +996,21 @@ router.post('/me/password', validateRequest(validators.changePasswordSchema), as
 
 });
 
-// DELETE /api/users/me - Delete the current user's own account (DB + Keycloak)
+// GET /api/users/me/deletion - Ce que la suppression du compte bloquerait ou
+// entraînerait (page /deletemyaccount de synco_app).
+router.get('/me/deletion', async (req: Request, res: Response): Promise<void> => {
+  try {
+    res.status(200).json(await getDeletionPreview(req.user!.sub));
+  } catch (error) {
+    console.error('Erreur dans GET /me/deletion:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+const deleteAccountSchema = z.object({ password: z.string().min(1).max(512) });
+// DELETE /api/users/me - Suppression du compte par son titulaire : identité
+// Keycloak et données personnelles ; les contenus d'organisation restent
+// (voir services/accountDeletion.ts).
 router.delete('/me', async (req: Request, res: Response): Promise<void> => {
 
   try {
@@ -1004,6 +1019,12 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
 
     if (!userId) {
       res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const parsed = deleteAccountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Mot de passe requis pour supprimer le compte.' });
       return;
     }
 
@@ -1019,6 +1040,15 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
       res.status(409).json({
         error: 'Vous êtes propriétaire d\'au moins une organisation. Transférez-en la propriété ou supprimez-la avant de supprimer votre compte.'
       });
+      return;
+    }
+
+    // Même exigence que le changement de mot de passe : un jeton d'accès
+    // volé ou rejoué ne doit pas suffire à détruire le compte.
+    const kcAdminClient = await getAdminClient();
+    const kcUser = await kcAdminClient.users.findOne({ id: userId });
+    if (!kcUser?.username || !(await verifyUserPassword(kcUser.username, parsed.data.password))) {
+      res.status(400).json({ error: 'Mot de passe incorrect.' });
       return;
     }
 

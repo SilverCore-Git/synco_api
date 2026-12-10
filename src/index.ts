@@ -41,6 +41,7 @@ import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './middleware/cdnRateLimits.js';
 
 import { handleErrors } from './middleware/auth.js';
+import { orgLinksRouter, publicLinksRouter, receivedLinksRouter } from './routes/shareLinks.js';
 
 import orgsRouter from './routes/orgs.js';
 import { createOrgMemberSearchRouter } from './routes/orgMemberSearch.js';
@@ -380,8 +381,14 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'OK' });
 });
 
+
 // Version minimale de l'app (PC107) : publique, lecture seule, avant authMiddleware.
 app.use('/api/app', appMinVersionRouter);
+
+// Liens de téléchargement ouverts sur share.synco.one, sans compte : la
+// preuve d'accès (X-Link-Auth) remplace le JWT. Le secret du lien ne quitte
+// jamais le navigateur (DOWNLOAD_LINKS_FEATURE.md §3).
+app.use('/api/public/links', publicLinksRouter);
 
 // Auth middleware for all /api routes
 app.use('/api', authMiddleware);
@@ -416,6 +423,8 @@ mountAiRuntimeUserRoutes(app);
 app.use('/api/orgs/:orgId', orgBanMiddleware);
 app.use('/api/orgs/:orgId/stats', statsRouter);
 app.use('/api/orgs/:orgId/members/search', createOrgMemberSearchRouter());
+app.use('/api/orgs/:orgId/links', orgLinksRouter);
+app.use('/api/links', receivedLinksRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);
