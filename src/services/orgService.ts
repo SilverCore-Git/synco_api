@@ -77,6 +77,7 @@ export async function updateOrganization(
     if (!features.includes('todo')) activeModules.todo = false;
     if (!features.includes('files')) activeModules.files = false;
     if (!features.includes('ai')) activeModules.ai = false;
+    if (!features.includes('agenda')) activeModules.agenda = false;
   }
 
   // PC151 : les accords « toujours autoriser » dont le fournisseur est désactivé ou le modèle retiré de la liste sont

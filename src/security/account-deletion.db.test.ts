@@ -113,10 +113,10 @@ afterAll(async () => {
 
 describe('Suppression de compte', () => {
   test('GET /me/deletion : le propriétaire d\'une org est bloqué, pas un simple membre', async () => {
-    const bob = await (await send(BOB, 'GET', '/api/users/me/deletion')).json();
+    const bob = await (await send(BOB, 'GET', '/api/users/me/deletion')).json() as any;
     expect(bob.blockers.map((b: any) => b.code)).toContain('OWNS_ORGS');
 
-    const alice = await (await send(ALICE, 'GET', '/api/users/me/deletion')).json();
+    const alice = await (await send(ALICE, 'GET', '/api/users/me/deletion')).json() as any;
     expect(alice.blockers).toEqual([]);
     expect(alice.memberships.map((m: any) => m.id)).toEqual([ORG]);
   });

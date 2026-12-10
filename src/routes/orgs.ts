@@ -241,68 +241,10 @@ router.patch('/:orgId', validateRequest(validators.updateOrgSchema), async (req:
         return;
       }
 
-      let aiKeysUpdate: { aiProviderKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
-
-      if (activeModules && activeModules.aiConfig) {
-        // ORG_AI figurait au registre et dans l'UI des rôles (« Configurer
-        // l'assistant Synco IA ») mais n'était évaluée nulle part : la config
-        // IA — clé API comprise — était modifiable avec ORG_GENERAL seul.
-        // Même classe que P8 (VIEW / SHARE / UPLOAD jamais évaluées).
-        if (!perm.isOwner && !perm.permissions['ORG_AI']) {
-          res.status(403).json({ error: 'Forbidden: permission ORG_AI requise pour configurer Synco IA' });
-          return;
-        }
-
-        // Plusieurs providers peuvent être activés en même temps, chacun avec sa propre clé :
-        // les clés vont dans une colonne chiffrée dédiée, jamais dans activeModules (lisible
-        // par tous les membres). Le format historique (un seul provider + apiKey) reste accepté.
-        const stored = await prisma.organization.findUnique({
-          where: { id: orgId },
-          select: { activeModules: true, aiApiKey: true, aiProviderKeys: true },
-        });
-        let update: ReturnType<typeof applyAiConfigUpdate>;
-        try {
-          update = applyAiConfigUpdate(activeModules.aiConfig, {
-            activeModulesAiConfig: (stored?.activeModules as any)?.aiConfig,
-            aiApiKey: stored?.aiApiKey,
-            aiProviderKeys: stored?.aiProviderKeys,
-          });
-        } catch (e) {
-          if (e instanceof AiConfigError) { res.status(400).json({ error: e.message }); return; }
-          throw e;
-        }
-        activeModules.aiConfig = update.storedConfig;
-        aiKeysUpdate = { aiProviderKeys: update.providerKeysJson, clearLegacyKey: !!stored?.aiApiKey };
-      }
-
-      const currentOrg = await prisma.organization.findUnique({ where: { id: orgId } });
-      const features = (currentOrg?.features as string[]) || [];
-
-      if (activeModules) {
-        if (!features.includes('todo')) activeModules.todo = false;
-        if (!features.includes('files')) activeModules.files = false;
-        if (!features.includes('ai')) activeModules.ai = false;
-        if (!features.includes('agenda')) activeModules.agenda = false;
-      }
-
-      const org = await prisma.organization.update({
-        where: { id: orgId },
-        data: {
-          ...(name && { name }),
-          ...(logo && { logo }),
-          ...(activeModules && { activeModules }),
-          ...(aiKeysUpdate && {
-            aiProviderKeys: aiKeysUpdate.aiProviderKeys,
-            ...(aiKeysUpdate.clearLegacyKey && { aiApiKey: null }),
-          }),
-        },
-        // Même vue filtrée que GET /:orgId : sans elle, homeThreads et
-        // workspaces revenaient en entier (salons privés, espaces dont
-        // l'appelant n'est pas membre) à tout porteur de ORG_GENERAL/OWNER
-        // qui n'y a par ailleurs aucun accès (audit QA18).
-        include: orgViewInclude(userId),
-      });
-
+      // Même vue filtrée que GET /:orgId : sans elle, homeThreads et workspaces revenaient en entier
+      // (salons privés, espaces dont l'appelant n'est pas membre) à tout porteur de ORG_GENERAL/OWNER
+      // qui n'y a par ailleurs aucun accès (audit QA18).
+      const org = await prisma.organization.findUniqueOrThrow({ where: { id: orgId }, include: orgViewInclude(userId) });
       const parsed = parsePrismaOrg(org);
 
       if (activeModules) emitOrgModulesUpdated(orgId, parsed.features, parsed.activeModules);
