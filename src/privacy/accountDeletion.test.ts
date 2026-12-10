@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb, type Row } from '../services/aiRuntime/conversationTestkit.js';
 import {
+    DELETED_USER_NAME,
     AccountDeletionIncomplete,
     AccountDeletionRefused,
     accountKnown,
@@ -41,6 +42,12 @@ beforeEach(() => {
             await fake.asDb().orgMember.deleteMany({ where: { id: memberId, userId: id } });
         },
         deleteSupportNotifications: async (id) => { calls.push(`support:${id}`); },
+        lockOut: async (id) => { calls.push(`lockOut:${id}`); },
+        revokeLinkTickets: async (id) => { calls.push(`linkTickets:${id}`); },
+        deleteFile: async (id) => {
+            calls.push(`file:${id}`);
+            await fake.asDb().storedFile.deleteMany({ where: { id } });
+        },
         log: (step) => { calls.push(`log:${step}`); },
     };
     fake.seed('user', { id: U, email: 'Gone@Example.org' });
@@ -48,9 +55,11 @@ beforeEach(() => {
 });
 
 const rows = (model: string): Row[] => fake.rows(model);
+/** Fiches encore actives (non effacées). */
+const liveUsers = (): string[] => rows('user').filter((u) => !u.erasedAt).map((u) => u.id as string);
 
 describe('effacement du compte (R2)', () => {
-    test('ordre : identité, tombstone, CDN, délégations, agendas, appartenances, SAV, puis la base', async () => {
+    test('ordre : identité, tombstone, verrouillage, CDN, délégations, agendas, appartenances, SAV, puis la base', async () => {
         fake.seed('organization', { id: 'o1', ownerId: OTHER, name: 'O' });
         fake.seed('orgMember', { id: 'm1', organizationId: 'o1', userId: U });
         fake.seed('externalCalendarConnection', { id: 'cal1', userId: U, organizationId: 'o1', provider: 'GOOGLE' });
@@ -59,10 +68,10 @@ describe('effacement du compte (R2)', () => {
 
         const report = await deleteAccount(U, { identity: 'required' }, deps);
 
-        expect(calls).toEqual(['identity', `tickets:${U}`, `delegations:${U}`, 'calendar:cal1', 'membership:o1', `support:${U}`]);
+        expect(calls).toEqual(['identity', `lockOut:${U}`, `tickets:${U}`, `delegations:${U}`, 'calendar:cal1', 'membership:o1', `support:${U}`]);
         expect(tombstoneAtIdentity).toBe(0);
         expect(report.failedSteps).toEqual([]);
-        expect(rows('user').map((u) => u.id)).toEqual([OTHER]);
+        expect(liveUsers()).toEqual([OTHER]);
     });
 
     test('tombstone : empreinte seule, sans identifiant ni e-mail en clair ; un rejeu garde la date d’origine', async () => {
@@ -97,7 +106,7 @@ describe('effacement du compte (R2)', () => {
         deps.deleteIdentity = async () => { throw new Error('404'); };
         await deleteAccount(U, { identity: 'best_effort' }, deps);
         expect(calls[0]).toBe('log:identity');
-        expect(rows('user').map((u) => u.id)).toEqual([OTHER]);
+        expect(liveUsers()).toEqual([OTHER]);
     });
 
     test('une étape non bloquante en échec n’arrête pas les suivantes ; elle est rapportée', async () => {
@@ -106,7 +115,7 @@ describe('effacement du compte (R2)', () => {
         const report = await deleteAccount(U, { identity: 'required' }, deps);
         expect(calls).toContain(`delegations:${U}`);
         expect(report.failedSteps).toEqual(['cdnTickets', 'supportNotifications']);
-        expect(rows('user').map((u) => u.id)).toEqual([OTHER]);
+        expect(liveUsers()).toEqual([OTHER]);
     });
 
     test('révocation d’appartenance en échec : ses copies de clés restent (pas d’effacement sans rotation exigée), AccountDeletionIncomplete', async () => {
@@ -220,6 +229,61 @@ describe('effacement du compte (R2)', () => {
         await deleteAccount(U, { identity: 'required' }, deps);
         expect(rows('orgInvite').map((i) => i.id)).toEqual(['oi-other']);
         expect(rows('threadInvite').map((i) => i.id)).toEqual(['ti-other']);
+    });
+
+    test('la fiche reste, anonymisée : auteur des contenus d’organisation, effacement marqué terminé', async () => {
+        fake.seed('user', { id: 'u-full', email: 'full@example.org', name: 'Jeanne', pseudo: 'jj', avatarUrl: 'a', publicKey: 'pk', job: 'dev' });
+        fake.seed('message', { id: 'm-org', senderId: 'u-full', threadId: 't' });
+        fake.seed('storedFile', { id: 'f-org', ownerId: 'u-full', orgId: 'o', dmMessageId: null });
+        await deleteAccount('u-full', { identity: 'required' }, deps);
+        const card = rows('user').find((u) => u.id === 'u-full')!;
+        expect(card).toMatchObject({ email: '', name: DELETED_USER_NAME, pseudo: null, avatarUrl: null, publicKey: null, job: null });
+        expect(card.deletedAt).toEqual(fake.now());
+        expect(card.erasedAt).toEqual(fake.now());
+        expect(rows('message').map((m) => [m.id, m.senderId])).toEqual([['m-org', 'u-full']]);
+        expect(rows('storedFile').map((f) => f.id)).toEqual(['f-org']);
+    });
+
+    test('données personnelles liées au compte supprimées, celles d’un autre gardées', async () => {
+        for (const id of [U, OTHER]) {
+            fake.seed('userDevice', { userId: id });
+            fake.seed('notificationToken', { id: `nt-${id}`, userId: id });
+            fake.seed('aiSessionKey', { userId: id });
+            fake.seed('shareLinkRecipient', { linkId: 'l', userId: id });
+            fake.seed('pinnedMessagesSeen', { userId: id, conversationKey: 'c' });
+        }
+        fake.seed('notification', { id: 'n-from-u', userId: OTHER, senderId: U });
+        fake.seed('todoList', { creatorId: OTHER, assigneeId: U });
+        fake.seed('supportTicket', { id: 'st-mine', creatorId: U, assigneeId: null });
+        fake.seed('supportTicket', { id: 'st-assigned', creatorId: OTHER, assigneeId: U });
+        await deleteAccount(U, { identity: 'required' }, deps);
+        for (const model of ['userDevice', 'notificationToken', 'aiSessionKey', 'shareLinkRecipient', 'pinnedMessagesSeen']) {
+            expect(rows(model).map((r) => r.userId), model).toEqual([OTHER]);
+        }
+        expect(rows('notification').map((n) => [n.id, n.senderId])).toEqual([['n-from-u', null]]);
+        expect(rows('todoList')[0]!.assigneeId).toBeNull();
+        expect(rows('supportTicket').map((t) => [t.id, t.assigneeId])).toEqual([['st-assigned', null]]);
+    });
+
+    test('liens de téléchargement créés : révoqués (tickets CDN compris), pas supprimés', async () => {
+        fake.seed('shareLink', { id: 'l-mine', createdById: U, orgId: 'o' });
+        fake.seed('shareLink', { id: 'l-old', createdById: U, orgId: 'o', revokedAt: new Date(0) });
+        fake.seed('shareLink', { id: 'l-other', createdById: OTHER, orgId: 'o' });
+        await deleteAccount(U, { identity: 'required' }, deps);
+        expect(rows('shareLink').map((l) => [l.id, l.revokedAt])).toEqual([['l-mine', fake.now()], ['l-old', new Date(0)], ['l-other', null]]);
+        expect(calls.filter((c) => c.startsWith('linkTickets:'))).toEqual(['linkTickets:l-mine']);
+    });
+
+    test('notes perso (messages à soi-même) et leurs pièces jointes supprimées ; les échanges avec un autre membre restent', async () => {
+        fake.seed('dMMessage', { id: 'dm-self', senderId: U, recipientId: U });
+        fake.seed('dMMessage', { id: 'dm-sent', senderId: U, recipientId: OTHER });
+        fake.seed('dMMessage', { id: 'dm-received', senderId: OTHER, recipientId: U });
+        fake.seed('storedFile', { id: 'f-self', ownerId: U, dmMessageId: 'dm-self' });
+        fake.seed('storedFile', { id: 'f-sent', ownerId: U, dmMessageId: 'dm-sent' });
+        await deleteAccount(U, { identity: 'required' }, deps);
+        expect(rows('dMMessage').map((m) => m.id).sort()).toEqual(['dm-received', 'dm-sent']);
+        expect(rows('storedFile').map((f) => f.id)).toEqual(['f-sent']);
+        expect(calls).toContain('file:f-self');
     });
 
     test('pagination des invitations : 1 200 lignes, toutes parcourues', async () => {

@@ -10,8 +10,8 @@ import { delegateOf, fieldsOf, inChunks, scalarFieldsOf, type Row, type Where } 
  * « Mes données » et la fiche, collecte pour l'export. Tout part du catalogue et de
  * `accountDeletionScope.ts` (les colonnes qui portent l'identifiant), jamais d'une liste écrite à part.
  *
- * - Une ligne appartient à la personne si une de ses colonnes « propriétaire » la désigne (cascade ou
- *   explicit, scalaire). Les listes de membres (`membersId`) et les colonnes gardées pour d'autres
+ * - Une ligne appartient à la personne si une de ses colonnes « propriétaire » la désigne (cascade,
+ *   explicit, ou gardée à l'effacement mais à elle : `owned`, ex. ses messages dans une org ; scalaire). Les listes de membres (`membersId`) et les colonnes gardées pour d'autres
  *   (auteur d'un tiers) ne sont pas comptées.
  * - Données d'autrui : on ne compte et n'exporte que les lignes de la personne. Les messages
  *   reçus, les notifications qu'elle a envoyées et les affectations faites par d'autres en sont exclus
@@ -43,7 +43,7 @@ export function ownerColumns(model: ModelName): string[] {
     if (extra) return [...extra];
     const scope = SUBJECT_COLUMNS[model] ?? {};
     return Object.entries(scope)
-        .filter(([, fate]) => fate.fate === 'cascade' || fate.fate === 'explicit')
+        .filter(([, fate]) => fate.fate === 'cascade' || fate.fate === 'explicit' || (fate.fate === 'kept' && fate.owned === true))
         .map(([column]) => column)
         .filter((column) => fieldsOf(model).some((field) => field.name === column && field.kind === 'scalar' && !field.isList))
         .filter((column) => !OTHERS_COLUMNS.has(`${model}.${column}`));

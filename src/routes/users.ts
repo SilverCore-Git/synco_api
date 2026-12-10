@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
-import { AccountDeletionRefused, IdentityDeletionFailed, accountDeletionRefusal, defaultAccountDeletionDeps, deleteAccount } from '@/privacy/accountDeletion.js';
+import { AccountDeletionRefused, IdentityDeletionFailed, accountDeletionRefusal, defaultAccountDeletionDeps, deleteAccount, getDeletionPreview } from '@/privacy/accountDeletion.js';
 import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { listMyOrganizations } from '@/services/orgService.js';
@@ -15,7 +15,6 @@ import { safeEquals } from '@/utils/safeCompare.js';
 import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinResetDoneNotice, syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
 import { buildEmailChangedEmail } from '@/services/securityEmails.js';
-import { getDeletionPreview } from '@/services/accountDeletion.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
 import { signPeerTicket } from '@/utils/peerTicket.js';
@@ -1000,7 +999,7 @@ router.post('/me/password', validateRequest(validators.changePasswordSchema), as
 // entraînerait (page /deletemyaccount de synco_app).
 router.get('/me/deletion', async (req: Request, res: Response): Promise<void> => {
   try {
-    res.status(200).json(await getDeletionPreview(req.user!.sub));
+    res.status(200).json(await getDeletionPreview(prisma, req.user!.sub));
   } catch (error) {
     console.error('Erreur dans GET /me/deletion:', error);
     res.status(500).json({ error: 'Internal Server Error' });
@@ -1010,7 +1009,7 @@ router.get('/me/deletion', async (req: Request, res: Response): Promise<void> =>
 const deleteAccountSchema = z.object({ password: z.string().min(1).max(512) });
 // DELETE /api/users/me - Suppression du compte par son titulaire : identité
 // Keycloak et données personnelles ; les contenus d'organisation restent
-// (voir services/accountDeletion.ts).
+// (voir privacy/accountDeletion.ts).
 router.delete('/me', async (req: Request, res: Response): Promise<void> => {
 
   try {

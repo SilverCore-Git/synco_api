@@ -3,7 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import type { Server } from 'http';
 
 /**
- * Suppression de compte (DELETE /api/users/me, services/accountDeletion.ts).
+ * Suppression de compte (DELETE /api/users/me, privacy/accountDeletion.ts).
  *
  * Règle produit : tout le personnel disparaît, les contenus d'organisation
  * restent (messages, fichiers, tâches, DM échangés avec quelqu'un d'autre).

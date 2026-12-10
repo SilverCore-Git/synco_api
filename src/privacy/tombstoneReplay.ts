@@ -51,8 +51,11 @@ export async function replayTombstones(
     const targets: Array<{ id: string; hash: string }> = [];
     let cursor: string | undefined;
     for (;;) {
+        // Fiches déjà anonymisées (`erasedAt`) écartées : elles restent en base comme auteur des
+        // contenus d'organisation, l'effacement est fini. Une sauvegarde d'avant l'effacement les
+        // ramène sans `erasedAt`, elles sont alors reprises.
         const page = await db.user.findMany({
-            ...(cursor ? { where: { id: { gt: cursor } } } : {}),
+            where: { erasedAt: null, ...(cursor ? { id: { gt: cursor } } : {}) },
             orderBy: { id: 'asc' }, take: PAGE, select: { id: true },
         });
         report.scannedUsers += page.length;

@@ -38,7 +38,7 @@ export type DataTheme =
  * couverte par aucune décision, [À VALIDER PAR UN JURISTE] ; elle est figée par le test comme les
  * autres, pour qu'aucun changement ne passe inaperçu.
  */
-export type DecisionId = 'PC22' | 'PC29' | 'PC48' | 'PC56' | 'PC64' | 'PC65' | 'PC66' | 'PC68' | 'PC135' | 'PENDING_LEGAL';
+export type DecisionId = 'PC22' | 'PC29' | 'PC48' | 'PC56' | 'PC64' | 'PC65' | 'PC66' | 'PC68' | 'PC135' | 'PC172' | 'PENDING_LEGAL';
 
 /**
  * État de la purge (colonne « Purge » de C2 §2) :

@@ -376,6 +376,9 @@ describe('reprise des effacements incomplets (R2)', () => {
         disconnectCalendar: async () => {},
         revokeMembership: async () => {},
         deleteSupportNotifications: async () => {},
+        lockOut: async () => {},
+        revokeLinkTickets: async () => {},
+        deleteFile: async () => {},
         log: () => {},
     });
 
@@ -393,7 +396,11 @@ describe('reprise des effacements incomplets (R2)', () => {
         const task = tombstoneReplayTask(async (db) => accountDeps(db, calls, () => down));
         const outcome = await runPurgeTask(task, svc);
         expect(outcome).toEqual({ status: 'ran', deleted: 1, backlog: 0 });
-        expect(fake.rows('user').map((u: Row) => u.id)).toEqual(['stays']);
+        expect(fake.rows('user').filter((u: Row) => !u.erasedAt).map((u: Row) => u.id)).toEqual(['stays']);
+        expect(calls).toEqual(['delegations:gone']);
+
+        // Fiche anonymisée (`erasedAt`) : elle reste en base mais le passage suivant ne la reprend plus.
+        expect(await runPurgeTask(task, svc)).toEqual({ status: 'ran', deleted: 0, backlog: 0 });
         expect(calls).toEqual(['delegations:gone']);
     });
 

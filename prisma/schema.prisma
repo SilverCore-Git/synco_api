@@ -138,11 +138,14 @@ model User {
   bannedReason String?   @db.Text
   bannedById   String?
 
-  // Compte supprimé par son titulaire (services/accountDeletion.ts). La ligne
-  // reste comme fiche anonyme « Utilisateur supprimé » : elle porte encore
-  // les contenus d'organisation (messages, fichiers, tâches...) qui pointent
-  // vers elle. Toute requête API/WS est refusée (banMiddleware.ts).
+  // Compte supprimé (privacy/accountDeletion.ts). La ligne reste comme fiche
+  // anonyme « Utilisateur supprimé » : elle porte encore les contenus
+  // d'organisation (messages, fichiers, tâches...) qui pointent vers elle.
+  // Toute requête API/WS est refusée dès `deletedAt` (banMiddleware.ts) ;
+  // `erasedAt` marque la fin de l'effacement (le rejeu des tombstones ne
+  // reprend que les fiches sans `erasedAt`).
   deletedAt DateTime?
+  erasedAt  DateTime?
 
   @@index([bannedAt])
   @@map("users")

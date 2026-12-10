@@ -10,24 +10,37 @@ import { subjectHash } from './subjectHash.js';
  * `DELETE /api/users/me`, `DELETE /api/admin/users/:id` et le script de rejeu des tombstones
  * (`privacy:replay-tombstones`, après une restauration de sauvegarde).
  *
+ * Règle produit : tout ce qui est personnel disparaît, SAUF ce qui vit dans une organisation
+ * (messages de salon, fichiers, tâches, événements, webhooks, messages privés échangés avec d'autres
+ * membres) : ces contenus appartiennent aussi aux autres membres. La ligne `users` n'est donc PAS
+ * supprimée (presque toutes les relations vers User sont en `onDelete: Cascade`, un
+ * `user.delete()` effaçait ces contenus) : elle devient une fiche anonyme (« Utilisateur
+ * supprimé ») qui sert d'auteur, et le personnel est supprimé explicitement.
+ *
  * Ordre :
  * 1. gardes : super-admin et propriétaire d'organisation refusés (`AccountDeletionRefused`) ;
  * 2. identité Keycloak (obligatoire ou au mieux, selon l'appelant) ;
  * 3. tombstone `DeletedSubject` (empreinte seule) : écrite AVANT le nettoyage, pour qu'un échec
  *    en cours de route soit rattrapé par le rejeu ;
- * 4. tickets CDN, délégations Synco AI (`account_deleted`, le runtime est prévenu), agendas Google
- *    (canal arrêté, jeton révoqué chez Google), appartenances (`revokeOrgMembership`), invitations
- *    à son adresse, notifications SAV : chaque étape est isolée, une erreur n'arrête pas la suite.
- *    Si `delegations` ou `calendars` échoue, la transaction n'est PAS lancée : le pointeur vers ces
- *    accès externes (ligne `User`, connexions) et la tombstone restent, `AccountDeletionIncomplete`
- *    est levée et la tâche périodique `privacy.tombstoneReplay` rejoue l'effacement ;
+ * 4. verrouillage (`deletedAt`, cache de bannissement, sockets coupés : le jeton d'accès déjà émis
+ *    est refusé), tickets CDN, délégations Synco AI (`account_deleted`, le runtime est prévenu),
+ *    agendas Google (canal arrêté, jeton révoqué chez Google), appartenances
+ *    (`revokeOrgMembership`), invitations à son adresse, notifications SAV, liens de
+ *    téléchargement créés (révoqués), notes perso (messages à soi-même et pièces jointes) : chaque
+ *    étape est isolée, une erreur n'arrête pas la suite. Si `delegations`, `calendars` ou
+ *    `memberships` échoue, la transaction n'est PAS lancée : le pointeur vers ces accès externes
+ *    (ligne `User`, connexions) et la tombstone restent, `AccountDeletionIncomplete` est levée et
+ *    la tâche périodique `privacy.tombstoneReplay` rejoue l'effacement ;
  * 5. une transaction : restes sans clé étrangère (listes de membres, clés de salon, surcharges de
  *    droits, clés de conversation IA, états OAuth, rôles d'équipe, politiques IA),
- *    pseudonymisation de `TaskEvent`, puis le compte (cascades).
+ *    pseudonymisation de `TaskEvent`, données personnelles liées au compte, puis anonymisation de
+ *    la fiche et `erasedAt` (effacement terminé : le rejeu ne la reprend plus).
  *
  * Le sort de chaque colonne est déclaré dans `accountDeletionScope.ts`. Le keyguard est effacé par
  * l'app (`DELETE /v1/setup`) avant l'appel, et en filet par la liste signée des tombstones.
  */
+
+export const DELETED_USER_NAME = 'Utilisateur supprimé';
 
 export type AccountDeletionRefusal = 'super_admin' | 'org_owner';
 
@@ -78,7 +91,32 @@ export interface AccountDeletionDeps {
     disconnectCalendar(connection: { id: string; userId: string; organizationId: string }): Promise<unknown>;
     revokeMembership(orgId: string, orgMemberId: string, userId: string): Promise<void>;
     deleteSupportNotifications(userId: string): Promise<unknown>;
+    /** Plus aucune requête ni aucun socket : `deletedAt` posé (lu par banMiddleware et ws), cache vidé, sockets coupés. */
+    lockOut(userId: string, now: Date): Promise<void>;
+    revokeLinkTickets(linkId: string): Promise<unknown>;
+    /** Fichier stocké (ligne et objet CDN). */
+    deleteFile(fileId: string): Promise<void>;
     log(step: string, error: unknown): void;
+}
+
+export type DeletionBlocker = { code: 'SUPER_ADMIN' } | { code: 'OWNS_ORGS'; orgs: { id: string; name: string }[] };
+
+export interface DeletionPreview {
+    blockers: DeletionBlocker[];
+    /** Organisations quittées à la suppression (contenus conservés). */
+    memberships: { id: string; name: string }[];
+}
+
+/** Ce que la suppression bloquerait ou entraînerait (page /deletemyaccount de synco_app). */
+export async function getDeletionPreview(db: Db, userId: string): Promise<DeletionPreview> {
+    const [owned, members] = await Promise.all([
+        db.organization.findMany({ where: { ownerId: userId }, select: { id: true, name: true } }),
+        db.orgMember.findMany({ where: { userId }, select: { organization: { select: { id: true, name: true } } } }),
+    ]);
+    const blockers: DeletionBlocker[] = [];
+    if (userId === SUPER_ADMIN_ID) blockers.push({ code: 'SUPER_ADMIN' });
+    if (owned.length > 0) blockers.push({ code: 'OWNS_ORGS', orgs: owned });
+    return { blockers, memberships: members.map((m) => m.organization) };
 }
 
 export interface AccountDeletionReport {
@@ -132,8 +170,8 @@ export async function deleteInvitesForEmail(db: Pick<Db, 'orgInvite'>, email: st
 
 const without = (ids: readonly string[], userId: string): string[] => ids.filter((id) => id !== userId);
 
-/** Restes sans clé étrangère, pseudonymisation, puis le compte : tout ou rien. */
-async function deleteLocalRows(db: Db, userId: string): Promise<void> {
+/** Restes sans clé étrangère, pseudonymisation, données personnelles, puis la fiche anonymisée : tout ou rien. */
+async function deleteLocalRows(db: Db, userId: string, now: Date): Promise<void> {
     await db.$transaction(async (tx) => {
         // Listes de membres d'orgs déjà quittées (anciens départs, avant revokeOrgMembership).
         const [spaces, categories, threads] = await Promise.all([
@@ -179,8 +217,74 @@ async function deleteLocalRows(db: Db, userId: string): Promise<void> {
         await tx.taskEvent.updateMany({ where: { actorId: userId }, data: { actorId: null } });
         await tx.taskEvent.updateMany({ where: { targetUserId: userId }, data: { targetUserId: null } });
 
-        // deleteMany : un rejeu sur un compte déjà effacé ne lève pas d'erreur.
-        await tx.user.deleteMany({ where: { id: userId } });
+        // Données personnelles liées au compte : la ligne `users` reste (fiche anonyme), les cascades
+        // ne jouent donc plus ; chacune est supprimée ici. Les contenus d'organisation restent.
+        await tx.pinResetRequest.deleteMany({ where: { userId } });
+        await tx.userDevice.deleteMany({ where: { userId } });
+        await tx.pinRecovery.deleteMany({ where: { userId } });
+        await tx.identityTransition.deleteMany({ where: { userId } });
+        await tx.accountRecovery.deleteMany({ where: { userId } });
+        await tx.deviceLinkRequest.deleteMany({ where: { userId } });
+        await tx.userPinSecret.deleteMany({ where: { userId } });
+        await tx.privacyExport.deleteMany({ where: { userId } });
+        await tx.orgMember.deleteMany({ where: { userId } });
+        await tx.orgKey.deleteMany({ where: { userId } });
+        await tx.workspaceKey.deleteMany({ where: { userId } });
+        await tx.dMConversationKey.deleteMany({ where: { ownerId: userId } });
+        await tx.encryptedSearchIndex.deleteMany({ where: { userId } });
+        await tx.cdnTransfer.deleteMany({ where: { ownerId: userId } });
+        await tx.notificationToken.deleteMany({ where: { userId } });
+        await tx.notification.deleteMany({ where: { userId } });
+        await tx.notification.updateMany({ where: { senderId: userId }, data: { senderId: null } });
+        await tx.pinnedMessagesSeen.deleteMany({ where: { userId } });
+        await tx.taskOrder.deleteMany({ where: { userId } });
+        await tx.todoList.updateMany({ where: { assigneeId: userId }, data: { assigneeId: null } });
+        await tx.activityReport.deleteMany({ where: { userId } });
+        await tx.shareLinkRecipient.deleteMany({ where: { userId } });
+        // Synco AI : conversations (accords de modèle et plans d'action en cascade), clés, délégations déjà révoquées.
+        await tx.aiSessionKey.deleteMany({ where: { userId } });
+        await tx.aiChatSession.deleteMany({ where: { userId } });
+        await tx.aiRuntimeDelegation.deleteMany({ where: { userId } });
+        // Agenda personnel (les événements d'organisation restent).
+        await tx.eventReminder.deleteMany({ where: { userId } });
+        await tx.calendarAccessGrant.deleteMany({ where: { OR: [{ ownerId: userId }, { granteeId: userId }] } });
+        await tx.calendarEvent.updateMany({ where: { createdByDelegateId: userId }, data: { createdByDelegateId: null } });
+        await tx.externalCalendarConnection.deleteMany({ where: { userId } });
+        await tx.agendaFeedToken.deleteMany({ where: { userId } });
+        // SAV : ses tickets (messages, clés et événements en cascade) ; ceux qu'on lui avait assignés restent, sans assigné.
+        await tx.supportStaffKeyShare.deleteMany({ where: { userId } });
+        await tx.supportTicketKey.deleteMany({ where: { userId } });
+        await tx.supportMessageReaction.deleteMany({ where: { userId } });
+        await tx.supportTicket.deleteMany({ where: { creatorId: userId } });
+        await tx.supportTicket.updateMany({ where: { assigneeId: userId }, data: { assigneeId: null } });
+
+        // updateMany : un compte connu du seul Keycloak (suppression par un admin) n'a pas de ligne.
+        await tx.user.updateMany({ where: { id: userId, deletedAt: null }, data: { deletedAt: now } });
+        if (!(await tx.user.findUnique({ where: { id: userId }, select: { id: true } }))) return;
+        await tx.user.update({
+            where: { id: userId },
+            data: {
+                email: '',
+                name: DELETED_USER_NAME,
+                pseudo: null,
+                avatarUrl: null,
+                job: null,
+                profile: null,
+                description: null,
+                data: { status: 'offline' },
+                publicKey: null,
+                encryptedPrivateKey: null,
+                keyIv: null,
+                pinSalt: null,
+                publicSignKey: null,
+                encryptedSignPrivateKey: null,
+                signKeyIv: null,
+                identityArchive: null,
+                // Plus assigné à aucune tâche (les tâches restent).
+                assignedTasks: { set: [] },
+                erasedAt: now,
+            },
+        });
     });
 }
 
@@ -219,7 +323,8 @@ export async function deleteAccount(
         }
     }
 
-    await recordTombstone(db, userId, deps.now());
+    const now = deps.now();
+    await recordTombstone(db, userId, now);
 
     const failedSteps: string[] = [];
     const step = async (name: string, fn: () => Promise<unknown>): Promise<void> => {
@@ -231,6 +336,7 @@ export async function deleteAccount(
         }
     };
 
+    await step('lockOut', () => deps.lockOut(userId, now));
     await step('cdnTickets', () => deps.revokeTickets(userId));
     await step('delegations', () => deps.revokeDelegations(userId));
     await step('calendars', async () => {
@@ -248,19 +354,34 @@ export async function deleteAccount(
     }
     // Ses tickets SAV partent en cascade : retirer d'abord les notifications qui les visent chez les modérateurs.
     await step('supportNotifications', () => deps.deleteSupportNotifications(userId));
+    // Liens de téléchargement qu'elle a créés : révoqués (les fichiers restent dans l'organisation).
+    await step('shareLinks', async () => {
+        const links = await db.shareLink.findMany({ where: { createdById: userId, revokedAt: null }, select: { id: true } });
+        if (links.length === 0) return;
+        await db.shareLink.updateMany({ where: { id: { in: links.map((l) => l.id) } }, data: { revokedAt: now } });
+        for (const link of links) await deps.revokeLinkTickets(link.id);
+    });
+    // Notes perso (messages à soi-même) et leurs pièces jointes : rien d'autre ne les porte.
+    await step('selfNotes', async () => {
+        const notes = (await db.dMMessage.findMany({ where: { senderId: userId, recipientId: userId }, select: { id: true } })).map((d) => d.id);
+        if (notes.length === 0) return;
+        const files = await db.storedFile.findMany({ where: { dmMessageId: { in: notes } }, select: { id: true } });
+        for (const file of files) await deps.deleteFile(file.id);
+        await db.dMMessage.deleteMany({ where: { id: { in: notes } } });
+    });
 
     // Étapes externes non reprises : on garde le pointeur (User, connexions) et la tombstone ; la
     // tâche périodique `privacy.tombstoneReplay` rejoue alors l'effacement complet.
     const blocking = failedSteps.filter((name) => BLOCKING_STEPS.includes(name));
     if (blocking.length > 0) throw new AccountDeletionIncomplete(blocking);
 
-    await deleteLocalRows(db, userId);
+    await deleteLocalRows(db, userId, now);
     return { failedSteps, invitesDeleted };
 }
 
 /** Dépendances réelles (Keycloak, CDN, runtime, Google, sockets). */
 export async function defaultAccountDeletionDeps(): Promise<AccountDeletionDeps> {
-    const [{ prisma }, keycloak, cdn, delegation, conv, result, calendar, membership, support] = await Promise.all([
+    const [{ prisma }, keycloak, cdn, delegation, conv, result, calendar, membership, support, ws, ban, files] = await Promise.all([
         import('@/lib/prisma.js'),
         import('@/lib/keycloak.js'),
         import('@/cdn/cdnClient.js'),
@@ -270,6 +391,9 @@ export async function defaultAccountDeletionDeps(): Promise<AccountDeletionDeps>
         import('@/services/externalCalendarService.js'),
         import('@/services/membershipRevocation.js'),
         import('@/services/supportService.js'),
+        import('@/websocket/ws.js'),
+        import('@/services/banService.js'),
+        import('@/cdn/FileManager.js'),
     ]);
     return {
         db: prisma,
@@ -290,8 +414,18 @@ export async function defaultAccountDeletionDeps(): Promise<AccountDeletionDeps>
             const outcome = await calendar.disconnectConnection(connection.userId, connection.organizationId, connection.id);
             if (!outcome.ok) throw new Error(`calendar_${outcome.status}`);
         },
-        revokeMembership: (orgId, orgMemberId, userId) => membership.revokeOrgMembership(orgId, orgMemberId, userId, 'account_deleted'),
+        async revokeMembership(orgId, orgMemberId, userId) {
+            await membership.revokeOrgMembership(orgId, orgMemberId, userId, 'account_deleted');
+            ws.io.to(`org:${orgId}`).emit('member:kicked', { orgId, memberId: orgMemberId });
+        },
         deleteSupportNotifications: (userId) => support.deleteSupportNotificationsForCreator(userId),
+        async lockOut(userId, now) {
+            await prisma.user.updateMany({ where: { id: userId, deletedAt: null }, data: { deletedAt: now } });
+            ban.invalidateBanState(userId);
+            ws.io.in(`user:${userId}`).disconnectSockets(true);
+        },
+        revokeLinkTickets: (linkId) => cdn.revokeLinkTickets(linkId),
+        deleteFile: (fileId) => files.fileManager.deleteFile(fileId),
         log: (step, error) => console.error(`[accountDeletion] étape ${step} :`, error instanceof Error ? error.message : error),
     };
 }

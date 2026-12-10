@@ -15,7 +15,7 @@ import { subjectHash } from './subjectHash.js';
  */
 
 mock.module('@/websocket/ws.js', () => ({
-    io: { to: () => ({ emit: () => {} }), in: () => ({ socketsLeave: () => {} }), emit: () => {} },
+    io: { to: () => ({ emit: () => {} }), in: () => ({ socketsLeave: () => {}, disconnectSockets: () => {} }), emit: () => {} },
     disconnectBannedUser: async () => {},
     notifyOrgBanned: () => {},
     notifyOrgUnbanned: () => {},
@@ -144,6 +144,12 @@ run('suppression de compte complète (avec base)', () => {
         expect(report.failedSteps).toEqual([]);
         expect(report.invitesDeleted).toBe(1);
         expect(await leftovers(U)).toEqual([]);
+
+        // La fiche reste (auteur des contenus d'organisation), anonymisée, effacement marqué terminé.
+        const card = await prisma.user.findUnique({ where: { id: U }, select: { name: true, email: true, deletedAt: true, erasedAt: true } });
+        expect(card).toMatchObject({ name: 'Utilisateur supprimé', email: '' });
+        expect(card?.deletedAt).not.toBeNull();
+        expect(card?.erasedAt).not.toBeNull();
 
         // Gardé volontairement : la copie de clé de l'autre membre (et son auteur), l'invitation d'autrui,
         // l'historique de la tâche (pseudonymisé), le salon de l'org (propriétaire gardé, voir accountDeletionScope.ts).

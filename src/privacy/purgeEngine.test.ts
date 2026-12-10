@@ -282,7 +282,7 @@ describe('durées effectives (C2 §5)', () => {
 
 describe('registre et catalogue', () => {
     /** Purges `running` qui ne sont pas des tâches de ce moteur : lancées par le CDN ou par le processus de l'API. */
-    const SCHEDULED_ELSEWHERE = new Set(['cdn.orphanBlobs', 'cdn.finishedTransfers', 'memory.expiry']);
+    const SCHEDULED_ELSEWHERE = new Set(['cdn.orphanBlobs', 'cdn.finishedTransfers', 'cdn.linkEvents', 'memory.expiry']);
 
     test('chaque purge « running » du catalogue a sa tâche (ou est lancée ailleurs, nommément)', () => {
         const jobs = new Set(PURGE_TASKS.map((task) => task.id));
