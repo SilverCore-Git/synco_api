@@ -10,6 +10,7 @@ import reactions from './reactions.js';
 import notifications from './notifications.js';
 import call from './call.js';
 import support from './support.js';
+import pins from './pins.js';
 
 export default [
     thread,
@@ -23,5 +24,6 @@ export default [
     reactions,
     notifications,
     call,
-    support
+    support,
+    pins
 ]
