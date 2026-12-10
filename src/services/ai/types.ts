@@ -27,6 +27,8 @@ export interface StoredMessage {
     /** Raisonnement accumulé du modèle pour ce message, quand le fournisseur l'expose. */
     thinking?: string;
     usage?: UsageInfo;
+    /** Pièces jointes d'un message de l'utilisateur (15 §3.2) : références et extrait de MP, comptés pour le prompt. */
+    attachments?: { contextRefs?: Array<{ kind?: unknown; id?: unknown }>; dmExcerpt?: unknown };
 }
 
 export interface PendingToolCall {
@@ -46,7 +48,7 @@ export type WireEvent =
     | { type: 'text'; delta: string }
     | { type: 'thinking'; delta: string }
     | { type: 'usage' } & UsageInfo
-    | { type: 'tool_call_result'; toolCallId: string; name: string; mutating: false; result: any }
+    | { type: 'tool_call_result'; toolCallId: string; name: string; args?: any; mutating: false; result: any }
     | { type: 'tool_call_pending'; toolCallId: string; name: string; args: any }
     | { type: 'tool_call_client_required'; toolCallId: string; name: string; args: any; mutating: boolean; interactive: boolean }
     | { type: 'done'; sessionId: string }

@@ -3,7 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import type { Server } from 'http';
 
 /**
- * Suppression de compte (DELETE /api/users/me, services/accountDeletion.ts).
+ * Suppression de compte (DELETE /api/users/me, privacy/accountDeletion.ts).
  *
  * Règle produit : tout le personnel disparaît, les contenus d'organisation
  * restent (messages, fichiers, tâches, DM échangés avec quelqu'un d'autre).
@@ -113,10 +113,10 @@ afterAll(async () => {
 
 describe('Suppression de compte', () => {
   test('GET /me/deletion : le propriétaire d\'une org est bloqué, pas un simple membre', async () => {
-    const bob = await (await send(BOB, 'GET', '/api/users/me/deletion')).json();
+    const bob = await (await send(BOB, 'GET', '/api/users/me/deletion')).json() as any;
     expect(bob.blockers.map((b: any) => b.code)).toContain('OWNS_ORGS');
 
-    const alice = await (await send(ALICE, 'GET', '/api/users/me/deletion')).json();
+    const alice = await (await send(ALICE, 'GET', '/api/users/me/deletion')).json() as any;
     expect(alice.blockers).toEqual([]);
     expect(alice.memberships.map((m: any) => m.id)).toEqual([ORG]);
   });

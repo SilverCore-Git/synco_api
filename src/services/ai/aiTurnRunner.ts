@@ -1,8 +1,14 @@
 import { z } from 'zod';
 import { toolRegistry, getToolSpec } from './toolRegistry.js';
-import { getAgentSystemPrompt } from '@/utils/aiPrompt.js';
+import { messagesForModel } from './untrusted.js';
+import { shouldAutoExecute } from './toolSpec.js';
+import { assemblePrompt } from '@/ai/prompt/assemble.js';
 import type { ProviderAdapter, UsageInfo } from './providerAdapters/types.js';
 import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
+import { isRuntimeOnlyTool } from './toolManifest.js';
+import { countAttachments, type AttachmentCounts } from './attachmentCounts.js';
+import { PROPOSE_MEMORY } from './tools/agent.js';
+import { renderMemoryBlock, type MemoryLine } from './memory/memoryInject.js';
 
 function newId(prefix: string) {
     return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -16,11 +22,91 @@ function safeJsonParse(text: string): any {
     }
 }
 
-const toolManifest = toolRegistry.map((t) => ({
+/**
+ * Prompt du régime `server` : source unique `src/ai/prompt` (15 §5), manifeste complet donc aucun outil à la demande.
+ * Les souvenirs du tour (15 §4.4, `memoryContext`) suivent les blocs, comme donnée (`memoryInject.ts`) : ils ne vivent
+ * QUE dans la requête au fournisseur, jamais dans la transcription persistée.
+ */
+export const serverSystemPrompt = (effort: 'low' | 'medium' | 'high' = 'medium', memory: readonly MemoryLine[] = [], memoryOffered = false, counts: AttachmentCounts = { resources: 0, dmExcerpts: 0 }, hasDeferredTools = false): string => {
+    const head = assemblePrompt({
+        role: 'parent',
+        regime: 'server',
+        toolFormat: 'native',
+        mode: null,
+        effort,
+        profile: null,
+        hasDeferredTools,
+        subagentsAllowed: false,
+        resources: counts.resources,
+        dmExcerpts: counts.dmExcerpts,
+        memoriesInjected: memory.length,
+        memoryOffered,
+    });
+    const block = renderMemoryBlock(memory);
+    return block ? `${head}\n\n${block}` : head;
+};
+
+// Mode navigateur (fournisseurs pilotés par le serveur) : jamais d'outil propre au runtime (domaine `web`).
+const toolManifest = toolRegistry.filter((t) => !isRuntimeOnlyTool(t)).map((t) => ({
     name: t.name,
     description: t.description,
     parameters: z.toJSONSchema(t.parameters as any),
 }));
+
+/**
+ * Plafond d'outils par requête : OpenAI refuse au-delà de 128 (`array_above_max_length`) ; marge gardée pour les
+ * fournisseurs au même format. Le catalogue en compte plus : comme sur le runtime, seuls les outils `core` sont
+ * offerts d'emblée, avec `find_tools` pour découvrir les autres (bloc « outils à la demande » du prompt).
+ */
+export const MAX_OFFERED_TOOLS = 120;
+const FIND_TOOLS = 'find_tools';
+const coreNames = new Set(toolRegistry.filter((t) => t.core && !isRuntimeOnlyTool(t)).map((t) => t.name));
+const manifestByName = new Map(toolManifest.map((t) => [t.name, t]));
+
+/**
+ * Outils déjà chargés dans la conversation, du plus récent au plus ancien : ceux que `find_tools` a rendus et ceux
+ * que le modèle a appelés. Relu à chaque appel depuis la transcription : rien n'est stocké à part.
+ */
+export function loadedToolNames(messages: readonly StoredMessage[]): string[] {
+    const findCalls = new Set<string>();
+    const names: string[] = [];
+    for (const m of messages) {
+        for (const tc of m.toolCalls ?? []) {
+            names.push(tc.name);
+            if (tc.name === FIND_TOOLS) findCalls.add(tc.id);
+        }
+        if (m.role === 'tool' && m.toolCallId && findCalls.has(m.toolCallId)) {
+            const found = (m.toolResult as { tools?: Array<{ name?: unknown }> } | undefined)?.tools;
+            if (Array.isArray(found)) for (const t of found) if (typeof t?.name === 'string') names.push(t.name);
+        }
+    }
+    return [...new Set(names.reverse())];
+}
+
+/**
+ * Outils offerts au modèle pour cet appel : tout le catalogue s'il tient sous le plafond, sinon les outils `core`
+ * (dont `find_tools`) puis ceux déjà chargés dans la conversation, les plus récents d'abord, jusqu'au plafond.
+ * `propose_memory` seulement si la mémoire est utilisable (15 §4.4, PC160).
+ */
+export function toolsForTurn(memoryOffered: boolean, messages: readonly StoredMessage[] = []): typeof toolManifest {
+    const catalog = memoryOffered ? toolManifest : toolManifest.filter((t) => t.name !== PROPOSE_MEMORY);
+    if (catalog.length <= MAX_OFFERED_TOOLS) return catalog;
+    const allowed = new Set(catalog.map((t) => t.name));
+    const order = [...coreNames, ...(memoryOffered ? [PROPOSE_MEMORY] : []), ...loadedToolNames(messages)];
+    const picked: typeof toolManifest = [];
+    const seen = new Set<string>();
+    for (const name of order) {
+        if (picked.length >= MAX_OFFERED_TOOLS) break;
+        const tool = manifestByName.get(name);
+        if (!tool || seen.has(name) || !allowed.has(name)) continue;
+        seen.add(name);
+        picked.push(tool);
+    }
+    return picked;
+}
+/** Taille du catalogue offrable : plus grand que ce qui est offert, des outils restent à découvrir par `find_tools`. */
+toolsForTurn.catalogSize = (memoryOffered: boolean): number => toolManifest.length - (memoryOffered || !manifestByName.has(PROPOSE_MEMORY) ? 0 : 1);
+
 
 export interface TurnContext {
     orgId: string;
@@ -30,6 +116,10 @@ export interface TurnContext {
     modelId: string;
     adapter: ProviderAdapter;
     reasoningEffort?: 'low' | 'medium' | 'high';
+    /** Souvenirs choisis par l'appareil pour ce tour (15 §4.4) : prompt système seulement, jamais persistés. */
+    memory?: readonly MemoryLine[];
+    /** Politique `agent_memory` ouverte ET interrupteur du compte allumé : `propose_memory` est offert (15 §4.4). */
+    memoryOffered?: boolean;
 }
 
 export interface TurnPersistence {
@@ -55,12 +145,14 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
         let finishReason = 'stop';
 
         try {
+            // Recalculé à chaque appel : un `find_tools` du tour charge ses outils pour l'appel suivant.
+            const offered = toolsForTurn(ctx.memoryOffered === true, messages);
             for await (const ev of ctx.adapter.createCompletion({
                 apiKey: ctx.apiKey,
                 modelId: ctx.modelId,
-                systemPrompt: getAgentSystemPrompt(ctx.reasoningEffort),
-                messages,
-                tools: toolManifest,
+                systemPrompt: serverSystemPrompt(ctx.reasoningEffort, ctx.memory, ctx.memoryOffered === true, countAttachments(messages), offered.length < toolsForTurn.catalogSize(ctx.memoryOffered === true)),
+                messages: messagesForModel(messages),
+                tools: offered,
             })) {
                 if (ev.type === 'text') {
                     textBuffer += ev.delta;
@@ -137,7 +229,7 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             continue;
         }
 
-        if (spec.category === 'server' && !spec.mutating) {
+        if (spec.category === 'server' && shouldAutoExecute(spec)) {
             const result = await spec.execute!({ orgId: ctx.orgId, userId: ctx.userId, args });
             const toolResult = result.ok ? result.data : { error: result.error };
             const toolMsg: StoredMessage = {
@@ -150,7 +242,8 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
             };
             messages.push(toolMsg);
             await persistence.persist({ appendMessages: [assistantMsg, toolMsg], status: 'idle', pendingToolCall: null });
-            yield { type: 'tool_call_result', toolCallId: pendingCall.id, name: pendingCall.name, mutating: false, result: toolResult };
+            // `args` accompagne le résultat : la carte « Étapes » (update_steps, 15 §1.4) se dessine depuis les arguments.
+            yield { type: 'tool_call_result', toolCallId: pendingCall.id, name: pendingCall.name, args, mutating: false, result: toolResult };
             continue;
         }
 

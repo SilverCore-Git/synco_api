@@ -1,3 +1,4 @@
+import { guardThreadWrite } from '@/services/keyRotation/keyRotationService.js';
 import getUserProfile from '@/utils/getUserProfile.js';
 import getPermission from '@/utils/getPermission.js';
 import { requireThreadAccess } from '@/utils/access.js';
@@ -100,10 +101,18 @@ router.post('/token', async (req: Request, res: Response) => {
         // clair (synco_app audit FC3, échec fermé).
         const e2eeRequired = !!threadKey || (await prisma.threadKey.count({ where: { threadId } })) > 0;
 
+        // Rotation des clés (docs/plan/14 §4.2) : ouvrir un appel chiffré sous la clé du salon est une écriture ; pendant
+        // une rotation exigée, la clé est celle que l'ex-membre connaît : aucun appel chiffré sous elle.
+        if (e2eeRequired) {
+            const guard = await guardThreadWrite(threadId, thread.keyVersion);
+            if (!guard.ok) return res.status(guard.status).json({ error: guard.error });
+        }
+
         return res.json({
             url: `${wsProtocol}://${LIVEKIT_HOST}`,
             token,
             e2eeKey: threadKey?.encryptedKey ?? null,
+            e2eeKeyVersion: threadKey?.version ?? null,
             e2eeRequired,
             // FC4 §2 : même enveloppe que get-thread-access, pour que
             // useLiveKit.ts puisse vérifier l'origine de la clé de salon
@@ -111,6 +120,8 @@ router.post('/token', async (req: Request, res: Response) => {
             creatorId: threadKey?.creatorId ?? null,
             commitment: threadKey?.commitment ?? null,
             signature: threadKey?.signature ?? null,
+            envelopeResetAt: threadKey?.envelopeResetAt?.toISOString() ?? null, // Q21 (Synco AI, L03d)
+            envelopeDelegationId: threadKey?.envelopeDelegationId ?? null,
         });
 
     } 

@@ -54,6 +54,9 @@ export interface Org {
   stats: {
     memberCount: number;
     onlineCount: number;
+    /** Invitations nominatives en attente (elles occupent une place, PC30) ; servi par GET /:orgId
+     *  à qui gère les membres (propriétaire ou ORG_MEMBERS), null sinon. */
+    pendingInviteCount: number | null;
     totalStorageUsed: number;
   };
   maxUsers: number;
@@ -61,6 +64,8 @@ export interface Org {
   config?: {
     maxUsers: number;
     maxStorage: string;
+    /** Limite de membres par org (PC30). */
+    memberLimit: number;
   };
   activeModules?: Record<string, unknown>;
   features: string[];

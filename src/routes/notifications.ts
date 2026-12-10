@@ -1,5 +1,4 @@
 import express, { Request, Response } from 'express';
-import type { NotificationType } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import authMiddleware from '../middleware/authMiddleware.js';
 import {
@@ -13,10 +12,9 @@ import {
   CreateNotificationSchema,
   SetMuteSchema
 } from '../schemas/notifications.js';
-import { parseNotificationPrefs } from '../services/notificationService.js';
-
-// Garde-fou contre un JSON de préférences qui gonflerait sans fin.
-const MAX_MUTED_PER_KIND = 500;
+import { applyMutes, deleteOwnNotification, listUserNotifications } from '../services/notificationService.js';
+import { markNotificationRead } from '../privacy/markRead.js';
+import { markReadData } from '../privacy/earlyDeletion.js';
 
 const MUTE_DURATIONS_MS: Record<string, number> = {
   '8h': 8 * 60 * 60 * 1000,
@@ -138,44 +136,14 @@ router.put('/mutes', authMiddleware, async (req: Request, res: Response): Promis
     const { kind, id, muted, duration } = SetMuteSchema.parse(req.body);
     const userId = req.user!.sub;
 
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { notificationPreferences: true }
-    });
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
+    const ms = muted && duration ? MUTE_DURATIONS_MS[duration] : undefined;
+    const result = await applyMutes(userId, [{ kind, id, muted, until: ms ? new Date(Date.now() + ms) : null }]);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
 
-    const raw = typeof user.notificationPreferences === 'object' && user.notificationPreferences
-      ? user.notificationPreferences as Record<string, unknown>
-      : {};
-    const now = Date.now();
-    const prefs = parseNotificationPrefs(raw, now);
-    const key = kind === 'thread' ? 'mutedThreads' : 'mutedSpaces';
-    // parseNotificationPrefs a déjà écarté les mutes échus : les réécrire
-    // tels quels les purge au passage.
-    const current = { ...prefs[key] };
-    delete current[id];
-
-    if (muted) {
-      if (Object.keys(current).length >= MAX_MUTED_PER_KIND) {
-        res.status(400).json({ error: 'Too many muted items' });
-        return;
-      }
-      const ms = duration ? MUTE_DURATIONS_MS[duration] : undefined;
-      current[id] = ms ? new Date(now + ms).toISOString() : null;
-    }
-
-    const next = { ...raw, [key]: current };
-
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: { notificationPreferences: next },
-      select: { notificationPreferences: true }
-    });
-
-    res.json({ notificationPreferences: updated.notificationPreferences });
+    res.json({ notificationPreferences: result.data.notificationPreferences });
   } catch (error: any) {
     if (error.name === 'ZodError') {
       res.status(400).json({ error: (error as any).errors });
@@ -192,27 +160,7 @@ router.get('/', authMiddleware, async (req: Request, res: Response): Promise<voi
     const validated = ListNotificationsSchema.parse(req.query);
     const userId = req.user!.sub;
 
-    const where: { userId: string; isRead?: boolean; type?: NotificationType } = { userId };
-    if (validated.read !== undefined) where.isRead = validated.read;
-    if (validated.type) where.type = validated.type;
-
-    const [notifications, total, unreadCount] = await Promise.all([
-      prisma.notification.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        take: validated.limit,
-        skip: validated.offset,
-        include: {
-          sender: {
-            select: { id: true, email: true }
-          }
-        }
-      }),
-      prisma.notification.count({ where }),
-      prisma.notification.count({
-        where: { userId, isRead: false }
-      })
-    ]);
+    const { notifications, total, unreadCount } = await listUserNotifications(userId, validated);
 
     res.json({
       notifications: notifications.map(n => ({
@@ -296,14 +244,14 @@ router.patch('/:id/read', authMiddleware, validateNotificationOwnership, async (
   try {
     const id = String(req.params.id);
 
-    const notification = await prisma.notification.update({
-      where: { id },
-      data: { isRead: true }
-    });
+    if (!(await markNotificationRead(prisma, { id }))) {
+      res.status(404).json({ error: 'Notification not found' });
+      return;
+    }
 
     res.json({
-      id: notification.id,
-      isRead: notification.isRead
+      id,
+      isRead: true
     });
   } catch (error) {
     console.error('Error marking notification as read:', error);
@@ -321,7 +269,7 @@ router.patch('/read-all', authMiddleware, async (req: Request, res: Response): P
         userId,
         isRead: false
       },
-      data: { isRead: true }
+      data: markReadData()
     });
 
     res.json({ count: result.count });
@@ -336,7 +284,7 @@ router.delete('/:id', authMiddleware, validateNotificationOwnership, async (req:
   try {
     const id = String(req.params.id);
 
-    await prisma.notification.delete({ where: { id } });
+    await deleteOwnNotification(req.user!.sub, id);
 
     res.json({
       success: true,

@@ -1,7 +1,7 @@
 import { Server, Socket } from "socket.io";
 import { prisma } from "@/lib/prisma.js";
 import { reactionSchema } from "@/validators/index.js";
-import { getSupportRole, getSupportStaffIds, isSupportStaff } from "@/services/supportService.js";
+import { getSupportRole, getSupportStaffIds, isSupportStaff, recordSupportPlanOutput } from "@/services/supportService.js";
 import { createAndSendNotification } from "@/services/notificationService.js";
 import type { Prisma, SupportChannel } from "@prisma/client";
 import { supportMessageInclude, toSupportMessageDTO, userSelectMinimal } from "@/services/supportMessageDto.js";
@@ -124,7 +124,8 @@ export default (io: Server, socket: Socket) => {
         const reply = typeof ack === 'function' ? ack : () => {};
         const userId = socket.data.userId;
         if (!userId) return reply({ error: 'Non autorisé.' });
-        if (typeof ticketId !== 'string' || (channel !== 'PUBLIC' && channel !== 'INTERNAL') || typeof before !== 'string') {
+        // `before` facultatif : sans lui, la page la plus récente (lecture d'un ticket sans rejoindre sa salle, L15j).
+        if (typeof ticketId !== 'string' || (channel !== 'PUBLIC' && channel !== 'INTERNAL') || (before !== undefined && typeof before !== 'string')) {
             return reply({ error: 'Payload invalide.' });
         }
         try {
@@ -134,8 +135,7 @@ export default (io: Server, socket: Socket) => {
             const messages = await prisma.supportMessage.findMany({
                 where: { ticketId, channel },
                 take: HISTORY_PAGE_SIZE,
-                skip: 1,
-                cursor: { id: before },
+                ...(before !== undefined ? { skip: 1, cursor: { id: before } } : {}),
                 orderBy: { createdAt: 'desc' },
                 include: messageInclude,
             });
@@ -147,7 +147,7 @@ export default (io: Server, socket: Socket) => {
     });
 
     socket.on("support:send-message", async (
-        payload: { ticketId?: unknown; channel?: unknown; content?: unknown; nonce?: unknown; iv?: unknown; replyToId?: unknown; references?: unknown },
+        payload: { ticketId?: unknown; channel?: unknown; content?: unknown; nonce?: unknown; iv?: unknown; replyToId?: unknown; references?: unknown; plan?: unknown },
         ack?: (res: unknown) => void
     ) => {
         const reply = typeof ack === 'function' ? ack : () => {};
@@ -192,6 +192,8 @@ export default (io: Server, socket: Socket) => {
             const dto = toMessageDTO(created);
             reply({ message: dto });
             io.to(roomFor(ticketId, channel)).emit('support:new-message', dto);
+            // Plan d'action (12 §4.2, `support.reply`) : champ facultatif, même sens que `X-Synco-Plan`, sans effet sur les droits.
+            if (channel === 'PUBLIC' && payload.plan !== undefined) await recordSupportPlanOutput(userId, payload.plan, { ticketId, id: created.id });
 
             // Un message PUBLIC du créateur ressort le ticket de
             // WAITING_CUSTOMER/RESOLVED (§6 "Envoi d'un message PUBLIC...").

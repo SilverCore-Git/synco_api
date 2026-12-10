@@ -1,8 +1,14 @@
-import { Request, Response, NextFunction } from 'express';
+import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { prisma } from '@/lib/prisma.js';
 import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 
-export const adminMiddleware = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+export interface AdminMiddlewareDeps {
+    superAdminId: string;
+    /** Vrai si l'utilisateur a une ligne AdminGrant. */
+    hasGrant(userId: string): Promise<boolean>;
+}
+
+export const createAdminMiddleware = (deps: AdminMiddlewareDeps): RequestHandler => async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user?.sub;
 
@@ -14,14 +20,12 @@ export const adminMiddleware = async (req: Request, res: Response, next: NextFun
     // L'administrateur principal est admin par définition, même sans ligne
     // AdminGrant : c'est lui qui les crée, il ne peut pas dépendre d'elles
     // pour entrer dans le panel.
-    if (userId === SUPER_ADMIN_ID) {
+    if (userId === deps.superAdminId) {
       next();
       return;
     }
 
-    const grant = await prisma.adminGrant.findUnique({ where: { userId } });
-
-    if (grant) {
+    if (await deps.hasGrant(userId)) {
       next();
     } else {
       res.status(403).json({ error: 'Accès administrateur refusé' });
@@ -31,5 +35,10 @@ export const adminMiddleware = async (req: Request, res: Response, next: NextFun
     res.status(500).json({ error: 'Erreur interne du serveur' });
   }
 };
+
+export const adminMiddleware: RequestHandler = createAdminMiddleware({
+    superAdminId: SUPER_ADMIN_ID,
+    hasGrant: async (userId) => Boolean(await prisma.adminGrant.findUnique({ where: { userId } })),
+});
 
 export default adminMiddleware;

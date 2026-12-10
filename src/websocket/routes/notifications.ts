@@ -1,7 +1,9 @@
 import { Server, Socket } from 'socket.io';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma.js';
-import { sendPushNotification } from '../../services/notificationService.js';
+import { markNotificationsReadByContext, sendPushNotification } from '../../services/notificationService.js';
+import { markNotificationRead } from '../../privacy/markRead.js';
+import { markReadData } from '../../privacy/earlyDeletion.js';
 
 // Schéma de validation
 const SendNotificationSchema = z.object({
@@ -138,13 +140,9 @@ export default (io: Server, socket: Socket) => {
         const userId = socket.data.userId;
         const { notificationId } = validated;
 
-        await prisma.notification.update({
-          where: {
-            id: notificationId,
-            userId
-          },
-          data: { isRead: true }
-        });
+        if (!(await markNotificationRead(prisma, { id: notificationId, userId }))) {
+          throw new Error('Notification not found');
+        }
 
         callback({
           success: true,
@@ -202,7 +200,7 @@ export default (io: Server, socket: Socket) => {
             userId,
             isRead: false
           },
-          data: { isRead: true }
+          data: markReadData()
         });
 
         callback({
@@ -250,28 +248,14 @@ export default (io: Server, socket: Socket) => {
 
         if (!threadId) throw new Error('threadId required');
 
-        const unread = await prisma.notification.findMany({
-          where: { userId, isRead: false }
-        });
-
-        const toMark = unread.filter(n => {
-          const d = n.data as any;
-          return d && d.threadId === threadId;
-        }).map(n => n.id);
-
-        if (toMark.length > 0) {
-          await prisma.notification.updateMany({
-            where: { id: { in: toMark } },
-            data: { isRead: true }
-          });
-        }
+        const marked = await markNotificationsReadByContext(userId, 'threadId', threadId);
 
         if (callback) {
-          callback({ success: true, count: toMark.length });
+          callback({ success: true, count: marked });
         }
 
         // Notifier le client pour synchro multi-onglets
-        socket.emit('notification:thread-read', { threadId, count: toMark.length });
+        socket.emit('notification:thread-read', { threadId, count: marked });
 
       } catch (error) {
         console.error('Mark read by thread error:', error);
@@ -291,28 +275,14 @@ export default (io: Server, socket: Socket) => {
 
         if (!dmUserId) throw new Error('dmUserId required');
 
-        const unread = await prisma.notification.findMany({
-          where: { userId, isRead: false }
-        });
-
-        const toMark = unread.filter(n => {
-          const d = n.data as any;
-          return d && d.dmUserId === dmUserId;
-        }).map(n => n.id);
-
-        if (toMark.length > 0) {
-          await prisma.notification.updateMany({
-            where: { id: { in: toMark } },
-            data: { isRead: true }
-          });
-        }
+        const marked = await markNotificationsReadByContext(userId, 'dmUserId', dmUserId);
 
         if (callback) {
-          callback({ success: true, count: toMark.length });
+          callback({ success: true, count: marked });
         }
 
         // Notifier le client pour synchro multi-onglets
-        socket.emit('notification:dm-read', { dmUserId, count: toMark.length });
+        socket.emit('notification:dm-read', { dmUserId, count: marked });
 
       } catch (error) {
         console.error('Mark read by dm error:', error);
@@ -334,28 +304,14 @@ export default (io: Server, socket: Socket) => {
 
         if (!ticketId) throw new Error('ticketId required');
 
-        const unread = await prisma.notification.findMany({
-          where: { userId, isRead: false }
-        });
-
-        const toMark = unread.filter(n => {
-          const d = n.data as any;
-          return d && d.ticketId === ticketId;
-        }).map(n => n.id);
-
-        if (toMark.length > 0) {
-          await prisma.notification.updateMany({
-            where: { id: { in: toMark } },
-            data: { isRead: true }
-          });
-        }
+        const marked = await markNotificationsReadByContext(userId, 'ticketId', ticketId);
 
         if (callback) {
-          callback({ success: true, count: toMark.length });
+          callback({ success: true, count: marked });
         }
 
         // Notifier le client pour synchro multi-onglets
-        socket.emit('notification:support-ticket-read', { ticketId, count: toMark.length });
+        socket.emit('notification:support-ticket-read', { ticketId, count: marked });
 
       } catch (error) {
         console.error('Mark read by support ticket error:', error);

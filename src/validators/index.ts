@@ -159,11 +159,14 @@ export const createMessageSchema = z.object({
   threadId: z.string().cuid(),
   content: z.string().min(1), // Encrypted content
   nonce: z.string().min(1),
+  // Rotation des clés (docs/plan/14 §4.2) : brut, validé par la garde d'écriture (400 invalid_body).
+  keyVersion: z.unknown().optional(),
 });
 
 export const updateMessageSchema = z.object({
   content: z.string().min(1).optional(),
   nonce: z.string().min(1).optional(),
+  keyVersion: z.unknown().optional(),
 });
 
 // User public key validator
@@ -233,6 +236,15 @@ export const updateUserSchema = z.object({
     sound: z.boolean().optional(),
     mentionsOnly: z.boolean().optional(),
     emailMode: z.enum(['all', 'mentions']).optional(),
+    // Catégorie « Agent IA » (PC25), objet complet remplacé à chaque écriture.
+    agent: z.object({
+      enabled: z.boolean(),
+      question: z.boolean(),
+      plan: z.boolean(),
+      missingKey: z.boolean(),
+      done: z.boolean(),
+      failed: z.boolean(),
+    }).strict().optional(),
   }).optional(),
   data: z.record(z.string(), z.any()).optional(),
 });

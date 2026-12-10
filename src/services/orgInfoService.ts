@@ -24,6 +24,9 @@ export async function listSpaces(userId: string, orgId: string): Promise<Service
     return ok(spaces);
 }
 
+/** Plafond de salons rendus (outils de l'agent : une org compte beaucoup de salons). */
+const THREADS_TAKE = 200;
+
 export async function listThreads(userId: string, orgId: string, spaceId?: string): Promise<ServiceResult<any>> {
     if (spaceId) {
         const space = await prisma.workSpace.findFirst({ where: { id: spaceId, orgId }, select: { id: true } });
@@ -36,9 +39,10 @@ export async function listThreads(userId: string, orgId: string, spaceId?: strin
     const threads = await prisma.thread.findMany({
         where: spaceId
             ? { workspaceId: spaceId, OR: [{ isPrivate: false }, { membersId: { has: userId } }] }
-            : { organizationId: orgId, isPrivate: false },
+            : { organizationId: orgId, OR: [{ isPrivate: false }, { membersId: { has: userId } }] },
         select: { id: true, name: true, type: true, workspaceId: true, isPrivate: true },
         orderBy: { index: 'asc' },
+        take: THREADS_TAKE,
     });
     return ok(threads);
 }

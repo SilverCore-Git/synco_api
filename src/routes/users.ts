@@ -1,7 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
+import { AccountDeletionRefused, IdentityDeletionFailed, accountDeletionRefusal, defaultAccountDeletionDeps, deleteAccount, getDeletionPreview } from '@/privacy/accountDeletion.js';
 import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
+import { listMyOrganizations } from '@/services/orgService.js';
+import { listRecentDms } from '@/services/messagesService.js';
 import { User } from '@/types/types.js';
 import getUserProfile from '@/utils/getUserProfile.js';
 import { parseStoredProfile, profileForOrg, profileForOrgs, profileHeadline, publicProfileFields, sanitizeProfile } from '@/utils/userProfile.js';
@@ -12,7 +15,6 @@ import { safeEquals } from '@/utils/safeCompare.js';
 import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinResetDoneNotice, syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
 import { buildEmailChangedEmail } from '@/services/securityEmails.js';
-import { getDeletionPreview, deleteAccount } from '@/services/accountDeletion.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
 import { signPeerTicket } from '@/utils/peerTicket.js';
@@ -51,33 +53,13 @@ router.get('/me/organizations', async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    // On cherche l'utilisateur et on inclut ses memberships + les détails de chaque org
-    const userWithOrgs = await prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        orgMembers: {
-          include: {
-            organization: true // On récupère les détails de l'organisation liée
-          }
-        }
-      }
-    });
-
-    if (!userWithOrgs) {
-      res.status(404).json({ error: 'User not found' });
+    const result = await listMyOrganizations(userId);
+    if (!result.ok) {
+      res.status(result.status).json(result.body);
       return;
     }
 
-    // On transforme le résultat pour ne renvoyer qu'une liste d'organisations propre
-    const organizations = userWithOrgs.orgMembers.map((membership: any) => ({
-      id: membership.organization.id,
-      name: membership.organization.name,
-      logo: membership.organization.logo,
-      role: membership.role, // On inclut son rôle (admin/member) dans cette org
-      memberCount: membership.organization.memberCount,
-    }));
-
-    res.json(organizations);
+    res.json(result.data);
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
@@ -503,35 +485,8 @@ router.get('/me/dms/recent', async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    // No single groupBy can group by "the other participant" (it's
-    // senderId or recipientId depending on direction), so aggregate each
-    // direction separately and merge the two max(createdAt) per
-    // counterpart in JS.
-    const [sent, received] = await Promise.all([
-      prisma.dMMessage.groupBy({
-        by: ['recipientId'],
-        where: { senderId: userId },
-        _max: { createdAt: true },
-      }),
-      prisma.dMMessage.groupBy({
-        by: ['senderId'],
-        where: { recipientId: userId },
-        _max: { createdAt: true },
-      }),
-    ]);
-
-    const lastInteractionByUserId = new Map<string, Date>();
-    for (const { recipientId, _max } of sent) {
-      if (_max.createdAt) lastInteractionByUserId.set(recipientId, _max.createdAt);
-    }
-    for (const { senderId, _max } of received) {
-      if (!_max.createdAt) continue;
-      const existing = lastInteractionByUserId.get(senderId);
-      if (!existing || _max.createdAt > existing) lastInteractionByUserId.set(senderId, _max.createdAt);
-    }
-
-    const recentInteractions = Array.from(lastInteractionByUserId, ([userId, lastInteraction]) => ({ userId, lastInteraction }))
-      .sort((a, b) => b.lastInteraction.getTime() - a.lastInteraction.getTime());
+    // Logique partagée avec l'outil `list_recent_dms` de l'agent (messagesService.ts, L15f).
+    const recentInteractions = await listRecentDms(userId);
 
     res.json(recentInteractions);
   } catch (error) {
@@ -1044,7 +999,7 @@ router.post('/me/password', validateRequest(validators.changePasswordSchema), as
 // entraînerait (page /deletemyaccount de synco_app).
 router.get('/me/deletion', async (req: Request, res: Response): Promise<void> => {
   try {
-    res.status(200).json(await getDeletionPreview(req.user!.sub));
+    res.status(200).json(await getDeletionPreview(prisma, req.user!.sub));
   } catch (error) {
     console.error('Erreur dans GET /me/deletion:', error);
     res.status(500).json({ error: 'Internal Server Error' });
@@ -1052,10 +1007,9 @@ router.get('/me/deletion', async (req: Request, res: Response): Promise<void> =>
 });
 
 const deleteAccountSchema = z.object({ password: z.string().min(1).max(512) });
-
 // DELETE /api/users/me - Suppression du compte par son titulaire : identité
 // Keycloak et données personnelles ; les contenus d'organisation restent
-// (voir services/accountDeletion.ts).
+// (voir privacy/accountDeletion.ts).
 router.delete('/me', async (req: Request, res: Response): Promise<void> => {
 
   try {
@@ -1073,12 +1027,15 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const preview = await getDeletionPreview(userId);
-    if (preview.blockers.some(b => b.code === 'SUPER_ADMIN')) {
+    // Service unique d'effacement (R2, privacy/accountDeletion.ts). Keycloak d'abord, obligatoire :
+    // c'est lui qui rend le compte inutilisable ; s'il échoue, rien n'est effacé (500).
+    const deps = await defaultAccountDeletionDeps();
+    const refusal = await accountDeletionRefusal(deps.db, userId);
+    if (refusal === 'super_admin') {
       res.status(403).json({ error: 'Le super-administrateur ne peut pas supprimer son propre compte.' });
       return;
     }
-    if (preview.blockers.some(b => b.code === 'OWNS_ORGS')) {
+    if (refusal === 'org_owner') {
       res.status(409).json({
         error: 'Vous êtes propriétaire d\'au moins une organisation. Transférez-en la propriété ou supprimez-la avant de supprimer votre compte.'
       });
@@ -1094,7 +1051,24 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    await deleteAccount(userId);
+    try {
+      await deleteAccount(userId, { identity: 'required' }, deps);
+    } catch (dbError) {
+      if (dbError instanceof AccountDeletionRefused) {
+        res.status(409).json({ error: 'Suppression impossible pour le moment.' });
+        return;
+      }
+      if (dbError instanceof IdentityDeletionFailed) throw dbError.cause;
+      // Identité supprimée mais nettoyage incomplet (étape externe ou transaction en échec) : la
+      // tombstone et la ligne locale restent, la tâche `privacy.tombstoneReplay` termine le travail.
+      // Pas de 200 silencieux : l'appelant sait que l'effacement n'est pas encore achevé.
+      console.error(`[users/me] Compte Keycloak ${userId} supprimé mais nettoyage local incomplet:`, dbError);
+      res.status(500).json({
+        error: 'Votre compte est désactivé, mais son effacement complet n\'est pas terminé. Il sera achevé automatiquement.',
+        code: 'deletion_incomplete',
+      });
+      return;
+    }
 
     res.status(200).json({ success: true });
 
