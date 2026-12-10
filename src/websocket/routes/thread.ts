@@ -64,7 +64,7 @@ const messageHistoryInclude = {
 // Chaque relation retirée est une requête et des déchiffrements
 // prisma-field-encryption de moins. Les anciens clients (thread-history)
 // gardent messageHistoryInclude.
-const messageHistoryIncludeLite = {
+export const messageHistoryIncludeLite = {
     sender: { select: userSelectMinimal },
     files: { select: { id: true, originalName: true, mimeType: true, size: true, workspaceId: true } },
     reactions: {

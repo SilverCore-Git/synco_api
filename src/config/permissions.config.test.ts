@@ -75,3 +75,11 @@ test('MEMBER garde ses droits d’avant la refonte', () => {
   expect([m.THREAD_CREATE, m.THREAD_CREATE_PRIVATE, m.UPLOAD, m.TASK_CREATE, m.WRITE]).toEqual(['ALLOW', 'ALLOW', 'ALLOW', 'ALLOW', 'ALLOW']);
   expect([m.THREAD_MANAGE, m.FILE_ORGANIZE, m.FILE_DELETE, m.MESSAGE_DELETE, m.SPACE_PERMISSIONS]).toEqual(['DENY', 'DENY', 'DENY', 'DENY', 'DENY']);
 });
+
+test('MESSAGE_PIN : réservée par défaut aux administrateurs', () => {
+  expect(SYSTEM_ROLE_DEFAULTS.OWNER.MESSAGE_PIN).toBe('ALLOW');
+  expect(SYSTEM_ROLE_DEFAULTS.ADMIN.MESSAGE_PIN).toBe('ALLOW');
+  expect(SYSTEM_ROLE_DEFAULTS.MEMBER.MESSAGE_PIN).toBe('DENY');
+  expect(SYSTEM_ROLE_DEFAULTS.GUEST.MESSAGE_PIN).toBe('DENY');
+  expect(SPACE_PERMISSION_KEYS).toContain('MESSAGE_PIN');
+});

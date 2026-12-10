@@ -113,6 +113,7 @@ model User {
   supportMessageReactions SupportMessageReaction[]
   shareLinksCreated       ShareLink[]              @relation("ShareLinkCreator")
   shareLinksReceived      ShareLinkRecipient[]
+  pinnedMessagesSeen      PinnedMessagesSeen[]
 
   // Quotas & Pricing
   maxOrgs       Int    @default(1) // Nombre max d'organisations qu'il peut créer (tout le monde peut en créer une par défaut)
@@ -793,9 +794,17 @@ model Message {
 
   references MessageReference[]
 
+  // Épinglage (panneau « Messages épinglés » du salon). pinnedById est un
+  // pointeur loose (pas de relation) : le client résout le nom parmi les
+  // membres de l'org qu'il connaît déjà ; un auteur supprimé n'efface pas
+  // l'épingle.
+  pinnedAt   DateTime?
+  pinnedById String?
+
   @@index([threadId])
   @@index([createdAt])
   @@index([threadId, createdAt])
+  @@index([threadId, pinnedAt])
   @@map("messages")
 }
 
@@ -861,6 +870,10 @@ model DMMessage {
 
   references MessageReference[]
 
+  // Épinglage, symétrique de Message.pinnedAt/pinnedById.
+  pinnedAt   DateTime?
+  pinnedById String?
+
   @@index([senderId, recipientId, createdAt(sort: Desc)])
   @@index([recipientId, senderId, createdAt(sort: Desc)])
   @@index([createdAt(sort: Desc)])
@@ -881,6 +894,21 @@ model DMMessageReaction {
 
   @@unique([dmMessageId, userId, emoji])
   @@map("dm_message_reactions")
+}
+
+// Dernière consultation du panneau « Messages épinglés » d'une conversation
+// par un utilisateur : le point rouge de l'icône s'allume quand une épingle
+// est plus récente que seenAt. Côté serveur pour suivre l'utilisateur d'un
+// appareil à l'autre. conversationKey : "thread:<threadId>" ou
+// "dm:<idA>_<idB>" (ids triés, même forme que la salle socket du DM).
+model PinnedMessagesSeen {
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversationKey String
+  seenAt          DateTime
+
+  @@id([userId, conversationKey])
+  @@map("pinned_messages_seen")
 }
 
 model StoredFile {
