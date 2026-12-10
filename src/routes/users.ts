@@ -12,11 +12,9 @@ import { safeEquals } from '@/utils/safeCompare.js';
 import { requestPinReset, confirmPinReset, consumeVerifiedPinReset, sendPinResetDoneNotice, syncPinSecret, computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from '@/services/pinSecurityService.js';
 import { sendEmail } from '@/services/emailService.js';
 import { buildEmailChangedEmail } from '@/services/securityEmails.js';
-import { revokeUserTickets } from '@/cdn/cdnClient.js';
-import { deleteSupportNotificationsForCreator } from '@/services/supportService.js';
+import { getDeletionPreview, deleteAccount } from '@/services/accountDeletion.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
-import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
 import { signPeerTicket } from '@/utils/peerTicket.js';
 
 const router = Router();
@@ -1042,7 +1040,22 @@ router.post('/me/password', validateRequest(validators.changePasswordSchema), as
 
 });
 
-// DELETE /api/users/me - Delete the current user's own account (DB + Keycloak)
+// GET /api/users/me/deletion - Ce que la suppression du compte bloquerait ou
+// entraînerait (page /deletemyaccount de synco_app).
+router.get('/me/deletion', async (req: Request, res: Response): Promise<void> => {
+  try {
+    res.status(200).json(await getDeletionPreview(req.user!.sub));
+  } catch (error) {
+    console.error('Erreur dans GET /me/deletion:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+const deleteAccountSchema = z.object({ password: z.string().min(1).max(512) });
+
+// DELETE /api/users/me - Suppression du compte par son titulaire : identité
+// Keycloak et données personnelles ; les contenus d'organisation restent
+// (voir services/accountDeletion.ts).
 router.delete('/me', async (req: Request, res: Response): Promise<void> => {
 
   try {
@@ -1054,42 +1067,34 @@ router.delete('/me', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    if (userId === SUPER_ADMIN_ID) {
-      res.status(403).json({ error: 'Le super-administrateur ne peut pas supprimer son propre compte.' });
+    const parsed = deleteAccountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Mot de passe requis pour supprimer le compte.' });
       return;
     }
 
-    // Une organisation dont `ownerId` pointe vers ce compte n'a pas de contrainte
-    // de clé étrangère (cf. prisma/schema.prisma) : la supprimer sans prévenir
-    // laisserait l'organisation orpheline pour ses autres membres.
-    const ownedOrgsCount = await prisma.organization.count({ where: { ownerId: userId } });
-    if (ownedOrgsCount > 0) {
+    const preview = await getDeletionPreview(userId);
+    if (preview.blockers.some(b => b.code === 'SUPER_ADMIN')) {
+      res.status(403).json({ error: 'Le super-administrateur ne peut pas supprimer son propre compte.' });
+      return;
+    }
+    if (preview.blockers.some(b => b.code === 'OWNS_ORGS')) {
       res.status(409).json({
         error: 'Vous êtes propriétaire d\'au moins une organisation. Transférez-en la propriété ou supprimez-la avant de supprimer votre compte.'
       });
       return;
     }
 
-    // On supprime d'abord l'identité Keycloak : c'est elle qui garantit que le
-    // compte est réellement inutilisable après coup. Si elle échoue, on
-    // n'entame pas la suppression des données locales.
+    // Même exigence que le changement de mot de passe : un jeton d'accès
+    // volé ou rejoué ne doit pas suffire à détruire le compte.
     const kcAdminClient = await getAdminClient();
-    await kcAdminClient.users.del({ id: userId });
-
-    void revokeUserTickets(userId);
-
-    // Ses tickets SAV partent en cascade : retirer d'abord les notifications
-    // qui les visent, sinon elles restent non lues chez les modérateurs.
-    await deleteSupportNotificationsForCreator(userId).catch((err) =>
-      console.error('[users/me] Nettoyage des notifications SAV:', err));
-
-    try {
-      await prisma.user.delete({ where: { id: userId } });
-    } catch (dbError) {
-      console.error(`[users/me] Compte Keycloak ${userId} supprimé mais échec du nettoyage local:`, dbError);
+    const kcUser = await kcAdminClient.users.findOne({ id: userId });
+    if (!kcUser?.username || !(await verifyUserPassword(kcUser.username, parsed.data.password))) {
+      res.status(400).json({ error: 'Mot de passe incorrect.' });
+      return;
     }
 
-    await prisma.adminGrant.deleteMany({ where: { userId } }).catch(() => {});
+    await deleteAccount(userId);
 
     res.status(200).json({ success: true });
 

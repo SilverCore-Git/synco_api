@@ -92,15 +92,15 @@ model User {
   externalCalendarConnections ExternalCalendarConnection[]
   agendaFeedTokens            AgendaFeedToken[]
 
-  pinSecret UserPinSecret?
+  pinSecret       UserPinSecret?
   pinResetRequest PinResetRequest?
 
   // E2EE v4 (multi-appareil) — doc/securite/13-e2ee-v4-multi-appareil.md côté synco_app
-  devices            UserDevice[]
-  accountRecovery    AccountRecovery?
-  pinRecovery        PinRecovery?
+  devices             UserDevice[]
+  accountRecovery     AccountRecovery?
+  pinRecovery         PinRecovery?
   identityTransitions IdentityTransition[]
-  deviceLinkRequests DeviceLinkRequest[]
+  deviceLinkRequests  DeviceLinkRequest[]
 
   activityReports ActivityReport[] @relation("UserActivityReports")
 
@@ -132,6 +132,12 @@ model User {
   bannedAt     DateTime?
   bannedReason String?   @db.Text
   bannedById   String?
+
+  // Compte supprimé par son titulaire (services/accountDeletion.ts). La ligne
+  // reste comme fiche anonyme « Utilisateur supprimé » : elle porte encore
+  // les contenus d'organisation (messages, fichiers, tâches...) qui pointent
+  // vers elle. Toute requête API/WS est refusée (banMiddleware.ts).
+  deletedAt DateTime?
 
   @@index([bannedAt])
   @@map("users")
@@ -306,11 +312,11 @@ model Organization {
   onlineCount Int @default(0)
 
   // Config
-  maxUsers      Int      @default(10000) // 10 000 users max
-  maxStorage    BigInt   @default(10995116277760) // 10To max
-  features      String[] @default([])
-  activeModules Json?    @default("{}")
-  aiApiKey      String? /// @encrypted
+  maxUsers       Int      @default(10000) // 10 000 users max
+  maxStorage     BigInt   @default(10995116277760) // 10To max
+  features       String[] @default([])
+  activeModules  Json?    @default("{}")
+  aiApiKey       String? /// @encrypted
   /// Clés API par provider (JSON {"openai":"sk-…"}), remplace la clé unique aiApiKey héritée.
   aiProviderKeys String? /// @encrypted
 
@@ -825,9 +831,9 @@ model DMMessage {
   // Symétrique de Message.transferId/transferOriginDmMessageId ci-dessus :
   // transferId pour un transfert DM -> DM, le pointeur loose pour un
   // transfert salon -> DM (origine = Message, pas de relation typée).
-  transferId            String?
-  transferMessage       DMMessage?  @relation("DMMessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
-  transferredIn         DMMessage[] @relation("DMMessageTransfers")
+  transferId              String?
+  transferMessage         DMMessage?  @relation("DMMessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
+  transferredIn           DMMessage[] @relation("DMMessageTransfers")
   transferOriginMessageId String?
 
   isE2EE Boolean @default(false)
@@ -1358,10 +1364,10 @@ model TaskEvent {
   organizationId String
   spaceId        String?
 
-  type       TaskEventType
-  actorId    String?
-  fromStatus String?
-  toStatus   String?
+  type         TaskEventType
+  actorId      String?
+  fromStatus   String?
+  toStatus     String?
   // ASSIGNED / UNASSIGNED : la personne concernée.
   targetUserId String?
 
@@ -2265,8 +2271,8 @@ model SupportMessage {
   replyMessage SupportMessage?  @relation("SupportMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies      SupportMessage[] @relation("SupportMessageReplies")
 
-  content String  /// @encrypted
-  nonce   String  /// @encrypted
+  content String /// @encrypted
+  nonce   String /// @encrypted
   iv      String? /// @encrypted
 
   edited Boolean @default(false)
@@ -2312,11 +2318,11 @@ model SupportTicketEvent {
 }
 
 model SupportTag {
-  id        String   @id @default(cuid())
-  name      String   @unique
+  id        String             @id @default(cuid())
+  name      String             @unique
   color     String // #RRGGBB
   createdBy String
-  createdAt DateTime @default(now())
+  createdAt DateTime           @default(now())
   tickets   SupportTicketTag[]
 
   @@map("support_tags")
