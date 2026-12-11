@@ -41,8 +41,10 @@ import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './middleware/cdnRateLimits.js';
 
 import { handleErrors } from './middleware/auth.js';
+import { orgLinksRouter, publicLinksRouter, receivedLinksRouter } from './routes/shareLinks.js';
 
 import orgsRouter from './routes/orgs.js';
+import { createOrgMemberSearchRouter } from './routes/orgMemberSearch.js';
 import aiProxyRouter from './routes/aiProxy.js';
 import orgsUsersRouter from './routes/orgs.users.js';
 import spacesRouter from './routes/spaces.js';
@@ -54,12 +56,15 @@ import messagesRouter from './routes/messages.js';
 import linkPreviewRouter from './routes/linkPreview.js';
 import linkPreviewImageRouter from './routes/linkPreviewImage.js';
 import pushActionsRouter from './routes/pushActions.js';
+import privacyTombstonesRouter from './routes/privacyTombstones.js';
 import usersRouter from './routes/users.js';
 import e2eeV4Router from './routes/e2eeV4.js';
+import keyRotationsRouter from './routes/keyRotations.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
 import CDNRouter from './cdn/cdnRoutes.js';
 import systemRouter from './routes/system.js';
+import appMinVersionRouter from './routes/appMinVersion.js';
 import webhookReceptionRouter from './routes/webhookReception.js';
 import { redactWebhookPath } from './middleware/webhookAuth.js';
 import { isWebhookReceptionPath } from './utils/webhookRouting.js';
@@ -69,6 +74,8 @@ import tasksRouter from './routes/tasks.js';
 import statsRouter from './routes/stats.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
+import adminPrivacyRouter from './routes/adminPrivacy.js';
+import mePrivacyRouter from './routes/mePrivacy.js';
 import aiSessionsRouter from './routes/aiSessions.js';
 import aiSessionKeyRouter from './routes/aiSessionKey.js';
 import aiChatRouter from './routes/aiChat.js';
@@ -82,6 +89,10 @@ import agendaFeedRouter from './routes/agendaFeed.js';
 import mentionsRouter from './routes/mentions.js';
 import activityReportsRouter from './routes/activityReports.js';
 import supportRouter from './routes/support.js';
+import { isAiRuntimeChannelApiPath, mountAiRuntimeBeforeAuth, mountAiRuntimeUserRoutes } from './routes/aiRuntimeMounts.js';
+import { attachRuntimeStream } from './services/aiRuntime/runtimeStream.js';
+import { AI_LIMIT_PER_MIN, aiLimitBucket, createAiKeySyncLimiters, isAiKeySyncExpressRequest, isAuthenticatedAiApiRequest, isRuntimeChannelPath, runtimeChannelLogPath } from './services/aiRuntime/runtimeHttpPolicy.js';
+import { startAiRuntimeMaintenance } from './services/aiRuntime/runtimeMaintenance.js';
 
 import './websocket/ws.js';
 import './peer-server/peer.js';
@@ -97,6 +108,9 @@ import { fileManager } from './cdn/FileManager.js';
 import { cdnConfig } from './cdn/cdnConfig.js';
 import { startCdnCallbackServer } from './cdn/cdnInternalServer.js';
 import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
+import { startPrivacyPurges } from './privacy/purgeEngine.js';
+import { PURGE_TASKS } from './privacy/purgeTasks.js';
+import { startPrivacyMaintenance } from './privacy/privacyMaintenance.js';
 
 
 const app = express();
@@ -165,13 +179,20 @@ if (USE_HTTPS) {
   console.log('[API] Using HTTP server');
 }
 
+// Flux de notifications du Synco AI Runtime (WebSocket sortant du runtime, GET /api/runtime/v1/stream).
+attachRuntimeStream(server);
+
 // Middleware
 // Le format 'dev' loggue l'URL complète, query string incluse. On redéfinit
 // le token `:url` pour ne jamais logger la query string, quelle que soit la
 // route (secrets de liens, cf. audit MED-C), ni le token d'un webhook dans
 // le chemin lui-même — seul segment de `req.originalUrl` qui porte un secret
 // hors query string (audit QI15).
-morgan.token('url', (req: express.Request) => redactWebhookPath((req.originalUrl ?? req.url ?? '').split('?')[0]));
+// Canal interne du Synco AI Runtime : gabarit de route seulement, jamais les identifiants (docs/plan/04 §7).
+morgan.token('url', (req: express.Request) => {
+  const path = (req.originalUrl ?? req.url ?? '').split('?')[0];
+  return isRuntimeChannelPath(path) ? runtimeChannelLogPath(path) : redactWebhookPath(path);
+});
 app.use(morgan('dev'));
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -206,7 +227,10 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  // X-Synco-Plan : en-tête facultatif des routes de création pour l'exécution d'un plan d'action (12 §8.5).
+  // X-Synco-Reauth : réauthentification récente exigée par l'app pour les actions RGPD destructrices (R11, PC167).
+  // X-Link-Auth : preuve d'accès d'un lien de téléchargement (share.synco.one).
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Synco-Plan', 'X-Synco-Reauth', 'X-Link-Auth'],
   // Sans ça, le navigateur masque Retry-After au front (cross-origin), qui ne
   // pourrait alors pas afficher le décompte d'un 429.
   exposedHeaders: ['Retry-After', 'RateLimit-Reset'],
@@ -217,8 +241,12 @@ app.use(cors({
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 300, // Limite raisonnable pour une utilisation normale
-  // Le CDN a ses propres quotas (cf. middleware/cdnRateLimits.ts).
-  skip: (req) => req.path.startsWith('/cdn/'),
+  // Le CDN a ses propres quotas (cf. middleware/cdnRateLimits.ts) ; le canal interne du Synco AI
+  // Runtime aussi (par runtimeId, runtimeChannelGuards) : un runtime légitime dépasserait 300 / 15 min.
+  // La synchro des clés du mode runtime (P11) est comptée par utilisateur (aiKeySyncLimiters) : derrière
+  // un NAT, tout un bureau partageait sinon ce quota (PC19).
+  // Les requêtes IA authentifiées sont comptées par utilisateur (aiLimiter), pas par IP.
+  skip: (req) => req.path.startsWith('/cdn/') || isAiRuntimeChannelApiPath(req.path) || isAiKeySyncExpressRequest(req) || isAuthenticatedAiApiRequest(req),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -227,6 +255,8 @@ const apiLimiter = rateLimit({
 // CDN : échecs d'authentification par IP avant authMiddleware, puis quotas
 // par utilisateur (ouvertures comptées, morceaux seulement plafonnés).
 const cdnAuthFailureLimiter = createCdnAuthFailureLimiter();
+// Synchro des clés du mode runtime (P11) : échecs d'authentification par IP, puis quota par utilisateur.
+const aiKeySyncLimiters = createAiKeySyncLimiters();
 const cdnUserLimiters = createCdnUserLimiters();
 
 // Brute-force du mot de passe courant : la route délègue la vérification à
@@ -246,10 +276,13 @@ const passwordLimiter = rateLimit({
 // donc le budget — de l'organisation, facturé au tenant à chaque requête.
 // Quota par utilisateur authentifié plutôt que par IP (audit P15). Doit être
 // monté APRÈS authMiddleware pour disposer de req.user.
+// Les routes utilisateur du mode runtime (registre, délégations, synchro P11, bascules, tickets) ont
+// leur propre compteur, plus large (docs/plan/09 §4) : elles ne consomment pas le quota du chat.
 const aiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 30,
-  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  // Trois compteurs (aiLimitBucket) : appels au modèle (budget de l'org), outils de la boucle, routes runtime.
+  max: (req) => AI_LIMIT_PER_MIN[aiLimitBucket(req.path)],
+  keyGenerator: (req) => `${req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown')}:${aiLimitBucket(req.path)}`,
   message: { error: 'Trop de requêtes IA, réessayez dans un instant.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -278,8 +311,15 @@ const e2eeLimiter = rateLimit({
 });
 
 app.use('/api', apiLimiter);
+app.use('/api', aiKeySyncLimiters.authFailures);
 app.use('/api/users/me/password', passwordLimiter);
 app.use('/api/cdn', cdnAuthFailureLimiter);
+
+// Synco AI Runtime : canal interne /api/runtime/v1 (signature Ed25519 du runtime, PAS de jeton
+// Keycloak, corps brut lu par la vérification de signature) et clés publiques des tickets IA
+// (publiques). Doit rester AVANT tout analyseur de corps et avant authMiddleware (cf.
+// routes/aiRuntimeMounts.ts et son test).
+mountAiRuntimeBeforeAuth(app);
 
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
@@ -320,9 +360,20 @@ const pushActionsLimiter = rateLimit({
 });
 app.use('/api/push', pushActionsLimiter, pushActionsRouter);
 
+// Liste signée des tombstones pour synco_keyguard (R2) : sans JWT, la confiance repose sur la
+// signature Ed25519 ; seulement des empreintes. Le keyguard la lit une fois par jour.
+const privacyTombstonesLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+app.use('/api/internal/privacy', privacyTombstonesLimiter, privacyTombstonesRouter);
+
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
-app.use('/api/orgs/:orgId/ai', authMiddleware, orgBanMiddleware, aiLimiter);
+app.use('/api/orgs/:orgId/ai', authMiddleware, orgBanMiddleware, aiLimiter, aiKeySyncLimiters.perUser);
 app.use('/api/orgs', authMiddleware, banMiddleware, aiProxyRouter);
 app.use(express.json({ limit: '1mb' })); 
 
@@ -330,6 +381,15 @@ app.use(express.json({ limit: '1mb' }));
 app.get('/health', (_req, res) => {
   res.json({ status: 'OK' });
 });
+
+
+// Version minimale de l'app (PC107) : publique, lecture seule, avant authMiddleware.
+app.use('/api/app', appMinVersionRouter);
+
+// Liens de téléchargement ouverts sur share.synco.one, sans compte : la
+// preuve d'accès (X-Link-Auth) remplace le JWT. Le secret du lien ne quitte
+// jamais le navigateur (DOWNLOAD_LINKS_FEATURE.md §3).
+app.use('/api/public/links', publicLinksRouter);
 
 // Auth middleware for all /api routes
 app.use('/api', authMiddleware);
@@ -340,6 +400,9 @@ app.use('/api', authMiddleware);
 // routes publiques montées plus haut (réception de webhooks, callbacks
 // Google, flux iCal) n'ont pas d'utilisateur authentifié et ne sont donc
 // pas concernées.
+// SEULE exception (PC123) : « Mes données » (/api/me/privacy) reste ouverte à un compte banni, avant ce
+// contrôle. Le droit d'accès, d'export et d'effacement ne se perd pas avec une sanction ; rien d'autre n'en sort.
+app.use('/api/me/privacy', mePrivacyRouter);
 app.use('/api', banMiddleware);
 
 // Routes de gestion des webhooks (PRIVÉES - après authMiddleware)
@@ -349,6 +412,9 @@ app.use('/api', webhooksRouter);
 app.use('/api/orgs/:orgId/ai/sessions', aiSessionsRouter);
 app.use('/api/orgs/:orgId/ai/key', aiSessionKeyRouter);
 app.use('/api/orgs/:orgId/ai', aiChatRouter);
+// Synco AI Runtime, routes utilisateur : APRÈS les routeurs IA existants, qui ne peuvent donc pas
+// être masqués (cf. routes/aiRuntimeMounts.ts et son test).
+mountAiRuntimeUserRoutes(app);
 
 // Bannissement d'organisation : toute route dont l'URL porte directement
 // :orgId (ouvrir l'organisation, ses réglages, ses rôles, son agenda...) est
@@ -357,6 +423,9 @@ app.use('/api/orgs/:orgId/ai', aiChatRouter);
 // le même refus posé dans resolvePermissionsFull (utils/resolvePermission.ts).
 app.use('/api/orgs/:orgId', orgBanMiddleware);
 app.use('/api/orgs/:orgId/stats', statsRouter);
+app.use('/api/orgs/:orgId/members/search', createOrgMemberSearchRouter());
+app.use('/api/orgs/:orgId/links', orgLinksRouter);
+app.use('/api/links', receivedLinksRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);
@@ -368,6 +437,8 @@ app.use('/api/messages', messagesRouter);
 app.use('/api/link-preview', linkPreviewLimiter, linkPreviewRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/e2ee/v4', e2eeLimiter, e2eeV4Router);
+// Rotation des clés de salon et d'espace (docs/plan/14 §5.1) : limites propres à chaque route.
+app.use('/api/e2ee', keyRotationsRouter);
 app.use('/api/reactions', reactionsRouter);
 app.use('/api/livekit', LiveKitRouter);
 app.use('/api/notifications', notificationsRouter);
@@ -385,6 +456,8 @@ app.use('/api/support', supportRouter);
 app.use('/api/system', systemRouter);
 
 // Routes Admin
+// RGPD (C2 §6, PC63) : avant /api/admin, même chaîne de droits.
+app.use('/api/admin/privacy', authMiddleware, banMiddleware, adminMiddleware, adminPrivacyRouter);
 app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
 
 // Error handling
@@ -401,6 +474,12 @@ server.listen(PORT, process.env.HOST, async () => {
       process.exit(1);
     });
     startCdnMaintenance();
+    // Synco AI Runtime : expirations de délégations, délais d'attente, purge de la boîte de réception.
+    startAiRuntimeMaintenance();
+    // Purges RGPD (C2 §5) : durées du catalogue, lots bornés, un bail par tâche.
+    startPrivacyPurges(PURGE_TASKS);
+    // Tableau de bord RGPD : mesure de taille nocturne, récapitulatif d'alertes, reprise des exports interrompus.
+    startPrivacyMaintenance();
 
     // Migration automatique : créer les rôles système pour les orgs existantes
     const { migrateExistingOrgs } = await import('./services/roleService.js');

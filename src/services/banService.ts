@@ -7,6 +7,8 @@ import { prisma } from '@/lib/prisma.js';
  */
 export type BanState = {
     banned: boolean;
+    // Compte supprimé par son titulaire (accountDeletion.ts).
+    deleted?: boolean;
     bannedAt: Date | null;
     reason: string | null;
 };
@@ -44,10 +46,12 @@ export const getBanState = async (userId: string): Promise<BanState> => {
 
     const user = await prisma.user.findUnique({
         where: { id: userId },
-        select: { bannedAt: true, bannedReason: true },
+        select: { bannedAt: true, bannedReason: true, deletedAt: true },
     });
 
-    const state: BanState = user?.bannedAt
+    const state: BanState = user?.deletedAt
+        ? { banned: false, deleted: true, bannedAt: null, reason: null }
+        : user?.bannedAt
         ? { banned: true, bannedAt: user.bannedAt, reason: user.bannedReason ?? null }
         : NOT_BANNED;
 

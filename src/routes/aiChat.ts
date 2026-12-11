@@ -5,10 +5,19 @@ import { toolRegistry, getToolSpec } from '@/services/ai/toolRegistry.js';
 import getPermission from '@/utils/getPermission.js';
 import { startTurn, resumeTurn, type TurnContext } from '@/services/ai/aiTurnRunner.js';
 import { loadOrCreateSession, getOwnedSession, makePersistence } from '@/services/aiChatSessionsService.js';
+import { serverRegimeRefusal } from '@/services/aiRuntime/conversationState.js';
+import { buildVersionedManifest, isToolDomain } from '@/services/ai/toolManifest.js';
+import type { ToolDomain } from '@/services/ai/toolSpec.js';
 import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
 import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js';
 import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
+import { createAnthropicAdapter } from '@/services/ai/providerAdapters/anthropic.js';
 import type { ProviderAdapter } from '@/services/ai/providerAdapters/types.js';
+import { PERSONAL_PREFIX, PersonalProviderError, personalIdOf, resolveUsable } from '@/services/ai/personalProviders.js';
+import { memoryContextSchema, type MemoryLine } from '@/services/ai/memory/memoryInject.js';
+import { memoryUsable } from '@/services/ai/memory/memoryService.js';
+import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
+import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import {
     SERVER_ORCHESTRATED_PROVIDERS, getProviderApiKey, resolveProvider,
     type AiProviderId, type ReasoningEffort,
@@ -36,6 +45,7 @@ function getAdapterForProvider(provider: string): ProviderAdapter | null {
     if (provider === 'openai') return createOpenAiAdapter();
     if (provider === 'mistral') return createMistralAdapter();
     if (provider === 'gemini') return createGeminiAdapter();
+    if (provider === 'anthropic') return createAnthropicAdapter();
     return null;
 }
 
@@ -45,7 +55,7 @@ type OrgAiConfigResult =
 
 // `requestedProvider`/`requestedEffort` viennent du choix de l'utilisateur dans l'interface : ils ne
 // servent qu'à sélectionner parmi les providers que l'org a activés, jamais à en introduire un.
-async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, requestedEffort?: unknown): Promise<OrgAiConfigResult> {
+async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, requestedEffort?: unknown, userId?: string): Promise<OrgAiConfigResult> {
     const org = await prisma.organization.findUnique({
         where: { id: orgId },
         select: { features: true, activeModules: true, aiApiKey: true, aiProviderKeys: true },
@@ -60,6 +70,25 @@ async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, reque
     const activeModules = (org.activeModules as any) || {};
     if (activeModules.ai !== true) {
         return { error: "Le module Synco AI n'est pas activé pour cette organisation.", status: 403 };
+    }
+
+    // Fournisseur personnel du membre (15 §12.5) : `personal:<id>`, types cloud seulement, URL fixe du fournisseur,
+    // jamais une adresse du membre. Politique, type permis, ligne non bloquée/retirée du demandeur : relus à CHAQUE appel
+    // (un blocage arrête un tour en cours à l'appel suivant au fournisseur).
+    const personalId = personalIdOf(requestedProvider);
+    if (personalId) {
+        if (!userId) return { error: 'forbidden', status: 403 };
+        try {
+            const usable = await resolveUsable(prisma, orgId, userId, personalId, new Date());
+            const effort = resolveProvider(activeModules.aiConfig, undefined, requestedEffort);
+            return {
+                provider: usable.kind as AiProviderId, modelId: usable.config.modelId,
+                reasoningEffort: effort.ok ? effort.reasoningEffort : 'medium', apiKey: usable.apiKey,
+            };
+        } catch (e) {
+            if (e instanceof PersonalProviderError) return { error: e.code, status: e.status };
+            throw e;
+        }
     }
 
     const resolved = resolveProvider(activeModules.aiConfig, requestedProvider, requestedEffort);
@@ -105,16 +134,37 @@ async function pumpToSse(res: Response, gen: AsyncGenerator<any>) {
     }
 }
 
+// `provider` : un identifiant de l'org (≤ 32) ou `personal:<id>` (15 §12.5 ; id ≤ 200).
 const choiceSchema = {
-    provider: z.string().max(32).optional(),
+    provider: z.string().max(PERSONAL_PREFIX.length + 200).optional(),
     reasoningEffort: z.string().max(16).optional(),
 };
 
-const startTurnSchema = z.object({
+// `memoryContext` (15 §4.4) : souvenirs choisis par l'appareil pour CE tour, injectés dans le prompt système, jamais persistés.
+const memoryField = { memoryContext: memoryContextSchema.optional() };
+
+export const startTurnSchema = z.object({
     sessionId: z.string().optional(),
     message: z.string().min(1),
     ...choiceSchema,
+    ...memoryField,
 });
+
+/** Souvenirs retenus pour le tour : rien si la politique `agent_memory` est fermée ou l'interrupteur du compte éteint. */
+export async function memoryForServerTurn(
+    orgId: string,
+    userId: string,
+    lines: readonly MemoryLine[] | undefined,
+    deps: ConversationDeps = defaultConversationDeps,
+): Promise<readonly MemoryLine[]> {
+    if (!lines?.length) return [];
+    return (await memoryUsable(await makeCtx(deps), orgId, userId)) ? lines : [];
+}
+
+/** `propose_memory` offert au modèle : politique `agent_memory` ouverte ET interrupteur du compte allumé (PC160). */
+export async function memoryOfferedForServerTurn(orgId: string, userId: string, deps: ConversationDeps = defaultConversationDeps): Promise<boolean> {
+    return memoryUsable(await makeCtx(deps), orgId, userId);
+}
 
 // POST /api/orgs/:orgId/ai/chat — démarre ou continue une conversation
 router.post('/chat', async (req: Request, res: Response): Promise<void> => {
@@ -123,7 +173,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
         const userId = req.user!.sub;
         const parsed = startTurnSchema.parse(req.body);
 
-        const config = await loadOrgAiConfig(orgId, parsed.provider, parsed.reasoningEffort);
+        const config = await loadOrgAiConfig(orgId, parsed.provider, parsed.reasoningEffort, userId);
         if ('error' in config) {
             res.status(config.status).json({ error: config.error });
             return;
@@ -135,6 +185,13 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
             return;
         }
         const session = sessionResult.data;
+
+        // Refonte Synco AI : une conversation pilotée par le runtime (ou passée par lui,
+        // conv-gcm1-v1) n'est jamais reprise par le régime server (D7, docs/plan/03 §6.3).
+        if (serverRegimeRefusal(session)) {
+            res.status(409).json({ error: 'runtime_owned' });
+            return;
+        }
 
         // Une conversation chiffrée de bout en bout (passerelle) ne peut pas être poursuivie en
         // clair par un provider cloud : l'utilisateur doit en démarrer une nouvelle.
@@ -148,6 +205,8 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
             orgId, userId, sessionId: session.id,
             apiKey: config.apiKey, modelId: config.modelId, adapter,
             reasoningEffort: config.reasoningEffort,
+            memory: await memoryForServerTurn(orgId, userId, parsed.memoryContext),
+            memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
         };
 
         writeSseHeaders(res);
@@ -166,6 +225,7 @@ const toolResultSchema = z.object({
     accepted: z.boolean().optional(),
     clientResult: z.any().optional(),
     ...choiceSchema,
+    ...memoryField,
 });
 
 // POST /api/orgs/:orgId/ai/chat/:sessionId/tool-result — reprend après confirmation/exécution client
@@ -176,7 +236,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
         const userId = req.user!.sub;
         const decision = toolResultSchema.parse(req.body);
 
-        const config = await loadOrgAiConfig(orgId, decision.provider, decision.reasoningEffort);
+        const config = await loadOrgAiConfig(orgId, decision.provider, decision.reasoningEffort, userId);
         if ('error' in config) {
             res.status(config.status).json({ error: config.error });
             return;
@@ -189,6 +249,11 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
         }
         const session = sessionResult.data;
 
+        if (serverRegimeRefusal(session)) {
+            res.status(409).json({ error: 'runtime_owned' });
+            return;
+        }
+
         if (session.status === 'idle' || !session.pendingToolCall) {
             res.status(409).json({ error: "Cette session n'attend pas de résultat de tool." });
             return;
@@ -199,6 +264,8 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
             orgId, userId, sessionId: session.id,
             apiKey: config.apiKey, modelId: config.modelId, adapter,
             reasoningEffort: config.reasoningEffort,
+            memory: await memoryForServerTurn(orgId, userId, decision.memoryContext),
+            memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
         };
 
         writeSseHeaders(res);
@@ -213,15 +280,19 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
 });
 
 // GET /api/orgs/:orgId/ai/tools — manifeste des tools (source unique, utilisé aussi par les modes pilotés client)
-router.get('/tools', async (_req: Request, res: Response): Promise<void> => {
-    res.json(toolRegistry.map(({ name, description, category, mutating, interactive, parameters }) => ({
-        name,
-        description,
-        category,
-        mutating,
-        interactive: !!interactive,
-        parameters: z.toJSONSchema(parameters as any),
-    })));
+// Rend `{ version, tools }` (version = SHA-256 du manifeste complet canonique). `?domain=` et `?core=1` allègent
+// la réponse pour les clients légers ; la version reste celle du manifeste complet.
+router.get('/tools', async (req: Request, res: Response): Promise<void> => {
+    const domain = req.query.domain;
+    if (domain !== undefined && !isToolDomain(domain)) {
+        res.status(400).json({ error: 'Domaine inconnu.' });
+        return;
+    }
+    const core = req.query.core;
+    res.json(buildVersionedManifest(toolRegistry, {
+        domain: domain as ToolDomain | undefined,
+        core: core === '1' || core === 'true',
+    }));
 });
 
 async function checkAiModuleEnabled(orgId: string): Promise<{ error: string; status: number } | null> {

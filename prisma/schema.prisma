@@ -78,6 +78,9 @@ model User {
   aiSessionKeys      AiSessionKey[]
   dmConversationKeys DMConversationKey[]
 
+  // Refonte Synco AI (synco_ai_runtime/docs/plan/07 §8)
+  aiRuntimeDelegations AiRuntimeDelegation[]
+
   // Agenda
   createdCalendarEvents   CalendarEvent[] @relation("CreatedCalendarEvents")
   eventAttendances        EventAttendee[] @relation("EventAttendances")
@@ -91,16 +94,17 @@ model User {
   // Agendas externes connectés (Google, ...) — strictement personnel
   externalCalendarConnections ExternalCalendarConnection[]
   agendaFeedTokens            AgendaFeedToken[]
+  privacyExports              PrivacyExport[]
 
-  pinSecret UserPinSecret?
+  pinSecret       UserPinSecret?
   pinResetRequest PinResetRequest?
 
   // E2EE v4 (multi-appareil) — doc/securite/13-e2ee-v4-multi-appareil.md côté synco_app
-  devices            UserDevice[]
-  accountRecovery    AccountRecovery?
-  pinRecovery        PinRecovery?
+  devices             UserDevice[]
+  accountRecovery     AccountRecovery?
+  pinRecovery         PinRecovery?
   identityTransitions IdentityTransition[]
-  deviceLinkRequests DeviceLinkRequest[]
+  deviceLinkRequests  DeviceLinkRequest[]
 
   activityReports ActivityReport[] @relation("UserActivityReports")
 
@@ -111,6 +115,9 @@ model User {
   supportTicketsAssigned  SupportTicket[]          @relation("SupportTicketsAssigned")
   supportMessagesSent     SupportMessage[]         @relation("SupportMessagesSent")
   supportMessageReactions SupportMessageReaction[]
+  shareLinksCreated       ShareLink[]              @relation("ShareLinkCreator")
+  shareLinksReceived      ShareLinkRecipient[]
+  pinnedMessagesSeen      PinnedMessagesSeen[]
 
   // Quotas & Pricing
   maxOrgs       Int    @default(1) // Nombre max d'organisations qu'il peut créer (tout le monde peut en créer une par défaut)
@@ -130,6 +137,15 @@ model User {
   bannedAt     DateTime?
   bannedReason String?   @db.Text
   bannedById   String?
+
+  // Compte supprimé (privacy/accountDeletion.ts). La ligne reste comme fiche
+  // anonyme « Utilisateur supprimé » : elle porte encore les contenus
+  // d'organisation (messages, fichiers, tâches...) qui pointent vers elle.
+  // Toute requête API/WS est refusée dès `deletedAt` (banMiddleware.ts) ;
+  // `erasedAt` marque la fin de l'effacement (le rejeu des tombstones ne
+  // reprend que les fiches sans `erasedAt`).
+  deletedAt DateTime?
+  erasedAt  DateTime?
 
   @@index([bannedAt])
   @@map("users")
@@ -304,11 +320,11 @@ model Organization {
   onlineCount Int @default(0)
 
   // Config
-  maxUsers      Int      @default(10000) // 10 000 users max
-  maxStorage    BigInt   @default(10995116277760) // 10To max
-  features      String[] @default([])
-  activeModules Json?    @default("{}")
-  aiApiKey      String? /// @encrypted
+  maxUsers       Int      @default(10000) // 10 000 users max
+  maxStorage     BigInt   @default(10995116277760) // 10To max
+  features       String[] @default([])
+  activeModules  Json?    @default("{}")
+  aiApiKey       String? /// @encrypted
   /// Clés API par provider (JSON {"openai":"sk-…"}), remplace la clé unique aiApiKey héritée.
   aiProviderKeys String? /// @encrypted
 
@@ -338,12 +354,15 @@ model Organization {
   aiChatSessions              AiChatSession[]
   orgKeys                     OrgKey[]
   aiSessionKeys               AiSessionKey[]
+  // Refonte Synco AI (synco_ai_runtime/docs/plan/07 §8)
+  aiRuntimes                  AiRuntime[]
   roles                       Role[]
   calendarEvents              CalendarEvent[]
   calendarAccessGrants        CalendarAccessGrant[]
   externalCalendarConnections ExternalCalendarConnection[]
   agendaFeedTokens            AgendaFeedToken[]
   activityReports             ActivityReport[]
+  shareLinks                  ShareLink[]
 
   // Un ticket de support peut référencer une organisation à titre de contexte
   // (facultatif) — jamais pour y donner accès : les admins d'organisation ne
@@ -550,6 +569,11 @@ model WorkSpace {
   ownerId   String
   membersId String[]
 
+  // Rotation des clés (docs/plan/14 §4.6, PC118) : époque de la clé de l'espace. Chaque retrait, écriture chiffrée et
+  // commit verrouille d'abord cette ligne (`updateMany` qui la touche) ; un commit ou une rotation ancienne manière
+  // l'incrémente. La version courante reste la plus haute `WorkspaceKey.version`.
+  keyEpoch Int @default(0)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -616,6 +640,9 @@ model Thread {
   e2eeKeys ThreadKey[]
   invites  ThreadInvite[]
 
+  // Rotation des clés (docs/plan/14 §3.1) : version COURANTE de la clé du salon, 1 tant que jamais renouvelée.
+  keyVersion Int @default(1)
+
   // Can be in Organization home or WorkSpace
   organizationId String?
   organization   Organization? @relation("OrganizationHomeThreads", fields: [organizationId], references: [id], onDelete: Cascade)
@@ -662,6 +689,10 @@ model ThreadKey {
   userId       String
   encryptedKey String @db.Text /// @encrypted
 
+  // Rotation des clés (14 §3.1) : version de CETTE copie. Une seule ligne par (salon, membre) : au commit
+  // d'une rotation, les copies sont supprimées puis recréées en version n. Unicité inchangée.
+  version Int @default(1)
+
   // FC4 §2 : qui a réellement créé/scellé cette copie, et la preuve
   // cryptographique (signature ECDSA de creatorId sur ctx|version|commitment,
   // vérifiée côté client contre la clé de signature épinglée de creatorId).
@@ -673,10 +704,23 @@ model ThreadKey {
   commitment String? @db.Text
   signature  String? @db.Text
 
+  // Refonte Synco AI (00 §6 Q21, L03d) : dernière réinitialisation de l'enveloppe rt1 d'un salon créé
+  // par le runtime (admin de l'org ou délégant), avant une nouvelle pose par le runtime. Visible des
+  // clients : une enveloppe épinglée qui change n'est jamais acceptée en silence. Null = jamais.
+  envelopeResetAt DateTime?
+  envelopeResetBy String?
+  // Délégation dont le runtime a signé l'enveloppe rt1 COURANTE (relecture L03d, I3). `creatorId` ne
+  // change jamais (rt1:<délégation de création>) ; après une nouvelle pose par une délégation plus
+  // récente, c'est ce champ qui désigne le mandat à vérifier. Null = pas d'enveloppe rt1, ou posée avant
+  // ce champ (alors la délégation de creatorId).
+  envelopeDelegationId String?
+
   // Relations
   thread Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
   @@unique([threadId, userId])
+  // L03f : recherche des réinitialisations rt1 en attente (`envelopeResetAt` non nul).
+  @@index([envelopeResetAt])
 }
 
 model OrgKey {
@@ -767,6 +811,9 @@ model Message {
   nonce   String /// @encrypted
   iv      String? /// @encrypted
 
+  // Rotation des clés (14 §4.2) : version de la clé du salon sous laquelle le message est chiffré ; null = 1.
+  keyVersion Int?
+
   edited Boolean? @default(false)
 
   createdAt DateTime @default(now())
@@ -784,9 +831,17 @@ model Message {
 
   references MessageReference[]
 
+  // Épinglage (panneau « Messages épinglés » du salon). pinnedById est un
+  // pointeur loose (pas de relation) : le client résout le nom parmi les
+  // membres de l'org qu'il connaît déjà ; un auteur supprimé n'efface pas
+  // l'épingle.
+  pinnedAt   DateTime?
+  pinnedById String?
+
   @@index([threadId])
   @@index([createdAt])
   @@index([threadId, createdAt])
+  @@index([threadId, pinnedAt])
   @@map("messages")
 }
 
@@ -822,9 +877,9 @@ model DMMessage {
   // Symétrique de Message.transferId/transferOriginDmMessageId ci-dessus :
   // transferId pour un transfert DM -> DM, le pointeur loose pour un
   // transfert salon -> DM (origine = Message, pas de relation typée).
-  transferId            String?
-  transferMessage       DMMessage?  @relation("DMMessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
-  transferredIn         DMMessage[] @relation("DMMessageTransfers")
+  transferId              String?
+  transferMessage         DMMessage?  @relation("DMMessageTransfers", fields: [transferId], references: [id], onDelete: SetNull)
+  transferredIn           DMMessage[] @relation("DMMessageTransfers")
   transferOriginMessageId String?
 
   isE2EE Boolean @default(false)
@@ -852,6 +907,10 @@ model DMMessage {
 
   references MessageReference[]
 
+  // Épinglage, symétrique de Message.pinnedAt/pinnedById.
+  pinnedAt   DateTime?
+  pinnedById String?
+
   @@index([senderId, recipientId, createdAt(sort: Desc)])
   @@index([recipientId, senderId, createdAt(sort: Desc)])
   @@index([createdAt(sort: Desc)])
@@ -872,6 +931,21 @@ model DMMessageReaction {
 
   @@unique([dmMessageId, userId, emoji])
   @@map("dm_message_reactions")
+}
+
+// Dernière consultation du panneau « Messages épinglés » d'une conversation
+// par un utilisateur : le point rouge de l'icône s'allume quand une épingle
+// est plus récente que seenAt. Côté serveur pour suivre l'utilisateur d'un
+// appareil à l'autre. conversationKey : "thread:<threadId>" ou
+// "dm:<idA>_<idB>" (ids triés, même forme que la salle socket du DM).
+model PinnedMessagesSeen {
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversationKey String
+  seenAt          DateTime
+
+  @@id([userId, conversationKey])
+  @@map("pinned_messages_seen")
 }
 
 model StoredFile {
@@ -936,6 +1010,8 @@ model StoredFile {
   updatedAt       DateTime         @updatedAt
   filePermissions FilePermission[]
   taskLinks       TaskFileLink[]
+  shareLinks      ShareLink[]
+  shareLinkItems  ShareLinkItem[]
 
   @@index([ownerId])
   @@index([orgId])
@@ -972,6 +1048,9 @@ model CdnTransfer {
   // existant, dont blobId basculera vers ce transfert.
   fileId  String
   replace Boolean @default(false)
+  // Remplacement : blob que le client a lu (`file.update_text`, baseVersion). Si le fichier a changé avant la
+  // finalisation, rien n'est écrit (409 file_changed).
+  expectedBlobId String?
 
   ownerId      String
   owner        User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
@@ -1041,6 +1120,7 @@ model Folder {
   // Contenu
   files             StoredFile[]
   folderPermissions FolderPermission[]
+  shareLinks        ShareLink[]
 
   ownerId   String
   createdAt DateTime @default(now())
@@ -1212,6 +1292,15 @@ enum NotificationType {
   SUPPORT_TICKET_MENTION
   SUPPORT_TICKET_STATUS
   SUPPORT_TICKET_PRIORITY
+
+  // Refonte Synco AI, mode runtime (synco_ai_runtime/docs/plan/07 §7) : corps générique, sans contenu
+  AI_TURN_DONE
+  AI_AWAITING_CONFIRMATION
+  AI_AWAITING_KEY
+  AI_AWAITING_USER
+  AI_FAILED
+  // Retrait du mode autonome par l'org (12 §11.4, L03h) : corps générique, data = { orgId }
+  AI_AUTONOMY_WITHDRAWN
 }
 
 model NotificationToken {
@@ -1244,6 +1333,9 @@ model Notification {
   body      String           @db.Text /// @encrypted
   data      Json?
   isRead    Boolean          @default(false)
+  /// Instant de la lecture (R1 : ancre de la purge des notifications lues, PC68). Null pour une
+  /// ligne antérieure ou non lue : `updatedAt` sert alors d'ancre provisoire aux lignes déjà lues.
+  readAt    DateTime?
   isSent    Boolean          @default(false)
   metadata  Json?
   createdAt DateTime         @default(now())
@@ -1253,6 +1345,8 @@ model Notification {
   @@index([userId, isRead])
   @@index([userId, createdAt])
   @@index([type, createdAt])
+  @@index([readAt])
+  @@index([isRead, createdAt])
 }
 
 // ============================================
@@ -1352,10 +1446,10 @@ model TaskEvent {
   organizationId String
   spaceId        String?
 
-  type       TaskEventType
-  actorId    String?
-  fromStatus String?
-  toStatus   String?
+  type         TaskEventType
+  actorId      String?
+  fromStatus   String?
+  toStatus     String?
   // ASSIGNED / UNASSIGNED : la personne concernée.
   targetUserId String?
 
@@ -1364,6 +1458,7 @@ model TaskEvent {
   @@index([spaceId, createdAt])
   @@index([taskId, createdAt])
   @@index([organizationId, createdAt])
+  @@index([createdAt])
   @@map("task_events")
 }
 
@@ -1512,13 +1607,23 @@ model EncryptedSearchIndex {
   resourceId    String /// @encrypted // ID de la ressource liée (message, file, todo)
   encryptedBlob String     @db.Text /// @encrypted // { textContent, vector } chiffré en AES-GCM
   iv            String /// @encrypted // Vecteur d'initialisation pour AES-GCM
+  // Empreinte déterministe de resourceId, calculée par le serveur (prisma-field-encryption : SHA-256 de l'id en clair).
+  // `resourceId` est chiffré de façon non déterministe, donc inutilisable dans un `where` : on filtre sur l'empreinte
+  // (`where: { resourceId }` est réécrit en `resourceIdHash`). Elle sert à effacer l'entrée avec son message, quel que
+  // soit le chemin de suppression. Nul pour les entrées d'avant le lot R7 (script privacy:search-index-backfill).
+  // Le serveur lit déjà resourceId (clé serveur) : l'empreinte ne révèle rien de plus, le contenu reste E2EE.
+  resourceIdHash String? /// @encryption:hash(resourceId)
+  // Version de la clé du salon sous laquelle `encryptedBlob` est chiffré (guard.version). À la rotation du salon, les
+  // entrées de version inférieure (illisibles avec la nouvelle clé) sont supprimées ; nulle = entrée d'avant R7.
+  keyVersion     Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([workspaceId])
   @@index([userId])
-  @@index([resourceId])
+  @@index([threadId, resourceIdHash])
+  @@index([threadId, keyVersion])
   @@map("encrypted_search_indexes")
 }
 
@@ -1550,11 +1655,48 @@ model AiChatSession {
   orgId        String
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
+  // ---- Refonte Synco AI, mode runtime (synco_ai_runtime/docs/plan/07 §4, 08) ----
+  // `encryptionScheme` prend en plus la valeur 'conv-gcm1-v1' (clé de conversation CK, 03 §6.3).
+  // `status` prend en plus, en régime 'runtime' : 'queued' | 'running' | 'awaiting_key' |
+  // 'awaiting_user' | 'failed' | 'cancelled' (les valeurs historiques restent écrites par le régime server).
+
+  /// Régime explicite des conversations écrites après la refonte : 'client' | 'server' | 'runtime'.
+  /// null = conversation antérieure : régime déduit comme aujourd'hui (AIService.ts côté app).
+  regime          String?
+  /// Runtime qui pilote la conversation (régime 'runtime'). Pas de relation : la conversation
+  /// survit au désappairage (elle repasse en régime local, 01 §9).
+  runtimeId       String?
+  /// Révision de l'historique, +1 à chaque écriture du runtime (07 §4.3).
+  rev             Int       @default(0)
+  /// runtimeId détenteur du bail.
+  leaseHolder     String?
+  /// Jeton de clôture : +1 à chaque prise de bail (07 §4.1).
+  leaseEpoch      Int       @default(0)
+  leaseExpiresAt  DateTime?
+  /// Code d'erreur de 08 §6, jamais de texte.
+  lastErrorCode   String?
+  /// "<kind>:<ref>" tant que status = 'awaiting_key' (08 §2).
+  awaitingKey     String?
+  statusChangedAt DateTime?
+
+  convKeys       AiConversationKey[]
+  authorizations AiSessionAuthorization[]
+  inbox          AiChatInboxItem[]
+  events         AiChatSessionEvent[]
+  /// Plans d'action proposés dans cette conversation (L03g, 12 §13)
+  actionPlans    AiActionPlan[]
+  /// Fichiers texte envoyés par l'agent (L03j, 13 §4)
+  artifacts      AiChatArtifact[]
+  modelGrants    AiModelGrant[]
+  /// Artefacts déposés dans la conversation, orphelins compris ; ne redescend jamais (plafond de 20, 13 §4.2)
+  artifactCount  Int       @default(0)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([userId])
   @@index([orgId])
+  @@index([runtimeId, status])
   @@map("ai_chat_sessions")
 }
 
@@ -1578,6 +1720,537 @@ model AiSessionKey {
 
   @@unique([orgId, userId, version])
   @@map("ai_session_keys")
+}
+
+// ============================================
+// Synco AI Runtime (refonte Synco AI)
+// Spécification : synco_ai_runtime/docs/plan/07-modele-de-donnees.md (noms de champs normatifs).
+// Exclusivités (« un seul actif ») par colonnes @unique nullables, jamais par SQL brut.
+// ============================================
+
+// Runtime Synco AI auto-hébergé par le client et appairé à une org (docs/plan/01).
+// v1 : au plus un runtime actif par org (activeOrgId unique). Clés publiques non chiffrées en
+// base : publiques par nature, comparées telles quelles.
+model AiRuntime {
+  /// runtimeId : UUID v4 tiré par le runtime
+  id           String       @id
+  orgId        String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  /// = orgId tant que le runtime est actif, null une fois révoqué : unicité « un actif par org »
+  /// sans index partiel (PostgreSQL admet plusieurs NULL dans un index unique).
+  activeOrgId  String?      @unique
+
+  /// URL canonique (01 §3)
+  url          String
+  /// Ed25519, b64u 32 octets
+  sigPublicKey String
+  /// JWK-EC canonique
+  kexPublicKey String @db.Text
+  /// JWK-EC canonique
+  cskPublicKey String @db.Text
+  /// fprHex (01 §2.1)
+  fingerprint  String
+  /// Forme de 01 §6.2 (aucun secret)
+  certificate  Json
+  certSerial   Int    @default(1)
+
+  /// 'active' | 'revoked'
+  status          String    @default("active")
+  pairedById      String
+  pairedAt        DateTime  @default(now())
+  /// Premier POST /api/runtime/v1/register réussi
+  registeredAt    DateTime?
+  /// Flux de notifications (04 §6)
+  lastSeenAt      DateTime?
+  softwareVersion String?
+  revokedAt       DateTime?
+  /// null si désappairé par l'opérateur du runtime
+  revokedById     String?
+
+  delegations    AiRuntimeDelegation[]
+  authorizations AiSessionAuthorization[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orgId])
+  @@map("ai_runtimes")
+}
+
+// Délégation d'un utilisateur vers un runtime (docs/plan/03). Le contenu (wrap, signature,
+// entrées) est opaque pour l'API : elle ne peut ni le vérifier ni le fabriquer.
+// mandateSignature et wrapHash ne sont pas chiffrés : servis à tout membre de l'org (03 §10).
+model AiRuntimeDelegation {
+  /// delegationId : UUID v4 tiré par le client
+  id        String    @id
+  runtimeId String
+  runtime   AiRuntime @relation(fields: [runtimeId], references: [id], onDelete: Cascade)
+  orgId     String
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// v1 : 'org'
+  scope            String
+  /// iat
+  issuedAt         DateTime
+  /// exp
+  expiresAt        DateTime
+  /// Enveloppe de tête "srd1.…"
+  wrap             String   @db.Text /// @encrypted
+  /// ECDSA b64 (public par nature : servie aux membres, 03 §10)
+  mandateSignature String   @db.Text
+  /// b64u(SHA-256(wrap)), servi avec le mandat sans exposer wrap
+  wrapHash         String
+
+  /// 'active' | 'superseded' | 'revoked' | 'expired'
+  status        String    @default("active")
+  /// = "<userId>:<runtimeId>" tant que la délégation est active, sinon null.
+  activeKey     String?   @unique
+  revokedAt     DateTime?
+  /// 'user_revoked' | 'admin_revoked' | 'runtime_unpaired' | 'member_left' | 'superseded'
+  revokedReason String?
+  /// 'ok' | 'unusable' (04 §4.1, sans cause)
+  runtimeStatus String?
+
+  /// Mandat v2 (03 §4.1, L03g) : 1 | 2 ; une ligne existante vaut 1
+  mandateVersion  Int     @default(1)
+  /// 'plan' | 'auto', recopié du dépôt (signé dans le mandat v2). Sert au second verrou et aux
+  /// conditions `auto` de l'API (12 §10.4), jamais à la place du mandat côté runtime.
+  mode            String  @default("plan")
+  /// hex(SHA-256(SPKI)) de la clé RSA du propriétaire ; null en v1
+  ownerRsaSpkiHex String?
+  /// Purge RGPD (R1) : instant où l'enveloppe `wrap` d'une délégation close a été vidée. Null tant
+  /// qu'elle n'a pas été traitée (une délégation active n'est jamais traitée).
+  wrapPurgedAt    DateTime?
+
+  entries        AiRuntimeDelegationEntry[]
+  authorizations AiSessionAuthorization[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([runtimeId, status])
+  @@index([userId, orgId])
+  @@index([status, wrapPurgedAt])
+  @@map("ai_runtime_delegations")
+}
+
+model AiRuntimeDelegationEntry {
+  /// Aussi curseur de pagination (ordre de createdAt, id)
+  id           String              @id @default(cuid())
+  delegationId String
+  delegation   AiRuntimeDelegation @relation(fields: [delegationId], references: [id], onDelete: Cascade)
+  /// 'thread' | 'space' | 'conv' (03 §2)
+  kind         String
+  ref          String
+  version      Int
+  /// "sre1.…"
+  ciphertext   String              @db.Text /// @encrypted
+  /// 'client' | 'runtime'
+  writtenBy    String
+  createdAt    DateTime            @default(now())
+
+  @@unique([delegationId, kind, ref, version])
+  @@index([delegationId, createdAt])
+  @@map("ai_runtime_delegation_entries")
+}
+
+// Autorisation de session (docs/plan/04 §3) : le runtime agit pour CET utilisateur sur CETTE conversation.
+model AiSessionAuthorization {
+  /// authId
+  id              String              @id @default(uuid())
+  sessionId       String
+  session         AiChatSession       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// = sessionId tant que l'autorisation est active : une seule active par conversation.
+  activeSessionId String?             @unique
+  userId          String
+  orgId           String
+  runtimeId       String
+  runtime         AiRuntime           @relation(fields: [runtimeId], references: [id], onDelete: Cascade)
+  delegationId    String
+  delegation      AiRuntimeDelegation @relation(fields: [delegationId], references: [id], onDelete: Cascade)
+  /// = expiresAt de la délégation active, mis à jour au renouvellement
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  /// 'switched_to_local' | 'delegation_revoked' | 'runtime_unpaired' | 'member_left'
+  revokedReason   String?
+  createdAt       DateTime            @default(now())
+
+  @@index([runtimeId])
+  @@index([userId, orgId])
+  @@map("ai_session_authorizations")
+}
+
+// Clé de conversation CK (docs/plan/03 §6), scellée pour le propriétaire. Même forme que
+// AiSessionKey, contexte FC4 "aiconv:<sessionId>".
+model AiConversationKey {
+  id           String        @id @default(uuid())
+  sessionId    String
+  session      AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId       String
+  version      Int           @default(1)
+  /// RSA-OAEP-SHA256, b64
+  encryptedKey String        @db.Text /// @encrypted
+  /// FC4 §2 — voir ThreadKey
+  creatorId    String?
+  commitment   String?       @db.Text
+  signature    String?       @db.Text
+  createdAt    DateTime      @default(now())
+
+  /// L00h (14 §8.2) : null ou 1 = enveloppe FC4 sur `aiconv:<sessionId>`, 2 = sur `aiconv:<orgId>:<sessionId>`.
+  envelopeCtxVersion Int?
+
+  @@unique([sessionId, userId, version])
+  @@map("ai_conversation_keys")
+}
+
+// Rotation des clés de salon et d'espace (docs/plan/14 §4, §9) : rotation EXIGÉE, bail de l'appareil qui
+// renouvelle, une ligne par (kind, ref, fromVersion). Pas de @relation vers Thread / WorkSpace : les deux
+// `kind` partagent la table ; la suppression du salon ou de l'espace supprime ces lignes dans le même service.
+model E2eeKeyRotation {
+  id             String    @id @default(uuid())
+  /// 'thread' | 'space'
+  kind           String
+  ref            String
+  orgId          String
+  fromVersion    Int
+  /// member_removed | space_removed | member_left | account_deleted | manual
+  reason         String
+  requiredAt     DateTime  @default(now())
+  claimedBy      String?
+  claimEpoch     Int       @default(0)
+  claimExpiresAt DateTime?
+  completedAt    DateTime?
+
+  @@unique([kind, ref, fromVersion])
+  @@index([orgId, completedAt])
+  @@map("e2ee_key_rotations")
+}
+
+// Copies préparées par l'appareil qui renouvelle, invisibles jusqu'au commit (14 §4.4).
+model E2eeKeyRotationCopy {
+  rotationId   String
+  epoch        Int
+  userId       String
+  encryptedKey String @db.Text /// @encrypted
+
+  @@id([rotationId, userId])
+  @@map("e2ee_key_rotation_copies")
+}
+
+// Maillon `skc1` : K_{n-1} chiffrée sous K_n, jamais remplacé (14 §3.2). L'API ne peut ni l'ouvrir ni le vérifier.
+model E2eeKeyChainLink {
+  kind      String
+  ref       String
+  version   Int
+  chain     String
+  createdBy String?
+  createdAt DateTime @default(now())
+
+  @@id([kind, ref, version])
+  @@map("e2ee_key_chain_links")
+}
+
+// Messages et décisions destinés au worker (docs/plan/05 §6.2), durables.
+// Dépôt idempotent : createMany({ data, skipDuplicates: true }) sur la clé (sessionId, id).
+model AiChatInboxItem {
+  /// Id de l'élément (05 §6.2), unique par conversation
+  id         String
+  sessionId  String
+  session    AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// 'message' | 'confirm' | 'answer' | 'upload' | 'cancel'
+  kind       String
+  /// JSON de la trame sans v/t ; champs sensibles déjà en gcm1:
+  payload    String        @db.Text /// @encrypted
+  /// 'ws' (déposé par le runtime) | 'api' (déposé par le client)
+  source     String
+  createdAt  DateTime      @default(now())
+  consumedAt DateTime?
+
+  @@id([sessionId, id])
+  @@index([sessionId, consumedAt, createdAt])
+  @@map("ai_chat_inbox_items")
+}
+
+// Journal des transitions d'une conversation (bascules, statuts, baux), SANS contenu.
+model AiChatSessionEvent {
+  id        String        @id @default(cuid())
+  sessionId String
+  session   AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// 'switch_to_runtime' | 'switch_to_local' | 'status' | 'lease_taken' | 'lease_lost' | 'tool_unknown_outcome'
+  type      String
+  /// 'user' | 'runtime' | 'api'
+  actor     String
+  fromState String?
+  toState   String?
+  /// Code d'erreur ou raison
+  code      String?
+  createdAt DateTime      @default(now())
+
+  @@index([sessionId, createdAt])
+  /// Purge de rétention à 90 jours (runtimeMaintenance.ts, relecture L03d M5).
+  @@index([createdAt])
+  @@map("ai_chat_session_events")
+}
+
+/// Journal des enveloppes rt1 des salons créés par le runtime (00 §6 Q21, relecture L03d M4) : une ligne
+/// par réinitialisation (humain) et par nouvelle pose (runtime). Aucun contenu, aucune clé : identifiants
+/// et compte de ThreadKey seulement. Sans relation (le salon peut être supprimé, le journal reste lisible).
+model AiThreadEnvelopeEvent {
+  id           String   @id @default(cuid())
+  threadId     String
+  orgId        String
+  /// 'reset' | 'repose'
+  type         String
+  /// 'user' (réinitialisation) | 'runtime' (nouvelle pose)
+  actor        String
+  /// userId de l'auteur (reset) ou runtimeId (repose)
+  actorId      String
+  /// délégation signataire (repose) ; null pour un reset
+  delegationId String?
+  /// nombre de ThreadKey modifiées
+  keys         Int
+  createdAt    DateTime @default(now())
+
+  @@index([threadId, createdAt])
+  @@index([orgId, createdAt])
+  @@map("ai_thread_envelope_events")
+}
+
+// ============================================
+// Plans d'action de Synco AI (L03g ; synco_ai_runtime/docs/plan/07 §10, 12 §13)
+// Aucun contenu en clair : ni nom, ni argument, ni résumé. Catalogue RGPD : voir 07 §11 (R0).
+// ============================================
+
+model AiActionPlan {
+  /// planId : UUID v4 tiré par le worker
+  id             String        @id
+  sessionId      String
+  session        AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// propriétaire de la conversation
+  userId         String
+  orgId          String
+  /// appel propose_actions
+  toolCallId     String
+  /// autorisation et runtime sous lesquels le plan a été proposé : une action acceptée ne s'exécute que sous eux
+  /// (une nouvelle autorisation, après un retour en local, ne reprend jamais un ancien plan)
+  authId         String
+  runtimeId      String
+  /// 'proposed' | 'accepted' | 'executing' | 'done' | 'failed' | 'interrupted' | 'rejected' | 'stopped' | 'expired'
+  status         String
+  /// 1 à 100 (PC61)
+  actionCount    Int
+  /// { "<n>": "<hex SHA-256>" } de JCS({tool, args, argsRefs}) pour les seules actions server.call (PC47)
+  serverDigests  Json
+  /// phases d'appareil closes (plan_result:<k>), 12 §8.1
+  devicePhases   Int           @default(0)
+  /// phases d'agent closes (plan_agent_result:<k>)
+  agentPhases    Int           @default(0)
+  /// { "<k>": "gcm1:…" } : plan_agent_result:<k>, chiffré sous CK, jamais lu par l'API
+  agentResults   Json
+  createdAt      DateTime
+  expiresAt      DateTime
+  decidedAt      DateTime?
+  claimDeviceId  String?
+  /// numéro de la phase d'appareil réclamée
+  claimPhase     Int?
+  claimExpiresAt DateTime?
+  updatedAt      DateTime      @updatedAt
+  actions        AiActionPlanAction[]
+
+  @@index([sessionId, createdAt])
+  @@index([status, expiresAt])
+  @@index([status, claimExpiresAt])
+  @@map("ai_action_plans")
+}
+
+/// Une ligne par action (PC58 : transitions concurrentes sans perte).
+model AiActionPlanAction {
+  planId    String
+  plan      AiActionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  /// 1 à 100 (PC61)
+  n         Int
+  /// 'device' | 'agent'
+  executor  String
+  /// dépendances (= needs), 12 §8.1 ; 2 000 entrées au plus pour tout le plan (PC61)
+  after     Int[]
+  accepted  Boolean      @default(false)
+  /// 'pending' | 'executing' | 'done' | 'failed' | 'skipped' | 'unknown_outcome'
+  state     String       @default("pending")
+  /// { "id": "…", "spaceId"?: "…" } : lien objet créé <- action (12 §8.5) ; null à la clôture du plan (PC56)
+  output    Json?
+  /// Identifiant du fichier d'un envoi CDN ouvert sous cette action (12 §8.5) ; la sortie n'est écrite qu'à la finalisation. Effacé à la clôture.
+  pendingUploadId String?
+  /// L00j, PC94 : segment td1:… de la décision (12 §10.7) ; cible + empreinte salée du texte, aucun texte. Effacé à la clôture du plan, comme `output`.
+  textDeclaration String?
+  updatedAt DateTime     @updatedAt
+
+  @@id([planId, n])
+  @@index([planId, state])
+  @@map("ai_action_plan_actions")
+}
+
+/// Fichier texte remis par l'agent (L03j ; synco_ai_runtime/docs/plan/13 §4). Aucune colonne en clair hormis l'identifiant,
+/// la longueur du chiffré et la date : nom, extension, empreinte, contenu sont sous la clé de conversation.
+model AiChatArtifact {
+  pk         String        @id @default(cuid())
+  sessionId  String
+  session    AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// UUID v4 tiré par le worker ; unique dans la conversation seulement
+  artifactId String
+  /// gcm1: sous CK, 1 409 caractères au plus
+  meta       String        /// @encrypted
+  /// gcm1: sous CK, 349 569 caractères au plus
+  value      String        @db.Text /// @encrypted
+  /// longueur de `value` en caractères (pas la taille claire)
+  size       Int
+  createdAt  DateTime      @default(now())
+
+  @@unique([sessionId, artifactId])
+  @@index([sessionId, createdAt])
+  @@map("ai_chat_artifacts")
+}
+
+// ============================================
+// Mémoire durable de l'agent (L17-mem-api ; synco_ai_runtime/docs/plan/15 §4, 07 §12)
+// Aucun @relation vers Organization ni User (même choix que 07 §10) : effacement explicite au départ de l'org
+// (revokeOrgMembership), à la suppression du compte et de l'org, et purge à 1 an sans modification (catalogue ai.memory).
+// Texte, catégorie et conversation d'origine sont DANS le chiffré (gcm1 sous MK) ; `prisma db push` requis.
+// ============================================
+
+/// Clé de mémoire MK d'un utilisateur dans une org, scellée pour lui (FC4, contexte aimem:<orgId>:<userId>).
+/// « Tout effacer » supprime la ligne ; la suivante prend mkVersion + 1.
+model AiMemoryKey {
+  userId       String
+  orgId        String
+  /// version de MK, ≥ 1
+  mkVersion    Int
+  /// RSA-OAEP-SHA256, b64
+  encryptedKey String   @db.Text /// @encrypted
+  /// FC4 (memory-envelope.json) : obligatoires, signature vérifiée à l'écriture contre la clé de signature du compte
+  commitment   String
+  signature    String
+  createdAt    DateTime @default(now())
+
+  @@id([userId, orgId, mkVersion])
+  @@index([orgId])
+  @@map("ai_memory_keys")
+}
+
+/// Un souvenir : gcm1 sous MK, AAD aimem:<orgId>:<userId>:<id>:memory. Écrit par l'appareil seulement.
+model AiMemoryEntry {
+  /// UUID v4 tiré par l'appareil (il entre dans l'AAD)
+  id        String   @id @default(uuid())
+  userId    String
+  orgId     String
+  mkVersion Int
+  /// gcm1 sous MK, 2 Kio au plus
+  content   String   @db.Text /// @encrypted
+  /// longueur du clair (octets), pour l'affichage sans déchiffrer
+  length    Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  /// updatedAt + 365 j, repoussé par « Garder » (PC135)
+  expiresAt DateTime
+
+  @@index([userId, orgId])
+  @@index([expiresAt])
+  @@map("ai_memory_entries")
+}
+
+/// Plus haute version de MK déjà émise pour (utilisateur, org) : survit à « Tout effacer » (la ligne AiMemoryKey part,
+/// pas ce compteur), pour qu'une ancienne enveloppe ne soit jamais rejouée sous la même version. Aucun secret ici.
+/// Gardé au départ de l'org (une réinscription reprend à la version suivante, jamais une version déjà émise) ;
+/// effacé à la suppression du compte et de l'org.
+model AiMemoryCounter {
+  userId        String
+  orgId         String
+  lastMkVersion Int
+  updatedAt     DateTime @updatedAt
+
+  @@id([userId, orgId])
+  @@index([orgId])
+  @@map("ai_memory_counters")
+}
+
+/// Réglage du compte « Utiliser ma mémoire » (PC160), pour toutes les orgs de la personne. Aucune ligne = allumé.
+/// Éteint : l'entrée `memory` sort aussitôt des délégations actives, le runtime ne lit plus les souvenirs, l'appareil
+/// ne délègue plus `MK`. Pas de `@relation` (comme la mémoire) : effacé explicitement avec le compte.
+model AiMemoryPreference {
+  userId    String   @id
+  disabled  Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+
+  @@map("ai_memory_preferences")
+}
+
+// ============================================
+// Politiques d'org des fonctionnalités IA (L03h ; synco_ai_runtime/docs/plan/07 §10, 12 §11)
+// Aucun @relation vers Organization ni User (clés composées, comme les modèles de L03g) : les lignes d'un
+// membre sont supprimées à son départ (revokeOrgMembership), celles d'une org avec elle (routes de suppression).
+// Catalogue RGPD : src/privacy/catalog.ts (ai.policies, ai.policyEvents). `prisma db push` requis.
+// ============================================
+
+/// Une ligne par (org, fonctionnalité) ; absente = défaut (12 §11.1).
+model AiFeaturePolicy {
+  orgId     String
+  /// liste fermée (12 §11.1)
+  feature   String
+  /// 'all' | 'none' | 'list'
+  mode      String
+  updatedAt DateTime @updatedAt
+  updatedBy String
+
+  @@id([orgId, feature])
+  @@map("ai_feature_policies")
+}
+
+/// Membres autorisés quand mode = 'list' (au plus 1 000 par politique, PC30).
+model AiFeaturePolicyMember {
+  orgId   String
+  feature String
+  userId  String
+  addedAt DateTime @default(now())
+
+  @@id([orgId, feature, userId])
+  @@index([orgId, userId])
+  @@map("ai_feature_policy_members")
+}
+
+/// Activation par l'utilisateur lui-même (v1 : autonomous_mode).
+model AiFeatureOptIn {
+  orgId          String
+  userId         String
+  feature        String
+  enabledAt      DateTime
+  warningVersion Int
+
+  @@id([orgId, userId, feature])
+  @@index([orgId, feature])
+  @@map("ai_feature_opt_ins")
+}
+
+/// Journal (PC39) ; conservé 1 an, purge bornée (PC48, RGPD ; 07 §9 passe 9).
+model AiFeaturePolicyEvent {
+  id        String   @id @default(cuid())
+  orgId     String
+  feature   String
+  /// 'mode_changed' | 'member_added' | 'member_removed' | 'opt_in' | 'opt_out' | 'revoked' | 'provider_blocked' | 'provider_unblocked'
+  type      String
+  /// administrateur ou utilisateur
+  actorId   String
+  /// personne concernée
+  userId    String?
+  fromMode  String?
+  toMode    String?
+  /// 'mode_changed' qui quitte `list` : nombre de membres retirés de la liste vidée
+  removedCount Int?
+  createdAt DateTime @default(now())
+
+  @@index([orgId, feature, createdAt])
+  /// Purge à 1 an (PC48)
+  @@index([createdAt])
+  @@map("ai_feature_policy_events")
 }
 
 // ============================================
@@ -2259,8 +2932,8 @@ model SupportMessage {
   replyMessage SupportMessage?  @relation("SupportMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies      SupportMessage[] @relation("SupportMessageReplies")
 
-  content String  /// @encrypted
-  nonce   String  /// @encrypted
+  content String /// @encrypted
+  nonce   String /// @encrypted
   iv      String? /// @encrypted
 
   edited Boolean @default(false)
@@ -2306,11 +2979,11 @@ model SupportTicketEvent {
 }
 
 model SupportTag {
-  id        String   @id @default(cuid())
-  name      String   @unique
+  id        String             @id @default(cuid())
+  name      String             @unique
   color     String // #RRGGBB
   createdBy String
-  createdAt DateTime @default(now())
+  createdAt DateTime           @default(now())
   tickets   SupportTicketTag[]
 
   @@map("support_tags")
@@ -2324,4 +2997,387 @@ model SupportTicketTag {
 
   @@id([ticketId, tagId])
   @@map("support_ticket_tags")
+}
+
+/// Suivi des purges RGPD (R1, C2 §5) : UNE ligne par tâche (`jobId` = purgeJob du catalogue). Porte
+/// aussi le bail qui empêche deux instances de l'API de purger en même temps. Jamais de donnée
+/// personnelle ni de texte libre : `lastErrorCode` est un code machine.
+model PrivacyJobRun {
+  jobId               String    @id
+  /// Fin du bail ; une autre instance ne démarre qu'après cet instant.
+  leaseUntil          DateTime?
+  /// Identifiant aléatoire de l'instance qui tient le bail (sans lien avec une personne).
+  leaseHolder         String?
+  lastStartedAt       DateTime?
+  lastSuccessAt       DateTime?
+  lastDeleted         Int       @default(0)
+  lastErrorCode       String?
+  consecutiveFailures Int       @default(0)
+  /// Éléments échus restant après la dernière passe.
+  backlog             Int       @default(0)
+  /// Arriéré relevé par le passage de nuit (R3, alerte « l'arriéré augmente » de C2 §5).
+  backlogDayAgo       Int?
+  updatedAt           DateTime  @updatedAt
+
+  @@map("privacy_job_runs")
+}
+
+/// Durée de conservation réglée pour un type du catalogue (R1, C2 §5) : `orgId` nul = réglage global.
+/// Seuls les types `orgOverridable` du catalogue sont lus, et toujours dans leurs bornes.
+model PrivacyRetentionOverride {
+  id         String   @id @default(cuid())
+  dataTypeId String
+  orgId      String?
+  days       Int
+  setById    String
+  setAt      DateTime @default(now())
+  reason     String   @db.Text
+
+  @@unique([dataTypeId, orgId])
+  @@index([orgId])
+  @@map("privacy_retention_overrides")
+}
+
+/// Tombstone d'un compte effacé (R2, C2 §9 point 9 et §12) : SEULEMENT l'empreinte de l'identifiant
+/// (`privacy/subjectHash.ts`), aucune donnée en clair. Sert à rejouer les effacements après une
+/// restauration de sauvegarde (`bun run privacy:replay-tombstones`) et à la liste signée lue par le
+/// keyguard. Purgée 60 jours après `deletedAt` (catalogue `privacy.tombstones`).
+model DeletedSubject {
+  subjectHash String   @id
+  deletedAt   DateTime @default(now())
+
+  @@index([deletedAt])
+  @@map("deleted_subjects")
+}
+
+/// « Référent données » (R3, C2 §6 et Q5, PC67) : autorisation donnée par le super-admin pour les actions
+/// sensibles (fiche personne, effacement, durées, purge manuelle). Le super-admin l'a de droit. Sans clé
+/// étrangère, comme AdminGrant : retirée par la suppression du compte (`accountDeletion.ts`).
+model PrivacyGrant {
+  userId    String   @id
+  grantedBy String
+  grantedAt DateTime @default(now())
+
+  @@map("privacy_grants")
+}
+
+/// Journal des actions de l'équipe sur les données (R3, C2 §6) : qui, quoi, pourquoi. Jamais d'e-mail, d'IP ni
+/// de user-agent ; `subjectRef` est l'identifiant de la demande (« R-12 »), jamais la personne. 1 an, 3 ans
+/// pour les ouvertures de fiche (catalogue `privacy.adminLog`).
+model PrivacyAdminLog {
+  id         String   @id @default(cuid())
+  actorId    String
+  action     String
+  dataTypeId String?
+  orgId      String?
+  requestId  String?
+  subjectRef String?
+  reason     String?  @db.Text
+  count      Int?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([requestId])
+  @@index([action, createdAt])
+  @@map("privacy_admin_logs")
+}
+
+/// Taille estimée d'un type du catalogue (R3, C2 §5), mesurée chaque nuit : nombre de lignes × taille moyenne
+/// d'un échantillon, mesurée TELLE QUE STOCKÉE (chiffrée). Aucune valeur n'est gardée. Estimation (±30 %).
+model PrivacySizeSnapshot {
+  id             String    @id @default(cuid())
+  dataTypeId     String
+  rows           Int
+  avgRowBytes    Int
+  estimatedBytes BigInt
+  /// Lignes réellement mesurées pour la moyenne.
+  sampled        Int
+  /// Ancre la plus ancienne encore présente (base de « prochaine suppression »).
+  oldestAt       DateTime?
+  measuredAt     DateTime  @default(now())
+
+  @@index([dataTypeId, measuredAt])
+  @@index([measuredAt])
+  @@map("privacy_size_snapshots")
+}
+
+enum PrivacyRequestType {
+  ACCESS
+  PORTABILITY
+  ERASURE
+  RECTIFICATION
+  OPPOSITION
+  RESTRICTION
+}
+
+enum PrivacyRequestChannel {
+  APP
+  EMAIL
+  MAIL
+}
+
+enum PrivacyRequestStatus {
+  RECEIVED
+  IDENTITY_PENDING
+  IN_PROGRESS
+  BLOCKED
+  DONE
+  REFUSED
+}
+
+/// Demande d'une personne sur ses données (R4, C2 §10). Pas de note libre : `statusCode` et `extensionReason`
+/// sont des codes machine. Gardée 3 ans après la clôture comme preuve [À VALIDER PAR UN JURISTE].
+/// `subjectUserId` n'a pas de clé étrangère : la demande survit à l'effacement du compte.
+model PrivacyRequest {
+  id                 String                @id @default(cuid())
+  /// Numéro affiché « R-n ».
+  number             Int                   @unique @default(autoincrement())
+  type               PrivacyRequestType
+  channel            PrivacyRequestChannel
+  status             PrivacyRequestStatus  @default(RECEIVED)
+  statusCode         String?
+  subjectUserId      String?
+  /// Empreinte (SHA-256) de l'e-mail normalisé quand il ne correspond à aucun compte.
+  subjectEmailHash   String?
+  /// Adresse pour répondre quand il n'y a pas de compte.
+  contactEmail       String? /// @encrypted
+  receivedAt         DateTime              @default(now())
+  dueAt              DateTime
+  extendedDueAt      DateTime?
+  extensionReason    String?
+  closedAt           DateTime?
+  handledById        String?
+  /// Fiche personne ouverte jusqu'à cet instant (48 h), par `subjectAccessById`.
+  subjectAccessUntil DateTime?
+  subjectAccessById  String?
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+
+  @@index([subjectUserId])
+  @@index([status, dueAt])
+  @@index([closedAt])
+  @@map("privacy_requests")
+}
+
+enum PrivacyExportStatus {
+  PENDING
+  READY
+  FAILED
+}
+
+/// Export des données d'une personne (R4, C2 §9). Livré À LA PERSONNE seulement ; archive JSON chiffrée au repos
+/// (champ chiffré), effacée 7 jours après la création ou 24 h après le téléchargement. Part avec le compte.
+model PrivacyExport {
+  id           String              @id @default(cuid())
+  userId       String
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestId    String?
+  status       PrivacyExportStatus @default(PENDING)
+  archive      String?             @db.Text /// @encrypted
+  sizeBytes    Int?
+  errorCode    String?
+  createdAt    DateTime            @default(now())
+  readyAt      DateTime?
+  downloadedAt DateTime?
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@index([downloadedAt])
+  @@map("privacy_exports")
+}
+
+enum PrivacySizeStudyStatus {
+  RUNNING
+  DONE
+  CANCELED
+  FAILED
+}
+
+/// Étude de taille PRÉCISE lancée par un référent (PC125) : parcours par curseur de toutes les données, en tâche de
+/// fond, une seule à la fois (bail `PrivacyJobRun('privacy.sizeStudy')`), annulable. Ne garde que des TOTAUX par
+/// type (`results`) : jamais une valeur, jamais un identifiant de ligne.
+model PrivacySizeStudy {
+  id              String                 @id @default(cuid())
+  status          PrivacySizeStudyStatus @default(RUNNING)
+  startedById     String
+  startedAt       DateTime               @default(now())
+  finishedAt      DateTime?
+  heartbeatAt     DateTime               @default(now())
+  cancelRequested Boolean                @default(false)
+  /// Type en cours de mesure (identifiant du catalogue).
+  currentType     String?
+  typesDone       Int                    @default(0)
+  typesTotal      Int                    @default(0)
+  rowsMeasured    BigInt                 @default(0)
+  bytesMeasured   BigInt                 @default(0)
+  /// `{ "<dataTypeId>": { rows, bytes, exact } }`
+  results         Json?
+  errorCode       String?
+
+  @@index([startedAt])
+  @@map("privacy_size_studies")
+}
+
+// ---- L17-model+byok (synco_ai_runtime/docs/plan/07 §13 et §14, 15 §6.6 et §12) ----
+
+/// Fournisseur IA personnel d'un membre (PC138). Aucun @relation vers User ni Organization (07 §10) :
+/// effacé explicitement au départ de l'org, à la suppression du compte et de l'org.
+model AiPersonalProvider {
+  id             String    @id @default(cuid())
+  orgId          String
+  userId         String
+  /// 'openai' | 'mistral' | 'gemini' | 'custom' | 'gateway'
+  kind           String
+  label          String /// @encrypted
+  /// JSON { v: 1, modelId, lightModelId?, strongModelId?, endpointUrl?, gatewayUrl? } (cleanEntry)
+  config         String    @db.Text /// @encrypted
+  /// même chiffrement de champ que Organization.aiProviderKeys
+  apiKey         String?   @db.Text /// @encrypted
+  warningVersion Int
+  blockedAt      DateTime?
+  blockedBy      String?
+  /// autorisation retirée : inutilisable, apiKey effacée tout de suite (PC145)
+  withdrawnAt    DateTime?
+  /// retirée de la vue du membre alors qu'elle est bloquée : la ligne bloquée survit (sans clé) pour que le blocage tienne
+  hiddenAt       DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([orgId, userId])
+  @@index([orgId, kind, id])
+  @@index([withdrawnAt])
+  @@map("ai_personal_providers")
+}
+
+/// Accord de l'utilisateur pour qu'une sous-tâche parte vers un autre fournisseur ou modèle (PC140, PC151).
+/// Métadonnées seulement, aucun contenu. `once` et `conversation` partent avec la conversation (cascade).
+model AiModelGrant {
+  id         String         @id @default(uuid())
+  orgId      String
+  userId     String
+  /// null pour scope = 'always' (PC151) ; sinon conversation de l'accord
+  sessionId  String?
+  session    AiChatSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  provider   String
+  modelId    String
+  /// 'once' | 'conversation' | 'always'
+  scope      String
+  /// toolCallId de la carte request_model_access
+  toolCallId String
+  consumedAt DateTime?
+  createdAt  DateTime       @default(now())
+
+  @@index([sessionId])
+  @@index([orgId, userId, provider, modelId])
+  @@map("ai_model_grants")
+}
+
+// ============================================
+// Liens de téléchargement (vibe/features/DOWNLOAD_LINKS_FEATURE.md)
+// ============================================
+
+enum ShareLinkMode {
+  PUBLIC // l'URL complète suffit (secret dans le fragment)
+  PASSWORD // URL complète + mot de passe
+  USERS // comptes Synco choisis, aucun secret dans l'URL
+}
+
+/// Lien de téléchargement d'un fichier ou d'un dossier d'espace. Le serveur
+/// ne connaît jamais le secret du lien : il ne stocke que des chiffrés et
+/// l'empreinte de la preuve d'accès (authHash).
+model ShareLink {
+  id   String        @id // 16 octets aléatoires en base64url, tirés par le client
+  mode ShareLinkMode
+
+  orgId        String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdById  String
+  createdBy    User         @relation("ShareLinkCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  // Exactement un des deux.
+  fileId   String?
+  file     StoredFile? @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  folderId String?
+  folder   Folder?     @relation(fields: [folderId], references: [id], onDelete: Cascade)
+
+  // Espace dont la clé emballe wrappedSecret (S ‖ P) : les membres qui
+  // peuvent gérer le lien le réaffichent et le maintiennent.
+  workspaceId   String
+  keyVersion    Int
+  wrappedSecret String  @db.Text /// @encrypted
+  // SHA-256(AUTH_lien) en hex ; null pour USERS (accès par compte).
+  authHash      String?
+  // PBKDF2-SHA256 du mot de passe (PASSWORD seulement).
+  kdfSalt       String?
+  kdfIterations Int?
+
+  expiresAt     DateTime
+  maxDownloads  Int?
+  downloadCount Int       @default(0)
+  revokedAt     DateTime?
+  // Trop d'échecs de preuve d'accès : lien suspendu (§6.3).
+  suspendedAt   DateTime?
+  lastAccessAt  DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  items      ShareLinkItem[]
+  recipients ShareLinkRecipient[]
+
+  @@index([orgId])
+  @@index([createdById])
+  @@index([fileId])
+  @@index([folderId])
+  @@map("share_links")
+}
+
+model ShareLinkItem {
+  id         String     @id @default(uuid())
+  linkId     String
+  link       ShareLink  @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  fileId     String
+  file       StoredFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  // DEK du fichier sous KEK_lien ("l1:…"), liée au lien et au fichier.
+  wrappedDek String     @db.Text /// @encrypted
+  // { name, mime, size, path } sous KEK_lien.
+  sealedMeta String     @db.Text /// @encrypted
+  // Contenu remplacé depuis l'emballage : plus servi tant qu'il n'est pas
+  // ré-emballé (la DEK a changé).
+  stale      Boolean    @default(false)
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  @@unique([linkId, fileId])
+  @@index([fileId])
+  @@map("share_link_items")
+}
+
+model ShareLinkRecipient {
+  id             String    @id @default(uuid())
+  linkId         String
+  link           ShareLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // S sous la clé publique RSA-OAEP du destinataire (label lié au lien et à l'utilisateur).
+  wrappedSecret  String    @db.Text /// @encrypted
+  keyFingerprint String
+  createdAt      DateTime  @default(now())
+
+  @@unique([linkId, userId])
+  @@index([userId])
+  @@map("share_link_recipients")
+}
+
+/// Journal d'accès d'un lien. Pas de relation : il survit à la suppression du
+/// lien le temps de sa purge. Aucune adresse IP n'est conservée.
+model ShareLinkEvent {
+  id        String   @id @default(uuid())
+  linkId    String
+  type      String // OPEN | DOWNLOAD | AUTH_FAILED | SUSPENDED | REVOKED
+  itemId    String?
+  userId    String?
+  createdAt DateTime @default(now())
+
+  @@index([linkId, createdAt])
+  @@map("share_link_events")
 }

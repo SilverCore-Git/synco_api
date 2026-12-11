@@ -1,6 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { verifyPushTicket } from '../utils/pushTicket.js';
+import { markNotificationRead } from '../privacy/markRead.js';
+import { markReadData } from '../privacy/earlyDeletion.js';
 
 const router = Router();
 
@@ -81,7 +83,7 @@ router.post('/read/:notificationId', async (req: Request, res: Response): Promis
       : typeof data.dmUserId === 'string' ? { key: 'dmUserId', value: data.dmUserId }
       : null;
 
-    await prisma.notification.update({ where: { id: notification.id }, data: { isRead: true } });
+    await markNotificationRead(prisma, { id: notification.id, userId });
     if (conversation) {
       await prisma.notification.updateMany({
         where: {
@@ -90,7 +92,7 @@ router.post('/read/:notificationId', async (req: Request, res: Response): Promis
           type: { in: [...CONVERSATION_TYPES] },
           data: { path: [conversation.key], equals: conversation.value },
         },
-        data: { isRead: true },
+        data: markReadData(),
       });
     }
 

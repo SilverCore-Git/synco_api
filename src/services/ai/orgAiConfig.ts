@@ -1,24 +1,47 @@
-export const AI_PROVIDER_IDS = ['local', 'custom', 'gateway', 'openai', 'gemini', 'mistral'] as const;
+import { sanitizeToolPolicy } from './toolPolicyGuard.js';
+import { normalizeStoredRuntimePolicy, type StoredOrgRuntimePolicy } from '../aiRuntime/runtimePolicy.js';
+
+export const AI_PROVIDER_IDS = ['local', 'custom', 'gateway', 'openai', 'gemini', 'mistral', 'anthropic'] as const;
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number];
 export type ReasoningEffort = 'low' | 'medium' | 'high';
 
 // Providers dont la boucle d'agent tourne côté serveur (clé API stockée ici, tool-calling natif).
-export const SERVER_ORCHESTRATED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini']);
+export const SERVER_ORCHESTRATED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini', 'anthropic']);
 // Providers qui exigent une clé API stockée côté serveur.
-export const KEYED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini']);
+export const KEYED_PROVIDERS: ReadonlySet<AiProviderId> = new Set(['openai', 'mistral', 'gemini', 'anthropic']);
 
 export interface AiProviderEntry {
     enabled: boolean;
+    /** Palier `main` (15 §6.3) : le modèle habituel, obligatoire comme avant. */
     modelId?: string;
+    /** Palier `light` (facultatif ; absent = `main`). */
+    lightModelId?: string;
+    /** Palier `strong` (facultatif ; absent = `main`). */
+    strongModelId?: string;
     endpointUrl?: string;
     gatewayUrl?: string;
     hasApiKey?: boolean;
+}
+
+/** Types de fournisseur qu'un membre peut ajouter lui-même (15 §12.2) : jamais `local`, qui n'a rien à ajouter. */
+export const PERSONAL_PROVIDER_KINDS = ['openai', 'mistral', 'gemini', 'anthropic', 'custom', 'gateway'] as const;
+export type PersonalProviderKind = (typeof PERSONAL_PROVIDER_KINDS)[number];
+export const isPersonalProviderKind = (v: unknown): v is PersonalProviderKind =>
+    typeof v === 'string' && (PERSONAL_PROVIDER_KINDS as readonly string[]).includes(v);
+
+/** `aiConfig.personalProviders` : types permis par l'admin ; absent = tous (15 §12.2). */
+export interface PersonalProvidersConfig {
+    allowedKinds?: PersonalProviderKind[];
 }
 
 export interface NormalizedAiConfig {
     defaultProvider: AiProviderId;
     reasoningEffort: ReasoningEffort;
     providers: Partial<Record<AiProviderId, AiProviderEntry>>;
+    /** Politique du mode runtime (synco_ai_runtime/docs/plan/07 §6), forme de runtimePolicy.ts ; absente = désactivé. */
+    runtime?: StoredOrgRuntimePolicy;
+    /** Fournisseurs personnels (15 §12.2) ; absent = tous les types. Conservé comme `runtime`. */
+    personalProviders?: PersonalProvidersConfig;
 }
 
 export type ProviderKeys = Partial<Record<AiProviderId, string>>;
@@ -32,7 +55,11 @@ export const isProviderId = (v: unknown): v is AiProviderId =>
 export const isReasoningEffort = (v: unknown): v is ReasoningEffort =>
     v === 'low' || v === 'medium' || v === 'high';
 
-export class AiConfigError extends Error {}
+export class AiConfigError extends Error {
+    constructor(message: string, readonly code?: string) {
+        super(message);
+    }
+}
 
 /**
  * Le client envoie à la passerelle le jeton Keycloak de l'utilisateur et la clé de session IA :
@@ -46,19 +73,25 @@ export function canonicalGatewayUrl(raw: string): string | null {
     if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) return null;
     const allowed = (process.env.AI_GATEWAY_ALLOWED_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean);
     if (allowed.length && !allowed.includes(u.origin)) return null;
-    return u.origin + u.pathname.replace(/\/$/, '');
+    const canonical = u.origin + u.pathname.replace(/\/$/, '');
+    // Revendication `gw` des tickets sgt1 : ≤ 255 caractères (02 §4) ; refusée dès la configuration.
+    return canonical.length <= 255 ? canonical : null;
 }
 
 const str = (v: unknown, max = MAX_FIELD): string | undefined =>
     typeof v === 'string' && v.length > 0 ? v.slice(0, max) : undefined;
 
-const cleanEntry = (raw: any): AiProviderEntry => {
+export const cleanEntry = (raw: any): AiProviderEntry => {
     const entry: AiProviderEntry = { enabled: raw?.enabled === true };
     const modelId = str(raw?.modelId);
     const endpointUrl = str(raw?.endpointUrl);
     const rawGateway = str(raw?.gatewayUrl);
     const gatewayUrl = rawGateway && (canonicalGatewayUrl(rawGateway) ?? undefined);
+    const lightModelId = str(raw?.lightModelId);
+    const strongModelId = str(raw?.strongModelId);
     if (modelId) entry.modelId = modelId;
+    if (lightModelId) entry.lightModelId = lightModelId;
+    if (strongModelId) entry.strongModelId = strongModelId;
     if (endpointUrl) entry.endpointUrl = endpointUrl;
     if (gatewayUrl) entry.gatewayUrl = gatewayUrl;
     return entry;
@@ -67,6 +100,37 @@ const cleanEntry = (raw: any): AiProviderEntry => {
 const pickDefault = (providers: NormalizedAiConfig['providers'], wanted: unknown): AiProviderId => {
     if (isProviderId(wanted) && providers[wanted]?.enabled) return wanted;
     return AI_PROVIDER_IDS.find(id => providers[id]?.enabled) ?? 'local';
+};
+
+/**
+ * Lecture tolérante de `personalProviders` : types inconnus ignorés ; objet absent = pas de restriction ;
+ * `allowedKinds` PRÉSENT mais illisible (pas un tableau) = aucun type (jamais « tout permis » sur une valeur corrompue).
+ */
+export function normalizePersonalProviders(raw: unknown): PersonalProvidersConfig | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const kinds = (raw as { allowedKinds?: unknown }).allowedKinds;
+    if (kinds === undefined) return undefined;
+    if (!Array.isArray(kinds)) return { allowedKinds: [] };
+    const allowedKinds = [...new Set(kinds.filter(isPersonalProviderKind))];
+    return { allowedKinds };
+}
+
+/** Types qu'un membre peut ajouter dans cette org (absent = tous). */
+export const allowedPersonalKinds = (cfg: NormalizedAiConfig): readonly PersonalProviderKind[] =>
+    cfg.personalProviders?.allowedKinds ?? PERSONAL_PROVIDER_KINDS;
+
+export type ModelTier = 'light' | 'main' | 'strong';
+
+/** Modèles des trois paliers d'une entrée : `light` et `strong` absents valent `main` (15 §6.3). */
+export function tierModels(entry: Pick<AiProviderEntry, 'modelId' | 'lightModelId' | 'strongModelId'> | undefined): Record<ModelTier, string | undefined> {
+    const main = entry?.modelId;
+    return { light: entry?.lightModelId ?? main, main, strong: entry?.strongModelId ?? main };
+}
+
+/** Ensemble des modèles autorisés d'une entrée (dédoublonné), jamais un nom hors liste de l'admin. */
+export const allowedModelIds = (entry: AiProviderEntry | undefined): string[] => {
+    const t = tierModels(entry);
+    return [...new Set([t.light, t.main, t.strong].filter((m): m is string => !!m))];
 };
 
 /** true si la config stockée est encore au format historique (un seul provider, une seule clé). */
@@ -80,21 +144,30 @@ export const isLegacyAiConfig = (raw: any): boolean =>
  */
 export function normalizeAiConfig(raw: any): NormalizedAiConfig {
     const reasoningEffort: ReasoningEffort = isReasoningEffort(raw?.reasoningEffort) ? raw.reasoningEffort : 'medium';
+    // La sous-clé `runtime` (L02) est conservée quel que soit le format, sinon elle serait perdue
+    // au premier enregistrement de la config.
+    const runtime = normalizeStoredRuntimePolicy(raw?.runtime);
+    const personalProviders = normalizePersonalProviders(raw?.personalProviders);
+    const withRuntime = (cfg: NormalizedAiConfig): NormalizedAiConfig => ({
+        ...cfg,
+        ...(runtime && { runtime }),
+        ...(personalProviders && { personalProviders }),
+    });
 
     if (isLegacyAiConfig(raw)) {
         const provider: AiProviderId = isProviderId(raw?.provider) ? raw.provider : 'local';
-        return {
+        return withRuntime({
             defaultProvider: provider,
             reasoningEffort,
             providers: { [provider]: { ...cleanEntry({ ...raw, enabled: true }), enabled: true } },
-        };
+        });
     }
 
     const providers: NormalizedAiConfig['providers'] = {};
     for (const id of AI_PROVIDER_IDS) {
         if (raw.providers[id] && typeof raw.providers[id] === 'object') providers[id] = cleanEntry(raw.providers[id]);
     }
-    return { defaultProvider: pickDefault(providers, raw.defaultProvider), reasoningEffort, providers };
+    return withRuntime({ defaultProvider: pickDefault(providers, raw.defaultProvider), reasoningEffort, providers });
 }
 
 /** Clés API présentes dans un payload entrant (v2 ou historique). null = suppression explicite. */
@@ -142,6 +215,8 @@ export function getProviderApiKey(
 }
 
 export interface AiConfigUpdate {
+    /** Configuration normalisée écrite : sert à effacer les accords `always` devenus caducs (PC151), dans la même transaction. */
+    normalized: NormalizedAiConfig;
     /** Valeur à écrire dans activeModules.aiConfig (v2 + champs à plat du provider par défaut). */
     storedConfig: Record<string, unknown>;
     /** Nouveau contenu de aiProviderKeys (JSON chiffré par prisma-field-encryption). */
@@ -165,6 +240,8 @@ const toStored = (cfg: NormalizedAiConfig, keys: ProviderKeys): Record<string, u
         ...(def?.endpointUrl && { endpointUrl: def.endpointUrl }),
         ...(def?.gatewayUrl && { gatewayUrl: def.gatewayUrl }),
         hasApiKey: !!keys[cfg.defaultProvider],
+        ...(cfg.runtime && { runtime: cfg.runtime }),
+        ...(cfg.personalProviders && { personalProviders: cfg.personalProviders }),
     };
 };
 
@@ -177,8 +254,34 @@ export function applyAiConfigUpdate(
         const g = str(entry?.gatewayUrl);
         if (g && !canonicalGatewayUrl(g)) throw new AiConfigError("URL de passerelle IA refusée (HTTPS requis, origine autorisée, sans identifiants ni paramètres).");
     }
-    const cfg = normalizeAiConfig(incoming);
+    let cfg = normalizeAiConfig(incoming);
+    // L'org peut durcir un outil mais pas assouplir un outil sensible en `auto` (PC42, PC86, 12 §4.1) ; un nom
+    // inconnu en `auto` est retiré plutôt que de refuser toute la requête.
+    if (cfg.runtime) {
+        const checked = sanitizeToolPolicy(cfg.runtime.toolPolicy);
+        if (checked.sensitiveAuto.length > 0) {
+            throw new AiConfigError(
+                `Politique « auto » refusée pour un outil sensible : ${checked.sensitiveAuto.slice(0, 5).join(', ')}. Choisissez « ask » ou « deny ».`,
+                'tool_policy_sensitive_auto',
+            );
+        }
+        cfg = { ...cfg, runtime: { ...cfg.runtime, toolPolicy: checked.policy } };
+    }
     const keys = parseProviderKeys(current.aiProviderKeys);
+
+    // Un client qui ne connaît pas encore le mode runtime renvoie aiConfig sans `runtime` : on garde
+    // la politique stockée. Seul `runtime: null` explicite la supprime (mode runtime désactivé).
+    if (incoming?.runtime === undefined && !cfg.runtime) {
+        const storedRuntime = normalizeStoredRuntimePolicy(current.activeModulesAiConfig?.runtime);
+        if (storedRuntime) cfg = { ...cfg, runtime: storedRuntime };
+    }
+
+    // Même règle pour `personalProviders` (15 §12.2) : un client ancien qui renvoie aiConfig sans le champ ne
+    // l'efface pas ; seul `personalProviders: null` explicite le retire.
+    if (incoming?.personalProviders === undefined && !cfg.personalProviders) {
+        const stored = normalizePersonalProviders(current.activeModulesAiConfig?.personalProviders);
+        if (stored) cfg = { ...cfg, personalProviders: stored };
+    }
 
     if (isLegacyAiConfig(current.activeModulesAiConfig) && current.aiApiKey) {
         const legacy = normalizeAiConfig(current.activeModulesAiConfig).defaultProvider;
@@ -194,6 +297,7 @@ export function applyAiConfigUpdate(
     // Les providers absents du payload gardent aussi leur clé.
 
     return {
+        normalized: cfg,
         storedConfig: toStored(cfg, keys),
         providerKeysJson: Object.keys(keys).length ? JSON.stringify(keys) : null,
     };

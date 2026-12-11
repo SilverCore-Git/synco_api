@@ -5,7 +5,10 @@ import { appDomain } from './emailLayout.js';
 import { buildNotificationEmail, type NotificationEmailDetail, type NotificationEmailKind } from './emailTemplates.js';
 import { prisma } from '../lib/prisma.js';
 import { signPushTicket } from '../utils/pushTicket.js';
-import type { Notification } from '@prisma/client';
+import type { Notification, NotificationType } from '@prisma/client';
+import { markNotificationRead } from '../privacy/markRead.js';
+import { markReadData } from '../privacy/earlyDeletion.js';
+import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 /**
  * Types e-mailés en mode « mentions » (le défaut) : on est explicitement
@@ -34,7 +37,56 @@ export type EmailMode = 'all' | 'mentions';
  */
 export type MuteMap = Record<string, string | null>;
 
+/**
+ * Catégorie « Agent IA » (PC25) : un interrupteur par cas de notification de l'agent. Tout est actif par défaut ;
+ * `enabled: false` coupe la catégorie entière. Pilote la notification (centre, push, bulle) de Synco AI.
+ */
+export interface AgentNotificationPrefs {
+  enabled: boolean;
+  /** AI_AWAITING_USER */
+  question: boolean;
+  /** AI_AWAITING_CONFIRMATION */
+  plan: boolean;
+  /** AI_AWAITING_KEY */
+  missingKey: boolean;
+  /** AI_TURN_DONE */
+  done: boolean;
+  /** AI_FAILED */
+  failed: boolean;
+}
+
+export type AgentNotificationCase = Exclude<keyof AgentNotificationPrefs, 'enabled'>;
+
+/** Type de notification de l'agent → cas. AI_AUTONOMY_WITHDRAWN (décision d'org) n'y figure pas : toujours envoyée. */
+const AGENT_CASE_BY_TYPE: Record<string, AgentNotificationCase> = {
+  AI_AWAITING_USER: 'question',
+  AI_AWAITING_CONFIRMATION: 'plan',
+  AI_AWAITING_KEY: 'missingKey',
+  AI_TURN_DONE: 'done',
+  AI_FAILED: 'failed',
+};
+
+export function parseAgentNotificationPrefs(raw: unknown): AgentNotificationPrefs {
+  const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  return {
+    enabled: p.enabled !== false,
+    question: p.question !== false,
+    plan: p.plan !== false,
+    missingKey: p.missingKey !== false,
+    done: p.done !== false,
+    failed: p.failed !== false,
+  };
+}
+
+/** Faut-il notifier ce type de l'agent à cet utilisateur ? Un type hors catégorie (retrait d'autonomie) passe toujours. */
+export function isAgentNotificationEnabled(prefs: NotificationPrefs, type: string): boolean {
+  const c = AGENT_CASE_BY_TYPE[type];
+  if (!c) return true;
+  return prefs.agent.enabled && prefs.agent[c];
+}
+
 export interface NotificationPrefs {
+  agent: AgentNotificationPrefs;
   push: boolean;
   email: boolean;
   sound: boolean;
@@ -59,6 +111,7 @@ function parseMuteMap(raw: unknown, now: number): MuteMap {
 export function parseNotificationPrefs(raw: unknown, now: number = Date.now()): NotificationPrefs {
   const p: any = raw && typeof raw === 'object' ? raw : {};
   return {
+    agent: parseAgentNotificationPrefs(p.agent),
     push: p.push !== false,
     email: p.email !== false,
     sound: p.sound !== false,
@@ -308,8 +361,8 @@ export async function sendPushNotification(
   // serveur. Ce champ part directement dans la notification système (image
   // FCM) sans jamais passer par un <img> que la victime choisirait d'ouvrir
   // — le simple affichage de la notification suffit à révéler son IP à
-  // l'expéditeur. Seules les URLs du CDN Synco sont acceptées ici ; le
-  // commentaire ci-dessous conserve le fallback existant (audit QW7).
+  // l'expéditeur. Seules les URLs du CDN Synco sont acceptées ici (audit QW7) ;
+  // sans photo de confiance, aucune image n'est envoyée (voir senderImage).
   const CDN_URL = process.env.CDN_URL;
   const isTrustedAvatar = (url: string | undefined): url is string => {
     if (!url || !CDN_URL) return false;
@@ -318,17 +371,12 @@ export async function sendPushNotification(
     } catch { return false; }
   };
 
-  // Même repli que partout côté client (ChatUserBtn.vue, Notifications.vue,
-  // ...) quand l'utilisateur n'a pas de photo de profil : des initiales
-  // générées plutôt que rien — sauf que là, l'image part directement chez
-  // Google/Apple, donc pas de <img @error> pour rattraper un avatarUrl vide.
-  // Pas limité à isMessage : MISSED_CALL/MISSED_MEET/WORKSPACE_ADDED (et tout
-  // futur type) portent eux aussi metadata.senderName/senderAvatar — sans
-  // quoi ces push-là retombaient sur l'icône générique de l'app au lieu de
-  // l'avatar de l'appelant/expéditeur.
-  const senderImage = isTrustedAvatar(metadata.senderAvatar) ? metadata.senderAvatar : (metadata.senderName
-    ? `https://ui-avatars.com/api/?name=${encodeURIComponent(metadata.senderName)}&background=128a60&color=fff`
-    : undefined);
+  // Photo de l'expéditeur seulement si elle est servie par le CDN Synco. Sans photo, aucune image : le nom de
+  // l'expéditeur ne part jamais vers un service tiers d'initiales (ui-avatars.com, retiré au lot R7) ; sur Android
+  // l'app dessine elle-même les initiales (avatarUrl ci-dessus), sur iOS la notification garde l'icône de l'app.
+  // Pas limité à isMessage : MISSED_CALL/MISSED_MEET/WORKSPACE_ADDED (et tout futur type) portent eux aussi
+  // metadata.senderName/senderAvatar.
+  const senderImage = isTrustedAvatar(metadata.senderAvatar) ? metadata.senderAvatar : undefined;
 
   // L'app mobile ouvre la notification au tap (nativePush.ts, synco_app) : elle a besoin de son id
   // (marquer comme lue) et de son type (route à suivre), en plus de data.route.
@@ -345,8 +393,8 @@ export async function sendPushNotification(
     data: pushData,
     badge: 1,
     sound: prefs.sound ? 'default' : undefined,
-    // Affiche l'avatar de l'expéditeur (ou ses initiales à défaut) sur la
-    // notification desktop/web au lieu de l'icône générique de l'app — c'est
+    // Affiche la photo de l'expéditeur (CDN Synco seulement) sur la notification desktop/web. Sans photo, aucune
+    // image : la notification garde l'icône de l'app (plus d'initiales générées par un tiers, lot R7). C'est
     // ce champ que le service worker (firebase-messaging-sw.js) lit pour le
     // champ `image`. Pas d'équivalent envoyé à APNS : une image riche y
     // exige une Notification Service Extension côté app iOS, absente de ce
@@ -435,14 +483,7 @@ export async function markNotificationAsRead(
   userId: string
 ): Promise<boolean> {
   try {
-    await prisma.notification.update({
-      where: {
-        id: notificationId,
-        userId
-      },
-      data: { isRead: true }
-    });
-    return true;
+    return await markNotificationRead(prisma, { id: notificationId, userId });
   } catch (error) {
     console.error('Error marking notification as read:', error);
     return false;
@@ -458,7 +499,198 @@ export async function markAllNotificationsAsRead(userId: string): Promise<number
       userId,
       isRead: false
     },
-    data: { isRead: true }
+    data: markReadData()
   });
   return result.count;
+}
+
+// ============================================
+// Gestes personnels sur ses propres notifications (routes, sockets et outils de l'agent)
+// ============================================
+
+/** Clés de `Notification.data` qui désignent le contexte d'une notification (marquer lu par salon, MP, ticket). */
+export type NotificationContextKey = 'threadId' | 'dmUserId' | 'ticketId';
+
+/** Plafond d'une page de notifications, côté route comme côté outil. */
+export const NOTIFICATIONS_PAGE_MAX = 100;
+
+export interface ListNotificationsInput {
+  read?: boolean;
+  type?: NotificationType;
+  limit: number;
+  offset: number;
+}
+
+/** Liste paginée de SES notifications (GET /api/notifications) : la page, le total filtré et le compteur de non lues. */
+export async function listUserNotifications(userId: string, input: ListNotificationsInput) {
+  const where: { userId: string; isRead?: boolean; type?: NotificationType } = { userId };
+  if (input.read !== undefined) where.isRead = input.read;
+  if (input.type) where.type = input.type;
+
+  const [notifications, total, unreadCount] = await Promise.all([
+    prisma.notification.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: input.limit,
+      skip: input.offset,
+      include: { sender: { select: { id: true, email: true } } }
+    }),
+    prisma.notification.count({ where }),
+    prisma.notification.count({ where: { userId, isRead: false } })
+  ]);
+  return { notifications, total, unreadCount };
+}
+
+/** Marque lues celles de ses notifications non lues dont `data[key]` vaut `value` ; renvoie le nombre. */
+export async function markNotificationsReadByContext(userId: string, key: NotificationContextKey, value: string): Promise<number> {
+  // Le payload d'un socket n'est pas typé à l'exécution : seul un id texte désigne un contexte.
+  if (typeof value !== 'string' || !value) return 0;
+  const { count } = await prisma.notification.updateMany({
+    where: { userId, isRead: false, data: { path: [key], equals: value } },
+    data: markReadData()
+  });
+  return count;
+}
+
+/**
+ * Marque lues celles de ses notifications dont l'id figure dans `ids`. Les ids inconnus ou d'un autre
+ * utilisateur sont ignorés ; renvoie le nombre de notifications à soi parmi les ids (déjà lues comprises).
+ */
+export async function markOwnNotificationsRead(userId: string, ids: string[]): Promise<number> {
+  const unique = Array.from(new Set(ids));
+  const owned = await prisma.notification.count({ where: { userId, id: { in: unique } } });
+  if (owned === 0) return 0;
+  // readAt est l'ancre de purge (PC68) : on ne touche qu'aux non lues.
+  await prisma.notification.updateMany({ where: { userId, id: { in: unique }, isRead: false }, data: markReadData() });
+  return owned;
+}
+
+/** Supprime UNE de ses notifications ; faux si elle n'existe pas ou n'est pas à soi. */
+export async function deleteOwnNotification(userId: string, id: string): Promise<boolean> {
+  const { count } = await prisma.notification.deleteMany({ where: { id, userId } });
+  return count > 0;
+}
+
+// Garde-fou contre un JSON de préférences qui gonflerait sans fin.
+export const MAX_MUTED_PER_KIND = 500;
+
+export interface MuteChange {
+  kind: 'thread' | 'space';
+  id: string;
+  muted: boolean;
+  /** Fin de la sourdine ; null = jusqu'à réactivation. Ignoré quand `muted` est faux. */
+  until: Date | null;
+}
+
+/**
+ * Applique des changements de sourdine à ses préférences (PUT /api/notifications/mutes) : on part de l'état en
+ * base, sans que le client ait à renvoyer toute la liste qu'un autre appareil a pu modifier entre-temps.
+ * La vérification que les salons et espaces existent et sont accessibles revient à l'appelant.
+ */
+export async function applyMutes(userId: string, changes: MuteChange[]): Promise<ServiceResult<{ notificationPreferences: unknown }>> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { notificationPreferences: true } });
+  if (!user) return fail(404, 'User not found');
+
+  const raw = typeof user.notificationPreferences === 'object' && user.notificationPreferences
+    ? user.notificationPreferences as Record<string, unknown>
+    : {};
+  const prefs = parseNotificationPrefs(raw, Date.now());
+  // parseNotificationPrefs a déjà écarté les mutes échus : les réécrire tels quels les purge au passage.
+  const maps = { thread: { ...prefs.mutedThreads }, space: { ...prefs.mutedSpaces } };
+
+  for (const change of changes) {
+    const current = maps[change.kind];
+    delete current[change.id];
+    if (change.muted) {
+      if (Object.keys(current).length >= MAX_MUTED_PER_KIND) return fail(400, 'Too many muted items');
+      current[change.id] = change.until ? change.until.toISOString() : null;
+    }
+  }
+
+  const updated = await prisma.user.update({
+    where: { id: userId },
+    data: { notificationPreferences: { ...raw, mutedThreads: maps.thread, mutedSpaces: maps.space } },
+    select: { notificationPreferences: true }
+  });
+  return ok({ notificationPreferences: updated.notificationPreferences });
+}
+
+/** Rappels à soi créés par l'agent, par heure et par utilisateur (chacun déclenche un push). */
+export const SELF_REMINDERS_PER_HOUR = 20;
+export const SELF_REMINDER_SOURCE = 'synco_ai';
+/** Préfixe fixe du titre : un rappel de l'agent ne peut pas se faire passer pour une notification du système ou d'un tiers. */
+export const SELF_REMINDER_PREFIX = 'Rappel Synco AI : ';
+const SELF_REMINDER_WINDOW_MS = 60 * 60 * 1000;
+const LINK_REMOVED = '[lien retiré]';
+
+/** Texte destiné à l'affichage : sans caractères de contrôle ni de direction/largeur nulle, espaces ramenés à un. */
+export function cleanDisplayText(text: string): string {
+  return text
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Remplace URL, adresses « www. » et noms de domaine (« exemple.fr/x ») : un push n'est pas un moyen d'envoyer un lien. */
+export function neutralizeLinks(text: string): string {
+  return text
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s,;)>"']*/gi, LINK_REMOVED)
+    .replace(/\bwww\.[^\s,;)>"']*/gi, LINK_REMOVED)
+    .replace(/(?<![\w@.-])(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?::\d+)?(?:\/[^\s,;)>"']*)?/gu, LINK_REMOVED);
+}
+
+const cleanReminderText = (text: string): string => cleanDisplayText(neutralizeLinks(cleanDisplayText(text)));
+
+/**
+ * Crée une notification pour soi-même (rappel) et envoie le push à ses appareils. Jamais d'e-mail, jamais à un
+ * autre utilisateur. Plafond par heure tenu par un compteur propre (dans les préférences), que la suppression de
+ * la notification n'efface pas, et vérifié puis incrémenté dans une même transaction sérialisable : deux appels
+ * simultanés ne passent pas tous les deux sous le plafond (le perdant reçoit 429).
+ */
+export async function createSelfReminder(
+  userId: string,
+  input: { title: string; body?: string },
+  now: Date = new Date()
+): Promise<ServiceResult<Notification>> {
+  const title = cleanReminderText(input.title);
+  if (!title || title === LINK_REMOVED) return fail(400, 'Titre invalide.');
+  const fullTitle = (SELF_REMINDER_PREFIX + title).slice(0, 200);
+  const body = cleanReminderText(input.body ?? '') || title;
+
+  let notification: Notification;
+  try {
+    const created = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({ where: { id: userId }, select: { notificationPreferences: true } });
+      if (!user) return null;
+      const raw = typeof user.notificationPreferences === 'object' && user.notificationPreferences
+        ? user.notificationPreferences as Record<string, unknown>
+        : {};
+      const prev = (raw.selfReminders ?? {}) as { windowStart?: unknown; count?: unknown };
+      const start = typeof prev.windowStart === 'string' ? Date.parse(prev.windowStart) : NaN;
+      const inWindow = Number.isFinite(start) && now.getTime() - start < SELF_REMINDER_WINDOW_MS && now.getTime() >= start;
+      const count = inWindow && typeof prev.count === 'number' ? prev.count : 0;
+      if (count >= SELF_REMINDERS_PER_HOUR) return 'limit' as const;
+      const windowStart = inWindow ? new Date(start).toISOString() : now.toISOString();
+      await tx.user.update({
+        where: { id: userId },
+        data: { notificationPreferences: { ...raw, selfReminders: { windowStart, count: count + 1 } } },
+      });
+      return tx.notification.create({
+        data: { userId, senderId: userId, type: 'CUSTOM', title: fullTitle, body, metadata: { source: SELF_REMINDER_SOURCE } }
+      });
+    }, { isolationLevel: 'Serializable' });
+    if (created === null) return fail(404, 'User not found');
+    if (created === 'limit') return fail(429, 'Trop de rappels créés, réessayez plus tard.');
+    notification = created;
+  } catch (error) {
+    // Conflit de sérialisation : une autre création est en cours pour ce compte.
+    if (typeof error === 'object' && error && (error as { code?: unknown }).code === 'P2034') {
+      return fail(429, 'Trop de rappels créés, réessayez plus tard.');
+    }
+    throw error;
+  }
+  sendPushNotification(userId, notification).catch(error => {
+    console.error('Failed to send push notification:', error);
+  });
+  return ok(notification);
 }

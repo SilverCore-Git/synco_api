@@ -4,6 +4,8 @@
   "description": "REST API for SilverTeams - Secure Collaboration Platform",
   "type": "module",
   "scripts": {
+    "setup": "git config core.hooksPath .githooks",
+    "check:secrets": "node scripts/check-secrets.mjs --all",
     "prisma:migrate": "prisma migrate dev",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
@@ -14,7 +16,12 @@
     "build": "bun build ./src/index.ts --outdir ./dist --minify --sourcemap=external --target=node --format=esm",
     "start": "bun dist/index.js",
     "test": "bun test",
-    "email:preview": "bun scripts/email-preview.ts"
+    "ai:prompt": "bun src/ai/prompt/generate.ts",
+    "email:preview": "bun scripts/email-preview.ts",
+    "privacy:page": "bun scripts/privacy-page.ts",
+    "privacy:search-index-backfill": "bun scripts/privacy-search-index-backfill.ts",
+    "privacy:replay-tombstones": "bun scripts/privacy-replay-tombstones.ts",
+    "privacy:tombstones-keygen": "bun scripts/privacy-tombstones-keygen.ts"
   },
   "keywords": [
     "api",
@@ -57,6 +64,7 @@
     "peer": "^1.0.2",
     "prisma-field-encryption": "^1.6.0",
     "socket.io": "^4.8.4",
+    "ws": "8.21.3",
     "zod": "^4.3.6"
   },
   "overrides": {
@@ -81,6 +89,7 @@
     "@types/morgan": "^1.9.10",
     "@types/node": "^25.3.0",
     "@types/nodemailer": "^8.0.1",
+    "@types/ws": "8.18.1",
     "prisma": "6.19.3",
     "ts-node": "^10.9.2",
     "typescript": "^6.0.3"

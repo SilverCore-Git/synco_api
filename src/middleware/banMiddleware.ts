@@ -25,6 +25,13 @@ export const banMiddleware = async (req: Request, res: Response, next: NextFunct
     try {
         const state = await getBanState(userId);
 
+        // Jeton d'accès encore valide quelques minutes après la suppression
+        // du compte : il ne doit plus rien permettre.
+        if (state.deleted) {
+            res.status(401).json({ error: 'Ce compte a été supprimé.', code: 'ACCOUNT_DELETED' });
+            return;
+        }
+
         if (!state.banned) {
             next();
             return;

@@ -327,10 +327,11 @@ router.post('/:orgId/agenda/events/:eventId/reminders', checkAgendaEnabled, asyn
 // DELETE /:orgId/agenda/events/:eventId/reminders/:reminderId
 router.delete('/:orgId/agenda/events/:eventId/reminders/:reminderId', checkAgendaEnabled, async (req: Request, res: Response) => {
     try {
+        const orgId = String(req.params.orgId);
         const eventId = String(req.params.eventId);
         const reminderId = String(req.params.reminderId);
         const userId = req.user!.sub;
-        const result = await removeReminder(userId, eventId, reminderId);
+        const result = await removeReminder(userId, orgId, eventId, reminderId);
         handleResult(res, result, 200, ({ reminderId }) => ({ success: true, reminderId }));
     } catch (error) {
         console.error('[DELETE /agenda/events/:eventId/reminders/:reminderId]', error);

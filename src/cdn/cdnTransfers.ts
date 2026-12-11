@@ -9,6 +9,8 @@ import { emitFileEvent } from './fileEvents.js';
 import { fileManager, toFileResponse } from './FileManager.js';
 import { openTransferWithQuota } from './storageQuota.js';
 import { resolveUploadTarget, type UploadTargetInput } from './uploadTarget.js';
+import { guardSpaceWriteTx, guardThreadWriteTx, type TxClient, type WriteGuard } from '@/services/keyRotation/keyRotationService.js';
+import { recordPlanUploadFinalized } from '@/services/aiRuntime/actionPlanHeader.js';
 
 /**
  * Transferts vers synco_cdn.
@@ -143,6 +145,30 @@ async function open(
     return ticketFor(result.transfer);
 }
 
+/**
+ * Rotation des clés (14 §4.2) : `keyVersion` d'un fichier de salon (pièce jointe d'un message) ou d'espace contrôlé par
+ * la même règle que les messages — refus `409 key_rotation_required` / `key_rotated`, `400 invalid_body`. Contrôlé à
+ * l'ouverture (refus précoce) ET à la finalisation, sous le verrou de ligne et dans la transaction qui écrit le fichier (I1).
+ */
+async function guardTransferKeyTx(db: TxClient, target: { messageId?: string | null; workspaceId?: string | null }, keyVersion: unknown): Promise<WriteGuard> {
+    if (target.messageId) {
+        const message = await db.message.findUnique({ where: { id: target.messageId }, select: { threadId: true } });
+        return message ? guardThreadWriteTx(db, message.threadId, keyVersion) : { ok: true, version: 1 };
+    }
+    if (target.workspaceId) return guardSpaceWriteTx(db, target.workspaceId, keyVersion);
+    return { ok: true, version: 1 };
+}
+
+async function guardTransferKey(target: { messageId?: string | null; workspaceId?: string | null }, keyVersion: unknown): Promise<void> {
+    const guard = await prisma.$transaction((tx) => guardTransferKeyTx(tx, target, keyVersion));
+    if (!guard.ok) throw new TransferError(guard.status, guard.error);
+}
+
+/** Refus de la garde à la finalisation : le transfert est abandonné, rien n'est écrit (le CDN supprime le blob). */
+class KeyGuardRefused extends Error {
+    constructor(public readonly code: string) { super(code); }
+}
+
 /** Ouvre l'envoi d'un nouveau fichier. */
 export async function openCreateTransfer(ownerId: string, input: CreateTransferInput): Promise<TransferTicket> {
     validateContent(input);
@@ -156,6 +182,7 @@ export async function openCreateTransfer(ownerId: string, input: CreateTransferI
 
     const target = await resolveUploadTarget(ownerId, input, input.size);
     if (!target.ok) throw new TransferError(target.status, target.error);
+    await guardTransferKey(input, input.keyVersion);
 
     return open(ownerId, target.maxStorage, {
         fileId: randomUUID(),
@@ -181,17 +208,21 @@ export async function openCreateTransfer(ownerId: string, input: CreateTransferI
 }
 
 /** Ouvre l'envoi d'un nouveau contenu pour un fichier existant (édition). */
-export async function openReplaceTransfer(ownerId: string, fileId: string, input: E2eeContent): Promise<TransferTicket> {
+export async function openReplaceTransfer(ownerId: string, fileId: string, input: E2eeContent & { expectedBlobId?: string }): Promise<TransferTicket> {
     validateContent(input);
     const file = await prisma.storedFile.findUnique({ where: { id: fileId } });
     if (!file) throw new TransferError(404, 'Fichier introuvable');
 
     const rights = await checkReplaceRights(ownerId, file, input.size);
     if (!rights.ok) throw new TransferError(rights.status, rights.error);
+    // Le droit d'abord, puis l'état : le refus ne révèle rien à qui ne peut pas écrire.
+    if (input.expectedBlobId && file.blobId !== input.expectedBlobId) throw new TransferError(409, 'file_changed');
+    await guardTransferKey(file, input.keyVersion);
 
     return open(ownerId, rights.maxStorage, {
         fileId,
         replace: true,
+        expectedBlobId: input.expectedBlobId ?? null,
         orgId: file.orgId,
         size: BigInt(input.size),
         partSize: input.partSize,
@@ -326,6 +357,8 @@ export async function completeTransfer(tid: string, body: CompleteBody): Promise
     let file: StoredFile;
     try {
         file = await prisma.$transaction(async (tx) => {
+            const guard = await guardTransferKeyTx(tx, transfer, transfer.keyVersion);
+            if (!guard.ok) throw new KeyGuardRefused(guard.error);
             const { count } = await tx.cdnTransfer.updateMany({
                 where: { id: tid, status: 'OPEN' },
                 data: { status: 'COMPLETED', completedAt: new Date() },
@@ -355,6 +388,10 @@ export async function completeTransfer(tid: string, body: CompleteBody): Promise
             });
         });
     } catch (error) {
+        if (error instanceof KeyGuardRefused) {
+            await markAborted(tid);
+            return conflict(error.code);
+        }
         // Finalisation concurrente (le CDN a rappelé deux fois) : la première
         // a gagné, on renvoie son résultat.
         if (error instanceof TransferError || isUniqueViolation(error)) return completeTransfer(tid, body);
@@ -363,6 +400,8 @@ export async function completeTransfer(tid: string, body: CompleteBody): Promise
 
     const response = toFileResponse(file);
     emitFileEvent('file-added', file);
+    // Plan d'action (12 §8.5) : la sortie d'une action d'appareil n'est enregistrée qu'ici, fichier créé.
+    if (file.orgId) await recordPlanUploadFinalized(file.ownerId, { id: file.id, spaceId: file.workspaceId ?? undefined }, file.orgId);
     return { status: 201, body: response };
 }
 
@@ -379,7 +418,16 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
             await markAborted(transfer.id);
             return conflict('file_deleted');
         }
+        // Le fichier a changé depuis la lecture du client : rien n'est écrit, le CDN supprime le blob (4xx).
+        if (transfer.expectedBlobId && current.blobId !== transfer.expectedBlobId) {
+            await markAborted(transfer.id);
+            return conflict('file_changed');
+        }
         const file = await prisma.$transaction(async (tx) => {
+            // Un transfert de remplacement ne porte pas `messageId` : celui du fichier remplacé.
+            const replaced = await tx.storedFile.findUnique({ where: { id: transfer.fileId }, select: { messageId: true } });
+            const guard = await guardTransferKeyTx(tx, { messageId: transfer.messageId ?? replaced?.messageId, workspaceId: transfer.workspaceId }, transfer.keyVersion);
+            if (!guard.ok) throw new KeyGuardRefused(guard.error);
             const { count } = await tx.cdnTransfer.updateMany({
                 where: { id: transfer.id, status: 'OPEN' },
                 data: { status: 'COMPLETED', completedAt: new Date() },
@@ -399,18 +447,29 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
             });
             // Annule le passage à COMPLETED : on relit et on recommence.
             if (swapped.count === 0) throw new RetrySwap();
+            // Nouvelle DEK : les emballages des liens de téléchargement ne
+            // l'ouvrent plus. L'élément n'est plus servi tant qu'un membre
+            // de l'espace ne l'a pas ré-emballé (DOWNLOAD_LINKS_FEATURE.md §5.1).
+            await tx.shareLinkItem.updateMany({ where: { fileId: transfer.fileId }, data: { stale: true } });
             return tx.storedFile.findUniqueOrThrow({ where: { id: transfer.fileId } });
         }).catch((error) => {
             if (error instanceof RetrySwap) return 'retry' as const;
+            if (error instanceof KeyGuardRefused) return { refused: error.code };
             throw error;
         });
 
         if (file === 'retry') continue;
+        if (file !== 'done' && 'refused' in file) {
+            await markAborted(transfer.id);
+            return conflict(file.refused);
+        }
         if (file === 'done') return completeTransfer(transfer.id, { tid: transfer.id, fid: transfer.blobId, size: Number(transfer.size), hash });
 
         await fileManager.deleteBlob(current.blobId);
         const response = toFileResponse(file);
         emitFileEvent('file-updated', file);
+        // Plan d'action (12 §8.5) : sortie enregistrée à la bascule du contenu, si l'action avait réservé ce fichier.
+        if (file.orgId) await recordPlanUploadFinalized(file.ownerId, { id: file.id, spaceId: file.workspaceId ?? undefined }, file.orgId);
         return { status: 200, body: response };
     }
 }

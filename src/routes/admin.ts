@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
+import { deleteOrganizationWithPolicies } from '@/services/aiRuntime/featurePolicyCleanup.js';
+import { accountDeletionRefusal, accountKnown, defaultAccountDeletionDeps, deleteAccount } from '@/privacy/accountDeletion.js';
 import { prisma } from '@/lib/prisma.js';
-import { getAdminClient } from '@/lib/keycloak.js';
 import { invalidateBanState } from '@/services/banService.js';
 import { invalidateOrgBanState } from '@/services/orgBanService.js';
 import { disconnectBannedUser, notifyOrgBanned, notifyOrgUnbanned } from '@/websocket/ws.js';
@@ -9,8 +10,9 @@ import { appDomain } from '@/services/emailLayout.js';
 import { buildOrgBannedEmail, buildOrgUnbannedEmail } from '@/services/emailTemplates.js';
 import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config.js';
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
-import { deleteSupportNotificationsForCreator, isSupportStaff } from '@/services/supportService.js';
+import { isSupportStaff } from '@/services/supportService.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
+import { onOrgAiStateChanged, onUserBanned } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { z } from 'zod';
 
 const router = Router();
@@ -151,6 +153,8 @@ router.delete('/admins/:id', async (req: Request, res: Response): Promise<void> 
             return;
         }
         await prisma.adminGrant.deleteMany({ where: { userId } });
+        // Le droit « référent données » (RGPD, PC67) suppose le rôle admin : il part avec lui.
+        await prisma.privacyGrant.deleteMany({ where: { userId } });
         await cleanupStaffKeySharesIfNotStaff(userId);
         res.json({ success: true, admins: await getAdminsList() });
     } catch (error) {
@@ -371,42 +375,21 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
             return;
         }
 
-        // Une organisation dont `ownerId` pointe vers ce compte n'a pas de
-        // contrainte de clé étrangère (cf. prisma/schema.prisma) : la
-        // supprimer sans prévenir laisserait l'organisation orpheline pour
-        // ses autres membres (même garde-fou que DELETE /api/users/me).
-        const ownedOrgsCount = await prisma.organization.count({ where: { ownerId: userId } });
-        if (ownedOrgsCount > 0) {
+        // Service unique d'effacement (R2, privacy/accountDeletion.ts) : même ordre et mêmes
+        // trous comblés que DELETE /api/users/me ; ici Keycloak au mieux (peut-être déjà supprimé).
+        const deps = await defaultAccountDeletionDeps();
+        // Identifiant inconnu (ni base ni Keycloak) : 404, sans tombstone.
+        if (!(await accountKnown(deps, userId))) {
+            res.status(404).json({ error: 'Utilisateur introuvable.' });
+            return;
+        }
+        if (await accountDeletionRefusal(deps.db, userId) === 'org_owner') {
             res.status(409).json({
                 error: 'Cet utilisateur est propriétaire d\'au moins une organisation. Transférez-en la propriété avant de le supprimer.'
             });
             return;
         }
-
-        // Delete from Keycloak first: it's what actually guarantees the
-        // account becomes unusable, even if the local cleanup below fails.
-        try {
-            const kcAdminClient = await getAdminClient();
-            await kcAdminClient.users.del({ id: userId });
-        } catch (kcError: any) {
-            console.error('[ADMIN] Erreur suppression Keycloak (peut-être déjà supprimé):', kcError.message);
-        }
-
-        // Ses tickets SAV partent en cascade : retirer d'abord les
-        // notifications qui les visent, sinon elles restent non lues chez
-        // les modérateurs.
-        await deleteSupportNotificationsForCreator(userId).catch((err) =>
-            console.error('[ADMIN] Nettoyage des notifications SAV:', err));
-
-        // Delete from DB
-        await prisma.user.delete({ where: { id: userId } });
-        void revokeUserTickets(userId);
-
-        // Remove any admin/moderator grant they held — le compte étant
-        // supprimé, onDelete: Cascade a déjà retiré ses SupportStaffKeyShare
-        // (FK sur User), mais pas ces deux lignes qui n'ont pas de FK vers User.
-        await prisma.adminGrant.deleteMany({ where: { userId } });
-        await prisma.moderatorGrant.deleteMany({ where: { userId } });
+        await deleteAccount(userId, { identity: 'best_effort' }, deps);
 
         res.json({ success: true });
     } catch (error) {
@@ -479,6 +462,10 @@ router.post('/users/:id/ban', async (req: Request, res: Response): Promise<void>
         // Tickets du CDN déjà émis (envois, téléchargements) : refusés dès
         // maintenant plutôt qu'à leur expiration.
         void revokeUserTickets(userId);
+        // Synco AI Runtime (00 §6 Q17 = C) : ses délégations sont révoquées (`user_banned`), le
+        // runtime efface ses clés et ses conversations repassent en local. Le second verrou du canal
+        // le refusait déjà (cache de bannissement invalidé ci-dessus). Ne lève jamais.
+        await onUserBanned(userId);
         await disconnectBannedUser(userId, bannedAt, user.bannedReason).catch(err =>
             console.error('[ADMIN] Déconnexion temps réel du compte banni impossible:', err)
         );
@@ -672,6 +659,8 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
     });
 
     if (features !== undefined) emitOrgModulesUpdated(id, org.features, org.activeModules);
+    // Module IA retiré de l'abonnement : délégations du mode runtime révoquées (L03b, M2).
+    if (features !== undefined) await onOrgAiStateChanged(id);
 
     res.json({
       ...org,
@@ -727,6 +716,9 @@ router.post('/organizations/:id/ban', async (req: Request, res: Response): Promi
         // moment où ils l'apprennent.
         invalidateOrgBanState(orgId);
         notifyOrgBanned(orgId, bannedAt, org.bannedReason);
+        // Mode runtime de Synco AI : délégations révoquées (org_banned), conversations repassées
+        // en local (L03b, M2). Le second verrou refusait déjà toute requête du runtime.
+        await onOrgAiStateChanged(orgId);
 
         // Fire-and-forget, même raisonnement que l'alerte de changement
         // d'e-mail (routes/users.ts) : le bannissement est déjà effectif des
@@ -772,6 +764,9 @@ router.delete('/organizations/:id/ban', async (req: Request, res: Response): Pro
 
         invalidateOrgBanState(orgId);
         notifyOrgUnbanned(orgId);
+        // Cache de l'état IA lu par le canal du runtime invalidé (rien n'est restauré : les
+        // délégations révoquées au bannissement doivent être redéposées par les membres).
+        await onOrgAiStateChanged(orgId);
 
         // Fire-and-forget, même raisonnement que l'alerte de bannissement
         // ci-dessus : le débannissement est déjà effectif, un échec d'envoi
@@ -799,7 +794,7 @@ router.delete('/organizations/:id', async (req: Request, res: Response): Promise
     try {
         const id = String(req.params.id);
         // Prisma cascade delete will remove associated spaces, members, files, etc.
-        await prisma.organization.delete({ where: { id } });
+        await deleteOrganizationWithPolicies(id);
         res.json({ success: true });
     } catch (error) {
         console.error(`[ADMIN] Erreur lors de la suppression de l'organisation ${req.params.id}:`, error);

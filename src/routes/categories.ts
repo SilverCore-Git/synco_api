@@ -5,50 +5,24 @@ import { validateRequest } from '../middleware/validation.js';
 import type { Category } from '@/types/types.js';
 import parsePrismaCategory from '@/utils/parsePrismaCategory.js';
 import getPermission from '@/utils/getPermission.js';
-import { isSpaceMember, requireSpaceAccess } from '@/utils/access.js';
-import { fileManager } from '@/cdn/FileManager.js';
+import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
+import { isSpaceMember } from '@/utils/access.js';
+import { listOrgCategories, listSpaceCategories, updateCategory, deleteCategory } from '@/services/categoriesService.js';
 
 const router = Router();
-
-/**
- * Droits sur une catégorie : résolus sur son espace (surcharges comprises) et
- * réservés aux membres de cet espace — ils étaient résolus sur la seule org,
- * si bien qu'un DENY posé sur l'espace restait sans effet (audit QA13).
- */
-async function resolveCategoryPermission(userId: string, catId: string) {
-  const cat = await prisma.category.findUnique({
-    where: { id: catId },
-    select: { organizationId: true, workspaceId: true, workspace: { select: { orgId: true } } },
-  });
-  const orgId = cat?.organizationId ?? cat?.workspace?.orgId;
-  if (!cat || !orgId) return { cat: null, perm: null };
-  if (cat.workspaceId) {
-    const access = await requireSpaceAccess(userId, cat.workspaceId);
-    return { cat, perm: access.ok ? access.perm : null };
-  }
-  return { cat, perm: await getPermission(userId, { orgId }) };
-}
 
 // GET /api/categories/org/:orgId - Get categories in organization home
 router.get('/org/:orgId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const orgId = String(req.params.orgId);
-    const userId = req.user!.sub;
-
-    const perm = await getPermission(userId, { orgId });
-    if (!perm) {
-      res.status(403).json({ error: 'Forbidden' });
+    const result = await listOrgCategories(req.user!.sub, String(req.params.orgId));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
 
-    const categories = await prisma.category.findMany({
-      where: { organizationId: orgId },
-      orderBy: { index: 'asc' },
-    });
-
-    const response: Category[] = categories.map((cat: any) => parsePrismaCategory(cat));
+    const response: Category[] = result.data;
 
     res.json(response);
 
@@ -65,21 +39,13 @@ router.get('/space/:spaceId', async (req: Request, res: Response): Promise<void>
 
   try {
 
-    const spaceId = String(req.params.spaceId);
-    const userId = req.user!.sub;
-
-    const access = await requireSpaceAccess(userId, spaceId);
-    if (!access.ok) {
-      res.status(403).json({ error: 'Forbidden' });
+    const result = await listSpaceCategories(req.user!.sub, String(req.params.spaceId));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
 
-    const categories = await prisma.category.findMany({
-      where: { workspaceId: spaceId, membersId: { has: userId } },
-      orderBy: { index: 'asc' },
-    });
-
-    const response: Category[] = categories.map((cat: any) => parsePrismaCategory(cat));
+    const response: Category[] = result.data;
 
     res.json(response);
 
@@ -131,6 +97,8 @@ router.post('/org/:orgId', validateRequest(validators.createCategorySchema), asy
 
       const response: Category = parsePrismaCategory(category);
 
+      // Plan d'action (12 §8.5) : sans effet sur les droits, enregistre la sortie si l'en-tête X-Synco-Plan est présent.
+      await recordPlanOutputFromRequest(req, { id: category.id }, orgId);
       res.status(201).json(response);
 
     } 
@@ -178,6 +146,7 @@ router.post('/space/:spaceId', validateRequest(validators.createCategorySchema),
 
       const response: Category = parsePrismaCategory(category);
 
+      await recordPlanOutputFromRequest(req, { id: category.id, spaceId });
       res.status(201).json(response);
 
     } 
@@ -195,30 +164,14 @@ router.patch('/:catId', validateRequest(validators.updateCategorySchema), async 
 
     try {
 
-      const catId = String(req.params.catId);
       const { name, index } = req.body;
-      const userId = req.user!.sub;
-
-      const { cat, perm } = await resolveCategoryPermission(userId, catId);
-      if (!cat) {
-        res.status(404).json({ error: 'Category not found' });
+      const result = await updateCategory(req.user!.sub, String(req.params.catId), { name, index });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
         return;
       }
 
-      if (!perm || !perm.permissions['CATEGORY_MANAGE']) {
-        res.status(403).json({ error: 'Forbidden' });
-        return;
-      }
-
-      const category = await prisma.category.update({
-        where: { id: catId },
-        data: {
-          ...(name && { name }),
-          ...(index !== undefined && { index }),
-        },
-      });
-
-      const response: Category = parsePrismaCategory(category);
+      const response: Category = result.data;
 
       res.json(response);
 
@@ -237,42 +190,11 @@ router.delete('/:catId', async (req: Request, res: Response): Promise<void> => {
 
   try {
 
-    const catId = String(req.params.catId);
-    const userId = req.user!.sub;
-
-    const { cat, perm } = await resolveCategoryPermission(userId, catId);
-    if (!cat) {
-      res.status(404).json({ error: 'Category not found' });
+    const result = await deleteCategory(req.user!.sub, String(req.params.catId));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
       return;
     }
-
-    if (!perm || !perm.permissions['CATEGORY_MANAGE']) {
-      res.status(403).json({ error: 'Forbidden' });
-      return;
-    }
-
-    // La suppression part en cascade sur les salons : pas question d'effacer
-    // un salon privé auquel on n'a pas accès (audit QA13).
-    const threads = await prisma.thread.findMany({ where: { categoryId: catId }, select: { isPrivate: true, membersId: true } });
-    if (!perm.isOwner && threads.some(t => t.isPrivate && !t.membersId.includes(userId))) {
-      res.status(403).json({ error: 'Cette catégorie contient un salon privé auquel vous n\'avez pas accès' });
-      return;
-    }
-
-    // La cascade Thread -> Message -> StoredFile supprime les lignes, jamais
-    // les blobs chiffrés sur disque : on les efface d'abord, comme
-    // DELETE /threads/:id.
-    const attachments = await prisma.storedFile.findMany({
-      where: { message: { thread: { categoryId: catId } } },
-      select: { id: true },
-    });
-    for (const file of attachments) {
-      await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /categories] Failed to delete attachment file', file.id, err));
-    }
-
-    await prisma.category.delete({
-      where: { id: catId },
-    });
 
     res.status(204).send();
 

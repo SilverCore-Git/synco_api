@@ -2,6 +2,9 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import express, { Request, Response, NextFunction } from 'express';
 import type { Server } from 'http';
 import { prisma } from '@/lib/prisma.js';
+import { PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
+import pg from 'pg';
 import aiSessionsRouter from './aiSessions.js';
 import aiSessionKeyRouter from './aiSessionKey.js';
 
@@ -117,6 +120,80 @@ describe('encryptionScheme downgrade guard', () => {
         const list = await json(res);
         expect(list.length).toBeGreaterThan(0);
         for (const item of list) expect('encryptionScheme' in item).toBe(true);
+    });
+});
+
+// Refonte Synco AI (L03, docs/plan/03 §6, 07 §4) — exige DATABASE_URL (recette).
+describe('régime runtime et non-régression des anciennes conversations', () => {
+    test('GET list expose le régime et l’état ; une ancienne session reste lisible et modifiable', async () => {
+        const legacy = await prisma.aiChatSession.create({
+            data: { title: 'Ancienne', messages: JSON.stringify([{ id: 'm1', role: 'user', content: 'clair', createdAt: 'x' }]), userId: OWNER_ID, orgId: ORG_ID },
+        });
+        const list = await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions`));
+        const item = (list as Array<{ id: string }>).find((s) => s.id === legacy.id);
+        expect(item).toMatchObject({ regime: null, status: 'idle', runtimeId: null, rev: 0, lastErrorCode: null, awaitingKey: null });
+        const one = await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${legacy.id}`));
+        expect(one.messages[0].content).toBe('clair');
+        const patch = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${legacy.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ messages: [], status: 'awaiting_confirmation', pendingToolCall: { id: 'c' } }),
+        });
+        expect(patch.status).toBe(200);
+    });
+
+    test('régime runtime : PATCH de messages/status/pendingToolCall → 409 runtime_owned, titre accepté', async () => {
+        const s = await prisma.aiChatSession.create({
+            data: { title: 'gcm1:AAAA', messages: '[]', userId: OWNER_ID, orgId: ORG_ID, regime: 'runtime', encryptionScheme: 'conv-gcm1-v1' },
+        });
+        for (const body of [{ messages: [] }, { status: 'idle' }, { pendingToolCall: null }]) {
+            const r = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+            expect(r.status).toBe(409);
+            expect(await json(r)).toEqual({ error: 'runtime_owned' });
+        }
+        const title = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ title: `gcm1:${'B'.repeat(40)}` }) });
+        expect(title.status).toBe(200);
+        const back = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ encryptionScheme: 'gateway-aes-gcm-v1' }) });
+        expect(back.status).toBe(400);
+    });
+
+    test('GET /:id rend tel quel le blob isE2EE (régime client) et un tableau reste un tableau', async () => {
+        const blob = { isE2EE: true, ciphertext: 'c', encryptedAesKey: 'k', iv: 'i' };
+        const s = await prisma.aiChatSession.create({ data: { title: 'blob', messages: JSON.stringify(blob), userId: OWNER_ID, orgId: ORG_ID } });
+        const r = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${s.id}`);
+        expect(r.status).toBe(200);
+        expect((await json(r)).messages).toEqual(blob);
+        const t = await prisma.aiChatSession.create({ data: { title: 'obj', messages: JSON.stringify({ x: 1 }), userId: OWNER_ID, orgId: ORG_ID } });
+        expect((await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${t.id}`))).messages).toEqual([]);
+        const u = await prisma.aiChatSession.create({ data: { title: 'arr', messages: JSON.stringify([{ role: 'user', content: 'a' }]), userId: OWNER_ID, orgId: ORG_ID } });
+        expect((await json(await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions/${u.id}`))).messages).toEqual([{ role: 'user', content: 'a' }]);
+    });
+
+    test('POST refuse un schéma inconnu et le régime runtime', async () => {
+        const bad = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions`, { method: 'POST', body: JSON.stringify({ encryptionScheme: 'rot13' }) });
+        expect(bad.status).toBe(400);
+        const rt = await authedFetch(OWNER_ID, `/api/orgs/${ORG_ID}/ai/sessions`, { method: 'POST', body: JSON.stringify({ regime: 'runtime' }) });
+        expect(rt.status).toBe(400);
+    });
+
+    test('le chiffrement de champ (prisma-field-encryption) couvre l’écriture conditionnée updateMany', async () => {
+        const s = await prisma.aiChatSession.create({ data: { title: 'x', messages: '[]', userId: OWNER_ID, orgId: ORG_ID } });
+        await prisma.aiChatSession.updateMany({ where: { id: s.id, OR: [{ regime: null }, { regime: { not: 'runtime' } }] }, data: { messages: '["secret"]' } });
+        // Client Prisma NON étendu : voit la valeur stockée telle quelle, qui doit être chiffrée.
+        const connectionString = process.env.DATABASE_URL!;
+        const schema = new URL(connectionString).searchParams.get('schema') || undefined;
+        const pool = new pg.Pool({ connectionString });
+        const raw = new PrismaClient({ adapter: new PrismaPg(pool, schema ? { schema } : undefined) });
+        try {
+            const stored = await raw.aiChatSession.findUnique({ where: { id: s.id }, select: { messages: true } });
+            expect(stored?.messages).toBeDefined();
+            expect(stored?.messages).not.toContain('secret');
+            expect(stored?.messages.startsWith('v1.aesgcm256.')).toBe(true);
+        } finally {
+            await raw.$disconnect();
+            await pool.end();
+        }
+        const read = await prisma.aiChatSession.findUnique({ where: { id: s.id } });
+        expect(read?.messages).toBe('["secret"]');
     });
 });
 

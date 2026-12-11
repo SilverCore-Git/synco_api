@@ -138,8 +138,9 @@ io.use((socket: any, next: any) => {
             // select explicite : sans lui, chaque connexion déchiffrait tous les
             // champs @encrypted de l'utilisateur (clé privée chiffrée, sel du
             // PIN...) pour n'en utiliser aucun.
-            const dbUser = await prisma.user.findUnique({ where: { id: sub }, select: { id: true, bannedAt: true } });
-            if (!dbUser) {
+            const dbUser = await prisma.user.findUnique({ where: { id: sub }, select: { id: true, bannedAt: true, deletedAt: true } });
+            // Compte supprimé (accountDeletion.ts) : la fiche anonyme reste en base.
+            if (!dbUser || dbUser.deletedAt) {
                 console.error("[WS] User not found:", sub);
                 return next(new Error("Unauthorized: User not found in database"));
             }
@@ -237,14 +238,14 @@ io.on("connection", (socket) => {
         let dbCheckFailed = false;
         const stillValid = await prisma.user.findUnique({
             where: { id: socket.data.userId },
-            select: { id: true, bannedAt: true },
+            select: { id: true, bannedAt: true, deletedAt: true },
         }).catch((err) => {
             console.error(`[WS] Revalidation DB check failed for user=${socket.data.userId}:`, err?.message);
             dbCheckFailed = true;
             return undefined;
         });
         if (dbCheckFailed) return;
-        if (!stillValid) {
+        if (!stillValid || stillValid.deletedAt) {
             socket.disconnect(true);
             return;
         }

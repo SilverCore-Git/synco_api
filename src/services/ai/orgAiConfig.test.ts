@@ -159,3 +159,74 @@ describe('gatewayUrl (FC5)', () => {
         } finally { delete process.env.AI_GATEWAY_ALLOWED_ORIGINS; }
     });
 });
+
+describe('sous-clé runtime (refonte Synco AI, 07 §6)', () => {
+    const runtime = { enabled: true, members: 'list', memberIds: ['u1'], maxDelegationDays: 3, toolPolicy: { create_task: 'ask' }, limits: { maxStepsPerTurn: 10 } };
+
+    test('normalizeAiConfig conserve runtime (v2 et format historique)', () => {
+        expect(normalizeAiConfig({ providers: { openai: { enabled: true } }, runtime }).runtime?.memberIds).toEqual(['u1']);
+        expect(normalizeAiConfig({ provider: 'openai', runtime }).runtime?.maxDelegationDays).toBe(3);
+        expect(normalizeAiConfig({ providers: {} }).runtime).toBeUndefined();
+    });
+
+    test('applyAiConfigUpdate écrit la forme normalisée', () => {
+        const { storedConfig } = applyAiConfigUpdate({ providers: { openai: { enabled: true } }, runtime: { ...runtime, extra: 'x' } }, { activeModulesAiConfig: undefined });
+        expect(storedConfig.runtime).toEqual({
+            enabled: true, members: 'list', memberIds: ['u1'], maxDelegationDays: 3, toolPolicy: { create_task: 'ask' },
+            limits: {
+                maxStepsPerTurn: 10, maxTokensPerConversation: 2_000_000, maxTokensPerTurn: 300_000, maxTurnDurationSecs: 1_800, maxOutputTokensPerCall: 4_096,
+                confirmationTimeoutSecs: 604_800, keyTimeoutSecs: 604_800, maxSubagentsPerTurn: 8, maxStrongTokensPerTurn: 100_000,
+            },
+        });
+    });
+
+    test('délais awaiting_* de l\'org conservés (09 §3, Q14 a) ; ancien format sans eux : 7 jours', () => {
+        const withWaits = { ...runtime, limits: { confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 86_400 } };
+        expect(normalizeAiConfig({ providers: {}, runtime: withWaits }).runtime?.limits).toMatchObject({ confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 86_400 });
+        expect(applyAiConfigUpdate({ providers: {}, runtime: withWaits }, { activeModulesAiConfig: undefined }).storedConfig.runtime)
+            .toMatchObject({ limits: { confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 86_400 } });
+        expect(normalizeAiConfig({ providers: {}, runtime }).runtime?.limits).toMatchObject({ confirmationTimeoutSecs: 604_800, keyTimeoutSecs: 604_800 });
+    });
+
+    test('Q19 (L03d) : délais awaiting_* sous 1 h ramenés à 1 h à l’enregistrement', () => {
+        const tooShort = { ...runtime, limits: { confirmationTimeoutSecs: 1, keyTimeoutSecs: 600 } };
+        expect(applyAiConfigUpdate({ providers: {}, runtime: tooShort }, { activeModulesAiConfig: undefined }).storedConfig.runtime)
+            .toMatchObject({ limits: { confirmationTimeoutSecs: 3_600, keyTimeoutSecs: 3_600 } });
+    });
+
+    test('un client qui ignore runtime ne l\'efface pas ; runtime: null le supprime', () => {
+        const current = { activeModulesAiConfig: { providers: {}, runtime } };
+        expect((applyAiConfigUpdate({ providers: { openai: { enabled: true } } }, current).storedConfig.runtime as { enabled: boolean }).enabled).toBe(true);
+        expect(applyAiConfigUpdate({ providers: { openai: { enabled: true } }, runtime: null }, current).storedConfig.runtime).toBeUndefined();
+    });
+});
+
+describe('URL de passerelle canonique ≤ 255 caractères (relecture M7)', () => {
+    test('refusée en configuration au-delà', () => {
+        const long = `https://gateway.example.com/${'a'.repeat(240)}`;
+        expect(() => applyAiConfigUpdate({ providers: { gateway: { enabled: true, gatewayUrl: long } } }, { activeModulesAiConfig: undefined })).toThrow();
+        const ok = `https://gateway.example.com/${'a'.repeat(200)}`;
+        expect((applyAiConfigUpdate({ providers: { gateway: { enabled: true, gatewayUrl: ok } } }, { activeModulesAiConfig: undefined }).storedConfig.providers as Record<string, { gatewayUrl?: string }>).gateway?.gatewayUrl).toBe(ok);
+    });
+});
+
+describe('anthropic (PC153)', () => {
+    test('ancien aiConfig sans anthropic : lu sans erreur, rien d\'ajouté ; le défaut ne devient jamais anthropic', () => {
+        const old = { defaultProvider: 'openai', providers: { openai: { enabled: true, modelId: 'gpt-4o' }, local: { enabled: true } } };
+        const cfg = normalizeAiConfig(old);
+        expect(cfg.providers.anthropic).toBeUndefined();
+        expect(cfg.defaultProvider).toBe('openai');
+        expect(resolveProvider(old, 'anthropic')).toMatchObject({ ok: false, status: 400 });
+    });
+
+    test('v2 avec anthropic : paliers et clé suivent les autres fournisseurs', () => {
+        const res = applyAiConfigUpdate(
+            { defaultProvider: 'anthropic', providers: { anthropic: { enabled: true, modelId: 'claude-sonnet-5-5', lightModelId: 'claude-haiku-5-5', strongModelId: 'claude-opus-5-5', apiKey: 'sk-ant-x' } } },
+            { activeModulesAiConfig: undefined },
+        );
+        expect(JSON.parse(res.providerKeysJson!)).toEqual({ anthropic: 'sk-ant-x' });
+        expect((res.storedConfig.providers as any).anthropic).toMatchObject({ enabled: true, lightModelId: 'claude-haiku-5-5', hasApiKey: true });
+        expect(res.normalized.defaultProvider).toBe('anthropic');
+        expect(getProviderApiKey({ activeModulesAiConfig: res.storedConfig, aiProviderKeys: res.providerKeysJson }, 'anthropic')).toBe('sk-ant-x');
+    });
+});

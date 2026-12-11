@@ -1,7 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '@/lib/prisma.js';
-import crypto from 'crypto';
-import { requireThreadAccess } from '@/utils/access.js';
+import { createThreadInvite, listThreadInvites, listMyThreadInvites, revokeThreadInvite } from '@/services/threadInvitesService.js';
 import getUserProfile from '@/utils/getUserProfile.js';
 import { AccessToken } from 'livekit-server-sdk';
 
@@ -20,53 +19,15 @@ const wsProtocol = isLocal ? 'ws' : 'wss';
  */
 router.post('/:threadId/invites', async (req: Request, res: Response) => {
     try {
-        const threadId = String(req.params.threadId);
         const { expiresIn, maxUses } = req.body; // hours
         const userId = req.user?.sub;
 
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
 
-        // `getPermission` seul ne vérifie que l'appartenance à l'ORGANISATION :
-        // il laissait donc tout membre fabriquer un lien d'accès publiant, valable
-        // jusqu'à 30 jours et transmissible hors de l'organisation, vers un salon
-        // vocal privé dont il n'est pas membre (audit P4).
-        const access = await requireThreadAccess(userId, threadId);
-        if (!access.ok) return res.status(access.status).json({ error: access.error });
-        const perm = access.perm;
+        const result = await createThreadInvite(userId, String(req.params.threadId), { expiresIn, maxUses });
+        if (!result.ok) return res.status(result.status).json({ error: result.error });
 
-        const thread = await prisma.thread.findUnique({ where: { id: threadId } });
-        if (!thread || thread.type !== 'vocal') {
-            return res.status(400).json({ error: 'Salon introuvable ou ce n\'est pas un salon vocal.' });
-        }
-
-        // Partager un salon est une action distincte d'y accéder : la réserver
-        // au propriétaire du salon et aux porteurs de SHARE (audit P4).
-        if (thread.ownerId !== userId && !perm.permissions['SHARE'] && !perm.isOwner) {
-            return res.status(403).json({ error: "Vous n'avez pas la permission de partager ce salon." });
-        }
-
-        // Générer un code unique (16 chars)
-        const code = crypto.randomBytes(8).toString('hex');
-
-        // Expiration — bornée à 30 jours : "jamais" n'est pas un choix sûr pour
-        // un lien d'accès à un appel vocal (cf. audit L7).
-        const expiresAt = new Date();
-        const hours = typeof expiresIn === 'number' ? expiresIn : 24;
-        const MAX_HOURS = 24 * 30;
-        const effectiveHours = hours === 0 ? MAX_HOURS : Math.min(hours, MAX_HOURS);
-        expiresAt.setHours(expiresAt.getHours() + effectiveHours);
-
-        const invite = await prisma.threadInvite.create({
-            data: {
-                code,
-                threadId,
-                creatorId: userId,
-                expiresAt,
-                maxUses: typeof maxUses === 'number' && maxUses > 0 ? Math.floor(maxUses) : null
-            }
-        });
-
-        return res.json({ invite });
+        return res.json(result.data);
 
     } catch (error) {
         console.error('Erreur création ThreadInvite:', error);
@@ -80,25 +41,14 @@ router.post('/:threadId/invites', async (req: Request, res: Response) => {
  */
 router.get('/:threadId/invites', async (req: Request, res: Response) => {
     try {
-        const threadId = String(req.params.threadId);
         const userId = req.user?.sub;
 
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
 
-        // Ce listing renvoie les codes eux-mêmes : y donner accès à tout membre
-        // de l'organisation équivaut à lui ouvrir le salon privé (audit P4).
-        const access = await requireThreadAccess(userId, threadId);
-        if (!access.ok) return res.status(access.status).json({ error: access.error });
+        const result = await listThreadInvites(userId, String(req.params.threadId));
+        if (!result.ok) return res.status(result.status).json({ error: result.error });
 
-        const invites = await prisma.threadInvite.findMany({
-            where: { 
-                threadId,
-                expiresAt: { gt: new Date() } // Seulement les liens non expirés
-            },
-            orderBy: { createdAt: 'desc' }
-        });
-
-        return res.json({ invites });
+        return res.json(result.data);
 
     } catch (error) {
         console.error('Erreur listage ThreadInvites:', error);
@@ -116,12 +66,10 @@ router.get('/invites/me', async (req: Request, res: Response) => {
         const userId = req.user?.sub;
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
 
-        const invites = await prisma.threadInvite.findMany({
-            where: { creatorId: userId, expiresAt: { gt: new Date() } },
-            orderBy: { createdAt: 'desc' }
-        });
+        const result = await listMyThreadInvites(userId);
+        if (!result.ok) return res.status(result.status).json({ error: result.error });
 
-        return res.json({ invites });
+        return res.json(result.data);
 
     } catch (error) {
         console.error('Erreur listage ThreadInvites (me):', error);
@@ -135,22 +83,14 @@ router.get('/invites/me', async (req: Request, res: Response) => {
  */
 router.delete('/invites/:inviteId', async (req: Request, res: Response) => {
     try {
-        const inviteId = String(req.params.inviteId);
         const userId = req.user?.sub;
 
         if (!userId) return res.status(401).json({ error: 'Non autorisé' });
 
-        const invite = await prisma.threadInvite.findUnique({ where: { id: inviteId } });
-        if (!invite) return res.status(404).json({ error: 'Lien introuvable' });
+        const result = await revokeThreadInvite(userId, String(req.params.inviteId));
+        if (!result.ok) return res.status(result.status).json({ error: result.error });
 
-        // Même frontière : révoquer le lien d'un salon privé suppose d'y avoir
-        // accès (audit P4).
-        const access = await requireThreadAccess(userId, invite.threadId);
-        if (!access.ok) return res.status(access.status).json({ error: access.error });
-
-        await prisma.threadInvite.delete({ where: { id: inviteId } });
-
-        return res.json({ success: true });
+        return res.json(result.data);
 
     } catch (error) {
         console.error('Erreur suppression ThreadInvite:', error);

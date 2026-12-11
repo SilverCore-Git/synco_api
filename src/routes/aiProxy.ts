@@ -64,7 +64,8 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
       provider,
     ) || '';
 
-    if (provider === 'local' || provider === 'gateway') {
+    // Claude passe par l'adaptateur de l'API Messages (aiChat) : ce relais enverrait sa clé à un autre fournisseur.
+    if (provider === 'local' || provider === 'gateway' || provider === 'anthropic') {
       res.status(400).json({ error: `Le provider "${provider}" n'utilise pas le proxy backend` });
       return;
     }
