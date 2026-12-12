@@ -374,8 +374,8 @@ describe('canal du runtime (04 §4.1)', () => {
         } });
         const r = await signed('GET', '/api/runtime/v1/llm-policy');
         expect(r.body.providers).toEqual([
-            { id: 'openai', modelId: 'gpt-main', lightModelId: 'gpt-mini', strongModelId: 'gpt-big' },
-            { id: 'mistral', modelId: 'mistral-main' }, // ancien format : light = strong = main côté runtime
+            { id: 'openai', modelId: 'gpt-main', lightModelId: 'gpt-mini', strongModelId: 'gpt-big', models: ['gpt-main', 'gpt-mini', 'gpt-big'] },
+            { id: 'mistral', modelId: 'mistral-main', models: ['mistral-main'] }, // ancien format : light = strong = main côté runtime
         ]);
         expect(JSON.stringify(r.body)).not.toMatch(/personal/);
     });

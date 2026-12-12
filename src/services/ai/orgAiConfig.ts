@@ -18,6 +18,11 @@ export interface AiProviderEntry {
     lightModelId?: string;
     /** Palier `strong` (facultatif ; absent = `main`). */
     strongModelId?: string;
+    /**
+     * Modèles que les membres peuvent choisir (ordre de l'admin). Contient toujours `modelId` (le modèle par défaut)
+     * et les paliers. Ancien format sans liste : déduite de `modelId` et des paliers.
+     */
+    models?: string[];
     endpointUrl?: string;
     gatewayUrl?: string;
     hasApiKey?: boolean;
@@ -47,6 +52,9 @@ export interface NormalizedAiConfig {
 export type ProviderKeys = Partial<Record<AiProviderId, string>>;
 
 const MAX_FIELD = 512;
+/** Nombre de modèles autorisés par fournisseur. */
+export const MAX_MODELS = 50;
+const MODEL_ID = /^[^\s\u0000-\u001f]{1,200}$/;
 const MAX_KEY = 4096;
 
 export const isProviderId = (v: unknown): v is AiProviderId =>
@@ -81,9 +89,24 @@ export function canonicalGatewayUrl(raw: string): string | null {
 const str = (v: unknown, max = MAX_FIELD): string | undefined =>
     typeof v === 'string' && v.length > 0 ? v.slice(0, max) : undefined;
 
+/** Liste de modèles lue tolérante : chaînes valides, sans doublon, bornée ; absente ou illisible = []. */
+export const cleanModelList = (raw: unknown): string[] => {
+    if (!Array.isArray(raw)) return [];
+    const out: string[] = [];
+    for (const m of raw) {
+        if (typeof m !== 'string') continue;
+        const id = m.trim();
+        if (MODEL_ID.test(id) && !out.includes(id)) out.push(id);
+        if (out.length >= MAX_MODELS) break;
+    }
+    return out;
+};
+
 export const cleanEntry = (raw: any): AiProviderEntry => {
     const entry: AiProviderEntry = { enabled: raw?.enabled === true };
-    const modelId = str(raw?.modelId);
+    const listed = cleanModelList(raw?.models);
+    // Sans modèle par défaut explicite, le premier de la liste en tient lieu.
+    const modelId = str(raw?.modelId) ?? listed[0];
     const endpointUrl = str(raw?.endpointUrl);
     const rawGateway = str(raw?.gatewayUrl);
     const gatewayUrl = rawGateway && (canonicalGatewayUrl(rawGateway) ?? undefined);
@@ -92,6 +115,10 @@ export const cleanEntry = (raw: any): AiProviderEntry => {
     if (modelId) entry.modelId = modelId;
     if (lightModelId) entry.lightModelId = lightModelId;
     if (strongModelId) entry.strongModelId = strongModelId;
+    // Le défaut et les paliers sont toujours autorisés : ajoutés à la liste s'ils n'y sont pas.
+    const models = [...listed];
+    for (const m of [modelId, lightModelId, strongModelId]) if (m && !models.includes(m)) models.push(m);
+    if (models.length) entry.models = models;
     if (endpointUrl) entry.endpointUrl = endpointUrl;
     if (gatewayUrl) entry.gatewayUrl = gatewayUrl;
     return entry;
@@ -130,8 +157,18 @@ export function tierModels(entry: Pick<AiProviderEntry, 'modelId' | 'lightModelI
 /** Ensemble des modèles autorisés d'une entrée (dédoublonné), jamais un nom hors liste de l'admin. */
 export const allowedModelIds = (entry: AiProviderEntry | undefined): string[] => {
     const t = tierModels(entry);
-    return [...new Set([t.light, t.main, t.strong].filter((m): m is string => !!m))];
+    return [...new Set([...(entry?.models ?? []), t.main, t.light, t.strong].filter((m): m is string => !!m))];
 };
+
+/**
+ * Modèle d'une requête : celui demandé par le membre s'il est dans la liste autorisée, sinon le défaut.
+ * Un modèle demandé hors liste → null (refus) : jamais un nom choisi par le client hors de ce que l'admin a permis.
+ */
+export function resolveModel(entry: AiProviderEntry | undefined, requested?: unknown): string | null {
+    if (requested === undefined || requested === null || requested === '') return entry?.modelId ?? null;
+    if (typeof requested !== 'string') return null;
+    return allowedModelIds(entry).includes(requested) ? requested : null;
+}
 
 /** true si la config stockée est encore au format historique (un seul provider, une seule clé). */
 export const isLegacyAiConfig = (raw: any): boolean =>

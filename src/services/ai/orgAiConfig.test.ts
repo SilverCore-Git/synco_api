@@ -15,7 +15,7 @@ describe('normalizeAiConfig', () => {
         const cfg = normalizeAiConfig({ provider: 'openai', modelId: 'gpt-4o', reasoningEffort: 'high', hasApiKey: true });
         expect(cfg.defaultProvider).toBe('openai');
         expect(cfg.reasoningEffort).toBe('high');
-        expect(cfg.providers.openai).toEqual({ enabled: true, modelId: 'gpt-4o' });
+        expect(cfg.providers.openai).toEqual({ enabled: true, modelId: 'gpt-4o', models: ['gpt-4o'] });
         expect(cfg.providers.local).toBeUndefined();
     });
 

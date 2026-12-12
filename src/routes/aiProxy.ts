@@ -4,7 +4,7 @@ import getPermission from '../utils/getPermission.js';
 import https from 'https';
 import http from 'http';
 import { validateProxyUrl } from '../utils/ssrfGuard.js';
-import { getProviderApiKey, resolveProvider } from '../services/ai/orgAiConfig.js';
+import { getProviderApiKey, resolveModel, resolveProvider } from '../services/ai/orgAiConfig.js';
 
 const router = Router();
 
@@ -58,7 +58,13 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
       return;
     }
     const provider = resolved.provider;
-    const aiConfig = resolved.entry;
+    // Modèle choisi par le membre (?model=), seulement parmi ceux que l'admin a ajoutés ; sinon le défaut.
+    const modelId = resolveModel(resolved.entry, typeof req.query.model === 'string' ? req.query.model : undefined);
+    if (!modelId) {
+      res.status(400).json({ error: "Ce modèle n'est pas autorisé pour ce fournisseur." });
+      return;
+    }
+    const aiConfig = { ...resolved.entry, modelId };
     const apiKey = getProviderApiKey(
       { activeModulesAiConfig: activeModules.aiConfig, aiApiKey: org.aiApiKey, aiProviderKeys: org.aiProviderKeys },
       provider,
@@ -135,7 +141,7 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
     let forwardedBody: string;
     if (provider === 'gemini') {
         // Le modèle est déjà fixé côté serveur via targetUrlStr
-        // (aiConfig.modelId, jamais le choix du client) : rien à réécrire
+        // (aiConfig.modelId : le défaut ou un modèle de la liste de l'admin) : rien à réécrire
         // ici au-delà du plafond de taille déjà appliqué ci-dessus.
         forwardedBody = JSON.stringify(clientBody);
     } else {

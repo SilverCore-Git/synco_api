@@ -126,7 +126,7 @@ describe('ajout : types permis, avertissement, borne de 5', () => {
     test('un type cloud ne garde pas d\'adresse du membre (pas de SSRF) : endpointUrl est ignorée', async () => {
         const r = await add(W.B, openaiBody({ config: { modelId: 'm', endpointUrl: 'http://169.254.169.254/' } }));
         expect(r.status).toBe(201);
-        expect(JSON.parse(String(rowsOf()[0].config))).toEqual({ v: 1, modelId: 'm' });
+        expect(JSON.parse(String(rowsOf()[0].config))).toEqual({ v: 1, modelId: 'm', models: ['m'] });
     });
 });
 

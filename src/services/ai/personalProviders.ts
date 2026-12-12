@@ -71,10 +71,15 @@ const MAX_KEY = 4096;
 const CLOUD_KINDS: readonly PersonalProviderKind[] = ['openai', 'mistral', 'gemini', 'anthropic'];
 export const isCloudKind = (kind: string): boolean => (CLOUD_KINDS as readonly string[]).includes(kind);
 
-/** Contenu de `config` (JSON chiffré en base), format courant : `{ v: 1, modelId, lightModelId?, strongModelId?, endpointUrl?, gatewayUrl? }`. */
+/**
+ * Contenu de `config` (JSON chiffré en base), format courant :
+ * `{ v: 1, modelId, models?, lightModelId?, strongModelId?, endpointUrl?, gatewayUrl? }`. `models` (modèles proposés dans
+ * la conversation) contient toujours `modelId` et les paliers ; absent dans l'ancien format.
+ */
 export interface PersonalConfig {
     v: 1;
     modelId: string;
+    models?: string[];
     lightModelId?: string;
     strongModelId?: string;
     endpointUrl?: string;
@@ -92,6 +97,7 @@ export function parsePersonalConfig(json: string | null | undefined): PersonalCo
     return {
         v: 1,
         modelId: entry.modelId,
+        ...(entry.models && { models: entry.models }),
         ...(entry.lightModelId && { lightModelId: entry.lightModelId }),
         ...(entry.strongModelId && { strongModelId: entry.strongModelId }),
         ...(entry.endpointUrl && { endpointUrl: entry.endpointUrl }),
@@ -105,6 +111,7 @@ export function normalizeIncomingConfig(kind: PersonalProviderKind, raw: unknown
     const entry = cleanEntry({ ...(raw as Record<string, unknown>), enabled: true });
     if (!entry.modelId) return null;
     const config: PersonalConfig = { v: 1, modelId: entry.modelId };
+    if (entry.models) config.models = entry.models;
     if (entry.lightModelId) config.lightModelId = entry.lightModelId;
     if (entry.strongModelId) config.strongModelId = entry.strongModelId;
     if (kind === 'custom') {
@@ -378,7 +385,7 @@ export async function resolvePersonalGatewayUrl(db: PersonalDb, orgId: string, u
 }
 
 /** Entrée de config au format des fournisseurs de l'org (paliers inclus) : mêmes règles de modèle autorisé. */
-export const personalEntry = (config: PersonalConfig): AiProviderEntry => ({ enabled: true, modelId: config.modelId, lightModelId: config.lightModelId, strongModelId: config.strongModelId });
+export const personalEntry = (config: PersonalConfig): AiProviderEntry => ({ enabled: true, modelId: config.modelId, models: config.models, lightModelId: config.lightModelId, strongModelId: config.strongModelId });
 
 export const personalTierModels = (config: PersonalConfig) => tierModels(personalEntry(config));
 export const personalAllowedModels = (config: PersonalConfig): string[] => allowedModelIds(personalEntry(config));
