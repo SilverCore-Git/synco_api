@@ -5,7 +5,7 @@ import { W, seedWorld } from '@/services/aiRuntime/conversationFixtures.js';
 import { PERSONAL_PROVIDER_WARNING_VERSION } from '@/services/aiRuntime/featurePolicyContract.js';
 import { createAiFeaturePoliciesRouter } from './aiFeaturePolicies.js';
 import { createAiPersonalProvidersRouter } from './aiPersonalProviders.js';
-import { resolveUsable, deletePersonalProvidersOf, withdrawDisallowedKinds } from '@/services/ai/personalProviders.js';
+import { resolveUsable, resolvePersonalGatewayUrl, deletePersonalProvidersOf, withdrawDisallowedKinds } from '@/services/ai/personalProviders.js';
 import { normalizeAiConfig } from '@/services/ai/orgAiConfig.js';
 import { startTurnSchema } from './aiChat.js';
 
@@ -154,6 +154,16 @@ describe('isolation : un membre n\'atteint que ses lignes, dans son org', () => 
         const res = await fetch(pp(`/${id()}/secret`), { headers: as(W.B) });
         expect(res.headers.get('cache-control')).toBe('no-store');
         expect(await res.json()).toEqual({ apiKey: SECRET });
+    });
+
+    test('passerelle personnelle : URL du propriétaire seulement ; refus pour un autre type ou une ligne bloquée', async () => {
+        const gw = (await add(W.B, { kind: 'gateway', label: 'Ma passerelle', config: { modelId: 'llama', gatewayUrl: 'https://gw.exemple.test' }, warningVersion: PERSONAL_PROVIDER_WARNING_VERSION })).body as { id: string };
+        await expect(resolvePersonalGatewayUrl(fake.asDb(), W.O1, W.B, gw.id, fake.now())).resolves.toBe('https://gw.exemple.test');
+        // échoue sans le filtre userId : un autre membre ferait signer un ticket pour la passerelle de B
+        await expect(resolvePersonalGatewayUrl(fake.asDb(), W.O1, W.A, gw.id, fake.now())).rejects.toMatchObject({ code: 'not_found' });
+        await expect(resolvePersonalGatewayUrl(fake.asDb(), W.O1, W.B, id(), fake.now())).rejects.toMatchObject({ code: 'not_found' });
+        await call(pp(`/${gw.id}/block`), 'POST', as(W.A));
+        await expect(resolvePersonalGatewayUrl(fake.asDb(), W.O1, W.B, gw.id, fake.now())).rejects.toMatchObject({ code: 'personal_provider_blocked' });
     });
 
     test('secret : 404 pour un type cloud (la clé d\'un fournisseur cloud ne sort jamais du serveur)', async () => {

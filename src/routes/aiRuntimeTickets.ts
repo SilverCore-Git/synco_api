@@ -2,6 +2,9 @@ import { Router, type Request, type Response } from 'express';
 import { isRuntimeAllowedForUser, readOrgRuntimePolicy } from '@/services/aiRuntime/runtimePolicy.js';
 import { configuredGatewayUrl, defaultAiRuntimeRouteDeps, type AiRuntimeRouteDeps } from '@/services/aiRuntime/runtimeRouteDeps.js';
 import { publishedTicketKeys } from '@/services/aiRuntime/runtimeTickets.js';
+import { PersonalProviderError } from '@/services/ai/personalProviders.js';
+
+const PERSONAL_ID = /^[A-Za-z0-9_:.@+-]{1,200}$/;
 
 /**
  * Tickets Ed25519 de la refonte Synco AI (synco_ai_runtime/docs/plan/02-tickets.md), côté utilisateur.
@@ -12,7 +15,8 @@ import { publishedTicketKeys } from '@/services/aiRuntime/runtimeTickets.js';
  * sous authMiddleware, orgBanMiddleware et aiLimiter :
  *
  *   POST   /gateway-ticket                       [membre, module IA, fournisseur gateway activé]  → { ticket: "sgt1…", expiresAt (ms), url }
- *          403 forbidden · 403 ai_disabled · 409 gateway_not_configured
+ *          corps facultatif { personalId } : passerelle personnelle du membre (15 §12.5), mêmes contrôles qu'à l'usage
+ *          403 forbidden · 403 ai_disabled · 409 gateway_not_configured · codes de personal-providers pour { personalId }
  *   POST   /sessions/:sessionId/runtime-ticket   [propriétaire, régime runtime, autorisation active] → { ticket: "srt1…", expiresAt (ms), url }
  *          403 forbidden · 403 ai_disabled · 403 runtime_not_allowed · 404 session_not_found
  *          409 not_runtime · 409 runtime_unavailable · 409 authorization_inactive
@@ -54,7 +58,22 @@ export function createAiRuntimeTicketsRouter(deps: AiRuntimeRouteDeps = defaultA
         try {
             const ctx = await memberContext(req, res);
             if (!ctx) return;
-            const gw = configuredGatewayUrl(ctx.org.aiConfig);
+            // Passerelle personnelle du membre (15 §12.5) : `{ personalId }`, `gw` = l'URL de SA ligne, contrôlée à chaque ticket.
+            const personalId = typeof req.body?.personalId === 'string' ? req.body.personalId : null;
+            if (personalId !== null && (!deps.personalGatewayUrl || !PERSONAL_ID.test(personalId))) {
+                res.status(400).json({ error: 'invalid_body' });
+                return;
+            }
+            let gw: string | null;
+            try {
+                gw = personalId !== null ? await deps.personalGatewayUrl!(ctx.orgId, ctx.userId, personalId) : configuredGatewayUrl(ctx.org.aiConfig);
+            } catch (e) {
+                if (e instanceof PersonalProviderError) {
+                    res.status(e.status).json({ error: e.code });
+                    return;
+                }
+                throw e;
+            }
             if (!gw) {
                 res.status(409).json({ error: 'gateway_not_configured' });
                 return;

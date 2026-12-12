@@ -346,6 +346,24 @@ export async function resolveUsable(db: PersonalDb, orgId: string, userId: strin
     return { id: row.id, kind: row.kind, config, apiKey: row.apiKey };
 }
 
+/**
+ * Passerelle personnelle (15 §12.5, régime `client`) : URL canonique à lier au ticket sgt1 (`gw`). Mêmes contrôles qu'à
+ * l'usage d'un type cloud (politique, type permis, ligne du demandeur ni bloquée ni retirée, avertissement à jour) ;
+ * l'API n'appelle jamais cette adresse, elle ne fait que signer le ticket que le navigateur y présente.
+ */
+export async function resolvePersonalGatewayUrl(db: PersonalDb, orgId: string, userId: string, id: string, now: Date): Promise<string> {
+    const row = await db.aiPersonalProvider.findFirst({ where: { id, orgId, userId }, select: SELECT });
+    if (!row || row.kind !== 'gateway') throw new PersonalProviderError('not_found');
+    if (row.blockedAt) throw new PersonalProviderError('personal_provider_blocked');
+    if (row.withdrawnAt) throw new PersonalProviderError('feature_not_allowed');
+    await requireAllowed(db, orgId, userId, now);
+    if (!(await allowedKindsOf(db, orgId)).includes('gateway')) throw new PersonalProviderError('personal_provider_kind');
+    if (row.warningVersion < PERSONAL_PROVIDER_WARNING_VERSION) throw new PersonalProviderError('warning_outdated');
+    const gatewayUrl = parsePersonalConfig(row.config)?.gatewayUrl;
+    if (!gatewayUrl) throw new PersonalProviderError('invalid_body');
+    return gatewayUrl;
+}
+
 /** Entrée de config au format des fournisseurs de l'org (paliers inclus) : mêmes règles de modèle autorisé. */
 export const personalEntry = (config: PersonalConfig): AiProviderEntry => ({ enabled: true, modelId: config.modelId, lightModelId: config.lightModelId, strongModelId: config.strongModelId });
 

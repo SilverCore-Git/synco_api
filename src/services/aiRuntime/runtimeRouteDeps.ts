@@ -48,6 +48,8 @@ export interface AiRuntimeRouteDeps extends RegistryEffects {
     allowDevHttpRuntimeUrl?: () => boolean;
     /** Mode runtime autorisé pour l'utilisateur (politique `runtime_mode`, 12 §11.2). Absent : `aiConfig.runtime` seul. */
     isRuntimeModeAllowed?: RuntimeModeCheck;
+    /** URL `gw` de la passerelle personnelle `id` du membre (15 §12.5) ; lève `PersonalProviderError`. Absent = refusé. */
+    personalGatewayUrl?: (orgId: string, userId: string, id: string) => Promise<string>;
 }
 
 export const defaultAiRuntimeRouteDeps: AiRuntimeRouteDeps = {
@@ -64,6 +66,10 @@ export const defaultAiRuntimeRouteDeps: AiRuntimeRouteDeps = {
     issueGatewayTicket: (input) => issueGatewayTicket(input),
     allowDevHttpRuntimeUrl: () => isRuntimeDevHttpUrlAllowed(),
     isRuntimeModeAllowed: prismaRuntimeModeCheck,
+    personalGatewayUrl: async (orgId, userId, id) => {
+        const [{ prisma }, { resolvePersonalGatewayUrl }] = await Promise.all([import('@/lib/prisma.js'), import('../ai/personalProviders.js')]);
+        return resolvePersonalGatewayUrl(prisma, orgId, userId, id, new Date());
+    },
 };
 
 /**

@@ -12,6 +12,7 @@ import { RuntimeMetricsBoard, type AiRuntimeRouteDeps } from '@/services/aiRunti
 import { MemoryRuntimeStore } from '@/services/aiRuntime/runtimeStore.memory.js';
 import type { RuntimeChangedPayload, SessionStatusPayload } from '@/services/aiRuntime/runtimeEvents.js';
 import type { RuntimeStreamEvent } from '@/services/aiRuntime/runtimeStreamEvents.js';
+import { PersonalProviderError } from '@/services/ai/personalProviders.js';
 
 /**
  * Routes de L02 (registre, tickets, canal du runtime) contre un store en mémoire. Invariants de
@@ -38,6 +39,7 @@ const CERT = {
 const PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex');
 const SIG_KEY: KeyObject = createPrivateKey({ key: Buffer.concat([PKCS8, Buffer.alloc(32, 0x11)]), format: 'der', type: 'pkcs8' });
 const GW = 'https://gateway.example.com';
+const PERSONAL_GW = 'https://gw.membre.example.net';
 const NOW = 1_795_000_400;
 
 let store: MemoryRuntimeStore;
@@ -62,6 +64,11 @@ const deps: AiRuntimeRouteDeps = {
     metrics: new RuntimeMetricsBoard(),
     issueRuntimeTicket: (input) => { issued.push({ family: 'srt1', input }); return { ticket: 'srt1.test', expiresAt: (NOW + 300) * 1000 }; },
     issueGatewayTicket: (input) => { issued.push({ family: 'sgt1', input }); return { ticket: 'sgt1.test', expiresAt: (NOW + 300) * 1000 }; },
+    personalGatewayUrl: async (_orgId, userId, id) => {
+        if (userId === MEMBER && id === 'pg1') return PERSONAL_GW;
+        if (id === 'blocked') throw new PersonalProviderError('personal_provider_blocked');
+        throw new PersonalProviderError('not_found');
+    },
 };
 
 function seed(): void {
@@ -316,6 +323,16 @@ describe('tickets (02 §3, §4, §7)', () => {
         expect((await call('POST', `/api/orgs/${ORG}/ai/gateway-ticket`, OUTSIDER)).status).toBe(403);
         store.orgs.set(ORG, { aiEnabled: true, banned: false, aiConfig: { providers: { gateway: { enabled: false, gatewayUrl: GW } } } });
         expect((await call('POST', `/api/orgs/${ORG}/ai/gateway-ticket`, MEMBER)).body).toEqual({ error: 'gateway_not_configured' });
+    });
+
+    test('gateway-ticket { personalId } : gw = la passerelle personnelle du membre ; refus relayés', async () => {
+        const url = `/api/orgs/${ORG}/ai/gateway-ticket`;
+        expect(await call('POST', url, MEMBER, { personalId: 'pg1' })).toEqual({ status: 200, body: { ticket: 'sgt1.test', expiresAt: (NOW + 300) * 1000, url: PERSONAL_GW } });
+        expect(issued).toEqual([{ family: 'sgt1', input: { sub: MEMBER, org: ORG, gw: PERSONAL_GW } }]);
+        expect(await call('POST', url, MEMBER, { personalId: 'blocked' })).toEqual({ status: 403, body: { error: 'personal_provider_blocked' } });
+        expect(await call('POST', url, ADMIN, { personalId: 'pg1' })).toEqual({ status: 404, body: { error: 'not_found' } });
+        expect(await call('POST', url, MEMBER, { personalId: 'a b' })).toEqual({ status: 400, body: { error: 'invalid_body' } });
+        expect(issued).toHaveLength(1);
     });
 });
 
