@@ -13,7 +13,7 @@ export class WebSearchError extends Error {
 }
 
 /** `fetch` injectable pour les tests (aucun appel réseau réel). */
-export type HttpGet = (url: string, init: { headers: Record<string, string>; signal: AbortSignal; redirect: 'error' }) => Promise<Response>;
+export type HttpGet = (url: string, init: { method: 'GET' | 'POST'; headers: Record<string, string>; body?: string; signal: AbortSignal; redirect: 'error' }) => Promise<Response>;
 
 async function readCapped(res: Response, max: number): Promise<Uint8Array> {
     if (!res.body) return new Uint8Array();
@@ -46,7 +46,7 @@ export async function webSearch(s: WebSearchService, body: SearchBody, get: Http
     let res: Response;
     try {
         // Hôte fixe choisi par l'administrateur : aucune redirection suivie.
-        res = await get(req.url, { headers: req.headers, signal, redirect: 'error' });
+        res = await get(req.url, { method: req.method, headers: req.headers, ...(req.body !== undefined && { body: req.body }), signal, redirect: 'error' });
     } catch (e) {
         throw new WebSearchError(signal.aborted || (e as Error)?.name === 'TimeoutError' ? 'web_timeout' : 'web_provider');
     }

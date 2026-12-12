@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import { memberNamesForGuard, orgWebRoute, webAllowedFor } from '@/services/aiRuntime/webAccessService.js';
-import { apiWebSearchService, type WebSearchService } from '@/services/ai/web/webSearchConfig.js';
+import type { WebSearchService } from '@/services/ai/web/webSearchConfig.js';
+import { webSearchServiceFor } from '@/services/ai/web/webSearchResolver.js';
+import type { ServiceCtx } from '@/services/aiRuntime/conversationResult.js';
 import { webSearch, WebSearchError } from '@/services/ai/web/webSearch.js';
 import { FETCH_ERROR_STATUS, MAX_FETCH_BYTES, MIN_FETCH_BYTES, webFetch, WebFetchError, type FetchDeps } from '@/services/ai/web/webFetch.js';
 import { webQuota as defaultQuota, type WebQuota } from '@/services/ai/web/webQuota.js';
@@ -43,7 +45,8 @@ export interface AiWebDeps {
     conversationDeps?: ConversationDeps;
     /** Module IA inclus et activé pour l'org (`checkAiModuleEnabled` de `aiChat.ts`). */
     checkAiModule: (orgId: string) => Promise<{ error: string; status: number } | null>;
-    service?: () => WebSearchService | null;
+    /** Service de l'org (`webSearchServiceFor` : défaut de Synco aujourd'hui, service de l'org demain). */
+    service?: (ctx: ServiceCtx, orgId: string) => Promise<WebSearchService | null>;
     quota?: WebQuota;
     search?: typeof webSearch;
     fetchDeps?: FetchDeps;
@@ -73,7 +76,7 @@ export function decodeBody(body: Buffer, contentType: string): string {
 
 export function createAiWebRouter(deps: AiWebDeps): Router {
     const router = Router({ mergeParams: true });
-    const service = deps.service ?? apiWebSearchService;
+    const service = deps.service ?? webSearchServiceFor;
     const quota = deps.quota ?? defaultQuota;
     const search = deps.search ?? webSearch;
     const convDeps = deps.conversationDeps ?? defaultConversationDeps;
@@ -88,7 +91,7 @@ export function createAiWebRouter(deps: AiWebDeps): Router {
             return null;
         }
         const ctx = await makeCtx(convDeps);
-        const s = service();
+        const s = await service(ctx, orgId);
         const route = await orgWebRoute(ctx, orgId, s);
         if (route?.via === 'runtime') {
             sendError(res, 409, 'web_via_runtime');

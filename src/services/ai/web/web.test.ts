@@ -9,7 +9,7 @@ import { webSearch, WebSearchError, type HttpGet } from './webSearch.js';
 // Recherche web par l'API : configuration, adaptateurs (mêmes règles que le proxy du superviseur), lecture de pages
 // (SSRF, redirections, types, tailles), quotas. Aucun appel réseau : résolution et transport injectés.
 
-const svc = (provider: 'staan' | 'mojeek' | 'searxng' | 'brave', key: string | null = 'k') =>
+const svc = (provider: 'staan' | 'mojeek' | 'searxng' | 'brave' | 'linkup', key: string | null = 'k') =>
     ({ provider, baseUrl: 'https://search.example.com', key, allowPrivate: false, fetchEnabled: true });
 
 describe('configuration WEB_SEARCH_*', () => {
@@ -68,6 +68,13 @@ describe('adaptateurs (provider_request du superviseur)', () => {
         expect(new URL(r.url).searchParams.get('freshness')).toBe('py');
         expect(r.headers['x-subscription-token']).toBe('k');
     });
+    test('linkup : POST /v1/search en JSON, clé en Bearer, fraîcheur en fromDate, pas de langue', () => {
+        const r = providerRequest({ ...svc('linkup'), baseUrl: 'https://api.linkup.so' }, { query: 'météo', lang: 'fr', freshness: 'week', count: 5 }, now);
+        expect(r.method).toBe('POST');
+        expect(r.url).toBe('https://api.linkup.so/v1/search');
+        expect(r.headers.authorization).toBe('Bearer k');
+        expect(JSON.parse(r.body!)).toEqual({ q: 'météo', depth: 'fast', outputType: 'searchResults', maxResults: 5, fromDate: '2026-12-05' });
+    });
     test('date civile', () => {
         expect(yyyymmddDaysBefore(new Date('2026-03-01T00:00:00Z'), 1)).toBe('20260228');
     });
@@ -84,6 +91,13 @@ describe('normalisation des résultats', () => {
             { title: 'Ab', url: 'https://a.example/x', snippet: 'desc', age: '2 days' },
             { title: 'B', url: 'http://b.example', snippet: 'd2' },
         ]);
+    });
+    test('linkup : texte seulement, name → title, content → snippet, publishedAt → age', () => {
+        const v = { results: [
+            { type: 'image', name: 'img', url: 'https://i.example/a.png' },
+            { type: 'text', name: 'Titre', url: 'https://l.example/x', content: 'extrait', favicon: '', publishedAt: '2026-12-01' },
+        ] };
+        expect(normalizeResults('linkup', v, 10)).toEqual([{ title: 'Titre', url: 'https://l.example/x', snippet: 'extrait', age: '2026-12-01' }]);
     });
     test('mojeek : statut non OK refusé ; objet sans liste = aucun résultat ; non-objet refusé', () => {
         expect(() => normalizeResults('mojeek', { response: { status: 'ERROR' } }, 10)).toThrow(ProviderResponseError);
@@ -109,6 +123,16 @@ describe('webSearch', () => {
         };
         expect(await webSearch(svc('searxng', null), { query: 'abc' }, get)).toEqual([{ title: 'T', url: 'https://t.example', snippet: 'S' }]);
         expect(seen!.redirect).toBe('error');
+    });
+    test('linkup : corps POST transmis', async () => {
+        let init: { method: string; body?: string } | null = null;
+        const get: HttpGet = async (_url, i) => {
+            init = i;
+            return okJson({ results: [{ type: 'text', name: 'T', url: 'https://t.example', content: 'S' }] });
+        };
+        expect(await webSearch(svc('linkup'), { query: 'abc' }, get)).toEqual([{ title: 'T', url: 'https://t.example', snippet: 'S' }]);
+        expect(init!.method).toBe('POST');
+        expect(JSON.parse(init!.body!).q).toBe('abc');
     });
     test('statut non 2xx, JSON illisible, trop gros : web_provider', async () => {
         await expect(webSearch(svc('brave'), { query: 'abc' }, async () => new Response('x', { status: 401 }))).rejects.toThrow(WebSearchError);

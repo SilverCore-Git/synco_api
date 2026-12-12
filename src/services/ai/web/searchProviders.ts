@@ -28,9 +28,12 @@ export interface SearchResult {
 export const SEARCH_RESULTS_MAX_BYTES = 8 * 1024;
 
 export interface ProviderRequest {
+    method: 'GET' | 'POST';
     /** URL complète ; pour Mojeek, la clé y figure : jamais journalisée. */
     url: string;
     headers: Record<string, string>;
+    /** Corps JSON (`POST` seulement : Linkup). */
+    body?: string;
 }
 
 /** Date civile AAAAMMJJ (UTC) de `days` jours avant `now`. */
@@ -39,11 +42,26 @@ export function yyyymmddDaysBefore(now: Date, days: number): string {
     return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
+/** Date AAAA-MM-JJ (UTC) de `days` jours avant `now`. */
+export function isoDaysBefore(now: Date, days: number): string {
+    const d = yyyymmddDaysBefore(now, days);
+    return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;
+}
+
 const STAAN_MARKETS: Record<string, string> = { fr: 'fr-fr', en: 'en-us', de: 'de-de' };
 const BRAVE_FRESHNESS: Record<Freshness, string> = { day: 'pd', week: 'pw', month: 'pm', year: 'py' };
 const FRESHNESS_DAYS: Record<Freshness, number> = { day: 1, week: 7, month: 30, year: 365 };
 
 export function providerRequest(s: WebSearchService, b: SearchBody, now: Date = new Date()): ProviderRequest {
+    if (s.provider === 'linkup') {
+        // Linkup (Paris) : `POST /v1/search`, JSON, clé en Bearer ; résultats bruts (`searchResults`), profondeur
+        // `fast`. Pas de langue ; la fraîcheur devient `fromDate`.
+        const body: Record<string, unknown> = { q: b.query, depth: 'fast', outputType: 'searchResults', maxResults: b.count ?? 10 };
+        if (b.freshness) body.fromDate = isoDaysBefore(now, FRESHNESS_DAYS[b.freshness]);
+        const headers: Record<string, string> = { accept: 'application/json', 'accept-encoding': 'identity', 'content-type': 'application/json' };
+        if (s.key) headers.authorization = `Bearer ${s.key}`;
+        return { method: 'POST', url: `${s.baseUrl}/v1/search`, headers, body: JSON.stringify(body) };
+    }
     const path = s.provider === 'staan' ? '/search/web' : s.provider === 'brave' ? '/res/v1/web/search' : '/search';
     const u = new URL(`${s.baseUrl}${path}`);
     const q = u.searchParams;
@@ -78,7 +96,7 @@ export function providerRequest(s: WebSearchService, b: SearchBody, now: Date = 
     const headers: Record<string, string> = { accept: 'application/json', 'accept-encoding': 'identity' };
     if (s.key && s.provider === 'staan') headers.authorization = `Bearer ${s.key}`;
     if (s.key && s.provider === 'brave') headers['x-subscription-token'] = s.key;
-    return { url: u.toString(), headers };
+    return { method: 'GET', url: u.toString(), headers };
 }
 
 const at = (v: unknown, path: string[]): unknown => {
@@ -141,6 +159,17 @@ export function normalizeResults(provider: WebProvider, v: unknown, count: numbe
             snippetKey = 'description';
             ageKey = 'age';
             break;
+        case 'linkup': {
+            // Résultats texte seulement (les images sont écartées) ; `name` est le titre.
+            const raw = at(v, ['results']);
+            list = Array.isArray(raw)
+                ? raw.filter((r) => r && typeof r === 'object' && (r as { type?: unknown }).type !== 'image')
+                    .map((r) => ({ ...(r as object), title: (r as { name?: unknown }).name }))
+                : raw;
+            snippetKey = 'content';
+            ageKey = 'publishedAt';
+            break;
+        }
     }
     if (!Array.isArray(list)) {
         // Aucune liste : réponse vide admise seulement si c'est un objet (recherche sans résultat).

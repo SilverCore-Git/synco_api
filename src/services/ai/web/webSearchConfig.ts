@@ -9,7 +9,7 @@ import { isWebProvider, type WebProvider } from '@/services/aiRuntime/webAccessS
  *
  * | Variable | Règle |
  * |---|---|
- * | `WEB_SEARCH_PROVIDER` | `staan`, `mojeek`, `searxng`, `brave` ; absent : pas de recherche par l'API |
+ * | `WEB_SEARCH_PROVIDER` | `linkup`, `brave`, `staan`, `mojeek`, `searxng` ; absent : pas de recherche par l'API |
  * | `WEB_SEARCH_BASE_URL` | `https`, port 443, nom public, sans identifiants, requête ni fragment |
  * | `WEB_SEARCH_API_KEY` | obligatoire sauf `searxng` ; jamais journalisée ni rendue |
  * | `WEB_SEARCH_ALLOW_PRIVATE_HOST` | `true` : `searxng` seulement, instance sur un réseau privé (`http` admis) |
@@ -69,7 +69,7 @@ export function readWebSearchConfig(env: Record<string, string | undefined>): Co
     return { ok: true, service: { provider, baseUrl, key, allowPrivate, fetchEnabled } };
 }
 
-const WEB_PROVIDERS_TEXT = 'staan, mojeek, searxng, brave';
+const WEB_PROVIDERS_TEXT = 'linkup, brave, staan, mojeek, searxng';
 
 let cached: WebSearchService | null | undefined;
 

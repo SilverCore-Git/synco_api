@@ -50,7 +50,7 @@ beforeEach(async () => {
         ['/api/orgs/:orgId/ai/web', createAiWebRouter({
             conversationDeps: t.deps,
             checkAiModule: async () => null,
-            service: () => service,
+            service: async () => service,
             quota,
             search: async (_s, body) => {
                 searches.push(body);

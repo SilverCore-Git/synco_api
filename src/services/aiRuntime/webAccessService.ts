@@ -1,5 +1,6 @@
 import type { ServiceCtx } from './conversationResult.js';
-import { apiWebSearchService, type WebSearchService } from '@/services/ai/web/webSearchConfig.js';
+import type { WebSearchService } from '@/services/ai/web/webSearchConfig.js';
+import { webSearchServiceFor } from '@/services/ai/web/webSearchResolver.js';
 
 /**
  * Accès web de l'agent côté API (synco_ai_runtime/docs/plan/10 §4.2, §4.4 ; 12 §11 ; 04 §4.1, §4.2 ; L15-web).
@@ -14,7 +15,7 @@ import { apiWebSearchService, type WebSearchService } from '@/services/ai/web/we
  */
 
 /** Services de recherche connus (10 §4.2). */
-export const WEB_PROVIDERS = ['staan', 'mojeek', 'searxng', 'brave'] as const;
+export const WEB_PROVIDERS = ['staan', 'mojeek', 'searxng', 'brave', 'linkup'] as const;
 export type WebProvider = (typeof WEB_PROVIDERS)[number];
 export const isWebProvider = (v: unknown): v is WebProvider => typeof v === 'string' && (WEB_PROVIDERS as readonly string[]).includes(v);
 
@@ -52,9 +53,10 @@ export function resetDeclaredWebProviders(): void {
  */
 export type WebRoute = { via: 'runtime'; provider: WebProvider | null } | { via: 'api'; provider: WebProvider; fetchEnabled: boolean };
 
-export async function orgWebRoute(ctx: ServiceCtx, orgId: string, api: WebSearchService | null = apiWebSearchService()): Promise<WebRoute | null> {
+export async function orgWebRoute(ctx: ServiceCtx, orgId: string, service?: WebSearchService | null): Promise<WebRoute | null> {
     const rt = await ctx.db.aiRuntime.findFirst({ where: { activeOrgId: orgId, status: 'active' }, select: { id: true } });
     if (rt) return { via: 'runtime', provider: declaredWebProvider(rt.id) };
+    const api = service === undefined ? await webSearchServiceFor(ctx, orgId) : service;
     return api ? { via: 'api', provider: api.provider, fetchEnabled: api.fetchEnabled } : null;
 }
 
