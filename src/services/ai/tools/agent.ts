@@ -196,17 +196,19 @@ export const agentTools: ToolSpec[] = [
                 "Facultatif ; en cas de doute, ne passe que query. tasks : tâches, listes, étiquettes. agenda : évènements, rappels. "
                 + "spaces : espaces, statistiques. threads : salons, catégories. messages : messages des salons. files : fichiers, dossiers. "
                 + "members : membres, réglages de l'organisation. notifications : notifications, statut. reports : rapports par e-mail ET webhooks. "
-                + "support : tickets du support Synco. search : recherche. web : internet (runtime). agent : documentation, questions, étapes."
+                + "support : tickets du support Synco. search : recherche. web : internet. agent : documentation, questions, étapes."
             ),
             limit: z.number().int().min(1).max(20).optional(),
         }),
         category: 'server',
         mutating: false,
-        execute: async ({ orgId, args, runtime, denied }) => {
+        execute: async ({ orgId, userId, args, runtime, denied }) => {
             const { findTools } = await import('../toolSearch.js');
             const { loadDeniedTools } = await import('../orgToolPolicy.js');
             const refused = denied ?? await loadDeniedTools(orgId);
-            return { ok: true, data: findTools({ query: args.query, domain: args.domain, limit: args.limit }, undefined, { denied: refused, runtime }) };
+            // Hors runtime : outils web du chemin de l'API, seulement pour qui y a droit.
+            const webTools = runtime ? [] : await (await import('../web/apiWebTools.js')).apiWebToolsFor(orgId, userId);
+            return { ok: true, data: findTools({ query: args.query, domain: args.domain, limit: args.limit }, undefined, { denied: refused, runtime, webTools }) };
         },
     },
     {

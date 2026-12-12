@@ -18,6 +18,8 @@ import { memoryContextSchema, type MemoryLine } from '@/services/ai/memory/memor
 import { memoryUsable } from '@/services/ai/memory/memoryService.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
+import { createAiWebRouter } from './aiWeb.js';
+import { apiWebToolsFor } from '@/services/ai/web/apiWebTools.js';
 import {
     SERVER_ORCHESTRATED_PROVIDERS, getProviderApiKey, resolveProvider,
     type AiProviderId, type ReasoningEffort,
@@ -207,6 +209,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
             reasoningEffort: config.reasoningEffort,
             memory: await memoryForServerTurn(orgId, userId, parsed.memoryContext),
             memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
+            webTools: await apiWebToolsFor(orgId, userId),
         };
 
         writeSseHeaders(res);
@@ -266,6 +269,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
             reasoningEffort: config.reasoningEffort,
             memory: await memoryForServerTurn(orgId, userId, decision.memoryContext),
             memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
+            webTools: await apiWebToolsFor(orgId, userId),
         };
 
         writeSseHeaders(res);
@@ -292,6 +296,8 @@ router.get('/tools', async (req: Request, res: Response): Promise<void> => {
     res.json(buildVersionedManifest(toolRegistry, {
         domain: domain as ToolDomain | undefined,
         core: core === '1' || core === 'true',
+        // Outils web du chemin de l'API, pour qui y a droit (la version change avec : l'appareil recharge).
+        webTools: await apiWebToolsFor(String(req.params.orgId), req.user!.sub),
     }));
 });
 
@@ -358,5 +364,8 @@ router.post('/tools/:name/execute', async (req: Request, res: Response): Promise
         res.status(500).json({ error: 'Erreur serveur.' });
     }
 });
+
+// Recherche web par l'API, sans runtime (aiWeb.ts) : derrière le contrôle d'appartenance ci-dessus.
+router.use('/web', createAiWebRouter({ checkAiModule: (orgId) => checkAiModuleEnabled(orgId) }));
 
 export default router;

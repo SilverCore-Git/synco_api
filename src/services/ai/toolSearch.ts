@@ -1,5 +1,5 @@
 import { toolRegistry } from './toolRegistry.js';
-import { buildToolManifest, isRuntimeOnlyTool, type ToolManifestEntry } from './toolManifest.js';
+import { buildToolManifest, offeredOffRuntime, type ToolManifestEntry } from './toolManifest.js';
 import { isHiddenFromRuntime, type RuntimeToolSpec, type ToolDomain } from './toolSpec.js';
 
 /** `find_tools` rend au plus 20 outils (L14 §6.2). */
@@ -23,12 +23,12 @@ export interface FoundTool extends ToolManifestEntry {
 export function findTools(
     input: { query?: string; domain?: ToolDomain; limit?: number },
     tools: readonly RuntimeToolSpec[] = toolRegistry,
-    scope: { denied?: ReadonlySet<string>; runtime?: boolean; excluded?: readonly string[] } = {},
+    scope: { denied?: ReadonlySet<string>; runtime?: boolean; excluded?: readonly string[]; webTools?: readonly string[] } = {},
 ): { tools: FoundTool[]; note?: string } {
     const limit = Math.max(1, Math.min(FIND_TOOLS_MAX, Math.trunc(input.limit ?? FIND_TOOLS_MAX)));
     // Un outil que l'org refuse (`deny`) ou que le runtime ne peut pas exécuter (`device_only`) n'est pas proposé.
-    // Hors runtime, jamais d'outil propre au runtime (domaine `web`).
-    const visible = tools.filter((t) => !scope.denied?.has(t.name) && !(scope.runtime && isHiddenFromRuntime(t)) && !(!scope.runtime && isRuntimeOnlyTool(t)));
+    // Hors runtime, jamais d'outil propre au runtime, sauf les outils web du chemin de l'API (`webTools`).
+    const visible = tools.filter((t) => !scope.denied?.has(t.name) && !(scope.runtime && isHiddenFromRuntime(t)) && !(!scope.runtime && !offeredOffRuntime(t, scope.webTools)));
     const all = buildToolManifest(visible, scope.excluded);
     const q = words(input.query ?? '');
     // Domaine = filtre. Mais une recherche par mots qui ne trouve rien dans le domaine demandé (le modèle devine mal :

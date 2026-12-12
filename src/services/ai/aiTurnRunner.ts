@@ -5,7 +5,7 @@ import { shouldAutoExecute } from './toolSpec.js';
 import { assemblePrompt } from '@/ai/prompt/assemble.js';
 import type { ProviderAdapter, UsageInfo } from './providerAdapters/types.js';
 import type { StoredMessage, WireEvent, PendingToolCall } from './types.js';
-import { isRuntimeOnlyTool } from './toolManifest.js';
+import { isRuntimeOnlyTool, offeredOffRuntime } from './toolManifest.js';
 import { countAttachments, type AttachmentCounts } from './attachmentCounts.js';
 import { PROPOSE_MEMORY } from './tools/agent.js';
 import { renderMemoryBlock, type MemoryLine } from './memory/memoryInject.js';
@@ -46,8 +46,10 @@ export const serverSystemPrompt = (effort: 'low' | 'medium' | 'high' = 'medium',
     return block ? `${head}\n\n${block}` : head;
 };
 
-// Mode navigateur (fournisseurs pilotés par le serveur) : jamais d'outil propre au runtime (domaine `web`).
-const toolManifest = toolRegistry.filter((t) => !isRuntimeOnlyTool(t)).map((t) => ({
+// Mode navigateur (fournisseurs pilotés par le serveur) : jamais d'outil propre au runtime, sauf les outils web du
+// chemin de l'API, retirés du catalogue de chaque tour pour qui n'y a pas droit (`TurnContext.webTools`).
+const WEB_TOOLS = toolRegistry.filter((t) => t.domain === 'web').map((t) => t.name);
+const toolManifest = toolRegistry.filter((t) => offeredOffRuntime(t, WEB_TOOLS)).map((t) => ({
     name: t.name,
     description: t.description,
     parameters: z.toJSONSchema(t.parameters as any),
@@ -88,8 +90,12 @@ export function loadedToolNames(messages: readonly StoredMessage[]): string[] {
  * (dont `find_tools`) puis ceux déjà chargés dans la conversation, les plus récents d'abord, jusqu'au plafond.
  * `propose_memory` seulement si la mémoire est utilisable (15 §4.4, PC160).
  */
-export function toolsForTurn(memoryOffered: boolean, messages: readonly StoredMessage[] = []): typeof toolManifest {
-    const catalog = memoryOffered ? toolManifest : toolManifest.filter((t) => t.name !== PROPOSE_MEMORY);
+/** Catalogue offrable : sans `propose_memory` si la mémoire n'est pas offerte, sans les outils web non accordés. */
+const catalogFor = (memoryOffered: boolean, webTools: readonly string[]): typeof toolManifest =>
+    toolManifest.filter((t) => (memoryOffered || t.name !== PROPOSE_MEMORY) && (!WEB_TOOLS.includes(t.name) || webTools.includes(t.name)));
+
+export function toolsForTurn(memoryOffered: boolean, messages: readonly StoredMessage[] = [], webTools: readonly string[] = []): typeof toolManifest {
+    const catalog = catalogFor(memoryOffered, webTools);
     if (catalog.length <= MAX_OFFERED_TOOLS) return catalog;
     const allowed = new Set(catalog.map((t) => t.name));
     const order = [...coreNames, ...(memoryOffered ? [PROPOSE_MEMORY] : []), ...loadedToolNames(messages)];
@@ -105,7 +111,7 @@ export function toolsForTurn(memoryOffered: boolean, messages: readonly StoredMe
     return picked;
 }
 /** Taille du catalogue offrable : plus grand que ce qui est offert, des outils restent à découvrir par `find_tools`. */
-toolsForTurn.catalogSize = (memoryOffered: boolean): number => toolManifest.length - (memoryOffered || !manifestByName.has(PROPOSE_MEMORY) ? 0 : 1);
+toolsForTurn.catalogSize = (memoryOffered: boolean, webTools: readonly string[] = []): number => catalogFor(memoryOffered, webTools).length;
 
 
 export interface TurnContext {
@@ -120,6 +126,8 @@ export interface TurnContext {
     memory?: readonly MemoryLine[];
     /** Politique `agent_memory` ouverte ET interrupteur du compte allumé : `propose_memory` est offert (15 §4.4). */
     memoryOffered?: boolean;
+    /** Outils web du chemin de l'API accordés à ce membre (`apiWebToolsFor`) ; absent : aucun. */
+    webTools?: readonly string[];
 }
 
 export interface TurnPersistence {
@@ -146,11 +154,11 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
 
         try {
             // Recalculé à chaque appel : un `find_tools` du tour charge ses outils pour l'appel suivant.
-            const offered = toolsForTurn(ctx.memoryOffered === true, messages);
+            const offered = toolsForTurn(ctx.memoryOffered === true, messages, ctx.webTools);
             for await (const ev of ctx.adapter.createCompletion({
                 apiKey: ctx.apiKey,
                 modelId: ctx.modelId,
-                systemPrompt: serverSystemPrompt(ctx.reasoningEffort, ctx.memory, ctx.memoryOffered === true, countAttachments(messages), offered.length < toolsForTurn.catalogSize(ctx.memoryOffered === true)),
+                systemPrompt: serverSystemPrompt(ctx.reasoningEffort, ctx.memory, ctx.memoryOffered === true, countAttachments(messages), offered.length < toolsForTurn.catalogSize(ctx.memoryOffered === true, ctx.webTools)),
                 messages: messagesForModel(messages),
                 tools: offered,
             })) {

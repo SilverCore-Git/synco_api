@@ -1,4 +1,5 @@
 import type { ServiceCtx } from './conversationResult.js';
+import { apiWebSearchService, type WebSearchService } from '@/services/ai/web/webSearchConfig.js';
 
 /**
  * Accès web de l'agent côté API (synco_ai_runtime/docs/plan/10 §4.2, §4.4 ; 12 §11 ; 04 §4.1, §4.2 ; L15-web).
@@ -39,10 +40,27 @@ export function resetDeclaredWebProviders(): void {
     declared.clear();
 }
 
-/** Service déclaré par le runtime ACTIF de l'org (page « Mes données », avertissement de `web_access`). */
-export async function orgWebProvider(ctx: ServiceCtx, orgId: string): Promise<WebProvider | null> {
+/**
+ * Chemin de la recherche web de l'org :
+ *
+ * - `runtime` : l'org a un runtime ACTIF. La recherche ne passe QUE par lui (proxy `web` du superviseur, service
+ *   déclaré par `PUT /web-provider`, `null` tant qu'il n'en a pas déclaré) ; l'API refuse son propre chemin, une
+ *   org qui héberge son runtime ne voit pas ses recherches partir par Synco ;
+ * - `api` : pas de runtime actif, l'API a un service configuré (`WEB_SEARCH_*`) : la recherche passe par
+ *   `POST /api/orgs/:orgId/ai/web/search` et `…/web/fetch`, appelés par l'appareil ;
+ * - `null` : aucun chemin.
+ */
+export type WebRoute = { via: 'runtime'; provider: WebProvider | null } | { via: 'api'; provider: WebProvider; fetchEnabled: boolean };
+
+export async function orgWebRoute(ctx: ServiceCtx, orgId: string, api: WebSearchService | null = apiWebSearchService()): Promise<WebRoute | null> {
     const rt = await ctx.db.aiRuntime.findFirst({ where: { activeOrgId: orgId, status: 'active' }, select: { id: true } });
-    return rt ? declaredWebProvider(rt.id) : null;
+    if (rt) return { via: 'runtime', provider: declaredWebProvider(rt.id) };
+    return api ? { via: 'api', provider: api.provider, fetchEnabled: api.fetchEnabled } : null;
+}
+
+/** Service de recherche de l'org, quel que soit le chemin (page « Mes données », avertissement de `web_access`). */
+export async function orgWebProvider(ctx: ServiceCtx, orgId: string): Promise<WebProvider | null> {
+    return (await orgWebRoute(ctx, orgId))?.provider ?? null;
 }
 
 /** `isFeatureAllowed(web_access)` autorisé ET activé (12 §11.2). */

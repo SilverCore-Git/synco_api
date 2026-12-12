@@ -2,15 +2,19 @@ import { z } from 'zod';
 import type { ToolSpec } from '../toolSpec.js';
 
 /**
- * Domaine `web` (catalogue L14 §3.13, §8 ; L15-web). Outils exécutés par le WORKER du runtime, jamais par l'API ni
- * par l'appareil : la requête passe par le proxy `web` du superviseur (synco_ai_runtime/docs/plan/10 §4.2), qui seul
- * joint le service de recherche configuré par l'org (Staan par défaut, PC91) et les pages lues.
+ * Domaine `web` (catalogue L14 §3.13, §8 ; L15-web). Deux chemins, jamais les deux pour une même org :
+ *
+ * - **runtime** (l'org a un runtime actif) : exécutés par le WORKER, par le proxy `web` du superviseur
+ *   (synco_ai_runtime/docs/plan/10 §4.2), qui seul joint le service de recherche de l'org et les pages lues ;
+ * - **API** (pas de runtime actif, service `WEB_SEARCH_*` configuré sur l'API) : exécutés par l'APPAREIL (régimes
+ *   local et `server`), qui fait la garde de fuite et la provenance puis appelle `POST /ai/web/search` et
+ *   `…/web/fetch` (`routes/aiWeb.ts`) ; l'API refait les contrôles de droits, SSRF et quotas.
  *
  * - `R4` mais `auto` : seule exception du registre (`sensitiveAutoAllowed`, 12 §4.1 règle 4). La garde est ailleurs :
  *   politique d'org `web_access` (fermée par défaut, PC92 ; absents du manifeste du runtime sans `webAllowed`), garde
  *   de fuite et provenance du worker qui demandent confirmation au cas par cas avec le texte exact (PC93).
- * - Absents du manifeste de l'appareil et du mode navigateur (v1 : runtime seulement, 12 §11.3) : `toolManifest.ts`
- *   et `aiTurnRunner.ts` écartent le domaine `web` hors runtime.
+ * - Hors runtime, offerts seulement à qui y a droit par le chemin de l'API (`apiWebToolsFor`, `toolManifest.ts`,
+ *   `aiTurnRunner.ts`).
  * - Résultat : texte de tiers (pages, extraits), enveloppé `<untrusted source="web">`.
  */
 export const webTools: ToolSpec[] = [
