@@ -8,6 +8,7 @@ import { createAiPersonalProvidersRouter } from './aiPersonalProviders.js';
 import { resolveUsable, resolvePersonalGatewayUrl, deletePersonalProvidersOf, withdrawDisallowedKinds } from '@/services/ai/personalProviders.js';
 import { normalizeAiConfig } from '@/services/ai/orgAiConfig.js';
 import { startTurnSchema } from './aiChat.js';
+import { createKeyTestQuota } from '@/services/ai/keyTestQuota.js';
 
 // Fournisseurs IA personnels (15 §12, 07 §13, PC138, PC143-PC145). Sans base (FakeDb). Chaque garde de sécurité a son test ;
 // le commentaire « échoue sans » dit quelle protection le test verrouille.
@@ -16,6 +17,7 @@ let fake: FakeDb;
 let server: TestServer;
 let notified: Array<{ userId: string; state: string }>;
 let keyTests: Array<{ kind: string; apiKey: string }>;
+let modelLists: Array<{ kind: string; apiKey: string }>;
 const as = (u: string) => ({ 'x-test-user': u });
 const pp = (p = '', org: string = W.O1) => `${server.url}/api/orgs/${org}/ai/personal-providers${p}`;
 const pol = (p: string) => `${server.url}/api/orgs/${W.O1}/ai/feature-policies${p}`;
@@ -40,9 +42,10 @@ beforeEach(async () => {
     fake.seed('orgMember', { organizationId: W.O1, userId: 'user-d', role: 'MEMBER' });
     notified = [];
     keyTests = [];
+    modelLists = [];
     const t = makeTestDeps(fake, { realFeaturePolicy: true });
     server = await startUserApp([
-        ['/api/orgs/:orgId/ai/personal-providers', createAiPersonalProvidersRouter(t.deps, async (userId, p) => { notified.push({ userId, state: p.state }); }, async (kind, apiKey) => { keyTests.push({ kind, apiKey }); return apiKey.startsWith('bad') ? { ok: false, code: 'invalid_key' } : { ok: true, code: 'ok' }; })],
+        ['/api/orgs/:orgId/ai/personal-providers', createAiPersonalProvidersRouter(t.deps, async (userId, p) => { notified.push({ userId, state: p.state }); }, async (kind, apiKey) => { keyTests.push({ kind, apiKey }); return apiKey.startsWith('bad') ? { ok: false, code: 'invalid_key' } : { ok: true, code: 'ok' }; }, createKeyTestQuota(), async (kind, apiKey) => { modelLists.push({ kind, apiKey }); return { ok: true, code: 'ok', models: [`${kind}-nouveau`] }; })],
         ['/api/orgs/:orgId/ai/feature-policies', createAiFeaturePoliciesRouter(t.deps)],
     ]);
 });
@@ -551,5 +554,45 @@ describe('POST /test-key : test de clé guidé (PC152)', () => {
         for (let i = 0; i < 10; i++) expect((await post(W.B, { kind: 'openai', apiKey: SECRET })).status).toBe(200);
         expect((await post(W.B, { kind: 'openai', apiKey: SECRET })).status).toBe(429);
         expect((await post(W.A, { kind: 'openai', apiKey: SECRET })).status).toBe(200);
+    });
+});
+
+describe('POST /models : modèles disponibles chez le fournisseur', () => {
+    const post = (u: string, body: unknown) => call(pp('/models'), 'POST', as(u), body);
+    beforeEach(() => { openPolicy('all'); });
+
+    test('clé collée : liste rendue, la clé ni renvoyée ni stockée', async () => {
+        expect(await post(W.B, { kind: 'openai', apiKey: SECRET })).toEqual({ status: 200, body: { ok: true, code: 'ok', models: ['openai-nouveau'] } });
+        expect(modelLists).toEqual([{ kind: 'openai', apiKey: SECRET }]);
+        expect(rowsOf()).toHaveLength(0);
+    });
+
+    test('clé enregistrée d\'un fournisseur du membre ; jamais celle d\'un autre membre — échoue sans le contrôle du propriétaire', async () => {
+        const created = await add(W.B, openaiBody());
+        const id = (created.body as { id: string }).id;
+        expect((await post(W.B, { kind: 'openai', providerId: id })).status).toBe(200);
+        expect(modelLists).toEqual([{ kind: 'openai', apiKey: SECRET }]);
+        expect((await post('user-d', { kind: 'openai', providerId: id })).status).toBe(404);
+        expect((await post(W.B, { kind: 'mistral', providerId: id })).status).toBe(400);
+        expect(modelLists).toHaveLength(1);
+    });
+
+    test('clé de l\'org : réservée à l\'admin IA — échoue sans le contrôle admin', async () => {
+        const org = fake.rows('organization').find((o) => o.id === W.O1)!;
+        org.aiProviderKeys = JSON.stringify({ anthropic: SECRET });
+        expect((await post(W.B, { kind: 'anthropic', orgKey: true })).status).toBe(403);
+        expect(modelLists).toHaveLength(0);
+        expect((await post(W.A, { kind: 'anthropic', orgKey: true })).status).toBe(200);
+        expect(modelLists).toEqual([{ kind: 'anthropic', apiKey: SECRET }]);
+        expect(await post(W.A, { kind: 'openai', orgKey: true })).toEqual({ status: 400, body: { error: 'missing_key' } });
+    });
+
+    test('une seule source de clé, types cloud seulement, aucun champ en trop', async () => {
+        const bads: unknown[] = [
+            { kind: 'openai' }, { kind: 'openai', apiKey: SECRET, orgKey: true }, { kind: 'custom', apiKey: SECRET },
+            { kind: 'openai', apiKey: SECRET, url: 'https://evil.test' }, { kind: 'openai', orgKey: false },
+        ];
+        for (const b of bads) expect((await post(W.A, b)).status).toBe(400);
+        expect(modelLists).toHaveLength(0);
     });
 });

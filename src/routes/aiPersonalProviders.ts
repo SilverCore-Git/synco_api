@@ -11,12 +11,14 @@ import {
     listMine,
     remove,
     secret,
+    storedCloudKey,
     unblock,
     update,
 } from '@/services/ai/personalProviders.js';
 import { isPlausibleKey, isTestableKind, testProviderKey } from '@/services/ai/providerKeyTest.js';
+import { listProviderModels } from '@/services/ai/providerModels.js';
 import { createKeyTestQuota, type KeyTestQuota } from '@/services/ai/keyTestQuota.js';
-import { allowedPersonalKinds, normalizeAiConfig } from '@/services/ai/orgAiConfig.js';
+import { allowedPersonalKinds, getProviderApiKey, normalizeAiConfig } from '@/services/ai/orgAiConfig.js';
 import { isFeatureAllowed, readOrgAiConfig } from '@/services/aiRuntime/featurePolicy.js';
 import type { PermissionResult } from '@/utils/getPermission.js';
 
@@ -31,6 +33,8 @@ import type { PermissionResult } from '@/utils/getPermission.js';
  *   POST   /:id/block|unblock   admin    204 ; journal provider_blocked / provider_unblocked ; clé effacée au blocage (PC145)
  *   POST   /test-key            membre   { kind, apiKey } → { ok, code } : GET fixe chez le fournisseur (jamais une URL du client), rien de stocké, clé jamais renvoyée ;
  *                                 exige la politique personal_ai_providers ET le type permis (ou admin IA) ; 30/jour/membre, 300/jour/org (en mémoire)
+ *   POST   /models              membre   { kind, apiKey | providerId | orgKey: true } → { ok, code, models } : modèles de la clé collée, de la clé
+ *                                 enregistrée d'un de SES fournisseurs, ou (admin IA) de la clé de l'org ; mêmes gardes et quota que /test-key
  *   GET    /:id/secret          membre   `custom` seulement, Cache-Control: no-store ; refus si bloqué ou retiré
  *   PATCH  /:id, DELETE /:id    membre   propriétaire de la ligne
  *
@@ -62,6 +66,12 @@ const adminQuery = z.object({
 }).refine((q) => !(q.id && q.cursor), { message: 'id_with_cursor' }); // `id` + `cursor` : le curseur écraserait le filtre
 
 const testKeyBody = z.object({ kind: z.string().max(20), apiKey: z.string().max(4096) }).strict();
+const modelsBody = z.object({
+    kind: z.string().max(20),
+    apiKey: z.string().max(4096).optional(),
+    providerId: z.string().regex(ID).optional(),
+    orgKey: z.literal(true).optional(),
+}).strict().refine((b) => [b.apiKey, b.providerId, b.orgKey].filter((v) => v !== undefined).length === 1, { message: 'one_key_source' });
 
 const flat = (query: Request['query']): Record<string, unknown> =>
     Object.fromEntries(Object.entries(query).map(([k, v]) => [k, typeof v === 'string' ? v : v === undefined ? undefined : null]));
@@ -81,6 +91,7 @@ export function createAiPersonalProvidersRouter(
     notify: typeof emitState = emitState,
     testKey: typeof testProviderKey = testProviderKey,
     quota: KeyTestQuota = createKeyTestQuota(),
+    listModels: typeof listProviderModels = listProviderModels,
 ): Router {
     const router = Router({ mergeParams: true });
     // Chaque test est un appel sortant : plafonné par membre.
@@ -165,6 +176,49 @@ export function createAiPersonalProvidersRouter(
             res.json({ ok: result.ok, code: result.code });
         } catch (error) {
             fail(res, 'POST /test-key', error);
+        }
+    });
+
+    router.post('/models', testLimiter, async (req, res) => {
+        try {
+            const perm = await member(req, res);
+            if (!perm) return;
+            const body = modelsBody.safeParse(req.body);
+            if (!body.success || !isTestableKind(body.data.kind)) return void res.status(400).json({ error: 'invalid_body' });
+            const { kind } = body.data;
+            const db = await deps.db();
+            const now = deps.now();
+            let apiKey: string | null | undefined;
+            if (body.data.orgKey) {
+                if (!isAdmin(perm)) return void res.status(403).json({ error: 'forbidden' });
+                const org = await db.organization.findUnique({
+                    where: { id: orgOf(req) },
+                    select: { activeModules: true, aiApiKey: true, aiProviderKeys: true },
+                });
+                const modules = org?.activeModules;
+                const aiConfig = modules && typeof modules === 'object' && !Array.isArray(modules) ? (modules as Record<string, unknown>).aiConfig : undefined;
+                apiKey = org ? getProviderApiKey({ activeModulesAiConfig: aiConfig, aiApiKey: org.aiApiKey, aiProviderKeys: org.aiProviderKeys }, kind) : undefined;
+            } else if (body.data.providerId) {
+                const stored = await storedCloudKey(db, orgOf(req), userOf(req), body.data.providerId, now);
+                if (stored.kind !== kind) return void res.status(400).json({ error: 'invalid_body' });
+                apiKey = stored.apiKey;
+            } else {
+                apiKey = body.data.apiKey;
+                // Clé collée : même autorisation que /test-key (politique accordée ET type permis), ou admin IA.
+                if (!isAdmin(perm)) {
+                    const policy = await isFeatureAllowed(db, orgOf(req), userOf(req), 'personal_ai_providers', now);
+                    const kinds: readonly string[] = allowedPersonalKinds(normalizeAiConfig(await readOrgAiConfig(db, orgOf(req))));
+                    if (!policy.allowed) return void res.status(403).json({ error: 'feature_not_allowed' });
+                    if (!kinds.includes(kind)) return void res.status(403).json({ error: 'personal_provider_kind' });
+                }
+            }
+            if (!isPlausibleKey(apiKey)) return void res.status(400).json({ error: 'missing_key' });
+            if (!quota.take(orgOf(req), userOf(req), now)) return void res.status(429).json({ error: 'rate_limited' });
+            const result = await listModels(kind, apiKey);
+            res.setHeader('Cache-Control', 'no-store');
+            res.json({ ok: result.ok, code: result.code, models: result.models });
+        } catch (error) {
+            fail(res, 'POST /models', error);
         }
     });
 

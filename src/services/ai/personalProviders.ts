@@ -308,6 +308,19 @@ export async function secret(db: PersonalDb, orgId: string, userId: string, id: 
     return { apiKey: row.apiKey };
 }
 
+/**
+ * Clé d'un fournisseur cloud du membre, pour lister ses modèles côté serveur : jamais rendue au client. Propriétaire
+ * seulement ; refus si bloqué, retiré, politique fermée ou type non permis.
+ */
+export async function storedCloudKey(db: PersonalDb, orgId: string, userId: string, id: string, now: Date): Promise<{ kind: string; apiKey: string | null }> {
+    const row = await db.aiPersonalProvider.findFirst({ where: { id, orgId, userId }, select: SELECT });
+    if (!row || !isCloudKind(row.kind)) throw new PersonalProviderError('not_found');
+    if (row.blockedAt || row.withdrawnAt) throw new PersonalProviderError('personal_provider_blocked');
+    await requireAllowed(db, orgId, userId, now);
+    if (!isPersonalProviderKind(row.kind) || !(await allowedKindsOf(db, orgId)).includes(row.kind)) throw new PersonalProviderError('personal_provider_kind');
+    return { kind: row.kind, apiKey: row.apiKey };
+}
+
 // ---------------------------------------------------------------------------
 // Usage (régime server)
 // ---------------------------------------------------------------------------
