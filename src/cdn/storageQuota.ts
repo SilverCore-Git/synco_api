@@ -1,5 +1,6 @@
 import { Prisma, type CdnTransfer } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
+import { cdnConfig } from './cdnConfig.js';
 
 /**
  * Quota de stockage par organisation, tenu en base.
@@ -25,6 +26,16 @@ export const MAX_OPEN_TRANSFERS_PER_USER = 16;
 // illimité (maxStorage <= 0) : ce n'est pas un quota de stockage, mais une
 // borne sur ce qu'un utilisateur peut réserver en même temps.
 export const MAX_OPEN_BYTES_PER_USER = 2n * 1024n ** 3n; // 2 Gio
+
+/**
+ * Plafond effectif : jamais sous la taille maximale d'un fichier, sinon un
+ * fichier légitime de 8 Gio (limite 10 Gio) était refusé seul, sans aucun
+ * autre envoi en cours, avec un 429 « envois simultanés ».
+ */
+export function maxOpenBytesPerUser(maxFileBytes: number = cdnConfig().maxFileBytes): bigint {
+    const fileCap = BigInt(maxFileBytes);
+    return fileCap > MAX_OPEN_BYTES_PER_USER ? fileCap : MAX_OPEN_BYTES_PER_USER;
+}
 
 const MAX_ATTEMPTS = 5;
 
@@ -57,7 +68,7 @@ export async function openTransferWithQuota(
                     where: { ownerId: data.ownerId, status: 'OPEN', expiresAt: { gt: new Date() } },
                     _sum: { size: true },
                 });
-                if ((openBytes._sum.size ?? 0n) + BigInt(data.size) > MAX_OPEN_BYTES_PER_USER) {
+                if ((openBytes._sum.size ?? 0n) + BigInt(data.size) > maxOpenBytesPerUser()) {
                     return { ok: false, reason: 'too_many_bytes' } as const;
                 }
 

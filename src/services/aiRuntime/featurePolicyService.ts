@@ -22,7 +22,7 @@ import {
     type WithdrawalEffects,
 } from './featurePolicyWithdrawal.js';
 import { withdrawPersonalProviders } from '../ai/personalProviders.js';
-import { orgWebProvider, type WebProvider } from './webAccessService.js';
+import { orgWebRoute, type WebProvider } from './webAccessService.js';
 import { enforceOrgRuntimePolicy } from './delegationService.js';
 import type { Db } from './conversationDeps.js';
 
@@ -232,8 +232,10 @@ export interface MyFeature {
     enabled: boolean;
     /** Version courante de l'avertissement ; `null` pour une fonctionnalité sans opt-in. */
     warningVersion: number | null;
-    /** `web_access` seulement : service de recherche déclaré par le runtime de l'org (avertissement, 12 §11.3). */
+    /** `web_access` seulement : service de recherche de l'org (avertissement, 12 §11.3). */
     provider?: WebProvider | null;
+    /** `web_access` seulement : par où passe la recherche (`runtime` s'il y en a un actif, sinon `api`), `null` si aucun chemin. */
+    via?: 'runtime' | 'api' | null;
 }
 
 export async function myFeatures(ctx: ServiceCtx, orgId: string, userId: string): Promise<MyFeature[]> {
@@ -241,7 +243,11 @@ export async function myFeatures(ctx: ServiceCtx, orgId: string, userId: string)
     for (const feature of ACTIVE_FEATURES) {
         const d = await isFeatureAllowed(ctx.db, orgId, userId, feature, ctx.now);
         const entry: MyFeature = { feature, allowed: d.allowed, enabled: d.enabled, warningVersion: warningVersionOf(feature) };
-        if (feature === 'web_access') entry.provider = await orgWebProvider(ctx, orgId);
+        if (feature === 'web_access') {
+            const route = await orgWebRoute(ctx, orgId);
+            entry.provider = route?.provider ?? null;
+            entry.via = route?.via ?? null;
+        }
         out.push(entry);
     }
     return out;

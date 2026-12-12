@@ -111,7 +111,7 @@ describe('politique web_access : fermée par défaut (PC92), ouverte par l\'admi
 
     test('GET /me nomme le service déclaré par le runtime actif de l\'org (avertissement)', async () => {
         const me = async () => ((await call(pol('/me'), 'GET', as(W.B))).body as { features: Array<Record<string, unknown>> }).features.find((f) => f.feature === 'web_access');
-        expect(await me()).toEqual({ feature: 'web_access', allowed: false, enabled: false, warningVersion: WEB_ACCESS_WARNING_VERSION, provider: null });
+        expect(await me()).toEqual({ feature: 'web_access', allowed: false, enabled: false, warningVersion: WEB_ACCESS_WARNING_VERSION, provider: null, via: 'runtime' });
         expect((await call(rt('/web-provider'), 'PUT', { 'x-test-runtime': W.R1, 'x-test-org': W.O1 }, { provider: 'staan' })).status).toBe(204);
         expect(await me()).toMatchObject({ provider: 'staan' });
     });

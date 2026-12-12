@@ -80,6 +80,11 @@ export interface ManifestFilter {
     core?: boolean;
     /** Manifeste du runtime : sans les outils `device_only` (EX-13, `create_file`, documentation…). */
     forRuntime?: boolean;
+    /**
+     * Hors runtime : outils web offerts par le chemin de l'API (`web_access` autorisé et activé, org sans runtime
+     * actif, service configuré : `apiWebToolsFor`). Absent : aucun outil web.
+     */
+    webTools?: readonly string[];
 }
 
 export interface VersionedManifest {
@@ -89,15 +94,19 @@ export interface VersionedManifest {
 }
 
 /**
- * Outils propres au runtime (domaine `web`, L15-web) : le proxy `web` du superviseur est leur seul chemin ; ni
- * l'appareil ni le mode navigateur ne les exécutent (12 §11.3, v1). Aussi tout outil déclaré `regimes: ['runtime']`
- * (`spawn_subagent` : pas de sous-agents en local ni en régime `server` en v1, PC133).
+ * Outils propres au runtime par défaut (domaine `web`, L15-web) : hors runtime, ils ne sont offerts que par le
+ * chemin de l'API (`ManifestFilter.webTools`, routes `/ai/web/*`), à qui y a droit. Aussi tout outil déclaré
+ * `regimes: ['runtime']` (`spawn_subagent` : pas de sous-agents en local ni en régime `server` en v1, PC133).
  */
 export const isRuntimeOnlyTool = (spec: { domain?: string; regimes?: readonly string[] }): boolean =>
     spec.domain === 'web' || (spec.regimes !== undefined && spec.regimes.every((r) => r === 'runtime'));
 
+/** Hors runtime : jamais un outil propre au runtime, sauf un outil web que le chemin de l'API offre. */
+export const offeredOffRuntime = (spec: { name: string; domain?: string; regimes?: readonly string[] }, webTools: readonly string[] = []): boolean =>
+    !isRuntimeOnlyTool(spec) || (spec.domain === 'web' && webTools.includes(spec.name));
+
 export function buildVersionedManifest(tools: readonly RuntimeToolSpec[], filter: ManifestFilter = {}): VersionedManifest {
-    const all = buildToolManifest(filter.forRuntime ? tools.filter((t) => !isHiddenFromRuntime(t)) : tools.filter((t) => !isRuntimeOnlyTool(t)));
+    const all = buildToolManifest(filter.forRuntime ? tools.filter((t) => !isHiddenFromRuntime(t)) : tools.filter((t) => offeredOffRuntime(t, filter.webTools)));
     const selected = all.filter((e) => (filter.domain === undefined || e.domain === filter.domain) && (!filter.core || e.core));
     return { version: manifestVersion(all), tools: selected };
 }

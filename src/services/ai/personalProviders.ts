@@ -71,10 +71,15 @@ const MAX_KEY = 4096;
 const CLOUD_KINDS: readonly PersonalProviderKind[] = ['openai', 'mistral', 'gemini', 'anthropic'];
 export const isCloudKind = (kind: string): boolean => (CLOUD_KINDS as readonly string[]).includes(kind);
 
-/** Contenu de `config` (JSON chiffré en base), format courant : `{ v: 1, modelId, lightModelId?, strongModelId?, endpointUrl?, gatewayUrl? }`. */
+/**
+ * Contenu de `config` (JSON chiffré en base), format courant :
+ * `{ v: 1, modelId, models?, lightModelId?, strongModelId?, endpointUrl?, gatewayUrl? }`. `models` (modèles proposés dans
+ * la conversation) contient toujours `modelId` et les paliers ; absent dans l'ancien format.
+ */
 export interface PersonalConfig {
     v: 1;
     modelId: string;
+    models?: string[];
     lightModelId?: string;
     strongModelId?: string;
     endpointUrl?: string;
@@ -92,6 +97,7 @@ export function parsePersonalConfig(json: string | null | undefined): PersonalCo
     return {
         v: 1,
         modelId: entry.modelId,
+        ...(entry.models && { models: entry.models }),
         ...(entry.lightModelId && { lightModelId: entry.lightModelId }),
         ...(entry.strongModelId && { strongModelId: entry.strongModelId }),
         ...(entry.endpointUrl && { endpointUrl: entry.endpointUrl }),
@@ -105,6 +111,7 @@ export function normalizeIncomingConfig(kind: PersonalProviderKind, raw: unknown
     const entry = cleanEntry({ ...(raw as Record<string, unknown>), enabled: true });
     if (!entry.modelId) return null;
     const config: PersonalConfig = { v: 1, modelId: entry.modelId };
+    if (entry.models) config.models = entry.models;
     if (entry.lightModelId) config.lightModelId = entry.lightModelId;
     if (entry.strongModelId) config.strongModelId = entry.strongModelId;
     if (kind === 'custom') {
@@ -308,6 +315,19 @@ export async function secret(db: PersonalDb, orgId: string, userId: string, id: 
     return { apiKey: row.apiKey };
 }
 
+/**
+ * Clé d'un fournisseur cloud du membre, pour lister ses modèles côté serveur : jamais rendue au client. Propriétaire
+ * seulement ; refus si bloqué, retiré, politique fermée ou type non permis.
+ */
+export async function storedCloudKey(db: PersonalDb, orgId: string, userId: string, id: string, now: Date): Promise<{ kind: string; apiKey: string | null }> {
+    const row = await db.aiPersonalProvider.findFirst({ where: { id, orgId, userId }, select: SELECT });
+    if (!row || !isCloudKind(row.kind)) throw new PersonalProviderError('not_found');
+    if (row.blockedAt || row.withdrawnAt) throw new PersonalProviderError('personal_provider_blocked');
+    await requireAllowed(db, orgId, userId, now);
+    if (!isPersonalProviderKind(row.kind) || !(await allowedKindsOf(db, orgId)).includes(row.kind)) throw new PersonalProviderError('personal_provider_kind');
+    return { kind: row.kind, apiKey: row.apiKey };
+}
+
 // ---------------------------------------------------------------------------
 // Usage (régime server)
 // ---------------------------------------------------------------------------
@@ -346,8 +366,26 @@ export async function resolveUsable(db: PersonalDb, orgId: string, userId: strin
     return { id: row.id, kind: row.kind, config, apiKey: row.apiKey };
 }
 
+/**
+ * Passerelle personnelle (15 §12.5, régime `client`) : URL canonique à lier au ticket sgt1 (`gw`). Mêmes contrôles qu'à
+ * l'usage d'un type cloud (politique, type permis, ligne du demandeur ni bloquée ni retirée, avertissement à jour) ;
+ * l'API n'appelle jamais cette adresse, elle ne fait que signer le ticket que le navigateur y présente.
+ */
+export async function resolvePersonalGatewayUrl(db: PersonalDb, orgId: string, userId: string, id: string, now: Date): Promise<string> {
+    const row = await db.aiPersonalProvider.findFirst({ where: { id, orgId, userId }, select: SELECT });
+    if (!row || row.kind !== 'gateway') throw new PersonalProviderError('not_found');
+    if (row.blockedAt) throw new PersonalProviderError('personal_provider_blocked');
+    if (row.withdrawnAt) throw new PersonalProviderError('feature_not_allowed');
+    await requireAllowed(db, orgId, userId, now);
+    if (!(await allowedKindsOf(db, orgId)).includes('gateway')) throw new PersonalProviderError('personal_provider_kind');
+    if (row.warningVersion < PERSONAL_PROVIDER_WARNING_VERSION) throw new PersonalProviderError('warning_outdated');
+    const gatewayUrl = parsePersonalConfig(row.config)?.gatewayUrl;
+    if (!gatewayUrl) throw new PersonalProviderError('invalid_body');
+    return gatewayUrl;
+}
+
 /** Entrée de config au format des fournisseurs de l'org (paliers inclus) : mêmes règles de modèle autorisé. */
-export const personalEntry = (config: PersonalConfig): AiProviderEntry => ({ enabled: true, modelId: config.modelId, lightModelId: config.lightModelId, strongModelId: config.strongModelId });
+export const personalEntry = (config: PersonalConfig): AiProviderEntry => ({ enabled: true, modelId: config.modelId, models: config.models, lightModelId: config.lightModelId, strongModelId: config.strongModelId });
 
 export const personalTierModels = (config: PersonalConfig) => tierModels(personalEntry(config));
 export const personalAllowedModels = (config: PersonalConfig): string[] => allowedModelIds(personalEntry(config));

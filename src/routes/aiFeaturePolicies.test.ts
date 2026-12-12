@@ -297,7 +297,7 @@ describe('/me et opt-in', () => {
             { feature: 'autonomous_mode', allowed: false, enabled: false, warningVersion: AUTONOMY_WARNING_VERSION },
             { feature: 'runtime_mode', allowed: false, enabled: false, warningVersion: null },
             { feature: 'tool_auto_accept', allowed: true, enabled: true, warningVersion: null },
-            { feature: 'web_access', allowed: false, enabled: false, warningVersion: WEB_ACCESS_WARNING_VERSION, provider: null },
+            { feature: 'web_access', allowed: false, enabled: false, warningVersion: WEB_ACCESS_WARNING_VERSION, provider: null, via: 'runtime' },
             { feature: 'subagents', allowed: false, enabled: false, warningVersion: null },
             { feature: 'agent_memory', allowed: false, enabled: false, warningVersion: null },
             { feature: 'personal_ai_providers', allowed: false, enabled: false, warningVersion: null },

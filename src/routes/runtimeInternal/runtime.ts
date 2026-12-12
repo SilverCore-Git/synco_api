@@ -104,6 +104,8 @@ export function createRuntimeChannelRouter(
                     ...(e?.modelId && { modelId: e.modelId }),
                     ...(e?.lightModelId && { lightModelId: e.lightModelId }),
                     ...(e?.strongModelId && { strongModelId: e.strongModelId }),
+                    // Modèles ajoutés par l'admin (un runtime ancien ignore ce champ).
+                    ...(e?.models?.length && { models: e.models }),
                     ...(id === 'gateway' && e?.gatewayUrl && { gatewayUrl: e.gatewayUrl }),
                 }));
             // AUCUN secret (D1) : ni clé API, ni hasApiKey, ni liste des membres autorisés.

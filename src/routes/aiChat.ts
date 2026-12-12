@@ -13,13 +13,17 @@ import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js'
 import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
 import { createAnthropicAdapter } from '@/services/ai/providerAdapters/anthropic.js';
 import type { ProviderAdapter } from '@/services/ai/providerAdapters/types.js';
-import { PERSONAL_PREFIX, PersonalProviderError, personalIdOf, resolveUsable } from '@/services/ai/personalProviders.js';
+import { PERSONAL_PREFIX, PersonalProviderError, personalEntry, personalIdOf, resolveUsable } from '@/services/ai/personalProviders.js';
+
+const MODEL_NOT_ALLOWED = "Ce modèle n'est pas (ou plus) autorisé pour ce fournisseur. Choisissez-en un autre dans la liste.";
 import { memoryContextSchema, type MemoryLine } from '@/services/ai/memory/memoryInject.js';
 import { memoryUsable } from '@/services/ai/memory/memoryService.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
+import { createAiWebRouter } from './aiWeb.js';
+import { apiWebToolsFor } from '@/services/ai/web/apiWebTools.js';
 import {
-    SERVER_ORCHESTRATED_PROVIDERS, getProviderApiKey, resolveProvider,
+    SERVER_ORCHESTRATED_PROVIDERS, getProviderApiKey, resolveModel, resolveProvider,
     type AiProviderId, type ReasoningEffort,
 } from '@/services/ai/orgAiConfig.js';
 
@@ -55,7 +59,7 @@ type OrgAiConfigResult =
 
 // `requestedProvider`/`requestedEffort` viennent du choix de l'utilisateur dans l'interface : ils ne
 // servent qu'à sélectionner parmi les providers que l'org a activés, jamais à en introduire un.
-async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, requestedEffort?: unknown, userId?: string): Promise<OrgAiConfigResult> {
+async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, requestedEffort?: unknown, userId?: string, requestedModel?: unknown): Promise<OrgAiConfigResult> {
     const org = await prisma.organization.findUnique({
         where: { id: orgId },
         select: { features: true, activeModules: true, aiApiKey: true, aiProviderKeys: true },
@@ -81,8 +85,10 @@ async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, reque
         try {
             const usable = await resolveUsable(prisma, orgId, userId, personalId, new Date());
             const effort = resolveProvider(activeModules.aiConfig, undefined, requestedEffort);
+            const modelId = resolveModel(personalEntry(usable.config), requestedModel);
+            if (!modelId) return { error: MODEL_NOT_ALLOWED, status: 400 };
             return {
-                provider: usable.kind as AiProviderId, modelId: usable.config.modelId,
+                provider: usable.kind as AiProviderId, modelId,
                 reasoningEffort: effort.ok ? effort.reasoningEffort : 'medium', apiKey: usable.apiKey,
             };
         } catch (e) {
@@ -111,8 +117,10 @@ async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, reque
     if (!resolved.entry.modelId) {
         return { error: "Aucun modèle n'est configuré pour ce provider IA.", status: 400 };
     }
+    const modelId = resolveModel(resolved.entry, requestedModel);
+    if (!modelId) return { error: MODEL_NOT_ALLOWED, status: 400 };
 
-    return { provider: resolved.provider, modelId: resolved.entry.modelId, reasoningEffort: resolved.reasoningEffort, apiKey };
+    return { provider: resolved.provider, modelId, reasoningEffort: resolved.reasoningEffort, apiKey };
 }
 
 function writeSseHeaders(res: Response) {
@@ -138,6 +146,8 @@ async function pumpToSse(res: Response, gen: AsyncGenerator<any>) {
 const choiceSchema = {
     provider: z.string().max(PERSONAL_PREFIX.length + 200).optional(),
     reasoningEffort: z.string().max(16).optional(),
+    /** Modèle choisi par le membre, parmi ceux que l'admin (ou le membre, pour un fournisseur personnel) a ajoutés. */
+    modelId: z.string().max(200).optional(),
 };
 
 // `memoryContext` (15 §4.4) : souvenirs choisis par l'appareil pour CE tour, injectés dans le prompt système, jamais persistés.
@@ -173,7 +183,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
         const userId = req.user!.sub;
         const parsed = startTurnSchema.parse(req.body);
 
-        const config = await loadOrgAiConfig(orgId, parsed.provider, parsed.reasoningEffort, userId);
+        const config = await loadOrgAiConfig(orgId, parsed.provider, parsed.reasoningEffort, userId, parsed.modelId);
         if ('error' in config) {
             res.status(config.status).json({ error: config.error });
             return;
@@ -207,6 +217,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
             reasoningEffort: config.reasoningEffort,
             memory: await memoryForServerTurn(orgId, userId, parsed.memoryContext),
             memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
+            webTools: await apiWebToolsFor(orgId, userId),
         };
 
         writeSseHeaders(res);
@@ -236,7 +247,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
         const userId = req.user!.sub;
         const decision = toolResultSchema.parse(req.body);
 
-        const config = await loadOrgAiConfig(orgId, decision.provider, decision.reasoningEffort, userId);
+        const config = await loadOrgAiConfig(orgId, decision.provider, decision.reasoningEffort, userId, decision.modelId);
         if ('error' in config) {
             res.status(config.status).json({ error: config.error });
             return;
@@ -266,6 +277,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
             reasoningEffort: config.reasoningEffort,
             memory: await memoryForServerTurn(orgId, userId, decision.memoryContext),
             memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
+            webTools: await apiWebToolsFor(orgId, userId),
         };
 
         writeSseHeaders(res);
@@ -292,6 +304,8 @@ router.get('/tools', async (req: Request, res: Response): Promise<void> => {
     res.json(buildVersionedManifest(toolRegistry, {
         domain: domain as ToolDomain | undefined,
         core: core === '1' || core === 'true',
+        // Outils web du chemin de l'API, pour qui y a droit (la version change avec : l'appareil recharge).
+        webTools: await apiWebToolsFor(String(req.params.orgId), req.user!.sub),
     }));
 });
 
@@ -358,5 +372,8 @@ router.post('/tools/:name/execute', async (req: Request, res: Response): Promise
         res.status(500).json({ error: 'Erreur serveur.' });
     }
 });
+
+// Recherche web par l'API, sans runtime (aiWeb.ts) : derrière le contrôle d'appartenance ci-dessus.
+router.use('/web', createAiWebRouter({ checkAiModule: (orgId) => checkAiModuleEnabled(orgId) }));
 
 export default router;
