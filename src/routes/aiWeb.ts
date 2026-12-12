@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
-import { orgWebRoute, webAllowedFor } from '@/services/aiRuntime/webAccessService.js';
+import { memberNamesForGuard, orgWebRoute, webAllowedFor } from '@/services/aiRuntime/webAccessService.js';
 import { apiWebSearchService, type WebSearchService } from '@/services/ai/web/webSearchConfig.js';
 import { webSearch, WebSearchError } from '@/services/ai/web/webSearch.js';
 import { FETCH_ERROR_STATUS, MAX_FETCH_BYTES, MIN_FETCH_BYTES, webFetch, WebFetchError, type FetchDeps } from '@/services/ai/web/webFetch.js';
@@ -16,6 +16,8 @@ import type { SearchResult } from '@/services/ai/web/searchProviders.js';
  *
  *   POST /search { query, freshness?, lang?, count? } → { results: [{ title, url, snippet, age? }] }
  *   POST /fetch  { url, maxBytes? }                   → { finalUrl, contentType, body } (texte décodé, jamais du HTML servi)
+ *   GET  /guard-names                                 → { names } : noms affichés des membres, pour la garde de l'appareil
+ *                                                       (comme `GET …/web-guard/names` du runtime, 10 000 au plus)
  *
  * Refus, dans cet ordre : module IA coupé (403), pas de chemin par l'API (`409 web_via_runtime` si l'org a un
  * runtime actif, sinon `503 web_unavailable`), `web_access` non autorisé ou non activé (`403 feature_not_allowed`),
@@ -77,7 +79,7 @@ export function createAiWebRouter(deps: AiWebDeps): Router {
     const convDeps = deps.conversationDeps ?? defaultConversationDeps;
 
     /** Contrôles communs ; rend le service, ou `null` après avoir répondu. */
-    const admit = async (req: Request, res: Response, kind: 'search' | 'fetch'): Promise<WebSearchService | null> => {
+    const admit = async (req: Request, res: Response, kind: 'search' | 'fetch' | 'names'): Promise<WebSearchService | null> => {
         const orgId = String(req.params.orgId);
         const userId = req.user!.sub;
         const moduleErr = await deps.checkAiModule(orgId);
@@ -108,6 +110,16 @@ export function createAiWebRouter(deps: AiWebDeps): Router {
         sendError(res, 429, 'web_quota');
         return false;
     };
+
+    router.get('/guard-names', async (req: Request, res: Response) => {
+        try {
+            if (!(await admit(req, res, 'names'))) return;
+            res.json({ names: await memberNamesForGuard(await makeCtx(convDeps), String(req.params.orgId)) });
+        } catch {
+            console.error('[web] GET /guard-names : erreur interne');
+            sendError(res, 500, 'internal');
+        }
+    });
 
     router.post('/search', async (req: Request, res: Response) => {
         try {

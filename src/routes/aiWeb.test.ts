@@ -125,6 +125,18 @@ describe('POST /ai/web/search', () => {
     });
 });
 
+describe('GET /ai/web/guard-names', () => {
+    test('noms des membres pour la garde, seulement avec l\'accès web', async () => {
+        dropRuntime();
+        expect((await call(web('/guard-names'), 'GET', as(W.A))).status).toBe(403);
+        for (const u of fake.rows('user')) u.name = `Nom ${u.id}`;
+        await openAndOptIn();
+        const r = await call(web('/guard-names'), 'GET', as(W.A));
+        expect(r.status).toBe(200);
+        expect((r.body as { names: string[] }).names).toContain(`Nom ${W.A}`);
+    });
+});
+
 describe('POST /ai/web/fetch', () => {
     test('page décodée selon son jeu de caractères, rendue en JSON', async () => {
         dropRuntime();
