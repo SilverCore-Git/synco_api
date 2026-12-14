@@ -29,7 +29,7 @@ export async function updateOrganization(
   if (!perm) return svcFail(403, 'Unauthorized');
   if (!perm.isOwner && !perm.permissions['ORG_GENERAL']) return svcFail(403, 'Unauthorized');
 
-  let aiKeysUpdate: { aiProviderKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
+  let aiKeysUpdate: { aiProviderKeys: string | null; webSearchKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
   let writtenAiConfig: NormalizedAiConfig | undefined = undefined;
 
   if (activeModules && activeModules.aiConfig) {
@@ -43,7 +43,7 @@ export async function updateOrganization(
     // une colonne chiffrée dédiée, jamais dans activeModules (lisible par tous les membres).
     const stored = await prisma.organization.findUnique({
       where: { id: orgId },
-      select: { activeModules: true, aiApiKey: true, aiProviderKeys: true },
+      select: { activeModules: true, aiApiKey: true, aiProviderKeys: true, webSearchKeys: true },
     });
     let update: ReturnType<typeof applyAiConfigUpdate>;
     try {
@@ -51,6 +51,7 @@ export async function updateOrganization(
         activeModulesAiConfig: (stored?.activeModules as any)?.aiConfig,
         aiApiKey: stored?.aiApiKey,
         aiProviderKeys: stored?.aiProviderKeys,
+        webSearchKeys: stored?.webSearchKeys,
       });
     } catch (e) {
       if (e instanceof AiConfigError) return svcFail(400, e.message, e.code ? { code: e.code } : {});
@@ -58,7 +59,7 @@ export async function updateOrganization(
     }
     activeModules.aiConfig = update.storedConfig;
     writtenAiConfig = update.normalized;
-    aiKeysUpdate = { aiProviderKeys: update.providerKeysJson, clearLegacyKey: !!stored?.aiApiKey };
+    aiKeysUpdate = { aiProviderKeys: update.providerKeysJson, webSearchKeys: update.webSearchKeysJson, clearLegacyKey: !!stored?.aiApiKey };
   }
 
   const currentOrg = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -91,6 +92,7 @@ export async function updateOrganization(
         ...(activeModules && { activeModules }),
         ...(aiKeysUpdate && {
           aiProviderKeys: aiKeysUpdate.aiProviderKeys,
+          webSearchKeys: aiKeysUpdate.webSearchKeys,
           ...(aiKeysUpdate.clearLegacyKey && { aiApiKey: null }),
         }),
       },

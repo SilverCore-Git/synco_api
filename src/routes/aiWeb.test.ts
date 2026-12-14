@@ -24,6 +24,7 @@ let deps: ConversationDeps;
 let users: TestServer;
 let service: WebSearchService | null;
 let searches: unknown[];
+let searchedWith: WebSearchService[];
 let quota: WebQuota;
 
 const as = (u: string) => ({ 'x-test-user': u });
@@ -42,6 +43,7 @@ beforeEach(async () => {
     resetDeclaredWebProviders();
     service = SVC;
     searches = [];
+    searchedWith = [];
     quota = new WebQuota({ searchPerUser: 2, fetchPerUser: 5, searchPerOrg: 100, fetchPerOrg: 100 });
     const t = makeTestDeps(fake, { realFeaturePolicy: true });
     deps = t.deps;
@@ -52,7 +54,9 @@ beforeEach(async () => {
             checkAiModule: async () => null,
             service: async () => service,
             quota,
-            search: async (_s, body) => {
+            canConfigureAi: async (userId) => userId === W.A,
+            search: async (s, body) => {
+                searchedWith.push(s);
                 searches.push(body);
                 return [{ title: 'T', url: 'https://t.example', snippet: 'S' }];
             },
@@ -122,6 +126,33 @@ describe('POST /ai/web/search', () => {
         expect((await call(web('/search'), 'POST', as(W.A), { query: 'q1' })).status).toBe(200);
         expect((await call(web('/search'), 'POST', as(W.A), { query: 'q2' })).status).toBe(200);
         expect(await call(web('/search'), 'POST', as(W.A), { query: 'q3' })).toEqual({ status: 429, body: { error: 'web_quota' } });
+    });
+});
+
+describe('POST /ai/web/test-provider', () => {
+    test('clé saisie : une recherche d\'un résultat chez le service choisi, URL fixe', async () => {
+        expect(await call(web('/test-provider'), 'POST', as(W.A), { provider: 'linkup', apiKey: ' lk ' })).toEqual({ status: 200, body: { ok: true, results: 1 } });
+        expect(searchedWith).toEqual([{ provider: 'linkup', baseUrl: 'https://api.linkup.so', key: 'lk', allowPrivate: false, fetchEnabled: false }]);
+        expect(searches).toEqual([{ query: 'Synco', count: 1 }]);
+    });
+
+    test('sans clé saisie : celle enregistrée pour ce service', async () => {
+        fake.rows('organization').find((o) => o.id === W.O1)!.webSearchKeys = JSON.stringify({ brave: 'bk' });
+        expect((await call(web('/test-provider'), 'POST', as(W.A), { provider: 'brave' })).status).toBe(200);
+        expect(searchedWith[0]?.key).toBe('bk');
+        expect(await call(web('/test-provider'), 'POST', as(W.A), { provider: 'mojeek' })).toEqual({ status: 400, body: { error: 'web_search_key_required' } });
+    });
+
+    test('sans ORG_AI : 403, rien ne part', async () => {
+        expect((await call(web('/test-provider'), 'POST', as(W.B), { provider: 'brave', apiKey: 'k' })).status).toBe(403);
+        expect(searches).toEqual([]);
+    });
+
+    test('SearXNG, service inconnu ou URL fournie : 400', async () => {
+        for (const b of [{ provider: 'searxng', apiKey: 'k' }, { provider: 'google', apiKey: 'k' }, { provider: 'brave', apiKey: 'k', baseUrl: 'https://evil.example' }, { provider: 'brave', apiKey: 'a\nb' }]) {
+            expect((await call(web('/test-provider'), 'POST', as(W.A), b)).status).toBe(400);
+        }
+        expect(searches).toEqual([]);
     });
 });
 

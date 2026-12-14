@@ -327,6 +327,8 @@ model Organization {
   aiApiKey       String? /// @encrypted
   /// Clés API par provider (JSON {"openai":"sk-…"}), remplace la clé unique aiApiKey héritée.
   aiProviderKeys String? /// @encrypted
+  /// Clés des services de recherche web de l'org (JSON {"brave":"…"}), cf. services/ai/web/orgWebSearch.ts.
+  webSearchKeys  String? /// @encrypted
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

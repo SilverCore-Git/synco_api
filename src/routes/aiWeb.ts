@@ -10,6 +10,8 @@ import { webSearch, WebSearchError } from '@/services/ai/web/webSearch.js';
 import { FETCH_ERROR_STATUS, MAX_FETCH_BYTES, MIN_FETCH_BYTES, webFetch, WebFetchError, type FetchDeps } from '@/services/ai/web/webFetch.js';
 import { webQuota as defaultQuota, type WebQuota } from '@/services/ai/web/webQuota.js';
 import type { SearchResult } from '@/services/ai/web/searchProviders.js';
+import { isOrgWebProvider, ORG_WEB_BASE_URLS, parseWebSearchKeys } from '@/services/ai/web/orgWebSearch.js';
+import getPermission from '@/utils/getPermission.js';
 
 /**
  * Recherche web par l'API, sans runtime (monté sous `/api/orgs/:orgId/ai/web`, derrière le contrôle d'appartenance
@@ -20,6 +22,9 @@ import type { SearchResult } from '@/services/ai/web/searchProviders.js';
  *   POST /fetch  { url, maxBytes? }                   → { finalUrl, contentType, body } (texte décodé, jamais du HTML servi)
  *   GET  /guard-names                                 → { names } : noms affichés des membres, pour la garde de l'appareil
  *                                                       (comme `GET …/web-guard/names` du runtime, 10 000 au plus)
+ *   POST /test-provider { provider, apiKey? }          → { ok: true, results } : « Tester la connexion » des paramètres
+ *                                                       Synco AI (ORG_AI). Une vraie recherche d'un résultat, avec la clé
+ *                                                       saisie ou, à défaut, celle déjà enregistrée pour ce service.
  *
  * Refus, dans cet ordre : module IA coupé (403), pas de chemin par l'API (`409 web_via_runtime` si l'org a un
  * runtime actif, sinon `503 web_unavailable`), `web_access` non autorisé ou non activé (`403 feature_not_allowed`),
@@ -49,6 +54,8 @@ export interface AiWebDeps {
     service?: (ctx: ServiceCtx, orgId: string) => Promise<WebSearchService | null>;
     quota?: WebQuota;
     search?: typeof webSearch;
+    /** Droit de configurer Synco AI (propriétaire ou ORG_AI), pour `POST /test-provider`. */
+    canConfigureAi?: (userId: string, orgId: string) => Promise<boolean>;
     fetchDeps?: FetchDeps;
 }
 
@@ -74,12 +81,23 @@ export function decodeBody(body: Buffer, contentType: string): string {
     return body.toString('utf-8');
 }
 
+export const testProviderSchema = z.object({
+    provider: z.string().refine(isOrgWebProvider),
+    apiKey: z.string().trim().min(1).max(4096).refine((k) => !/[\r\n]/.test(k)).optional(),
+}).strict();
+
+const defaultCanConfigureAi = async (userId: string, orgId: string): Promise<boolean> => {
+    const perm = await getPermission(userId, { orgId });
+    return !!perm && (perm.isOwner || perm.permissions['ORG_AI'] === true);
+};
+
 export function createAiWebRouter(deps: AiWebDeps): Router {
     const router = Router({ mergeParams: true });
     const service = deps.service ?? webSearchServiceFor;
     const quota = deps.quota ?? defaultQuota;
     const search = deps.search ?? webSearch;
     const convDeps = deps.conversationDeps ?? defaultConversationDeps;
+    const canConfigureAi = deps.canConfigureAi ?? defaultCanConfigureAi;
 
     /** Contrôles communs ; rend le service, ou `null` après avoir répondu. */
     const admit = async (req: Request, res: Response, kind: 'search' | 'fetch' | 'names'): Promise<WebSearchService | null> => {
@@ -163,6 +181,39 @@ export function createAiWebRouter(deps: AiWebDeps): Router {
             }
         } catch {
             console.error('[web] POST /fetch : erreur interne');
+            sendError(res, 500, 'internal');
+        }
+    });
+
+    router.post('/test-provider', async (req: Request, res: Response) => {
+        try {
+            const orgId = String(req.params.orgId);
+            const userId = req.user!.sub;
+            const moduleErr = await deps.checkAiModule(orgId);
+            if (moduleErr) return sendError(res, moduleErr.status, moduleErr.error);
+            if (!(await canConfigureAi(userId, orgId))) return sendError(res, 403, 'forbidden');
+            const body = testProviderSchema.safeParse(req.body);
+            if (!body.success || !isOrgWebProvider(body.data.provider)) return sendError(res, 400, 'web_bad_request');
+            const provider = body.data.provider;
+            let key = body.data.apiKey ?? null;
+            if (!key) {
+                const ctx = await makeCtx(convDeps);
+                const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { webSearchKeys: true } });
+                key = parseWebSearchKeys(org?.webSearchKeys)[provider] ?? null;
+            }
+            if (!key) return sendError(res, 400, 'web_search_key_required');
+            // Une vraie recherche est facturée par le service : comptée dans le quota de l'admin comme les autres.
+            if (!take(req, res, 'search')) return;
+            const s: WebSearchService = { provider, baseUrl: ORG_WEB_BASE_URLS[provider], key, allowPrivate: false, fetchEnabled: false };
+            try {
+                const results = await search(s, { query: 'Synco', count: 1 });
+                res.json({ ok: true, results: results.length });
+            } catch (e) {
+                if (e instanceof WebSearchError) return sendError(res, e.code === 'web_timeout' ? 504 : 502, e.code);
+                throw e;
+            }
+        } catch {
+            console.error('[web] POST /test-provider : erreur interne');
             sendError(res, 500, 'internal');
         }
     });

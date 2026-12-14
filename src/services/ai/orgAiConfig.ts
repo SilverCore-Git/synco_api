@@ -1,5 +1,12 @@
 import { sanitizeToolPolicy } from './toolPolicyGuard.js';
 import { normalizeStoredRuntimePolicy, type StoredOrgRuntimePolicy } from '../aiRuntime/runtimePolicy.js';
+import {
+    incomingWebSearchKey,
+    normalizeOrgWebSearch,
+    parseWebSearchKeys,
+    type OrgWebSearchEntry,
+    type WebSearchKeys,
+} from './web/orgWebSearch.js';
 
 export const AI_PROVIDER_IDS = ['local', 'custom', 'gateway', 'openai', 'gemini', 'mistral', 'anthropic'] as const;
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number];
@@ -47,6 +54,8 @@ export interface NormalizedAiConfig {
     runtime?: StoredOrgRuntimePolicy;
     /** Fournisseurs personnels (15 §12.2) ; absent = tous les types. Conservé comme `runtime`. */
     personalProviders?: PersonalProvidersConfig;
+    /** Service de recherche web de l'org (`web/orgWebSearch.ts`) ; absent = service par défaut de Synco. */
+    webSearch?: OrgWebSearchEntry;
 }
 
 export type ProviderKeys = Partial<Record<AiProviderId, string>>;
@@ -185,10 +194,12 @@ export function normalizeAiConfig(raw: any): NormalizedAiConfig {
     // au premier enregistrement de la config.
     const runtime = normalizeStoredRuntimePolicy(raw?.runtime);
     const personalProviders = normalizePersonalProviders(raw?.personalProviders);
+    const webSearch = normalizeOrgWebSearch(raw?.webSearch);
     const withRuntime = (cfg: NormalizedAiConfig): NormalizedAiConfig => ({
         ...cfg,
         ...(runtime && { runtime }),
         ...(personalProviders && { personalProviders }),
+        ...(webSearch && { webSearch }),
     });
 
     if (isLegacyAiConfig(raw)) {
@@ -258,10 +269,12 @@ export interface AiConfigUpdate {
     storedConfig: Record<string, unknown>;
     /** Nouveau contenu de aiProviderKeys (JSON chiffré par prisma-field-encryption). */
     providerKeysJson: string | null;
+    /** Nouveau contenu de webSearchKeys (JSON chiffré, une clé par service de recherche). */
+    webSearchKeysJson: string | null;
 }
 
 /** Ajoute les champs à plat du provider par défaut : les anciens clients lisent encore `provider`/`modelId`. */
-const toStored = (cfg: NormalizedAiConfig, keys: ProviderKeys): Record<string, unknown> => {
+const toStored = (cfg: NormalizedAiConfig, keys: ProviderKeys, webKeys: WebSearchKeys = {}): Record<string, unknown> => {
     const providers: Record<string, AiProviderEntry> = {};
     for (const id of AI_PROVIDER_IDS) {
         const e = cfg.providers[id];
@@ -279,13 +292,14 @@ const toStored = (cfg: NormalizedAiConfig, keys: ProviderKeys): Record<string, u
         hasApiKey: !!keys[cfg.defaultProvider],
         ...(cfg.runtime && { runtime: cfg.runtime }),
         ...(cfg.personalProviders && { personalProviders: cfg.personalProviders }),
+        ...(cfg.webSearch && { webSearch: { provider: cfg.webSearch.provider, hasApiKey: !!webKeys[cfg.webSearch.provider] } }),
     };
 };
 
 /** Fusionne un payload entrant avec l'état stocké : normalise, migre l'ancienne clé unique, applique les clés. */
 export function applyAiConfigUpdate(
     incoming: any,
-    current: { activeModulesAiConfig: any; aiApiKey?: string | null; aiProviderKeys?: string | null },
+    current: { activeModulesAiConfig: any; aiApiKey?: string | null; aiProviderKeys?: string | null; webSearchKeys?: string | null },
 ): AiConfigUpdate {
     for (const entry of [incoming, ...Object.values(incoming?.providers ?? {})] as any[]) {
         const g = str(entry?.gatewayUrl);
@@ -333,10 +347,32 @@ export function applyAiConfigUpdate(
     // tant que le provider n'est pas activé (resolveProvider). Seul `apiKey: null` la supprime.
     // Les providers absents du payload gardent aussi leur clé.
 
+    // Recherche web de l'org : même règle de conservation (`webSearch` absent = inchangé). `webSearch: null` retire le
+    // service ET toutes ses clés (l'org revient au service par défaut de Synco).
+    const webKeys = parseWebSearchKeys(current.webSearchKeys);
+    if (incoming?.webSearch === null) {
+        for (const id of Object.keys(webKeys)) delete webKeys[id as keyof WebSearchKeys];
+    } else if (incoming?.webSearch === undefined) {
+        const stored = normalizeOrgWebSearch(current.activeModulesAiConfig?.webSearch);
+        if (stored) cfg = { ...cfg, webSearch: stored };
+    } else {
+        if (incoming.webSearch?.provider !== undefined && !cfg.webSearch) {
+            throw new AiConfigError('Service de recherche web inconnu.', 'web_search_provider');
+        }
+        const key = incomingWebSearchKey(incoming.webSearch);
+        if (key instanceof Error) throw new AiConfigError('Clé du service de recherche web invalide.', 'web_search_key_invalid');
+        if (cfg.webSearch && key === null) delete webKeys[cfg.webSearch.provider];
+        else if (cfg.webSearch && key) webKeys[cfg.webSearch.provider] = key;
+    }
+    if (cfg.webSearch && !webKeys[cfg.webSearch.provider]) {
+        throw new AiConfigError('Une clé API est obligatoire pour ce service de recherche web.', 'web_search_key_required');
+    }
+
     return {
         normalized: cfg,
-        storedConfig: toStored(cfg, keys),
+        storedConfig: toStored(cfg, keys, webKeys),
         providerKeysJson: Object.keys(keys).length ? JSON.stringify(keys) : null,
+        webSearchKeysJson: Object.keys(webKeys).length ? JSON.stringify(webKeys) : null,
     };
 }
 
