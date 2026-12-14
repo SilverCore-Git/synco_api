@@ -80,7 +80,8 @@ export const MEMORY_PROPOSAL_CATEGORIES = ['preference', 'context', 'fact'] as c
 
 export const agentTools: ToolSpec[] = [
     // Les trois outils de documentation sont category:'client' : les fichiers
-    // markdown sont embarqués dans le bundle de synco_app (dossier `doc/`), pas
+    // markdown sont embarqués dans le bundle de synco_app (dossier `doc/`, installé
+    // au build depuis une release de synco_docs figée par docs.lock), pas
     // servis par l'API. Le backend n'a donc rien à exécuter, il se contente de
     // déclarer leur signature aux providers pilotés serveur.
     {
@@ -92,7 +93,7 @@ export const agentTools: ToolSpec[] = [
         keywords: ['documentation', 'aide', 'guide', 'chapitres'],
         core: false,
         runtime: 'device_only',
-        description: "Lister TOUS les chapitres de documentation Synco disponibles (guide utilisateur et documentation de sécurité), avec leur identifiant et un résumé. À appeler en premier pour toute question sur une partie de l'application : repère ensuite tous les chapitres dont le titre/résumé recoupe le sujet (souvent plusieurs) et lis chacun avec 'read_documentation'.",
+        description: "Lister TOUS les chapitres de documentation Synco disponibles (guide utilisateur et documentation de sécurité) : pour chacun, son identifiant, son titre, sa description, son groupe, son module, son public et les titres de ses sections avec leur ancre. À appeler en premier pour toute question sur une partie de l'application : repère ensuite tous les chapitres ou sections dont le titre ou la description recoupe le sujet (souvent plusieurs) et lis-les avec 'read_documentation'.",
         parameters: z.object({}),
         category: 'client',
         mutating: false,
@@ -106,7 +107,7 @@ export const agentTools: ToolSpec[] = [
         keywords: ['documentation', 'aide', 'guide', 'lire'],
         core: false,
         runtime: 'device_only',
-        description: "Lire le contenu COMPLET d'un chapitre de la documentation officielle de Synco (fonctionnement de l'application, sécurité, chiffrement), désigné par son identifiant obtenu via 'list_documentation'. Si plusieurs chapitres sont pertinents pour la question, appelle cet outil sur chacun avant de répondre : une réponse fondée sur un chapitre complet est plus fiable que sur de simples extraits de recherche. Sans identifiant, renvoie la liste des chapitres disponibles.",
+        description: "Lire un chapitre de la documentation officielle de Synco (fonctionnement de l'application, sécurité, chiffrement). 'docId' vaut l'identifiant d'un chapitre obtenu via 'list_documentation' (ex. '01-prise-en-main/organisations') pour le chapitre complet, ou 'identifiant#ancre' (ancre d'une section donnée par 'list_documentation' ou 'search_documentation') pour ne lire que cette section. Si plusieurs chapitres sont pertinents pour la question, appelle cet outil sur chacun avant de répondre : une réponse fondée sur un chapitre ou une section lus en entier est plus fiable que sur de simples extraits de recherche. Sans identifiant, renvoie la liste des chapitres disponibles.",
         parameters: z.object({
             docId: z.string().optional(),
         }),
@@ -122,7 +123,7 @@ export const agentTools: ToolSpec[] = [
         keywords: ['documentation', 'aide', 'rechercher'],
         core: false,
         runtime: 'device_only',
-        description: "Rechercher un mot ou une expression dans toute la documentation Synco (guide + sécurité) et obtenir des extraits tronqués, en nombre limité, avec leur chapitre d'origine. À utiliser seulement en complément de 'list_documentation', quand aucun titre de chapitre ne correspond clairement à la question — pas comme premier réflexe, et ne pas se contenter des extraits : lire ensuite le chapitre identifié en entier avec 'read_documentation'.",
+        description: "Rechercher un mot ou une expression dans toute la documentation Synco (guide + sécurité) et obtenir des extraits tronqués, en nombre limité, avec leur chapitre d'origine, la section et son ancre ; les correspondances dans les titres et les mots-clés des chapitres passent en premier. À utiliser seulement en complément de 'list_documentation', quand aucun titre de chapitre ne correspond clairement à la question — pas comme premier réflexe, et ne pas se contenter des extraits : lire ensuite le chapitre ou la section ('identifiant#ancre') avec 'read_documentation'.",
         parameters: z.object({
             query: z.string().min(1),
         }),
