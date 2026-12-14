@@ -12,6 +12,7 @@ import { webQuota as defaultQuota, type WebQuota } from '@/services/ai/web/webQu
 import type { SearchResult } from '@/services/ai/web/searchProviders.js';
 import { isOrgWebProvider, ORG_WEB_BASE_URLS, parseWebSearchKeys } from '@/services/ai/web/orgWebSearch.js';
 import getPermission from '@/utils/getPermission.js';
+import { accountStatus, observeSearchResponse } from '@/services/ai/web/webSearchAccount.js';
 
 /**
  * Recherche web par l'API, sans runtime (monté sous `/api/orgs/:orgId/ai/web`, derrière le contrôle d'appartenance
@@ -22,6 +23,8 @@ import getPermission from '@/utils/getPermission.js';
  *   POST /fetch  { url, maxBytes? }                   → { finalUrl, contentType, body } (texte décodé, jamais du HTML servi)
  *   GET  /guard-names                                 → { names } : noms affichés des membres, pour la garde de l'appareil
  *                                                       (comme `GET …/web-guard/names` du runtime, 10 000 au plus)
+ *   GET  /provider-status?refresh=1                    → état du compte relié (ORG_AI) : `{ provider, account, error?,
+ *                                                       checkedAt, synco }` ; `synco` = quotas de Synco sur l'heure.
  *   POST /test-provider { provider, apiKey? }          → { ok: true, results } : « Tester la connexion » des paramètres
  *                                                       Synco AI (ORG_AI). Une vraie recherche d'un résultat, avec la clé
  *                                                       saisie ou, à défaut, celle déjà enregistrée pour ce service.
@@ -54,6 +57,8 @@ export interface AiWebDeps {
     service?: (ctx: ServiceCtx, orgId: string) => Promise<WebSearchService | null>;
     quota?: WebQuota;
     search?: typeof webSearch;
+    /** État du compte chez le service (`webSearchAccount.ts`) ; injectable pour les tests. */
+    account?: typeof accountStatus;
     /** Droit de configurer Synco AI (propriétaire ou ORG_AI), pour `POST /test-provider`. */
     canConfigureAi?: (userId: string, orgId: string) => Promise<boolean>;
     fetchDeps?: FetchDeps;
@@ -98,6 +103,9 @@ export function createAiWebRouter(deps: AiWebDeps): Router {
     const search = deps.search ?? webSearch;
     const convDeps = deps.conversationDeps ?? defaultConversationDeps;
     const canConfigureAi = deps.canConfigureAi ?? defaultCanConfigureAi;
+    const account = deps.account ?? accountStatus;
+    /** Mesure du quota chez le service (Brave) relevée sur chaque réponse de l'org. */
+    const observer = (orgId: string, s: WebSearchService) => (_status: number, headers: Headers) => observeSearchResponse(orgId, s, headers);
 
     /** Contrôles communs ; rend le service, ou `null` après avoir répondu. */
     const admit = async (req: Request, res: Response, kind: 'search' | 'fetch' | 'names'): Promise<WebSearchService | null> => {
@@ -151,7 +159,7 @@ export function createAiWebRouter(deps: AiWebDeps): Router {
             if (!take(req, res, 'search')) return;
             let results: SearchResult[];
             try {
-                results = await search(s, body.data);
+                results = await search(s, body.data, undefined, observer(String(req.params.orgId), s));
             } catch (e) {
                 if (e instanceof WebSearchError) return sendError(res, e.code === 'web_timeout' ? 504 : 502, e.code);
                 throw e;
@@ -185,6 +193,28 @@ export function createAiWebRouter(deps: AiWebDeps): Router {
         }
     });
 
+    router.get('/provider-status', async (req: Request, res: Response) => {
+        try {
+            const orgId = String(req.params.orgId);
+            const moduleErr = await deps.checkAiModule(orgId);
+            if (moduleErr) return sendError(res, moduleErr.status, moduleErr.error);
+            if (!(await canConfigureAi(req.user!.sub, orgId))) return sendError(res, 403, 'forbidden');
+            const u = quota.orgUsage(orgId);
+            const synco = {
+                searches: u.search, searchLimit: u.limits.searchPerOrg,
+                fetches: u.fetch, fetchLimit: u.limits.fetchPerOrg,
+                resetsAt: u.resetsAt === null ? null : new Date(u.resetsAt).toISOString(),
+            };
+            const s = await service(await makeCtx(convDeps), orgId);
+            if (!s) return res.json({ provider: null, account: null, synco });
+            const st = await account(orgId, s, req.query.refresh === '1');
+            res.json({ provider: s.provider, account: st.account, ...(st.error && { error: st.error }), checkedAt: st.checkedAt, synco });
+        } catch {
+            console.error('[web] GET /provider-status : erreur interne');
+            sendError(res, 500, 'internal');
+        }
+    });
+
     router.post('/test-provider', async (req: Request, res: Response) => {
         try {
             const orgId = String(req.params.orgId);
@@ -204,9 +234,9 @@ export function createAiWebRouter(deps: AiWebDeps): Router {
             if (!key) return sendError(res, 400, 'web_search_key_required');
             // Une vraie recherche est facturée par le service : comptée dans le quota de l'admin comme les autres.
             if (!take(req, res, 'search')) return;
-            const s: WebSearchService = { provider, baseUrl: ORG_WEB_BASE_URLS[provider], key, allowPrivate: false, fetchEnabled: false };
+            const s: WebSearchService = { provider, baseUrl: ORG_WEB_BASE_URLS[provider], key, fetchEnabled: false };
             try {
-                const results = await search(s, { query: 'Synco', count: 1 });
+                const results = await search(s, { query: 'Synco', count: 1 }, undefined, observer(orgId, s));
                 res.json({ ok: true, results: results.length });
             } catch (e) {
                 if (e instanceof WebSearchError) return sendError(res, e.code === 'web_timeout' ? 504 : 502, e.code);

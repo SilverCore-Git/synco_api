@@ -57,6 +57,24 @@ export class WebQuota {
         return true;
     }
 
+    /** Compteurs de l'org sur l'heure en cours, sans rien compter (affichage dans les paramètres). */
+    orgUsage(orgId: string): { search: number; fetch: number; resetsAt: number | null; limits: WebQuotaLimits } {
+        const t = this.now();
+        const read = (kind: WebKind) => {
+            const w = this.windows.get(`${kind}:o:${orgId}`);
+            return w && t - w.start < HOUR_MS ? w : null;
+        };
+        const s = read('search');
+        const f = read('fetch');
+        const starts = [s?.start, f?.start].filter((v): v is number => v !== undefined);
+        return {
+            search: s?.count ?? 0,
+            fetch: f?.count ?? 0,
+            resetsAt: starts.length ? Math.min(...starts) + HOUR_MS : null,
+            limits: this.limits,
+        };
+    }
+
     private window(key: string, t: number): Window {
         let w = this.windows.get(key);
         if (!w || t - w.start >= HOUR_MS) {

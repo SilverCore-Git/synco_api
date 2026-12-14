@@ -1,10 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, test } from 'bun:test';
 import { applyAiConfigUpdate, AiConfigError, normalizeAiConfig } from '../orgAiConfig.js';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
 import { makeTestDeps } from '@/services/aiRuntime/conversationTestApp.js';
 import { W, seedWorld } from '@/services/aiRuntime/conversationFixtures.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
-import { setApiWebSearchServiceForTests, type WebSearchService } from './webSearchConfig.js';
 import { webSearchServiceFor } from './webSearchResolver.js';
 import { normalizeOrgWebSearch, ORG_WEB_BASE_URLS, parseWebSearchKeys } from './orgWebSearch.js';
 
@@ -71,30 +70,27 @@ describe('applyAiConfigUpdate : webSearch', () => {
 });
 
 describe('webSearchServiceFor', () => {
-    const SYNCO: WebSearchService = { provider: 'linkup', baseUrl: 'https://api.linkup.so', key: 'synco', allowPrivate: false, fetchEnabled: true };
     let fake: FakeDb;
 
     beforeEach(() => {
         fake = new FakeDb();
         seedWorld(fake);
-        setApiWebSearchServiceForTests(SYNCO);
     });
-    afterEach(() => setApiWebSearchServiceForTests(undefined));
 
     const org = () => fake.rows('organization').find((o) => o.id === W.O1)!;
     const resolve = async () => webSearchServiceFor(await makeCtx(makeTestDeps(fake).deps), W.O1);
 
-    test('sans service de l\'org : celui de Synco', async () => {
-        expect(await resolve()).toEqual(SYNCO);
+    test('sans service relié : aucun (plus de service par défaut de Synco)', async () => {
+        expect(await resolve()).toBeNull();
     });
 
     test('service de l\'org : URL fixe et clé de l\'org', async () => {
         org().activeModules = { aiConfig: { ...BASE, webSearch: { provider: 'brave', hasApiKey: true } } };
         org().webSearchKeys = JSON.stringify({ brave: 'bk' });
-        expect(await resolve()).toEqual({ provider: 'brave', baseUrl: ORG_WEB_BASE_URLS.brave, key: 'bk', allowPrivate: false, fetchEnabled: true });
+        expect(await resolve()).toEqual({ provider: 'brave', baseUrl: ORG_WEB_BASE_URLS.brave, key: 'bk', fetchEnabled: true });
     });
 
-    test('service de l\'org sans clé : aucun service, jamais celui de Synco', async () => {
+    test('service de l\'org sans clé : aucun service', async () => {
         org().activeModules = { aiConfig: { ...BASE, webSearch: { provider: 'brave' } } };
         org().webSearchKeys = null;
         expect(await resolve()).toBeNull();

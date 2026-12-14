@@ -47,7 +47,7 @@ export function resetDeclaredWebProviders(): void {
  * - `runtime` : l'org a un runtime ACTIF. La recherche ne passe QUE par lui (proxy `web` du superviseur, service
  *   déclaré par `PUT /web-provider`, `null` tant qu'il n'en a pas déclaré) ; l'API refuse son propre chemin, une
  *   org qui héberge son runtime ne voit pas ses recherches partir par Synco ;
- * - `api` : pas de runtime actif, l'API a un service configuré (`WEB_SEARCH_*`) : la recherche passe par
+ * - `api` : pas de runtime actif, l'org a relié son service de recherche (paramètres Synco AI, sa clé) : la recherche passe par
  *   `POST /api/orgs/:orgId/ai/web/search` et `…/web/fetch`, appelés par l'appareil ;
  * - `null` : aucun chemin.
  */
