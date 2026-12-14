@@ -6,7 +6,7 @@ import type { ToolSpec } from '../toolSpec.js';
  *
  * - **runtime** (l'org a un runtime actif) : exécutés par le WORKER, par le proxy `web` du superviseur
  *   (synco_ai_runtime/docs/plan/10 §4.2), qui seul joint le service de recherche de l'org et les pages lues ;
- * - **API** (pas de runtime actif, service `WEB_SEARCH_*` configuré sur l'API) : exécutés par l'APPAREIL (régimes
+ * - **API** (pas de runtime actif, service relié par l'org avec sa clé) : exécutés par l'APPAREIL (régimes
  *   local et `server`), qui fait la garde de fuite et la provenance puis appelle `POST /ai/web/search` et
  *   `…/web/fetch` (`routes/aiWeb.ts`) ; l'API refait les contrôles de droits, SSRF et quotas.
  *

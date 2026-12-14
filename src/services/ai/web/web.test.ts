@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { URL } from 'url';
-import { readWebSearchConfig, searchBaseAllowed, privateName } from './webSearchConfig.js';
+import { privateName, webFetchEnabled } from './webSearchConfig.js';
 import { normalizeResults, providerRequest, yyyymmddDaysBefore, SEARCH_RESULTS_MAX_BYTES, ProviderResponseError } from './searchProviders.js';
 import { checkUrl, syncoHosts, webFetch, WebFetchError, type Hop, type Transport } from './webFetch.js';
 import { WebQuota } from './webQuota.js';
@@ -10,37 +10,16 @@ import { webSearch, WebSearchError, type HttpGet } from './webSearch.js';
 // (SSRF, redirections, types, tailles), quotas. Aucun appel réseau : résolution et transport injectés.
 
 const svc = (provider: 'staan' | 'mojeek' | 'searxng' | 'brave' | 'linkup', key: string | null = 'k') =>
-    ({ provider, baseUrl: 'https://search.example.com', key, allowPrivate: false, fetchEnabled: true });
+    ({ provider, baseUrl: 'https://search.example.com', key, fetchEnabled: true });
 
-describe('configuration WEB_SEARCH_*', () => {
-    test('absente : aucun service', () => {
-        expect(readWebSearchConfig({})).toEqual({ ok: true, service: null });
-    });
-    test('valide', () => {
-        expect(readWebSearchConfig({ WEB_SEARCH_PROVIDER: 'brave', WEB_SEARCH_BASE_URL: 'https://api.search.brave.com/', WEB_SEARCH_API_KEY: 'x' }))
-            .toEqual({ ok: true, service: { provider: 'brave', baseUrl: 'https://api.search.brave.com', key: 'x', allowPrivate: false, fetchEnabled: true } });
-    });
-    test('refus : service inconnu, clé manquante, URL non https, hôte privé, port, requête, private hors searxng', () => {
-        expect(readWebSearchConfig({ WEB_SEARCH_PROVIDER: 'google' }).ok).toBe(false);
-        expect(readWebSearchConfig({ WEB_SEARCH_PROVIDER: 'staan', WEB_SEARCH_BASE_URL: 'https://api.staan.ai' }).ok).toBe(false);
-        for (const u of ['http://api.staan.ai', 'https://localhost', 'https://10.0.0.1', 'https://api.staan.ai:8443', 'https://api.staan.ai/?a=1', 'https://u:p@api.staan.ai', 'https://search.internal']) { // check-secrets:allow (hôtes privés : cas de refus testés)
-            expect(readWebSearchConfig({ WEB_SEARCH_PROVIDER: 'staan', WEB_SEARCH_BASE_URL: u, WEB_SEARCH_API_KEY: 'k' }).ok).toBe(false);
-        }
-        expect(readWebSearchConfig({ WEB_SEARCH_PROVIDER: 'brave', WEB_SEARCH_BASE_URL: 'https://a.b.c', WEB_SEARCH_API_KEY: 'k', WEB_SEARCH_ALLOW_PRIVATE_HOST: 'true' }).ok).toBe(false);
-    });
-    test('searxng : sans clé, instance privée seulement avec WEB_SEARCH_ALLOW_PRIVATE_HOST', () => {
-        expect(readWebSearchConfig({ WEB_SEARCH_PROVIDER: 'searxng', WEB_SEARCH_BASE_URL: 'https://searx.example.org' }).ok).toBe(true);
-        expect(readWebSearchConfig({ WEB_SEARCH_PROVIDER: 'searxng', WEB_SEARCH_BASE_URL: 'http://searx.lan:8080' }).ok).toBe(false); // check-secrets:allow (hôtes privés : cas de refus testés)
-        expect(readWebSearchConfig({ WEB_SEARCH_PROVIDER: 'searxng', WEB_SEARCH_BASE_URL: 'http://searx.lan:8080', WEB_SEARCH_ALLOW_PRIVATE_HOST: 'true' }).ok).toBe(true); // check-secrets:allow (hôtes privés : cas de refus testés)
-    });
+describe('configuration', () => {
     test('WEB_FETCH_ENABLED=false retire la lecture seule', () => {
-        const r = readWebSearchConfig({ WEB_SEARCH_PROVIDER: 'searxng', WEB_SEARCH_BASE_URL: 'https://searx.example.org', WEB_FETCH_ENABLED: 'false' });
-        expect(r.ok && r.service?.fetchEnabled).toBe(false);
+        expect(webFetchEnabled({})).toBe(true);
+        expect(webFetchEnabled({ WEB_FETCH_ENABLED: 'false' })).toBe(false);
     });
     test('noms privés', () => {
         for (const h of ['localhost', 'foo', 'a.local', 'x.internal', 'b.lan', 'c.home.arpa', 'd.localdomain']) expect(privateName(h)).toBe(true); // check-secrets:allow (hôtes privés : cas de refus testés)
         expect(privateName('example.com')).toBe(false);
-        expect(searchBaseAllowed('staan', 'https://[::1]', false)).toBe(false);
     });
 });
 

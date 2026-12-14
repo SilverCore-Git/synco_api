@@ -1,8 +1,9 @@
 import type { WebSearchService } from './webSearchConfig.js';
 
 /**
- * Service de recherche web déclaré par une org dans ses paramètres Synco AI (sans runtime), comme les fournisseurs IA :
- * l'admin (ORG_AI) choisit un service et y met SA clé.
+ * Service de recherche web relié par une org dans ses paramètres Synco AI (sans runtime), comme les fournisseurs IA :
+ * l'admin (ORG_AI) choisit un service et y met SA clé. C'est le seul chemin de recherche par l'API : sans service relié
+ * (« Aucun »), pas de recherche web hors runtime.
  *
  * - Config lisible par les membres : `activeModules.aiConfig.webSearch = { provider, hasApiKey }` (jamais la clé).
  * - Clés : colonne chiffrée `Organization.webSearchKeys`, JSON `{ "<service>": "<clé>" }`. Une clé par service : repasser
@@ -73,5 +74,5 @@ export function orgWebSearchService(entry: OrgWebSearchEntry | undefined, keys: 
     if (!entry) return null;
     const key = keys[entry.provider];
     if (!key) return null;
-    return { provider: entry.provider, baseUrl: ORG_WEB_BASE_URLS[entry.provider], key, allowPrivate: false, fetchEnabled };
+    return { provider: entry.provider, baseUrl: ORG_WEB_BASE_URLS[entry.provider], key, fetchEnabled };
 }
