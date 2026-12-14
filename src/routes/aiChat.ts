@@ -8,7 +8,7 @@ import { loadOrCreateSession, getOwnedSession, makePersistence } from '@/service
 import { serverRegimeRefusal } from '@/services/aiRuntime/conversationState.js';
 import { buildVersionedManifest, isToolDomain } from '@/services/ai/toolManifest.js';
 import type { ToolDomain } from '@/services/ai/toolSpec.js';
-import { createOpenAiAdapter } from '@/services/ai/providerAdapters/openai.js';
+import { createOpenAiResponsesAdapter } from '@/services/ai/providerAdapters/openaiResponses.js';
 import { createMistralAdapter } from '@/services/ai/providerAdapters/mistral.js';
 import { createGeminiAdapter } from '@/services/ai/providerAdapters/gemini.js';
 import { createAnthropicAdapter } from '@/services/ai/providerAdapters/anthropic.js';
@@ -46,7 +46,7 @@ router.use(async (req: Request, res: Response, next) => {
 });
 
 function getAdapterForProvider(provider: string): ProviderAdapter | null {
-    if (provider === 'openai') return createOpenAiAdapter();
+    if (provider === 'openai') return createOpenAiResponsesAdapter();
     if (provider === 'mistral') return createMistralAdapter();
     if (provider === 'gemini') return createGeminiAdapter();
     if (provider === 'anthropic') return createAnthropicAdapter();

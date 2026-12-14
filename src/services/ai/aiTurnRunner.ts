@@ -161,6 +161,7 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
                 systemPrompt: serverSystemPrompt(ctx.reasoningEffort, ctx.memory, ctx.memoryOffered === true, countAttachments(messages), offered.length < toolsForTurn.catalogSize(ctx.memoryOffered === true, ctx.webTools)),
                 messages: messagesForModel(messages),
                 tools: offered,
+                reasoningEffort: ctx.reasoningEffort,
             })) {
                 if (ev.type === 'text') {
                     textBuffer += ev.delta;
