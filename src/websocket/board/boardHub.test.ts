@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BOARD_LIMITS, BoardHub, parseEnvelope, type BoardAccess } from './boardHub';
+import { BOARD_LIMITS, BoardHub, parseEnvelope, type BoardAccess } from './boardHub.js';
 
 const FILE = 'file-1';
 const KEY = { keyVersion: 3, iv: 'AAAAAAAAAAAAAAAA', ct: 'Q'.repeat(64) };
