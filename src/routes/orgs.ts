@@ -13,7 +13,7 @@ import { deleteOrganizationWithPolicies } from '@/services/aiRuntime/featurePoli
 import { countPendingNamedInvites } from '@/services/orgMemberLimit.js';
 
 /** Modules d'organisation (cf. middleware/*Module.ts et synco_app). */
-const ORG_MODULES = ['todo', 'files', 'ai', 'agenda'] as const;
+const ORG_MODULES = ['todo', 'files', 'ai', 'agenda', 'whiteboard'] as const;
 
 
 const router = Router();

@@ -641,6 +641,7 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
         if (!features.includes('files')) activeModules.files = false;
         if (!features.includes('ai')) activeModules.ai = false;
         if (!features.includes('agenda')) activeModules.agenda = false;
+        if (!features.includes('whiteboard')) activeModules.whiteboard = false;
     }
 
     const org = await prisma.organization.update({
