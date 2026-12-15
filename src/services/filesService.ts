@@ -319,12 +319,42 @@ const CONCURRENT_MOVE = 'Le contenu a changé pendant le déplacement : réessay
 
 const ACCESS_SCOPE_CHANGE = "Ce déplacement changerait les accès (dossier à droits propres) : à faire depuis l'espace Fichiers.";
 
+const NO_ORGANIZE = 'Unauthorized: permission FILE_ORGANIZE requise pour déplacer les éléments des autres';
+const NO_UPLOAD_AT_DESTINATION = 'Unauthorized: permission UPLOAD requise sur le dossier de destination';
+
+/**
+ * Permission résolue dans un dossier (droits propres compris), ou celle de l'espace pour la racine.
+ * Mémoïsée par dossier : un déplacement groupé ne résout chaque dossier qu'une fois.
+ */
+function folderPermResolver(userId: string, spaceId: string, spaceLevel: PermissionResult) {
+    const cache = new Map<string, Promise<PermissionResult | null>>();
+    return (folderId: string | null) => {
+        if (!folderId) return Promise.resolve<PermissionResult | null>(spaceLevel);
+        let pending = cache.get(folderId);
+        if (!pending) cache.set(folderId, pending = getPermission(userId, { spaceId, folderId }));
+        return pending;
+    };
+}
+
+/**
+ * Chacun déplace librement ce qu'il a créé ; déplacer l'élément d'un autre exige FILE_ORGANIZE là où il se
+ * trouve (audit P7 : avant, aucune permission ; puis FILE_ORGANIZE même pour ses propres éléments, que le
+ * rôle MEMBER n'a pas). `scopeOf` donne le dossier où lire FILE_ORGANIZE.
+ */
+async function canMoveAll<T extends { ownerId: string }>(
+    userId: string, items: T[], scopeOf: (item: T) => string | null, permIn: ReturnType<typeof folderPermResolver>,
+): Promise<boolean> {
+    for (const item of items) {
+        if (item.ownerId === userId) continue;
+        if (!(await permIn(scopeOf(item)))?.permissions['FILE_ORGANIZE']) return false;
+    }
+    return true;
+}
+
 /** PATCH /spaces/:spaceId/files/move, pour un ou plusieurs fichiers. `folderId` : dossier cible, `null` ou `'root'` pour la racine. */
 export async function moveFiles(userId: string, spaceId: string, fileIds: string[], folderId: string | null | undefined, options: MoveOptions = {}) {
     const base = await spacePerm(userId, spaceId);
     if (!base.ok) return base;
-    // Déplacer un fichier n'exigeait AUCUNE permission (audit P7).
-    if (!base.data.permissions['FILE_ORGANIZE']) return fail(403, 'Unauthorized: permission FILE_ORGANIZE requise');
 
     const target = folderTarget(folderId);
     if (target) {
@@ -333,8 +363,13 @@ export async function moveFiles(userId: string, spaceId: string, fileIds: string
     }
 
     const unique = [...new Set(fileIds)];
-    const files = await prisma.storedFile.findMany({ where: { id: { in: unique }, workspaceId: spaceId }, select: { id: true, folderId: true } });
+    const files = await prisma.storedFile.findMany({ where: { id: { in: unique }, workspaceId: spaceId }, select: { id: true, folderId: true, ownerId: true } });
     if (files.length !== unique.length) return fail(404, 'File not found');
+
+    const permIn = folderPermResolver(userId, spaceId, base.data);
+    if (!(await canMoveAll(userId, files, f => f.folderId, permIn))) return fail(403, NO_ORGANIZE);
+    // Déposer dans un dossier, c'est y ajouter du contenu : mêmes droits que l'upload, droits propres compris.
+    if (folderId !== undefined && !(await permIn(target))?.permissions['UPLOAD']) return fail(403, NO_UPLOAD_AT_DESTINATION);
 
     if (options.guardAccessScope) {
         // Contrôle et écriture dans une même transaction sérialisable : un changement de droits ou d'arbre entre
@@ -370,8 +405,6 @@ export async function moveFolders(userId: string, spaceId: string, folderIds: st
 
     const base = await spacePerm(userId, spaceId);
     if (!base.ok) return base;
-    // Déplacer un dossier n'exigeait AUCUNE permission (audit P7).
-    if (!base.data.permissions['FILE_ORGANIZE']) return fail(403, 'Unauthorized: permission FILE_ORGANIZE requise');
 
     if (target) {
         const targetParent = await prisma.folder.findFirst({ where: { id: target, workspaceId: spaceId }, select: { id: true } });
@@ -380,8 +413,13 @@ export async function moveFolders(userId: string, spaceId: string, folderIds: st
 
     const unique = [...new Set(folderIds)];
     const index = await folderOverrideIndex(spaceId);
-    const folders = await prisma.folder.findMany({ where: { id: { in: unique }, workspaceId: spaceId }, select: { id: true, parentId: true } });
+    const folders = await prisma.folder.findMany({ where: { id: { in: unique }, workspaceId: spaceId }, select: { id: true, parentId: true, ownerId: true } });
     if (folders.length !== unique.length) return fail(404, 'Folder not found in this space');
+
+    const permIn = folderPermResolver(userId, spaceId, base.data);
+    // Résolu sur le dossier lui-même, comme le renommage (updateFolder).
+    if (!(await canMoveAll(userId, folders, f => f.id, permIn))) return fail(403, NO_ORGANIZE);
+    if (parentId !== undefined && !(await permIn(target))?.permissions['UPLOAD']) return fail(403, NO_UPLOAD_AT_DESTINATION);
 
     // Une boucle (dossier déplacé dans l'un de ses descendants) détacherait l'arbre de la racine.
     if (target) {
