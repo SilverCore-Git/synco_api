@@ -2,9 +2,10 @@ import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../lib/prisma.js';
 
 /**
- * Module « Tableau blanc » : tableaux personnels (/api/orgs/:orgId/whiteboards) et collaboration live sur les
- * fichiers `.excalidraw` (relais board:*). Comme Tâches et Agenda : disponible si l'administrateur l'a mis dans
- * `features`, actif si l'organisation l'a allumé dans `activeModules`.
+ * Module « Tableau blanc » : tableaux personnels (/api/orgs/:orgId/whiteboards). Les fichiers `.excalidraw` des
+ * espaces et leur collaboration live (relais board:*) n'en font PAS partie : ils restent ouverts à tous. Comme Tâches
+ * et Agenda : disponible si l'administrateur l'a mis dans `features`, actif si l'organisation l'a allumé dans
+ * `activeModules`.
  */
 export function isWhiteboardModuleOn(org: { features?: unknown; activeModules?: unknown } | null | undefined): boolean {
     if (!org) return false;
@@ -15,11 +16,6 @@ export function isWhiteboardModuleOn(org: { features?: unknown; activeModules?: 
         try { modules = JSON.parse(modules) as Record<string, unknown>; } catch { modules = null; }
     }
     return !!(modules && typeof modules === 'object' && (modules as Record<string, unknown>).whiteboard);
-}
-
-export async function isWhiteboardModuleOnForOrg(orgId: string): Promise<boolean> {
-    const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { features: true, activeModules: true } });
-    return isWhiteboardModuleOn(org);
 }
 
 export const checkWhiteboardEnabled = async (req: Request, res: Response, next: NextFunction) => {
