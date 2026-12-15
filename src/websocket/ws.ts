@@ -293,6 +293,9 @@ io.on("connection", (socket) => {
     // Rate Limiting and Payload Size Validation (MED-02)
     socket.use(([event, ...args], next) => {
         const now = Date.now();
+        // Tableau blanc : curseurs jusqu'à 40/s, bien au-delà de ces budgets par minute ; board/boardHub.ts
+        // applique ses propres limites, par socket et par type de message. La taille reste bornée plus bas.
+        const ownLimits = typeof event === 'string' && event.startsWith('board:');
         const eventClass = LIGHT_EVENTS.has(event) ? 'light' : 'default';
         // Keyed by userId, shared across every connection of that user
         // (falls back to socket.id if somehow unauthenticated, which
@@ -302,10 +305,12 @@ io.on("connection", (socket) => {
         if (!bucket || bucket.resetTime < now) {
             bucket = { count: 0, resetTime: now + 60000 }; // 1 minute window
         }
-        bucket.count++;
-        userRateLimits.set(rateLimitKey, bucket);
+        if (!ownLimits) {
+            bucket.count++;
+            userRateLimits.set(rateLimitKey, bucket);
+        }
 
-        if (bucket.count > RATE_LIMITS[eventClass]) {
+        if (!ownLimits && bucket.count > RATE_LIMITS[eventClass]) {
             // Un refus passé à next() est simplement jeté par socket.io (pas
             // de déconnexion, rien renvoyé au client) : sans cet accusé de
             // réception explicite, un client qui attend une réponse (ex.

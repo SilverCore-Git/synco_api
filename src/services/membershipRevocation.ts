@@ -10,6 +10,7 @@ import { deletePersonalProvidersOf } from '@/services/ai/personalProviders.js';
 import { removeEntriesForSpace, revokeDelegations } from '@/services/aiRuntime/delegationService.js';
 import { lockSpaceRow, requireRotationsLocked, type RotationReason } from '@/services/keyRotation/keyRotationService.js';
 import { evictFromCalls } from '@/utils/LiveKit.js';
+import { revokeBoardAccess } from '@/websocket/board/boardEvents.js';
 import { deleteMemoryOf } from '@/services/ai/memory/memoryLifecycle.js';
 
 /** Délai des transactions de révocation : verrous de ligne de chaque ressource touchée (org de 1 000 membres ou plus). */
@@ -90,6 +91,8 @@ export async function revokeSpaceMembership(spaceId: string, userIds: string[], 
     invalidateUserPermissions(userId);
     io.in(`user:${userId}`).socketsLeave(rooms);
   }
+  // Tableaux blancs ouverts : sortie et nouvelle clé de session (board/boardHub.ts).
+  void revokeBoardAccess(userIds);
 }
 
 /**
@@ -166,6 +169,7 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
     ...spaces.map(s => `space:${s.id}`),
     ...threads.map(t => `thread:${t.id}`),
   ]);
+  void revokeBoardAccess([userId]);
 
   // Ses tickets CDN cessent de valoir tout de suite ; ceux de ses autres
   // organisations sont simplement redemandés par son client.

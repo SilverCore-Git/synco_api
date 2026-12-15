@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
+import { renewBoardKeys } from '@/websocket/board/boardEvents.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { CHAIN_PATTERN, commitPlan, currentAccess, parseKeyVersion, writeVerdict, type AccessResource } from '@/services/keyRotation/logic.js';
 import { deleteStaleIndexForThread } from '@/services/searchIndexCleanup.js';
@@ -487,6 +488,8 @@ export async function commitRotation(userId: string, rotationId: string, input: 
     }
     if (committed.kind === 'thread') io.to(`thread:${committed.ref}`).emit('thread:key-rotated', { threadId: committed.ref, version: committed.version });
     else io.to(`space:${committed.ref}`).emit('space:key-rotated', { spaceId: committed.ref, version: committed.version });
+    // Tableaux blancs du space/salon : nouvelle session, donc nouvelle clé de session (board/boardHub.ts).
+    renewBoardKeys(committed.kind === 'thread' ? 'thread' : 'space', committed.ref);
     return ok({ version: committed.version });
 }
 
