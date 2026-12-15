@@ -3,6 +3,7 @@ import type { Db } from '@/services/aiRuntime/conversationDeps.js';
 import { deletePersonalProvidersOf } from '@/services/ai/personalProviders.js';
 import { deleteUserPolicyRows } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import { deleteMemoryOfUser } from '@/services/ai/memory/memoryLifecycle.js';
+import { deleteWhiteboardsOfUser } from '@/services/whiteboards/whiteboardLifecycle.js';
 import { subjectHash } from './subjectHash.js';
 
 /**
@@ -205,6 +206,8 @@ async function deleteLocalRows(db: Db, userId: string, now: Date): Promise<void>
         await deleteUserPolicyRows(tx, userId);
         // Mémoire de l'agent (15 §4.6) : souvenirs et clés de la personne, dans toutes ses orgs.
         await deleteMemoryOfUser(tx, userId);
+        // Tableaux blancs personnels et leurs clés, dans toutes ses orgs.
+        await deleteWhiteboardsOfUser(tx, userId);
 
         // Liens d'invitation créés par la personne (org et salon) : ils portent son identifiant, ils partent avec elle.
         await tx.orgInvite.deleteMany({ where: { creatorId: userId } });

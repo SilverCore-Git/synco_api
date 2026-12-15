@@ -12,6 +12,7 @@ import { lockSpaceRow, requireRotationsLocked, type RotationReason } from '@/ser
 import { evictFromCalls } from '@/utils/LiveKit.js';
 import { revokeBoardAccess } from '@/websocket/board/boardEvents.js';
 import { deleteMemoryOf } from '@/services/ai/memory/memoryLifecycle.js';
+import { deleteWhiteboardsOf } from '@/services/whiteboards/whiteboardLifecycle.js';
 
 /** Délai des transactions de révocation : verrous de ligne de chaque ressource touchée (org de 1 000 membres ou plus). */
 const REVOCATION_TX_TIMEOUT_MS = 30_000;
@@ -155,6 +156,8 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
     await tx.aiFeatureOptIn.deleteMany({ where: { orgId, userId } });
     // Mémoire de l'agent (15 §4.6, PC135) : ses souvenirs et sa clé dans CETTE org partent avec lui.
     await deleteMemoryOf(tx, orgId, userId);
+    // Tableaux blancs personnels (sans @relation) : ses tableaux et sa clé dans CETTE org partent avec lui.
+    await deleteWhiteboardsOf(tx, orgId, userId);
   }, { timeout: REVOCATION_TX_TIMEOUT_MS });
 
   // PC120 : il sort des appels en cours de l'org.

@@ -18,6 +18,9 @@ export async function deleteOrganizationWithPolicies(orgId: string): Promise<voi
         // L17-model+byok (07 §13, §14 : sans @relation vers Organization)
         prisma.aiPersonalProvider.deleteMany({ where: { orgId } }),
         prisma.aiModelGrant.deleteMany({ where: { orgId } }),
+        // Tableaux blancs personnels (sans @relation vers Organization, comme la mémoire)
+        prisma.whiteboard.deleteMany({ where: { orgId } }),
+        prisma.whiteboardKey.deleteMany({ where: { orgId } }),
         prisma.organization.delete({ where: { id: orgId } }),
     ]);
 }

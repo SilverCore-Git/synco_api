@@ -77,6 +77,7 @@ import adminRouter from './routes/admin.js';
 import adminPrivacyRouter from './routes/adminPrivacy.js';
 import mePrivacyRouter from './routes/mePrivacy.js';
 import aiSessionsRouter from './routes/aiSessions.js';
+import whiteboardsRouter from './routes/whiteboards.js';
 import aiSessionKeyRouter from './routes/aiSessionKey.js';
 import aiChatRouter from './routes/aiChat.js';
 import rolesRouter from './routes/roles.js';
@@ -370,6 +371,18 @@ const privacyTombstonesLimiter = rateLimit({
   legacyHeaders: false,
 });
 app.use('/api/internal/privacy', privacyTombstonesLimiter, privacyTombstonesRouter);
+
+// Tableaux blancs personnels : AVANT express.json (1 Mo), le routeur parse lui-même jusqu'à 30 Mo une fois la
+// garde de membre passée (une scène Excalidraw chiffrée, images comprises). Quota par compte : l'app enregistre
+// au plus toutes les ~1,5 s par tableau ouvert.
+const whiteboardsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 240,
+  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+app.use('/api/orgs/:orgId/whiteboards', authMiddleware, banMiddleware, orgBanMiddleware, whiteboardsLimiter, whiteboardsRouter);
 
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
