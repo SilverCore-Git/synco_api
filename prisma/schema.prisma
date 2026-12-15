@@ -373,6 +373,7 @@ model Organization {
 
   @@index([bannedAt])
   @@map("organizations")
+  aiProviderUsage AiProviderUsage[]
 }
 
 // Organization Member
@@ -3382,4 +3383,22 @@ model ShareLinkEvent {
 
   @@index([linkId, createdAt])
   @@map("share_link_events")
+}
+
+/// Consommation mensuelle d'un fournisseur IA par org, mesurée par Synco sur les appels faits avec la clé DE L'ORG
+/// (jamais une clé personnelle de membre). Affichée dans Paramètres > Synco AI (services/ai/providerAccount.ts).
+model AiProviderUsage {
+  id              String       @id @default(cuid())
+  organizationId  String
+  provider        String
+  /// Mois civil UTC, « AAAA-MM ».
+  month           String
+  requests        Int          @default(0)
+  inputTokens     BigInt       @default(0)
+  outputTokens    BigInt       @default(0)
+  reasoningTokens BigInt       @default(0)
+  updatedAt       DateTime     @updatedAt
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, provider, month])
 }

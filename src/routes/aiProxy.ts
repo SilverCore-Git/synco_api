@@ -5,6 +5,7 @@ import https from 'https';
 import http from 'http';
 import { validateProxyUrl } from '../utils/ssrfGuard.js';
 import { getProviderApiKey, resolveModel, resolveProvider } from '../services/ai/orgAiConfig.js';
+import { isAccountProvider, observeProviderResponse, recordProviderUsage } from '../services/ai/providerAccount.js';
 
 const router = Router();
 
@@ -172,7 +173,17 @@ router.post('/:orgId/ai/proxy', async (req: Request, res: Response): Promise<voi
         // Supprimer les headers de proxy qui pourraient interférer
         delete proxyRes.headers['access-control-allow-origin'];
         delete proxyRes.headers['access-control-allow-credentials'];
-        
+
+        // Compte du fournisseur de l'org (providerAccount.ts) : limites relevées, appel compté (jetons inconnus ici, le
+        // flux est relayé tel quel).
+        if (isAccountProvider(provider) && apiKey) {
+            const h = new Headers();
+            for (const [k, v] of Object.entries(proxyRes.headers)) if (typeof v === 'string') h.set(k, v);
+            observeProviderResponse(orgId, provider, apiKey, h);
+            const status = proxyRes.statusCode ?? 0;
+            if (status >= 200 && status < 300) void recordProviderUsage(prisma, orgId, provider, null);
+        }
+
         res.writeHead(proxyRes.statusCode || 500, proxyRes.headers);
         proxyRes.pipe(res, { end: true });
     });
