@@ -57,7 +57,7 @@ function connect(io: FakeIo, id: string, userId: string) {
 }
 
 const envelope = (sessionId: string, extra: Record<string, unknown> = {}) =>
-    ({ fileId: FILE, sessionId, v: 1, type: 'op', seq: 1, body: 'QUJD', sig: '', ...extra });
+    ({ fileId: FILE, sessionId, v: 1, type: 'op', cid: 'tab-0001', seq: 1, body: 'QUJD', sig: '', ...extra });
 
 describe('relais du tableau blanc', () => {
     // Un seul hub pour le module (comme en production) : chaque test repart d'un tableau vide.

@@ -20,7 +20,7 @@ function setup(rights: Record<string, Partial<BoardAccess> | null> = {}) {
 }
 
 const op = (sessionId: string, seq: number, extra: Record<string, unknown> = {}) =>
-    ({ fileId: FILE, sessionId, v: 1, type: 'op', seq, body: 'AAAA', sig: '', ...extra });
+    ({ fileId: FILE, sessionId, v: 1, type: 'op', cid: 'tab-0001', seq, body: 'AAAA', sig: '', ...extra });
 
 describe('entrée dans un tableau', () => {
     test('lecteur et écrivain entrent, même session, pairs annoncés', async () => {
@@ -138,10 +138,19 @@ describe('opérations', () => {
         const { hub } = setup({ bob: {} });
         const b = await hub.join('sb', 'bob', FILE);
         if (!b.ok) throw new Error();
-        const pointer = { fileId: FILE, sessionId: b.sessionId, v: 1, type: 'pointer', body: 'AAAA' };
+        const pointer = { fileId: FILE, sessionId: b.sessionId, v: 1, type: 'pointer', cid: 'tab-0002', seq: 1, body: 'AAAA' };
         let accepted = 0;
         for (let i = 0; i < BOARD_LIMITS.pointers.burst + 5; i++) if (hub.checkPointer('sb', pointer).ok) accepted++;
         expect(accepted).toBe(BOARD_LIMITS.pointers.burst);
+    });
+
+    test("instance cliente obligatoire ; seq d'un curseur facultatif mais relayé s'il est fourni", () => {
+        expect(parseEnvelope({ ...op('s', 1), cid: undefined }, 'op')).toBeNull();
+        expect(parseEnvelope({ ...op('s', 1), cid: 'x' }, 'op')).toBeNull();
+        const base = { fileId: FILE, sessionId: 's', v: 1, type: 'pointer', cid: 'tab-0003', body: 'AAAA' };
+        expect(parseEnvelope(base, 'pointer')?.seq).toBeUndefined();
+        expect(parseEnvelope({ ...base, seq: 7 }, 'pointer')?.seq).toBe(7);
+        expect(parseEnvelope({ ...base, seq: -1 }, 'pointer')).toBeNull();
     });
 
     test('une future v2 signée passe le relais sans être lue', () => {

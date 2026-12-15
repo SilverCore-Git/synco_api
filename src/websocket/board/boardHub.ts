@@ -55,6 +55,8 @@ export interface BoardEnvelope {
     sessionId: string;
     v: number;
     type: string;
+    /** Instance cliente de l'expéditeur (un onglet) : ses `seq` sont comptés par (utilisateur, cid). Dans l'AAD. */
+    cid: string;
     seq?: number;
     body: string;
     sig: string;
@@ -103,6 +105,7 @@ interface Session {
 export interface Renewal { fileId: string; sessionId: string; evicted: Peer[]; changedWriters: Peer[] }
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const CID = /^[A-Za-z0-9_-]{8,32}$/;
 const TYPE = /^[a-z][a-z0-9-]{0,31}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -130,12 +133,14 @@ export function parseEnvelope(raw: unknown, kind: 'op' | 'pointer' | 'snapshot')
     if (typeof r.type !== 'string' || !TYPE.test(r.type)) return null;
     const allowed = kind === 'op' ? ['op', 'file-chunk'] : kind === 'snapshot' ? ['snapshot', 'file-chunk'] : ['pointer'];
     if (!allowed.includes(r.type)) return null;
+    if (typeof r.cid !== 'string' || !CID.test(r.cid)) return null;
     const maxBody = kind === 'pointer' ? BOARD_LIMITS.maxPointerBodyChars : BOARD_LIMITS.maxBodyChars;
     if (!isB64(r.body, maxBody) || (r.body as string).length === 0) return null;
     const sig = r.sig === undefined ? '' : r.sig;
     if (!isB64(sig, BOARD_LIMITS.maxSigChars)) return null;
+    // Obligatoire pour les opérations et l'état complet ; facultatif pour un curseur (le plus récent l'emporte).
     let seq: number | undefined;
-    if (kind !== 'pointer') {
+    if (kind !== 'pointer' || r.seq !== undefined) {
         if (!Number.isSafeInteger(r.seq) || (r.seq as number) < 0) return null;
         seq = r.seq as number;
     }
@@ -145,7 +150,7 @@ export function parseEnvelope(raw: unknown, kind: 'op' | 'pointer' | 'snapshot')
         to = r.to;
     }
     return {
-        fileId: r.fileId as string, sessionId: r.sessionId as string, v: r.v as number, type: r.type as string,
+        fileId: r.fileId as string, sessionId: r.sessionId as string, v: r.v as number, type: r.type as string, cid: r.cid as string,
         ...(seq !== undefined ? { seq } : {}), body: r.body as string, sig: sig as string, ...(to ? { to } : {}),
     };
 }
