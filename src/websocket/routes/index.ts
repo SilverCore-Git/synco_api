@@ -11,6 +11,7 @@ import notifications from './notifications.js';
 import call from './call.js';
 import support from './support.js';
 import pins from './pins.js';
+import board from './board.js';
 
 export default [
     thread,
@@ -25,5 +26,6 @@ export default [
     notifications,
     call,
     support,
-    pins
+    pins,
+    board
 ]
