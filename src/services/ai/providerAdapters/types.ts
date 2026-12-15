@@ -24,6 +24,8 @@ export interface CreateCompletionParams {
     tools: ToolManifestEntry[];
     /** Effort de raisonnement choisi ; ignoré par les adaptateurs qui ne le transmettent pas. */
     reasoningEffort?: 'low' | 'medium' | 'high';
+    /** En-têtes de chaque réponse du fournisseur (limites relevées, `providerAccount.ts`) ; ne doit jamais lever. */
+    onResponse?: (headers: Headers) => void;
 }
 
 export interface ProviderAdapter {

@@ -86,6 +86,7 @@ export function createOpenAiResponsesAdapter(opts: { url?: string; fetchImpl?: t
                 body: JSON.stringify(buildResponsesBody(params)),
                 redirect: 'error',
             });
+            params.onResponse?.(res.headers);
             if (!res.ok || !res.body) {
                 const errText = await res.text().catch(() => '');
                 throw new Error(`Provider IA en erreur (${res.status}): ${errText.slice(0, 500)}`);

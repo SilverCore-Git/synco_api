@@ -68,6 +68,7 @@ export function createGeminiAdapter(): ProviderAdapter {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(body),
             });
+            params.onResponse?.(res.headers);
 
             if (!res.ok || !res.body) {
                 const errText = await res.text().catch(() => '');

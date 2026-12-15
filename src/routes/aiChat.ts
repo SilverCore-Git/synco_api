@@ -21,7 +21,9 @@ import { memoryUsable } from '@/services/ai/memory/memoryService.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import { createAiWebRouter } from './aiWeb.js';
+import { createAiProviderAccountRouter } from './aiProviderAccount.js';
 import { apiWebToolsFor } from '@/services/ai/web/apiWebTools.js';
+import { isAccountProvider, observeProviderResponse, recordProviderUsage } from '@/services/ai/providerAccount.js';
 import {
     SERVER_ORCHESTRATED_PROVIDERS, getProviderApiKey, resolveModel, resolveProvider,
     type AiProviderId, type ReasoningEffort,
@@ -55,7 +57,20 @@ function getAdapterForProvider(provider: string): ProviderAdapter | null {
 
 type OrgAiConfigResult =
     | { error: string; status: number }
-    | { provider: AiProviderId; modelId: string; reasoningEffort: ReasoningEffort; apiKey: string };
+    | { provider: AiProviderId; modelId: string; reasoningEffort: ReasoningEffort; apiKey: string; personal?: boolean };
+
+/**
+ * Compte du fournisseur de l'org (`providerAccount.ts`) : limites relevées sur chaque réponse et jetons ajoutés au
+ * compteur du mois. Jamais pour un fournisseur personnel de membre : sa clé et sa facture ne sont pas celles de l'org.
+ */
+function accountHooks(orgId: string, config: { provider: AiProviderId; apiKey: string; personal?: boolean }): Pick<TurnContext, 'onProviderResponse' | 'onUsage'> {
+    const provider = config.provider;
+    if (config.personal || !isAccountProvider(provider)) return {};
+    return {
+        onProviderResponse: (headers) => observeProviderResponse(orgId, provider, config.apiKey, headers),
+        onUsage: (usage) => { void recordProviderUsage(prisma, orgId, provider, usage); },
+    };
+}
 
 // `requestedProvider`/`requestedEffort` viennent du choix de l'utilisateur dans l'interface : ils ne
 // servent qu'à sélectionner parmi les providers que l'org a activés, jamais à en introduire un.
@@ -89,7 +104,7 @@ async function loadOrgAiConfig(orgId: string, requestedProvider?: unknown, reque
             if (!modelId) return { error: MODEL_NOT_ALLOWED, status: 400 };
             return {
                 provider: usable.kind as AiProviderId, modelId,
-                reasoningEffort: effort.ok ? effort.reasoningEffort : 'medium', apiKey: usable.apiKey,
+                reasoningEffort: effort.ok ? effort.reasoningEffort : 'medium', apiKey: usable.apiKey, personal: true,
             };
         } catch (e) {
             if (e instanceof PersonalProviderError) return { error: e.code, status: e.status };
@@ -218,6 +233,7 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
             memory: await memoryForServerTurn(orgId, userId, parsed.memoryContext),
             memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
             webTools: await apiWebToolsFor(orgId, userId),
+            ...accountHooks(orgId, config),
         };
 
         writeSseHeaders(res);
@@ -278,6 +294,7 @@ router.post('/chat/:sessionId/tool-result', async (req: Request, res: Response):
             memory: await memoryForServerTurn(orgId, userId, decision.memoryContext),
             memoryOffered: await memoryOfferedForServerTurn(orgId, userId),
             webTools: await apiWebToolsFor(orgId, userId),
+            ...accountHooks(orgId, config),
         };
 
         writeSseHeaders(res);
@@ -375,5 +392,7 @@ router.post('/tools/:name/execute', async (req: Request, res: Response): Promise
 
 // Recherche web par l'API, sans runtime (aiWeb.ts) : derrière le contrôle d'appartenance ci-dessus.
 router.use('/web', createAiWebRouter({ checkAiModule: (orgId) => checkAiModuleEnabled(orgId) }));
+// Compte des fournisseurs IA de l'org (aiProviderAccount.ts) : consommation mesurée par Synco et limites relevées.
+router.use('/provider-account', createAiProviderAccountRouter());
 
 export default router;

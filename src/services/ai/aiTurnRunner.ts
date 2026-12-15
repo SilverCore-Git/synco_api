@@ -128,6 +128,10 @@ export interface TurnContext {
     memoryOffered?: boolean;
     /** Outils web du chemin de l'API accordés à ce membre (`apiWebToolsFor`) ; absent : aucun. */
     webTools?: readonly string[];
+    /** En-têtes de chaque réponse du fournisseur (limites, `providerAccount.ts`) ; clé de l'org seulement. */
+    onProviderResponse?: (headers: Headers) => void;
+    /** Jetons d'un appel terminé (compteur du mois, `providerAccount.ts`) ; clé de l'org seulement. */
+    onUsage?: (usage: UsageInfo) => void;
 }
 
 export interface TurnPersistence {
@@ -162,6 +166,7 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
                 messages: messagesForModel(messages),
                 tools: offered,
                 reasoningEffort: ctx.reasoningEffort,
+                ...(ctx.onProviderResponse && { onResponse: ctx.onProviderResponse }),
             })) {
                 if (ev.type === 'text') {
                     textBuffer += ev.delta;
@@ -176,6 +181,11 @@ async function* runLoop(ctx: TurnContext, persistence: TurnPersistence, messages
                         totalTokens: ev.totalTokens,
                         reasoningTokens: ev.reasoningTokens,
                     };
+                    try {
+                        ctx.onUsage?.(turnUsage);
+                    } catch {
+                        /* compteur : jamais bloquant */
+                    }
                     yield { type: 'usage', ...turnUsage };
                 } else if (ev.type === 'tool_call') {
                     pendingCall = ev;
