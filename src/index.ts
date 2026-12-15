@@ -78,6 +78,7 @@ import adminPrivacyRouter from './routes/adminPrivacy.js';
 import mePrivacyRouter from './routes/mePrivacy.js';
 import aiSessionsRouter from './routes/aiSessions.js';
 import whiteboardsRouter from './routes/whiteboards.js';
+import { checkWhiteboardEnabled } from './middleware/whiteboardModule.js';
 import aiSessionKeyRouter from './routes/aiSessionKey.js';
 import aiChatRouter from './routes/aiChat.js';
 import rolesRouter from './routes/roles.js';
@@ -382,7 +383,7 @@ const whiteboardsLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
-app.use('/api/orgs/:orgId/whiteboards', authMiddleware, banMiddleware, orgBanMiddleware, whiteboardsLimiter, whiteboardsRouter);
+app.use('/api/orgs/:orgId/whiteboards', authMiddleware, banMiddleware, orgBanMiddleware, whiteboardsLimiter, checkWhiteboardEnabled, whiteboardsRouter);
 
 // Couvre /proxy (aiProxyRouter, monté ci-dessous avant express.json) et
 // /chat, /tools (aiChatRouter, monté plus bas) — cf. audit P15.
