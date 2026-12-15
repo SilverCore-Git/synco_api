@@ -33,6 +33,8 @@ export interface AiProviderEntry {
     endpointUrl?: string;
     gatewayUrl?: string;
     hasApiKey?: boolean;
+    /** Consentement de l'admin au traitement des données par ce fournisseur cloud externe (case « J'accepte… »). */
+    acceptedCloud?: boolean;
 }
 
 /** Types de fournisseur qu'un membre peut ajouter lui-même (15 §12.2) : jamais `local`, qui n'a rien à ajouter. */
@@ -130,6 +132,7 @@ export const cleanEntry = (raw: any): AiProviderEntry => {
     if (models.length) entry.models = models;
     if (endpointUrl) entry.endpointUrl = endpointUrl;
     if (gatewayUrl) entry.gatewayUrl = gatewayUrl;
+    if (raw?.acceptedCloud === true) entry.acceptedCloud = true;
     return entry;
 };
 

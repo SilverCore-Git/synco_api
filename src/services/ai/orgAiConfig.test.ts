@@ -230,3 +230,16 @@ describe('anthropic (PC153)', () => {
         expect(getProviderApiKey({ activeModulesAiConfig: res.storedConfig, aiProviderKeys: res.providerKeysJson }, 'anthropic')).toBe('sk-ant-x');
     });
 });
+
+describe('consentement cloud externe', () => {
+    test('la case cochée est gardée ; absente ou autre chose que true = non cochée', () => {
+        const res = applyAiConfigUpdate(
+            { defaultProvider: 'openai', providers: { openai: { enabled: true, modelId: 'gpt-4o', apiKey: 'sk-x', acceptedCloud: true }, mistral: { enabled: true, modelId: 'm', apiKey: 'k', acceptedCloud: 'oui' } } },
+            { activeModulesAiConfig: null },
+        );
+        const providers = res.storedConfig.providers as any;
+        expect(providers.openai.acceptedCloud).toBe(true);
+        expect(providers.mistral.acceptedCloud).toBeUndefined();
+        expect(normalizeAiConfig(res.storedConfig).providers.openai?.acceptedCloud).toBe(true);
+    });
+});
