@@ -21,7 +21,8 @@
     "privacy:page": "bun scripts/privacy-page.ts",
     "privacy:search-index-backfill": "bun scripts/privacy-search-index-backfill.ts",
     "privacy:replay-tombstones": "bun scripts/privacy-replay-tombstones.ts",
-    "privacy:tombstones-keygen": "bun scripts/privacy-tombstones-keygen.ts"
+    "privacy:tombstones-keygen": "bun scripts/privacy-tombstones-keygen.ts",
+    "whiteboard:module-backfill": "bun scripts/whiteboard-module-backfill.ts"
   },
   "keywords": [
     "api",
