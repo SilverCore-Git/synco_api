@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
-import { deleteTranscriptDataOfThreads, forgetTranscriptFolders, mayDeleteTranscriptFolders } from './callTranscriptCleanup.js';
+import { deleteTranscriptDataOfThreads, folderDeleteTarget, forgetTranscriptFolders, mayDeleteTranscriptFolders } from './callTranscriptCleanup.js';
 import { revokeTranscriptAccessInOrg } from './callTranscriptService.js';
 
 let fake: FakeDb;
@@ -56,6 +56,14 @@ describe('suppression d\'un dossier (4.7, 4.8)', () => {
         expect(await forgetTranscriptFolders(fake.asDb(), ['f1'])).toBe(1);
         expect(fake.rows('callTranscript').map((t) => t.folderId)).toEqual([null, 'f2']);
         expect(await forgetTranscriptFolders(fake.asDb(), [])).toBe(0);
+    });
+});
+
+describe('suppression d\'un dossier : cible des droits (revue I4)', () => {
+    test('dossier de transcription : résolu sur le dossier ; tout autre dossier : sur l\'espace seulement (échoue si tout passe par le dossier)', async () => {
+        const db = fake.asDb();
+        expect(await folderDeleteTarget(db, 's', 'f1')).toEqual({ spaceId: 's', folderId: 'f1' });
+        expect(await folderDeleteTarget(db, 's', 'dossier-ordinaire')).toEqual({ spaceId: 's' });
     });
 });
 

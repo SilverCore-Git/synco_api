@@ -8,7 +8,7 @@ import { Prisma } from '@prisma/client';
 import { fileManager } from '@/cdn/FileManager.js';
 import { io } from '@/websocket/ws.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
-import { forgetTranscriptFolders, mayDeleteTranscriptFolders } from './callTranscripts/callTranscriptCleanup.js';
+import { folderDeleteTarget, forgetTranscriptFolders, mayDeleteTranscriptFolders } from './callTranscripts/callTranscriptCleanup.js';
 
 /**
  * Fichiers et dossiers d'un espace : logique extraite de `routes/spaces.ts` (L15g) pour que les routes et
@@ -479,8 +479,9 @@ export async function updateFolder(userId: string, spaceId: string, folderId: st
 
 /** DELETE /spaces/:spaceId/folders/:folderId : le dossier, ses sous-dossiers et tous les fichiers qu'ils contiennent. */
 export async function deleteFolder(userId: string, spaceId: string, folderId: string): Promise<ServiceResult<{ folderId: string }>> {
-    // Résolu sur le dossier : les droits propres d'un dossier (dossier de transcription d'appel, « Gérer les accès ») comptent.
-    const perm = await getPermission(userId, { spaceId, folderId });
+    // Résolu sur le dossier pour un dossier de transcription d'appel seulement (ses droits propres comptent) ; sinon sur
+    // l'espace, comme avant : la résolution par dossier donnerait FILE_DELETE à son créateur.
+    const perm = await getPermission(userId, await folderDeleteTarget(prisma, spaceId, folderId));
     // Membre de l'espace, pas seulement de l'org (audit QA12).
     if (!perm || !perm.permissions['FILE_DELETE'] || !(await isSpaceMember(userId, spaceId, perm))) return fail(403, UNAUTHORIZED);
 

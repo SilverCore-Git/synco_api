@@ -63,3 +63,14 @@ export async function forgetTranscriptFolders(db: Pick<Db, 'callTranscript'>, fo
     if (folderIds.length === 0) return 0;
     return (await db.callTranscript.updateMany({ where: { folderId: { in: folderIds } }, data: { folderId: null } })).count;
 }
+
+/**
+ * Cible de résolution des droits pour SUPPRIMER un dossier d'espace : le dossier lui-même seulement s'il est un dossier de
+ * transcription d'appel (ses droits propres, posés par l'API, comptent : participants ALLOW, rôles DENY). Tout autre dossier
+ * garde la résolution de l'espace : la résolution par dossier donne au créateur toutes les clés de portée espace (dont
+ * FILE_DELETE), ce qui laisserait un membre sans FILE_DELETE supprimer un dossier partagé qu'il a créé (revue I4).
+ */
+export async function folderDeleteTarget(db: Pick<Db, 'callTranscript'>, spaceId: string, folderId: string): Promise<{ spaceId: string; folderId?: string }> {
+    const transcript = await db.callTranscript.findFirst({ where: { folderId }, select: { id: true } });
+    return transcript ? { spaceId, folderId } : { spaceId };
+}
