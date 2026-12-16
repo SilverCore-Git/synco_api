@@ -34,6 +34,21 @@ describe('suppression avec le salon (4.9)', () => {
         expect(fake.rows('storedFile').map((f) => f.id).sort()).toEqual(['autre', 'file-thread-2-1', 'file-thread-2-2']);
     });
 
+    test('un fichier ordinaire (sans threadId) ou un sous-dossier déposé dans le dossier part avec lui, rien ne remonte à la racine (échoue si seuls les fichiers du salon partent)', async () => {
+        fake.seed('storedFile', { id: 'intrus', threadId: null, folderId: 'f1' });
+        fake.seed('folder', { id: 'f1-sub', orgId: 'o', workspaceId: 's', parentId: 'f1', ownerId: B });
+        fake.seed('storedFile', { id: 'intrus-profond', threadId: null, folderId: 'f1-sub' });
+        const removed: string[] = [];
+        const r = await deleteTranscriptDataOfThreads(fake.asDb(), [T1], async (id) => {
+            removed.push(id);
+            fake.setTable('storedFile', fake.rows('storedFile').filter((f) => f.id !== id));
+        });
+        expect(removed.sort()).toEqual(['file-thread-1-1', 'file-thread-1-2', 'intrus', 'intrus-profond']);
+        expect(r.folders).toBe(2);
+        expect(fake.rows('folder').map((f) => f.id)).toEqual(['f2']);
+        expect(fake.rows('storedFile').map((f) => f.id).sort()).toEqual(['autre', 'file-thread-2-1', 'file-thread-2-2']);
+    });
+
     test('un fichier qui ne part pas n\'enferme pas la boucle ; le dossier est tout de même supprimé', async () => {
         const r = await deleteTranscriptDataOfThreads(fake.asDb(), [T1], async () => { throw new Error('disque'); });
         expect(r.files).toBe(0);

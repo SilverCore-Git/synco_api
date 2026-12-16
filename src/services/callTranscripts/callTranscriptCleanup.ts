@@ -10,10 +10,64 @@ type CleanupDb = Pick<Db, 'callTranscript' | 'callTranscriptParticipant' | 'stor
 
 const BATCH = 500;
 
+/** Profondeur maximale d'une arborescence de dossiers parcourue (comme `resolveFolderOverrides`). */
+const TREE_DEPTH = 20;
+
+/** Les dossiers donnés et tous leurs sous-dossiers (largeur d'abord, une requête par niveau). */
+export async function folderTreeIds(db: Pick<Db, 'folder'>, rootIds: string[]): Promise<string[]> {
+    const seen = new Set(rootIds);
+    let frontier = [...seen];
+    for (let depth = 0; depth < TREE_DEPTH && frontier.length > 0; depth++) {
+        const children = await db.folder.findMany({ where: { parentId: { in: frontier } }, select: { id: true }, take: 20_000 });
+        frontier = children.map((c) => c.id).filter((id) => !seen.has(id));
+        for (const id of frontier) seen.add(id);
+    }
+    return [...seen];
+}
+
+/** Efface, un lot après l'autre, tous les fichiers qui répondent à `where` ; un échec isolé n'arrête pas le reste. */
+async function removeFilesWhere(db: Pick<Db, 'storedFile'>, where: Record<string, unknown>, removeFile: (fileId: string) => Promise<void>): Promise<number> {
+    let files = 0;
+    for (;;) {
+        const batch = await db.storedFile.findMany({ where, select: { id: true }, take: BATCH });
+        if (batch.length === 0) break;
+        let removed = 0;
+        for (const f of batch) {
+            try {
+                await removeFile(f.id);
+                removed++;
+            } catch (error) {
+                console.error('[call-transcription] fichier non supprimé :', f.id, error instanceof Error ? error.name : 'erreur');
+            }
+        }
+        files += removed;
+        if (removed === 0) break; // jamais de boucle sans fin sur un fichier qui ne part pas
+    }
+    return files;
+}
+
+/**
+ * Supprime des dossiers avec TOUT ce qu'ils contiennent : sous-dossiers, et tous les fichiers de l'arbre, quel que soit leur
+ * `threadId` (un fichier ordinaire déposé là remonterait sinon à la racine de l'espace, `StoredFile.folder` étant en `SetNull`).
+ */
+export async function deleteFolderTrees(
+    db: Pick<Db, 'storedFile' | 'folder'>,
+    rootIds: string[],
+    removeFile: (fileId: string) => Promise<void>,
+): Promise<{ files: number; folders: number }> {
+    if (rootIds.length === 0) return { files: 0, folders: 0 };
+    const tree = await folderTreeIds(db, rootIds);
+    let files = 0;
+    for (let i = 0; i < tree.length; i += BATCH) files += await removeFilesWhere(db, { folderId: { in: tree.slice(i, i + BATCH) } }, removeFile);
+    let folders = 0;
+    for (let i = 0; i < tree.length; i += BATCH) folders += (await db.folder.deleteMany({ where: { id: { in: tree.slice(i, i + BATCH) } } })).count;
+    return { files, folders };
+}
+
 /**
  * Sans la ThreadKey (salon supprimé), les fichiers d'une transcription deviennent illisibles : le dossier est supprimé
- * avec le salon. À appeler AVANT la suppression du salon (les lignes `CallTranscript` partent en cascade avec lui).
- * Les fichiers sont effacés un lot après l'autre ; un échec isolé n'arrête pas le reste.
+ * avec le salon, avec tout son contenu. À appeler AVANT la suppression du salon (les lignes `CallTranscript` partent en
+ * cascade avec lui). Les fichiers sont effacés un lot après l'autre ; un échec isolé n'arrête pas le reste.
  */
 export async function deleteTranscriptDataOfThreads(
     db: CleanupDb,
@@ -24,24 +78,12 @@ export async function deleteTranscriptDataOfThreads(
     let folders = 0;
     for (let i = 0; i < threadIds.length; i += BATCH) {
         const ids = threadIds.slice(i, i + BATCH);
-        for (;;) {
-            const batch = await db.storedFile.findMany({ where: { threadId: { in: ids } }, select: { id: true }, take: BATCH });
-            if (batch.length === 0) break;
-            let removed = 0;
-            for (const f of batch) {
-                try {
-                    await removeFile(f.id);
-                    removed++;
-                } catch (error) {
-                    console.error('[call-transcription] fichier non supprimé :', f.id, error instanceof Error ? error.name : 'erreur');
-                }
-            }
-            files += removed;
-            if (removed === 0) break; // jamais de boucle sans fin sur un fichier qui ne part pas
-        }
+        files += await removeFilesWhere(db, { threadId: { in: ids } }, removeFile);
         const withFolder = await db.callTranscript.findMany({ where: { threadId: { in: ids }, folderId: { not: null } }, select: { folderId: true }, take: 5000 });
         const folderIds = withFolder.map((t) => t.folderId).filter((id): id is string => !!id);
-        if (folderIds.length) folders += (await db.folder.deleteMany({ where: { id: { in: folderIds } } })).count;
+        const tree = await deleteFolderTrees(db, folderIds, removeFile);
+        files += tree.files;
+        folders += tree.folders;
     }
     return { files, folders };
 }
