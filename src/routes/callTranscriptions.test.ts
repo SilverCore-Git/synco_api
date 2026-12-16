@@ -56,7 +56,7 @@ beforeEach(async () => {
     notified = [];
     rights = [];
     guardCalls = [];
-    room = [A, B];
+    room = [A, B, C];
     fake.seed('organization', { id: O1, ownerId: A });
     fake.seed('organization', { id: O2, ownerId: X });
     for (const [org, u, role] of [[O1, A, 'ADMIN'], [O1, B, 'MEMBER'], [O1, C, 'MEMBER'], [O1, D, 'MEMBER'], [O2, X, 'ADMIN']] as const) fake.seed('orgMember', { organizationId: org, userId: u, role });
@@ -85,6 +85,7 @@ beforeEach(async () => {
             return { ok: true, version: t!.keyVersion };
         },
         roomParticipants: async () => room,
+        isInRoom: async (_threadId, userId) => room?.includes(userId) ?? false,
         notify: (users, event) => void notified.push({ users, event }),
         afterRightsChanged: (users, spaceId, folderId) => void rights.push({ users, spaceId, folderId }),
     };
@@ -147,7 +148,7 @@ describe('démarrage (4.1)', () => {
         expect(tr()).toMatchObject({ orgId: O1, threadId: T, livekitRoom: T, startedBy: B, status: 'active', activeKey: T });
         expect(rows('callTranscriptParticipant')).toMatchObject([{ userId: B, consent: 'pending' }]);
         expect(notified[0]!.event).toMatchObject({ type: 'started', threadId: T });
-        expect(notified[0]!.users.sort()).toEqual([A, B]);
+        expect(notified[0]!.users.sort()).toEqual([A, B, C]);
         expect(await start(C)).toEqual({ status: 409, body: { error: 'transcription_active' } });
         expect(rows('callTranscript')).toHaveLength(1);
     });
@@ -275,6 +276,47 @@ describe('consentement (4.2) et segments (4.4, 4.6)', () => {
     });
 });
 
+describe('inscription : seulement dans la salle LiveKit (revue I2)', () => {
+    test('présence ou consentement sans être dans la salle : 403 not_in_call, aucune ligne ; dans la salle : inscrit (échoue sans la confirmation LiveKit)', async () => {
+        await ongoing();
+        fake.rows('thread').find((t) => t.id === T)!.membersId = [A, B, C, D];
+        fake.seed('threadKey', { threadId: T, userId: D, version: 1 });
+        expect(await call(url('/presence'), 'POST', as(D), { present: true })).toEqual({ status: 403, body: { error: 'not_in_call' } });
+        expect(await accept(D)).toEqual({ status: 403, body: { error: 'not_in_call' } });
+        expect(await call(url('/consent'), 'POST', as(D), { deviceUnable: true })).toEqual({ status: 403, body: { error: 'not_in_call' } });
+        expect(rows('callTranscriptParticipant').map((p) => p.userId)).not.toContain(D);
+        room = [A, B, C, D];
+        expect((await accept(D)).status).toBe(200);
+        expect(rows('callTranscriptParticipant').map((p) => p.userId)).toContain(D);
+    });
+
+    test('serveur d\'appel muet : aucune inscription (échec fermé) ; un participant déjà présent n\'a pas besoin de la preuve', async () => {
+        await ongoing();
+        room = null;
+        fake.rows('thread').find((t) => t.id === T)!.membersId = [A, B, C, D];
+        expect((await call(url('/presence'), 'POST', as(D), { present: true })).status).toBe(403);
+        expect((await accept(C)).status).toBe(200); // C est inscrite et présente
+    });
+
+    test('un participant parti, revenu sans être dans la salle, n\'est pas remis présent', async () => {
+        await ongoing();
+        await call(url('/presence'), 'POST', as(C), { present: false });
+        room = [A, B];
+        expect((await call(url('/presence'), 'POST', as(C), { present: true })).status).toBe(403);
+        expect(rows('callTranscriptParticipant').find((p) => p.userId === C)!.lastLeftAt).not.toBeNull();
+    });
+
+    test('le démarreur est inscrit au démarrage s\'il est dans la salle, sinon il attend sa présence', async () => {
+        room = [A];
+        expect((await start(B)).status).toBe(201);
+        expect(rows('callTranscriptParticipant')).toHaveLength(0);
+        expect((await call(url('/presence'), 'POST', as(B), { present: true })).status).toBe(403);
+        room = [A, B];
+        expect((await call(url('/presence'), 'POST', as(B), { present: true })).status).toBe(200);
+        expect(rows('callTranscriptParticipant').map((p) => p.userId)).toEqual([B]);
+    });
+});
+
 describe('arrêt, présence, état', () => {
     test('arrêt : l\'auteur ou un gestionnaire du salon ; un autre membre : 403 ; deux arrêts : 409', async () => {
         await ongoing();
@@ -323,6 +365,7 @@ describe('arrêt, présence, état', () => {
         for (let i = 0; rows('callTranscriptParticipant').length < PARTICIPANT_MAX; i++) fake.seed('callTranscriptParticipant', { transcriptId: id(), userId: `extra-${i}`, firstJoinedAt: fake.now() });
         fake.seed('threadKey', { threadId: T, userId: D, version: 1 });
         fake.rows('thread').find((t) => t.id === T)!.membersId = [A, B, C, D];
+        room = [A, B, C, D];
         expect((await call(url('/presence'), 'POST', as(D), { present: true })).body).toEqual({ error: 'participant_limit' });
         expect(rows('callTranscriptParticipant')).toHaveLength(PARTICIPANT_MAX);
     });
@@ -351,8 +394,9 @@ describe('arrêt, présence, état', () => {
 describe('jeton LiveKit, entretien', () => {
     test('l\'état suit le jeton : arrivée enregistrée, consentement rendu ; finalisation : seulement un ancien participant', async () => {
         await ongoing();
-        expect(await transcriptionForToken(deps, { userId: D, threadId: T })).toMatchObject({ transcriptId: id(), status: 'active', consent: 'pending', startedBy: B });
-        expect(rows('callTranscriptParticipant').map((p) => p.userId)).toContain(D);
+        expect(await transcriptionForToken(deps, { userId: D, threadId: T })).toMatchObject({ transcriptId: id(), status: 'active', consent: 'pending', startedBy: B, participantLimitReached: false });
+        // le jeton informe, il n'inscrit pas (échoue si le jeton inscrit)
+        expect(rows('callTranscriptParticipant').map((p) => p.userId)).not.toContain(D);
         expect(await transcriptionForToken(deps, { userId: A, threadId: T })).toMatchObject({ consent: 'accepted' });
         expect(await transcriptionForToken(deps, { userId: A, threadId: T_TEXT })).toBeNull();
         await call(url('/stop'), 'POST', as(B));

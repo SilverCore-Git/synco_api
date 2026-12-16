@@ -58,6 +58,7 @@ export type TranscriptErrorCode =
     | 'transcription_not_finalizing'
     | 'consent_required'
     | 'speaker_mismatch'
+    | 'not_in_call'
     | 'participant_limit'
     | 'segment_limit'
     | 'segment_exists'
@@ -83,6 +84,7 @@ export const TRANSCRIPT_ERROR_STATUS: Readonly<Record<TranscriptErrorCode, numbe
     transcription_not_finalizing: 409,
     consent_required: 403,
     speaker_mismatch: 403,
+    not_in_call: 403,
     participant_limit: 409,
     segment_limit: 409,
     segment_exists: 409,

@@ -29,6 +29,9 @@ export const defaultTranscriptDeps: TranscriptDeps = {
             return null;
         }
     },
+    async isInRoom(threadId, userId) {
+        return ((await defaultTranscriptDeps.roomParticipants(threadId)) ?? []).includes(userId);
+    },
     notify(userIds, event) {
         void import('@/websocket/ws.js').then(({ io }) => {
             for (const id of userIds) io.to(`user:${id}`).emit('voc:transcription', event);

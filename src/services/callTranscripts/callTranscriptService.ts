@@ -52,6 +52,12 @@ export interface TranscriptDeps {
     guardThreadWriteTx(db: TranscriptDb, threadId: string, keyVersion: unknown): Promise<WriteGuard>;
     /** Participants de la salle LiveKit (identités), `null` si le serveur d'appel ne répond pas. */
     roomParticipants(threadId: string): Promise<string[] | null>;
+    /**
+     * LiveKit confirme que cette identité est DANS la salle de l'appel (faux si le serveur d'appel ne répond pas : jamais
+     * d'inscription sans preuve). Seule cette preuve inscrit un participant (revue I2) : un jeton, un consentement ou une
+     * présence déclarée ne suffisent pas.
+     */
+    isInRoom(threadId: string, userId: string): Promise<boolean>;
     /** Diffuse `voc:transcription` aux personnes données (au plus 200). */
     notify(userIds: string[], event: TranscriptionEvent): void;
     /** Vide le cache de droits de ces personnes et prévient l'espace (le dossier vient d'être verrouillé). */
@@ -134,6 +140,17 @@ async function ensureParticipant(db: TranscriptDb, transcriptId: string, userId:
     }
 }
 
+/**
+ * Inscription (ou retour) d'un participant : exige que LiveKit confirme sa présence dans la salle. Une ligne déjà là et
+ * encore présente n'est pas une inscription (un finaliseur parti de la salle garde sa ligne et son bail).
+ * `null` : refus (`not_in_call`), sinon la ligne, `undefined` : limite de 200 atteinte.
+ */
+async function enrollIfInRoom(deps: TranscriptDeps, db: TranscriptDb, t: Pick<TranscriptRow, 'id' | 'threadId'>, userId: string, now: Date) {
+    const existing = await participantOf(db, t.id, userId);
+    if (!(existing && existing.lastLeftAt === null) && !(await deps.isInRoom(t.threadId, userId))) return null;
+    return (await ensureParticipant(db, t.id, userId, now, true)) ?? undefined;
+}
+
 /** Destinataires d'un évènement : les participants encore présents (au plus 200) et l'auteur du démarrage. */
 async function audience(db: TranscriptDb, t: Pick<TranscriptRow, 'id' | 'startedBy'>): Promise<string[]> {
     const rows = await db.callTranscriptParticipant.findMany({ where: { transcriptId: t.id, lastLeftAt: null }, select: { userId: true }, take: PARTICIPANT_MAX });
@@ -173,6 +190,8 @@ export async function startTranscription(deps: TranscriptDeps, input: { userId: 
     }
 
     const now = deps.now();
+    // Le démarreur est inscrit s'il est dans la salle (sinon il le sera par sa présence, une fois entré dans l'appel).
+    const starterInRoom = await deps.isInRoom(input.threadId, input.userId);
     try {
         const created = await db.$transaction(async (tx) => {
             const guard = await deps.guardThreadWriteTx(tx, input.threadId, body.data.keyVersion);
@@ -180,7 +199,7 @@ export async function startTranscription(deps: TranscriptDeps, input: { userId: 
             const row = await tx.callTranscript.create({
                 data: { orgId: input.orgId, threadId: input.threadId, livekitRoom: input.threadId, startedBy: input.userId, startedAt: now, status: 'active', activeKey: input.threadId },
             });
-            await tx.callTranscriptParticipant.create({ data: { transcriptId: row.id, userId: input.userId, firstJoinedAt: now, consent: 'pending' } });
+            if (starterInRoom) await tx.callTranscriptParticipant.create({ data: { transcriptId: row.id, userId: input.userId, firstJoinedAt: now, consent: 'pending' } });
             return row;
         });
         // Les personnes déjà dans la salle voient la carte d'accord ; les autres la verront avec le jeton.
@@ -288,17 +307,19 @@ export async function listTranscripts(deps: TranscriptDeps, input: { userId: str
 }
 
 /**
- * État renvoyé avec le jeton LiveKit (§4.1) : un arrivant voit la transcription AVANT que son micro soit capté.
- * L'arrivée est enregistrée (≤ 200). Une transcription en cours de finalisation n'est rendue qu'à un ancien participant
- * (il peut reprendre le bail). Jamais d'erreur : l'appel ne dépend pas de la transcription.
+ * État renvoyé avec le jeton LiveKit (§4.1) : un arrivant voit la transcription AVANT que son micro soit capté. Le jeton
+ * INFORME seulement, il n'inscrit personne : être participant (lire les segments, recevoir le dossier, prendre le bail)
+ * suppose d'être dans la salle, ce que LiveKit confirme à la présence ou au consentement (revue I2). Une transcription en
+ * cours de finalisation n'est rendue qu'à un ancien participant (il peut reprendre le bail). Jamais d'erreur : l'appel ne
+ * dépend pas de la transcription.
  */
 export async function transcriptionForToken(deps: TranscriptDeps, input: { userId: string; threadId: string }) {
     const db = await deps.db();
-    const now = deps.now();
     const active = await db.callTranscript.findFirst({ where: { threadId: input.threadId, status: 'active' } });
     if (active) {
-        const me = await ensureParticipant(db, active.id, input.userId, now, true);
-        return { transcriptId: active.id, status: 'active' as const, startedBy: active.startedBy, startedAt: active.startedAt.toISOString(), consent: (me?.consent ?? 'pending') as ConsentValue, participantLimitReached: me === null };
+        const me = await participantOf(db, active.id, input.userId);
+        const full = !me && (await db.callTranscriptParticipant.count({ where: { transcriptId: active.id } })) >= PARTICIPANT_MAX;
+        return { transcriptId: active.id, status: 'active' as const, startedBy: active.startedBy, startedAt: active.startedAt.toISOString(), consent: (me?.consent ?? 'pending') as ConsentValue, participantLimitReached: full };
     }
     const finalizing = await db.callTranscript.findFirst({ where: { threadId: input.threadId, status: 'finalizing' }, orderBy: [{ startedAt: 'desc' }] });
     if (finalizing) {
@@ -318,8 +339,9 @@ export async function setConsent(deps: TranscriptDeps, input: { userId: string; 
     const t = await loadTranscript(db, ctx.value, input.transcriptId);
     if (!t) return err<never>('not_found');
     if (t.status !== 'active') return err<never>('transcription_not_active');
-    const me = await ensureParticipant(db, t.id, input.userId, deps.now(), true);
-    if (!me) return err<never>('participant_limit');
+    const me = await enrollIfInRoom(deps, db, t, input.userId, deps.now());
+    if (me === null) return err<never>('not_in_call');
+    if (me === undefined) return err<never>('participant_limit');
     const data: Record<string, unknown> = {};
     if (input.accepted !== undefined) {
         data.consent = input.accepted ? 'accepted' : 'refused';
@@ -344,8 +366,9 @@ export async function setPresence(deps: TranscriptDeps, input: { userId: string;
     const now = deps.now();
     if (input.present) {
         if (t.status !== 'active') return err<never>('transcription_not_active');
-        const me = await ensureParticipant(db, t.id, input.userId, now, true);
-        if (!me) return err<never>('participant_limit');
+        const me = await enrollIfInRoom(deps, db, t, input.userId, now);
+        if (me === null) return err<never>('not_in_call');
+        if (me === undefined) return err<never>('participant_limit');
         deps.notify(await audience(db, t), eventOf(t, 'presence', { userId: input.userId, present: true, consent: me.consent as ConsentValue }));
         return ok({ stopped: false });
     }
