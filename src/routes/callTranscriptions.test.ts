@@ -360,6 +360,26 @@ describe('arrêt, présence, état', () => {
         expect((await call(url('/presence'), 'POST', as(D), { present: false })).status).toBe(404); // D a accès au salon, mais n'a jamais été présente
     });
 
+    test('un membre retiré du salon (clé supprimée), même auteur du démarrage, ne reçoit plus les évènements (revue M1, échoue sans le filtre de clé)', async () => {
+        await ongoing();
+        fake.setTable('threadKey', rows('threadKey').filter((k) => !(k.threadId === T && k.userId === B)));
+        notified.length = 0;
+        expect((await accept(A, false)).status).toBe(200);
+        expect(notified[notified.length - 1]!.event.type).toBe('consent');
+        expect(notified[notified.length - 1]!.users.sort()).toEqual([A, C]);
+    });
+
+    test('le retrait d\'un membre du salon le marque parti des transcriptions en cours, pas des autres ni des terminées (revue M1)', async () => {
+        await ongoing();
+        fake.seed('callTranscript', { orgId: O1, threadId: T_PRIVATE, livekitRoom: T_PRIVATE, startedBy: B, startedAt: fake.now(), status: 'done', folderId: 'f-x' });
+        fake.seed('callTranscriptParticipant', { transcriptId: rows('callTranscript')[1]!.id, userId: B, firstJoinedAt: fake.now() });
+        await revokeTranscriptAccess(fake.asDb(), [T, T_PRIVATE], [B]);
+        const left = (u: string, tid: unknown) => rows('callTranscriptParticipant').find((p) => p.userId === u && p.transcriptId === tid)!.lastLeftAt;
+        expect(left(B, id())).not.toBeNull();
+        expect(left(A, id())).toBeNull();
+        expect(left(B, rows('callTranscript')[1]!.id)).toBeNull();
+    });
+
     test('200 participants au plus : le suivant reçoit 409 participant_limit', async () => {
         await ongoing();
         for (let i = 0; rows('callTranscriptParticipant').length < PARTICIPANT_MAX; i++) fake.seed('callTranscriptParticipant', { transcriptId: id(), userId: `extra-${i}`, firstJoinedAt: fake.now() });

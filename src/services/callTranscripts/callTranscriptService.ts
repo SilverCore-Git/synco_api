@@ -151,10 +151,16 @@ async function enrollIfInRoom(deps: TranscriptDeps, db: TranscriptDb, t: Pick<Tr
     return (await ensureParticipant(db, t.id, userId, now, true)) ?? undefined;
 }
 
-/** Destinataires d'un évènement : les participants encore présents (au plus 200) et l'auteur du démarrage. */
-async function audience(db: TranscriptDb, t: Pick<TranscriptRow, 'id' | 'startedBy'>): Promise<string[]> {
+/**
+ * Destinataires d'un évènement : les participants encore présents (au plus 200) et l'auteur du démarrage, À CONDITION
+ * d'avoir encore la clé du salon (un membre retiré du salon, même auteur du démarrage, ne reçoit plus rien : revue M1).
+ */
+async function audience(db: TranscriptDb, t: Pick<TranscriptRow, 'id' | 'startedBy' | 'threadId'>): Promise<string[]> {
     const rows = await db.callTranscriptParticipant.findMany({ where: { transcriptId: t.id, lastLeftAt: null }, select: { userId: true }, take: PARTICIPANT_MAX });
-    return [...new Set([t.startedBy, ...rows.map((r) => r.userId)])];
+    const candidates = [...new Set([t.startedBy, ...rows.map((r) => r.userId)])];
+    const holders = await db.threadKey.findMany({ where: { threadId: t.threadId, userId: { in: candidates } }, select: { userId: true } });
+    const keep = new Set(holders.map((h) => h.userId));
+    return candidates.filter((u) => keep.has(u));
 }
 
 const eventOf = (t: Pick<TranscriptRow, 'id' | 'orgId' | 'threadId' | 'status' | 'folderId'>, type: TranscriptionEvent['type'], extra: Partial<TranscriptionEvent> = {}): TranscriptionEvent =>
@@ -558,12 +564,16 @@ export async function finalizeTranscript(deps: TranscriptDeps, input: { userId: 
  * Un membre retiré d'un salon (ou de son espace, ou de l'org) perd le droit sur les dossiers de transcription de ces
  * salons. Il reste dans la liste des participants (ce qui précède son départ), sans plus d'accès. Borné par salons.
  */
-export async function revokeTranscriptAccess(db: Pick<Db, 'callTranscript' | 'folderPermission'>, threadIds: string[], userIds: string[]): Promise<number> {
+export async function revokeTranscriptAccess(db: Pick<Db, 'callTranscript' | 'callTranscriptParticipant' | 'folderPermission'>, threadIds: string[], userIds: string[]): Promise<number> {
     if (threadIds.length === 0 || userIds.length === 0) return 0;
     let removed = 0;
     for (let i = 0; i < threadIds.length; i += 500) {
+        const chunk = threadIds.slice(i, i + 500);
+        // Un membre retiré n'est plus « présent » dans une transcription en cours : il ne reçoit plus ses évènements et
+        // ne compte plus pour le départ du dernier participant.
+        await markLeft(db, { threadId: { in: chunk } }, userIds);
         const folders = await db.callTranscript.findMany({
-            where: { threadId: { in: threadIds.slice(i, i + 500) }, folderId: { not: null } },
+            where: { threadId: { in: chunk }, folderId: { not: null } },
             select: { folderId: true },
             take: 5000,
         });
@@ -574,10 +584,18 @@ export async function revokeTranscriptAccess(db: Pick<Db, 'callTranscript' | 'fo
     return removed;
 }
 
+/** Marque ces personnes parties des transcriptions en cours (active ou finalisation) qui répondent à `where`. */
+async function markLeft(db: Pick<Db, 'callTranscript' | 'callTranscriptParticipant'>, where: Record<string, unknown>, userIds: string[]): Promise<void> {
+    const live = await db.callTranscript.findMany({ where: { ...where, status: { in: ['active', 'finalizing'] } }, select: { id: true }, take: 5000 });
+    if (live.length === 0) return;
+    await db.callTranscriptParticipant.updateMany({ where: { transcriptId: { in: live.map((t) => t.id) }, userId: { in: userIds }, lastLeftAt: null }, data: { lastLeftAt: new Date() } });
+}
+
 /** Départ d'une org : les dossiers de transcription de CETTE org auxquels la personne a participé (jamais une ligne par membre de l'org). */
 export async function revokeTranscriptAccessInOrg(db: Pick<Db, 'callTranscript' | 'callTranscriptParticipant' | 'folderPermission'>, orgId: string, userId: string): Promise<number> {
     const mine = await db.callTranscriptParticipant.findMany({ where: { userId }, select: { transcriptId: true }, take: 5000 });
     if (mine.length === 0) return 0;
+    await markLeft(db, { orgId, id: { in: mine.map((m) => m.transcriptId) } }, [userId]);
     let removed = 0;
     for (let i = 0; i < mine.length; i += 500) {
         const folders = await db.callTranscript.findMany({
