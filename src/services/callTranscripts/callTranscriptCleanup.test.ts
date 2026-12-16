@@ -49,6 +49,16 @@ describe('suppression avec le salon (4.9)', () => {
         expect(fake.rows('storedFile').map((f) => f.id).sort()).toEqual(['autre', 'file-thread-2-1', 'file-thread-2-2']);
     });
 
+    test('le dossier en attente (transcription pas encore finalisée) part aussi avec le salon, avec son contenu', async () => {
+        fake.seed('folder', { id: 'fp', orgId: 'o', workspaceId: 's', parentId: 'p', ownerId: A });
+        fake.seed('callTranscript', { id: 'tr-p', orgId: 'o', threadId: T1, livekitRoom: T1, startedBy: A, startedAt: fake.now(), status: 'finalizing', pendingFolderId: 'fp' });
+        fake.seed('storedFile', { id: 'file-pending', threadId: T1, folderId: 'fp' });
+        const r = await deleteTranscriptDataOfThreads(fake.asDb(), [T1], async (id) => void fake.setTable('storedFile', fake.rows('storedFile').filter((f) => f.id !== id)));
+        expect(r.folders).toBe(2);
+        expect(fake.rows('folder').map((f) => f.id)).toEqual(['f2']);
+        expect(fake.rows('storedFile').map((f) => f.id)).not.toContain('file-pending');
+    });
+
     test('un fichier qui ne part pas n\'enferme pas la boucle ; le dossier est tout de même supprimé', async () => {
         const r = await deleteTranscriptDataOfThreads(fake.asDb(), [T1], async () => { throw new Error('disque'); });
         expect(r.files).toBe(0);
@@ -65,6 +75,17 @@ describe('suppression d\'un dossier (4.7, 4.8)', () => {
         expect(await mayDeleteTranscriptFolders(db, B, ['parent', 'sans-transcription'])).toBe(true);
         // deux dossiers de transcription, participant d'un seul : refus
         expect(await mayDeleteTranscriptFolders(db, A, ['f1', 'f2'])).toBe(false);
+    });
+
+    test('le dossier en attente compte comme un dossier de transcription : participant seulement, oubli après suppression', async () => {
+        fake.seed('callTranscript', { id: 'tr-p', orgId: 'o', threadId: T1, livekitRoom: T1, startedBy: A, startedAt: fake.now(), status: 'finalizing', pendingFolderId: 'fp' });
+        fake.seed('callTranscriptParticipant', { transcriptId: 'tr-p', userId: A, firstJoinedAt: fake.now() });
+        const db = fake.asDb();
+        expect(await mayDeleteTranscriptFolders(db, B, ['fp'])).toBe(false);
+        expect(await mayDeleteTranscriptFolders(db, A, ['fp'])).toBe(true);
+        expect(await folderDeleteTarget(db, 's', 'fp')).toEqual({ spaceId: 's', folderId: 'fp' });
+        expect(await forgetTranscriptFolders(db, ['fp'])).toBe(1);
+        expect(fake.rows('callTranscript').find((t) => t.id === 'tr-p')!.pendingFolderId).toBeNull();
     });
 
     test('les transcriptions qui pointaient vers un dossier supprimé n\'ont plus de dossier', async () => {

@@ -3492,6 +3492,9 @@ model CallTranscript {
 
   // Dossier de l'appel dans les fichiers de l'espace (posé à la finalisation, droits posés par l'API).
   folderId String?
+  // Dossier créé par l'API pour le finaliseur (POST …/:id/folder), droits posés dès sa création ; devient `folderId` à la
+  // finalisation. Vidé (dossier supprimé) si la transcription passe en `lost`.
+  pendingFolderId String?
 
   // Bail de finalisation (5 min, renouvelable) : l'appareil qui relit les segments et écrit le dossier.
   finalizerUserId     String?

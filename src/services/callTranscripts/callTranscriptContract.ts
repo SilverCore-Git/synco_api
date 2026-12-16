@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { folderNameSchema } from '@/validators/index.js';
 
 /**
  * Transcription des appels vocaux : contrat d'API (L19a, vibe/features/CALL_TRANSCRIPTION_FEATURE.md §4).
@@ -121,6 +122,12 @@ export const segmentBodySchema = z
         speakerUserId: z.string().min(1).max(128).optional(),
     })
     .strict();
+
+/**
+ * `POST /:id/folder` : le finaliseur demande à l'API de créer le dossier de l'appel (droits posés dès sa création).
+ * `name` suit la validation de `createFolderSchema` ; ignoré si le dossier existe déjà (reprise).
+ */
+export const folderBodySchema = z.object({ parentId: z.string().min(1).max(64), name: folderNameSchema, keyVersion }).strict();
 
 export const finalizeBodySchema = z.object({ folderId: z.string().min(1).max(64), keyVersion }).strict();
 

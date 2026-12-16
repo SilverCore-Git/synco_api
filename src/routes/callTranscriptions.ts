@@ -4,6 +4,7 @@ import { defaultTranscriptDeps } from '@/services/callTranscripts/callTranscript
 import {
     consentBodySchema,
     finalizeBodySchema,
+    folderBodySchema,
     listQuerySchema,
     presenceBodySchema,
     segmentBodySchema,
@@ -13,6 +14,7 @@ import {
 } from '@/services/callTranscripts/callTranscriptContract.js';
 import {
     claimFinalizer,
+    createTranscriptFolder,
     finalizeTranscript,
     getTranscriptState,
     listSegments,
@@ -39,6 +41,7 @@ import {
  *   POST   /:id/segments           { seq, keyVersion, ciphertext, speakerUserId? } → 201 · 403 consent_required | speaker_mismatch
  *   GET    /:id/segments?after&limit → { segments, next } (500 au plus)
  *   POST   /:id/finalizer          → { leaseUntil } · 409 lease_held
+ *   POST   /:id/folder             { parentId, name, keyVersion } → 201 | 200 { folderId } (finaliseur, bail valide ; droits posés à la création)
  *   POST   /:id/finalize           { folderId, keyVersion } → { folderId } · 409 folder_invalid | key_rotated…
  */
 export function createCallTranscriptionsRouter(deps: TranscriptDeps = defaultTranscriptDeps): Router {
@@ -144,6 +147,18 @@ export function createCallTranscriptionsRouter(deps: TranscriptDeps = defaultTra
             reply(res, await claimFinalizer(deps, withId(req)));
         } catch (e) {
             fail(res, 'POST /:id/finalizer', e);
+        }
+    });
+
+    router.post('/:id/folder', async (req, res) => {
+        try {
+            const body = parse(folderBodySchema, req.body);
+            if (!body) return send(res, 'invalid_body');
+            const r = await createTranscriptFolder(deps, { ...withId(req), parentId: body.parentId, name: body.name, keyVersion: body.keyVersion });
+            if (!r.ok) return send(res, r.code);
+            res.status(r.value.created ? 201 : 200).json({ folderId: r.value.folderId });
+        } catch (e) {
+            fail(res, 'POST /:id/folder', e);
         }
     });
 

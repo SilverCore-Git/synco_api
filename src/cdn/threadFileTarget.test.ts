@@ -26,7 +26,7 @@ beforeEach(() => {
     fake.seed('workSpace', { id: S1, orgId: O1, membersId: [B, C] });
     fake.seed('thread', { id: T, workspaceId: S1, type: 'vocal' });
     fake.seed('folder', { id: F, orgId: O1, workspaceId: S1, parentId: 'p', ownerId: B });
-    fake.seed('callTranscript', { orgId: O1, threadId: T, livekitRoom: T, startedBy: B, startedAt: fake.now(), status: 'finalizing', finalizerUserId: B, finalizerLeaseUntil: new Date(fake.now().getTime() + 60_000) });
+    fake.seed('callTranscript', { orgId: O1, threadId: T, livekitRoom: T, startedBy: B, startedAt: fake.now(), status: 'finalizing', finalizerUserId: B, finalizerLeaseUntil: new Date(fake.now().getTime() + 60_000), pendingFolderId: F });
 });
 
 describe('dépôt d\'un fichier de salon dans un dossier d\'espace', () => {
@@ -42,6 +42,13 @@ describe('dépôt d\'un fichier de salon dans un dossier d\'espace', () => {
         fake.rows('callTranscript')[0]!.status = 'active';
         expect(await check()).toMatchObject({ ok: false });
         fake.rows('callTranscript').length = 0;
+        expect(await check()).toMatchObject({ ok: false });
+    });
+
+    test('refus : un dossier qui n\'est pas celui que l\'API a créé pour ce finaliseur, même à lui et dans l\'espace du salon (échoue sans le test du dossier en attente)', async () => {
+        fake.seed('folder', { id: 'f-autre', orgId: O1, workspaceId: S1, parentId: 'p', ownerId: B });
+        expect(await check(B, { folderId: 'f-autre' })).toMatchObject({ ok: false });
+        fake.rows('callTranscript')[0]!.pendingFolderId = null;
         expect(await check()).toMatchObject({ ok: false });
     });
 

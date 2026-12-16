@@ -79,8 +79,8 @@ export async function deleteTranscriptDataOfThreads(
     for (let i = 0; i < threadIds.length; i += BATCH) {
         const ids = threadIds.slice(i, i + BATCH);
         files += await removeFilesWhere(db, { threadId: { in: ids } }, removeFile);
-        const withFolder = await db.callTranscript.findMany({ where: { threadId: { in: ids }, folderId: { not: null } }, select: { folderId: true }, take: 5000 });
-        const folderIds = withFolder.map((t) => t.folderId).filter((id): id is string => !!id);
+        const withFolder = await db.callTranscript.findMany({ where: { threadId: { in: ids }, OR: [{ folderId: { not: null } }, { pendingFolderId: { not: null } }] }, select: { folderId: true, pendingFolderId: true }, take: 5000 });
+        const folderIds = withFolder.flatMap((t) => [t.folderId, t.pendingFolderId]).filter((id): id is string => !!id);
         const tree = await deleteFolderTrees(db, folderIds, removeFile);
         files += tree.files;
         folders += tree.folders;
@@ -94,7 +94,7 @@ export async function deleteTranscriptDataOfThreads(
  * `true` : la suppression est permise.
  */
 export async function mayDeleteTranscriptFolders(db: Pick<Db, 'callTranscript' | 'callTranscriptParticipant'>, userId: string, folderIds: string[]): Promise<boolean> {
-    const protectedRows = await db.callTranscript.findMany({ where: { folderId: { in: folderIds } }, select: { id: true }, take: 5000 });
+    const protectedRows = await db.callTranscript.findMany({ where: { OR: [{ folderId: { in: folderIds } }, { pendingFolderId: { in: folderIds } }] }, select: { id: true }, take: 5000 });
     if (protectedRows.length === 0) return true;
     const mine = await db.callTranscriptParticipant.count({ where: { userId, transcriptId: { in: protectedRows.map((t) => t.id) } } });
     return mine === protectedRows.length;
@@ -103,7 +103,9 @@ export async function mayDeleteTranscriptFolders(db: Pick<Db, 'callTranscript' |
 /** Dossiers supprimés : les transcriptions qui y pointaient n'ont plus de dossier (l'onglet « Précédentes » le montre). */
 export async function forgetTranscriptFolders(db: Pick<Db, 'callTranscript'>, folderIds: string[]): Promise<number> {
     if (folderIds.length === 0) return 0;
-    return (await db.callTranscript.updateMany({ where: { folderId: { in: folderIds } }, data: { folderId: null } })).count;
+    const done = await db.callTranscript.updateMany({ where: { folderId: { in: folderIds } }, data: { folderId: null } });
+    const pending = await db.callTranscript.updateMany({ where: { pendingFolderId: { in: folderIds } }, data: { pendingFolderId: null } });
+    return done.count + pending.count;
 }
 
 /**
@@ -113,6 +115,6 @@ export async function forgetTranscriptFolders(db: Pick<Db, 'callTranscript'>, fo
  * FILE_DELETE), ce qui laisserait un membre sans FILE_DELETE supprimer un dossier partagé qu'il a créé (revue I4).
  */
 export async function folderDeleteTarget(db: Pick<Db, 'callTranscript'>, spaceId: string, folderId: string): Promise<{ spaceId: string; folderId?: string }> {
-    const transcript = await db.callTranscript.findFirst({ where: { folderId }, select: { id: true } });
+    const transcript = await db.callTranscript.findFirst({ where: { OR: [{ folderId }, { pendingFolderId: folderId }] }, select: { id: true } });
     return transcript ? { spaceId, folderId } : { spaceId };
 }

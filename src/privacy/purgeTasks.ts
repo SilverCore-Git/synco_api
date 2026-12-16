@@ -9,6 +9,7 @@ import {
     purgeOldThreadEnvelopeEvents,
 } from '../services/aiRuntime/runtimeMaintenance.js';
 import { AccountDeletionRefused, defaultAccountDeletionDeps, deleteAccount, type AccountDeletionDeps } from './accountDeletion.js';
+import { deleteFolderTrees } from '../services/callTranscripts/callTranscriptCleanup.js';
 import { replayTombstones } from './tombstoneReplay.js';
 import { SUBJECT_FILE_ACTIONS } from './adminLog.js';
 import { EXPORT_AFTER_DOWNLOAD_MS } from './exportService.js';
@@ -385,6 +386,16 @@ const callTranscriptSegmentsTask: PurgeTask = {
     async run(ctx) {
         const before = cutoffOf(ctx.now, catalogDays('content.callTranscriptSegments'));
         if (!ctx.dryRun) {
+            // Le dossier en attente d'une transcription qui passe en `lost` part avec son contenu (fichiers puis dossier) :
+            // sans clé lisible ni finaliseur, il ne servirait plus à rien (revue I1). Les lignes de fichiers partent ; le blob
+            // chiffré, devenu orphelin, est balayé par l'entretien du stockage.
+            const stale = { status: { in: ['active', 'finalizing'] }, startedAt: { lt: before } };
+            for (let batch = 0; batch < ctx.maxBatches; batch++) {
+                const rows = await ctx.db.callTranscript.findMany({ where: { ...stale, pendingFolderId: { not: null } }, select: { id: true, pendingFolderId: true }, take: ctx.batchSize });
+                if (rows.length === 0) break;
+                await deleteFolderTrees(ctx.db, rows.map((r) => r.pendingFolderId).filter((id): id is string => !!id), async (id) => void (await ctx.db.storedFile.deleteMany({ where: { id } })));
+                await ctx.db.callTranscript.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { pendingFolderId: null } });
+            }
             await ctx.db.callTranscript.updateMany({
                 where: { status: { in: ['active', 'finalizing'] }, startedAt: { lt: before } },
                 data: { status: 'lost', activeKey: null, finalizerUserId: null, finalizerLeaseUntil: null },

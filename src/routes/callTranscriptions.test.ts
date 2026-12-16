@@ -449,6 +449,8 @@ const F = 'folder-call';
 function seedFolder(over: Partial<Row> = {}, files: Array<Partial<Row>> = [{ originalName: INFO_FILE_NAME }, { originalName: MERGED_FILE_NAME }, { originalName: 'Transcription — Bob.md' }]) {
     fake.seed('folder', { id: F, orgId: O1, workspaceId: S1, parentId: 'folder-salon', ownerId: B, name: 'Transcription de l\'appel', ...over });
     for (const f of files) fake.seed('storedFile', { orgId: O1, workspaceId: S1, folderId: F, ownerId: B, threadId: T, keyVersion: 1, ...f });
+    // Le dossier a été créé par l'API pour le finaliseur (POST /:id/folder) : il est celui de la transcription.
+    rows('callTranscript')[0]!.pendingFolderId = String(over.id ?? F);
 }
 
 async function finalizing() {
@@ -489,6 +491,99 @@ describe('bail de finalisation (4.7)', () => {
     });
 });
 
+const PARENT = 'folder-salon';
+const folderCall = (u = B, body: Record<string, unknown> = { parentId: PARENT, name: 'Transcription de l\'appel — salon', keyVersion: 1 }) => call(url('/folder'), 'POST', as(u), body);
+
+describe('dossier de l\'appel créé par l\'API (revue I1)', () => {
+    beforeEach(() => {
+        fake.seed('folder', { id: PARENT, orgId: O1, workspaceId: S1, parentId: 'root-appels', ownerId: A, name: 'salon' });
+        fake.seed('folder', { id: 'root-appels', orgId: O1, workspaceId: S1, parentId: null, ownerId: A, name: 'Transcriptions d\'appels' });
+    });
+
+    test('crée le dossier AVEC ses droits (participants ALLOW, rôles DENY) avant tout fichier, propriétaire = finaliseur, enregistré en attente', async () => {
+        await finalizing();
+        const r = await folderCall();
+        expect(r.status).toBe(201);
+        const folderId = (r.body as { folderId: string }).folderId;
+        expect(rows('folder').find((f) => f.id === folderId)).toMatchObject({ parentId: PARENT, workspaceId: S1, orgId: O1, ownerId: B, name: 'Transcription de l\'appel — salon' });
+        expect(tr().pendingFolderId).toBe(folderId);
+        const perms = rows('folderPermission').filter((p) => p.folderId === folderId);
+        expect([...new Set(perms.filter((p) => p.value === 'ALLOW').map((p) => p.userId))].sort()).toEqual([A, B, C].sort());
+        expect(new Set(perms.filter((p) => p.value === 'DENY').map((p) => p.roleId))).toEqual(new Set(rows('role').map((x) => x.id)));
+        expect(rights).toEqual([{ users: expect.arrayContaining([A, B]), spaceId: S1, folderId }]);
+        expect(tr().status).toBe('finalizing');
+    });
+
+    test('reprise : le même dossier (200), le nom redemandé est ignoré, une seule création et un seul jeu de droits', async () => {
+        await finalizing();
+        const first = (await folderCall()).body as { folderId: string };
+        const permCount = rows('folderPermission').length;
+        const again = await folderCall(B, { parentId: PARENT, name: 'Autre nom', keyVersion: 1 });
+        expect(again).toEqual({ status: 200, body: { folderId: first.folderId } });
+        expect(rows('folder').filter((f) => f.ownerId === B)).toHaveLength(1);
+        expect(rows('folderPermission')).toHaveLength(permCount);
+        // le dossier en attente a été supprimé par un participant : un nouveau est créé
+        fake.setTable('folder', rows('folder').filter((f) => f.id !== first.folderId));
+        const fresh = await folderCall();
+        expect(fresh.status).toBe(201);
+        expect((fresh.body as { folderId: string }).folderId).not.toBe(first.folderId);
+        expect(tr().pendingFolderId).toBe((fresh.body as { folderId: string }).folderId);
+    });
+
+    test('seul le titulaire du bail, bail valide, transcription en finalisation, participant (échoue sans ces contrôles)', async () => {
+        await ongoing();
+        expect(await folderCall()).toEqual({ status: 409, body: { error: 'transcription_not_finalizing' } });
+        await call(url('/stop'), 'POST', as(B));
+        expect(await folderCall(A)).toEqual({ status: 403, body: { error: 'not_finalizer' } });
+        expect(await folderCall(D)).toEqual({ status: 403, body: { error: 'forbidden' } });
+        fake.advance(LEASE_MS + 1);
+        expect(await folderCall()).toEqual({ status: 409, body: { error: 'lease_expired' } });
+        expect(rows('folder').filter((f) => f.ownerId === B)).toHaveLength(0);
+        expect(tr().pendingFolderId).toBeNull();
+        expect(rows('folderPermission')).toHaveLength(0);
+    });
+
+    test('garde de rotation : clé périmée ou rotation exigée refusent, sans dossier ni droits (échoue sans guardThreadWriteTx)', async () => {
+        await finalizing();
+        expect(await folderCall(B, { parentId: PARENT, name: 'x', keyVersion: 3 })).toEqual({ status: 409, body: { error: 'key_rotated' } });
+        rotationPending();
+        expect(await folderCall()).toEqual({ status: 409, body: { error: 'key_rotation_required' } });
+        expect(rows('folder').filter((f) => f.ownerId === B)).toHaveLength(0);
+        expect(rows('folderPermission')).toHaveLength(0);
+    });
+
+    test('parent hors de l\'espace du salon ou inconnu : 409 folder_invalid ; nom ou corps invalide : 400', async () => {
+        await finalizing();
+        fake.seed('folder', { id: 'autre-espace', orgId: O1, workspaceId: 'space-x', parentId: null, ownerId: A, name: 'x' });
+        for (const parentId of ['autre-espace', 'inconnu']) expect(await folderCall(B, { parentId, name: 'x', keyVersion: 1 })).toEqual({ status: 409, body: { error: 'folder_invalid' } });
+        for (const body of [{}, { parentId: PARENT, name: 'a/b', keyVersion: 1 }, { parentId: PARENT, name: 'a:b', keyVersion: 1 }, { parentId: PARENT, name: '', keyVersion: 1 }, { parentId: PARENT, name: 'x', keyVersion: 1, extra: 1 }]) expect((await folderCall(B, body)).status).toBe(400);
+        expect(rows('folder').filter((f) => f.ownerId === B)).toHaveLength(0);
+    });
+
+    test('finalisation : seul le dossier en attente passe, les droits sont resynchronisés (un participant sans clé les perd)', async () => {
+        await finalizing();
+        const folderId = ((await folderCall()).body as { folderId: string }).folderId;
+        for (const n of [INFO_FILE_NAME, MERGED_FILE_NAME]) fake.seed('storedFile', { orgId: O1, workspaceId: S1, folderId, ownerId: B, threadId: T, keyVersion: 1, originalName: n });
+        // C perd la clé du salon avant la fin
+        fake.setTable('threadKey', rows('threadKey').filter((k) => !(k.threadId === T && k.userId === C)));
+        expect(await finalize(B, { folderId: 'autre-dossier', keyVersion: 1 })).toEqual({ status: 409, body: { error: 'folder_invalid' } });
+        const done = await finalize(B, { folderId, keyVersion: 1 });
+        expect(done.status).toBe(200);
+        expect(tr()).toMatchObject({ status: 'done', folderId, pendingFolderId: null });
+        expect(rows('folderPermission').some((p) => p.userId === C)).toBe(false);
+        expect(rows('folderPermission').some((p) => p.userId === A && p.value === 'ALLOW')).toBe(true);
+    });
+
+    test('rotation de clé en cours de route : les fichiers sous l\'ancienne version font refuser la finalisation, le dossier reste (l\'app les remplace)', async () => {
+        await finalizing();
+        const folderId = ((await folderCall()).body as { folderId: string }).folderId;
+        for (const n of [INFO_FILE_NAME, MERGED_FILE_NAME]) fake.seed('storedFile', { orgId: O1, workspaceId: S1, folderId, ownerId: B, threadId: T, keyVersion: 1, originalName: n });
+        fake.rows('thread').find((t) => t.id === T)!.keyVersion = 2;
+        expect(await finalize(B, { folderId, keyVersion: 2 })).toEqual({ status: 409, body: { error: 'folder_invalid' } });
+        expect((await folderCall(B, { parentId: PARENT, name: 'x', keyVersion: 2 })).body).toEqual({ folderId });
+    });
+});
+
 describe('finalisation (4.7, 4.9)', () => {
     test('seul le titulaire du bail finalise, bail valide ; sinon rien ne change', async () => {
         await finalizing();
@@ -519,7 +614,8 @@ describe('finalisation (4.7, 4.9)', () => {
             ['propriétaire', () => seedFolder({ ownerId: C })],
             ['racine', () => seedFolder({ parentId: null })],
             ['espace', () => seedFolder({ workspaceId: 'autre-espace' })],
-            ['droits déjà posés', () => { seedFolder(); fake.seed('folderPermission', { folderId: F, userId: D, permission: 'READ', value: 'ALLOW' }); }],
+            ['pas le dossier en attente (créé hors de l\'API)', () => { seedFolder(); rows('callTranscript')[0]!.pendingFolderId = 'autre'; }],
+            ['aucun dossier en attente', () => { seedFolder(); rows('callTranscript')[0]!.pendingFolderId = null; }],
             ['sous-dossier', () => { seedFolder(); fake.seed('folder', { id: 'sub', orgId: O1, workspaceId: S1, parentId: F, ownerId: B }); }],
             ['déjà une transcription', () => { seedFolder(); fake.seed('callTranscript', { orgId: O1, threadId: T_TEXT, livekitRoom: 'x', startedBy: A, startedAt: fake.now(), status: 'done', folderId: F }); }],
         ];

@@ -427,7 +427,20 @@ describe('transcription des appels (L19a) : segments jamais finalisés, 30 jours
         seg('old-finalizing', 0, 31);
         seg('old-finalizing', 1, 31);
         seg('recent-finalizing', 0, 29);
+        // le dossier en attente de la transcription perdue part avec son contenu (même un fichier ordinaire), l'autre reste
+        fake.seed('folder', { id: 'fp-old', orgId: 'o', workspaceId: 's', parentId: 'p', ownerId: 'u' });
+        fake.seed('folder', { id: 'fp-old-sub', orgId: 'o', workspaceId: 's', parentId: 'fp-old', ownerId: 'u' });
+        fake.seed('folder', { id: 'fp-recent', orgId: 'o', workspaceId: 's', parentId: 'p', ownerId: 'u' });
+        fake.seed('storedFile', { id: 'file-old', folderId: 'fp-old', threadId: 't-old-finalizing' });
+        fake.seed('storedFile', { id: 'file-old-sub', folderId: 'fp-old-sub', threadId: null });
+        fake.seed('storedFile', { id: 'file-recent', folderId: 'fp-recent', threadId: 't-recent-finalizing' });
+        fake.rows('callTranscript').find((t) => t.id === 'old-finalizing')!.pendingFolderId = 'fp-old';
+        fake.rows('callTranscript').find((t) => t.id === 'recent-finalizing')!.pendingFolderId = 'fp-recent';
         const outcome = await run('callTranscript.segments');
+        expect(fake.rows('folder').map((f) => f.id)).toEqual(['fp-recent']);
+        expect(fake.rows('storedFile').map((f) => f.id)).toEqual(['file-recent']);
+        expect(fake.rows('callTranscript').find((t) => t.id === 'old-finalizing')!.pendingFolderId).toBeNull();
+        expect(fake.rows('callTranscript').find((t) => t.id === 'recent-finalizing')!.pendingFolderId).toBe('fp-recent');
         expect(outcome).toEqual({ status: 'ran', deleted: 2, backlog: 0 });
         expect(fake.rows('callTranscriptSegment').map((s) => s.transcriptId)).toEqual(['recent-finalizing']);
         const status = Object.fromEntries(fake.rows('callTranscript').map((t) => [t.id, t.status]));

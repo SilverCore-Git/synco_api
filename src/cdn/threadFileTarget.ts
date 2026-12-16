@@ -4,7 +4,7 @@ import type { AccessResult } from '@/utils/access.js';
 /**
  * Fichier de transcription d'appel (L19a, CALL_TRANSCRIPTION_FEATURE.md §4.4, §4.7) : rangé dans un dossier d'espace
  * mais chiffré sous la clé du SALON (`threadId`). Seul le finaliseur d'une transcription en finalisation (bail valide)
- * en dépose, dans un dossier qu'il a créé, dans l'espace du salon ; `threadId` ne se combine avec aucune autre
+ * en dépose, dans le dossier que l'API a créé pour lui (`pendingFolderId`, droits déjà posés), dans l'espace du salon ; `threadId` ne se combine avec aucune autre
  * destination (message, MP, tâche). Sans cette règle, n'importe quel membre d'un espace pourrait marquer ses fichiers
  * du `threadId` d'un salon.
  *
@@ -32,7 +32,7 @@ export async function checkThreadFileTarget(
     if (threadOrg !== t.orgId || (thread.workspaceId ?? undefined) !== t.workspaceId) return refuse('Invalid thread');
     if (!(await requireThreadAccess(ownerId, t.threadId)).ok) return refuse('Invalid thread');
     const transcript = await db.callTranscript.findFirst({
-        where: { threadId: t.threadId, orgId: t.orgId, status: 'finalizing', finalizerUserId: ownerId, finalizerLeaseUntil: { gt: now } },
+        where: { threadId: t.threadId, orgId: t.orgId, status: 'finalizing', finalizerUserId: ownerId, finalizerLeaseUntil: { gt: now }, pendingFolderId: t.folderId },
         select: { id: true },
     });
     if (!transcript) return refuse('Invalid thread');

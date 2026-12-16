@@ -483,10 +483,103 @@ export async function claimFinalizer(deps: TranscriptDeps, input: { userId: stri
     return ok({ leaseUntil: leaseUntil.toISOString(), segmentCount: t.segmentCount });
 }
 
+/** Course perdue entre deux créations du dossier : l'autre l'a emporté, la reprise relit `pendingFolderId`. */
+class FolderRace extends Error {}
+
 /**
- * `POST /:id/finalize` : l'appareil finaliseur a écrit le dossier ; l'API vérifie son contenu, pose les droits
- * (participants : lecture et écriture ; tous les rôles : refus), passe en `done` et supprime les segments temporaires.
- * Écriture sous la clé du salon : gardée comme un message, dans la même transaction.
+ * Droits du dossier de l'appel (§4.7, G10), posés par l'API : lecture, écriture et suppression pour toutes les personnes
+ * présentes pendant la transcription qui ont la clé du salon (accord, refus ou sans réponse) ; refus de tout pour chaque
+ * rôle de l'org. Remplace toute ligne déjà posée sur ce dossier (idempotent). Renvoie les personnes autorisées.
+ */
+async function applyFolderRights(tx: TranscriptDb, p: { folderId: string; orgId: string; threadId: string; transcriptId: string }): Promise<string[]> {
+    const participants = await tx.callTranscriptParticipant.findMany({ where: { transcriptId: p.transcriptId }, select: { userId: true }, take: PARTICIPANT_MAX });
+    const holders = await tx.threadKey.findMany({ where: { threadId: p.threadId, userId: { in: participants.map((x) => x.userId) } }, select: { userId: true } });
+    const allowed = [...new Set(holders.map((h) => h.userId))];
+    const roles = await tx.role.findMany({ where: { orgId: p.orgId }, select: { id: true }, take: ROLE_MAX });
+    const rows = [
+        ...roles.flatMap((r) => ROLE_DENY_KEYS.map((permission) => ({ folderId: p.folderId, roleId: r.id, userId: null, permission, value: 'DENY' }))),
+        ...allowed.flatMap((userId) => PARTICIPANT_ALLOW_KEYS.map((permission) => ({ folderId: p.folderId, roleId: null, userId, permission, value: 'ALLOW' }))),
+    ];
+    await tx.folderPermission.deleteMany({ where: { folderId: p.folderId } });
+    if (rows.length) await tx.folderPermission.createMany({ data: rows });
+    return allowed;
+}
+
+/** Le bail est-il celui de l'appelant, et valide ? (`null` : oui, sinon le refus.) */
+function leaseRefusal(t: Pick<TranscriptRow, 'status' | 'finalizerUserId' | 'finalizerLeaseUntil'>, userId: string, now: Date): TranscriptErrorCode | null {
+    if (t.status !== 'finalizing') return 'transcription_not_finalizing';
+    if (t.finalizerUserId !== userId) return 'not_finalizer';
+    if (!t.finalizerLeaseUntil || t.finalizerLeaseUntil.getTime() <= now.getTime()) return 'lease_expired';
+    return null;
+}
+
+/**
+ * `POST /:id/folder` : l'API crée le dossier de l'appel POUR le finaliseur (bail valide, transcription en finalisation) et
+ * pose IMMÉDIATEMENT ses droits (participants ALLOW, rôles DENY) : aucun fichier chiffré sous la clé du salon n'existe un
+ * instant sous les droits de l'espace (revue I1). Le dossier est enregistré (`pendingFolderId`) : une reprise (nouvelle
+ * clé après rotation, appareil relancé) retrouve le MÊME dossier (200, `name` ignoré) ; seul ce dossier reçoit des
+ * fichiers marqués du `threadId`. Écriture sous la clé du salon : gardée comme un message, dans la transaction.
+ */
+export async function createTranscriptFolder(deps: TranscriptDeps, input: { userId: string; orgId: string; threadId: string; transcriptId: string; parentId: string; name: string; keyVersion: number }) {
+    const db = await deps.db();
+    const ctx = await authorize(deps, db, input.userId, input.orgId, input.threadId);
+    if (!ctx.ok) return err<{ folderId: string; created: boolean }>(ctx.code);
+    const pre = await loadTranscript(db, ctx.value, input.transcriptId);
+    if (!pre) return err<{ folderId: string; created: boolean }>('not_found');
+    if (!(await participantOf(db, pre.id, input.userId))) return err<{ folderId: string; created: boolean }>('forbidden');
+    const now = deps.now();
+    const refusal = leaseRefusal(pre, input.userId, now);
+    if (refusal) return err<{ folderId: string; created: boolean }>(refusal);
+    const workspaceId = ctx.value.workspaceId;
+    if (!workspaceId) return err<{ folderId: string; created: boolean }>('folder_invalid');
+
+    let allowed: string[] = [];
+    try {
+        const out = await db.$transaction(async (tx) => {
+            const guard = await deps.guardThreadWriteTx(tx, input.threadId, input.keyVersion);
+            if (!guard.ok) throw new Refusal(guard.error);
+            const t = await tx.callTranscript.findFirst({ where: { id: pre.id, threadId: input.threadId, orgId: input.orgId } });
+            if (!t) throw new Refusal('not_found');
+            const lease = leaseRefusal(t, input.userId, now);
+            if (lease) throw new Refusal(lease);
+            if (t.pendingFolderId) {
+                const existing = await tx.folder.findFirst({ where: { id: t.pendingFolderId, orgId: input.orgId, workspaceId }, select: { id: true } });
+                if (existing) return { folderId: existing.id, created: false };
+            }
+            await checkFolderParent(tx, input.orgId, workspaceId, input.parentId);
+            const folder = await tx.folder.create({ data: { name: input.name, workspaceId, parentId: input.parentId, ownerId: input.userId, orgId: input.orgId } });
+            allowed = await applyFolderRights(tx, { folderId: folder.id, orgId: input.orgId, threadId: input.threadId, transcriptId: t.id });
+            const claimed = await tx.callTranscript.updateMany({
+                where: { id: t.id, status: 'finalizing', finalizerUserId: input.userId, finalizerLeaseUntil: { gt: now }, pendingFolderId: t.pendingFolderId ?? null },
+                data: { pendingFolderId: folder.id },
+            });
+            if (claimed.count === 0) throw new FolderRace();
+            return { folderId: folder.id, created: true };
+        });
+        if (out.created) deps.afterRightsChanged(allowed, workspaceId, out.folderId);
+        return ok(out);
+    } catch (e) {
+        if (e instanceof Refusal) return err<{ folderId: string; created: boolean }>(e.code);
+        if (e instanceof FolderRace) {
+            const again = await loadTranscript(db, ctx.value, input.transcriptId);
+            if (again?.pendingFolderId && !leaseRefusal(again, input.userId, deps.now())) return ok({ folderId: again.pendingFolderId, created: false });
+            return err<{ folderId: string; created: boolean }>('lease_expired');
+        }
+        throw e;
+    }
+}
+
+/** Le dossier parent doit exister dans l'espace du salon. */
+async function checkFolderParent(tx: TranscriptDb, orgId: string, workspaceId: string, parentId: string): Promise<void> {
+    const parent = await tx.folder.findFirst({ where: { id: parentId, orgId, workspaceId }, select: { id: true } });
+    if (!parent) throw new Refusal('folder_invalid');
+}
+
+/**
+ * `POST /:id/finalize` : l'appareil finaliseur a écrit le dossier créé par l'API (`pendingFolderId`, droits déjà posés) ;
+ * l'API vérifie son contenu, resynchronise les droits (participants : lecture et écriture ; tous les rôles : refus), passe
+ * en `done` et supprime les segments temporaires. Écriture sous la clé du salon : gardée comme un message, dans la même
+ * transaction.
  */
 export async function finalizeTranscript(deps: TranscriptDeps, input: { userId: string; orgId: string; threadId: string; transcriptId: string; folderId: string; keyVersion: number }) {
     const db = await deps.db();
@@ -506,11 +599,11 @@ export async function finalizeTranscript(deps: TranscriptDeps, input: { userId: 
             const guard = await deps.guardThreadWriteTx(tx, input.threadId, input.keyVersion);
             if (!guard.ok) throw new Refusal(guard.error);
 
-            // Le dossier : celui de l'espace du salon, créé par le finaliseur, vide de tout autre usage.
+            // Le dossier : CELUI que l'API a créé pour ce finaliseur, dans l'espace du salon, vide de tout autre usage.
+            if (!pre.pendingFolderId || pre.pendingFolderId !== input.folderId) throw new Refusal('folder_invalid');
             const folder = await tx.folder.findFirst({ where: { id: input.folderId, orgId: input.orgId } });
             if (!folder || folder.workspaceId !== ctx.value.workspaceId || folder.parentId === null || folder.ownerId !== input.userId) throw new Refusal('folder_invalid');
             if ((await tx.callTranscript.count({ where: { folderId: folder.id } })) > 0) throw new Refusal('folder_invalid');
-            if ((await tx.folderPermission.count({ where: { folderId: folder.id } })) > 0) throw new Refusal('folder_invalid');
             if ((await tx.folder.count({ where: { parentId: folder.id } })) > 0) throw new Refusal('folder_invalid');
 
             // Le contenu : informations + fusionnée + un fichier par personne, tous chiffrés sous la clé COURANTE du salon.
@@ -527,22 +620,14 @@ export async function finalizeTranscript(deps: TranscriptDeps, input: { userId: 
             const names = new Set(files.map((f) => f.originalName));
             if (!names.has(INFO_FILE_NAME) || !names.has(MERGED_FILE_NAME)) throw new Refusal('folder_incomplete');
 
-            // Droits : toutes les personnes présentes pendant la transcription (acceptée, refusée ou sans réponse) qui
-            // ont encore la clé du salon ; un membre retiré en cours d'appel n'a plus de ThreadKey, donc plus de droit.
-            const participants = await tx.callTranscriptParticipant.findMany({ where: { transcriptId: pre.id }, select: { userId: true }, take: PARTICIPANT_MAX });
-            const holders = await tx.threadKey.findMany({ where: { threadId: input.threadId, userId: { in: participants.map((p) => p.userId) } }, select: { userId: true } });
-            allowed = [...new Set(holders.map((h) => h.userId))];
-            const roles = await tx.role.findMany({ where: { orgId: input.orgId }, select: { id: true }, take: ROLE_MAX });
-            const rows = [
-                ...roles.flatMap((r) => ROLE_DENY_KEYS.map((permission) => ({ folderId: folder.id, roleId: r.id, userId: null, permission, value: 'DENY' }))),
-                ...allowed.flatMap((userId) => PARTICIPANT_ALLOW_KEYS.map((permission) => ({ folderId: folder.id, roleId: null, userId, permission, value: 'ALLOW' }))),
-            ];
-            if (rows.length) await tx.folderPermission.createMany({ data: rows });
+            // Droits : déjà posés à la création ; resynchronisés ici (un membre retiré en cours d'appel n'a plus de ThreadKey,
+            // donc plus de droit).
+            allowed = await applyFolderRights(tx, { folderId: folder.id, orgId: input.orgId, threadId: input.threadId, transcriptId: pre.id });
 
             // Fin de vie du temporaire : le bail est repris sous la transaction (un autre appareil a pu le prendre).
             const moved = await tx.callTranscript.updateMany({
-                where: { id: pre.id, status: 'finalizing', finalizerUserId: input.userId, finalizerLeaseUntil: { gt: now } },
-                data: { status: 'done', folderId: folder.id, finalizerLeaseUntil: null },
+                where: { id: pre.id, status: 'finalizing', finalizerUserId: input.userId, finalizerLeaseUntil: { gt: now }, pendingFolderId: folder.id },
+                data: { status: 'done', folderId: folder.id, pendingFolderId: null, finalizerLeaseUntil: null },
             });
             if (moved.count === 0) throw new Refusal('lease_expired');
             await tx.callTranscriptSegment.deleteMany({ where: { transcriptId: pre.id } });
@@ -573,11 +658,11 @@ export async function revokeTranscriptAccess(db: Pick<Db, 'callTranscript' | 'ca
         // ne compte plus pour le départ du dernier participant.
         await markLeft(db, { threadId: { in: chunk } }, userIds);
         const folders = await db.callTranscript.findMany({
-            where: { threadId: { in: chunk }, folderId: { not: null } },
-            select: { folderId: true },
+            where: { threadId: { in: chunk }, OR: [{ folderId: { not: null } }, { pendingFolderId: { not: null } }] },
+            select: { folderId: true, pendingFolderId: true },
             take: 5000,
         });
-        const folderIds = folders.map((f) => f.folderId).filter((id): id is string => !!id);
+        const folderIds = folders.flatMap((f) => [f.folderId, f.pendingFolderId]).filter((id): id is string => !!id);
         if (folderIds.length === 0) continue;
         removed += (await db.folderPermission.deleteMany({ where: { folderId: { in: folderIds }, userId: { in: userIds } } })).count;
     }
@@ -599,10 +684,10 @@ export async function revokeTranscriptAccessInOrg(db: Pick<Db, 'callTranscript' 
     let removed = 0;
     for (let i = 0; i < mine.length; i += 500) {
         const folders = await db.callTranscript.findMany({
-            where: { id: { in: mine.slice(i, i + 500).map((m) => m.transcriptId) }, orgId, folderId: { not: null } },
-            select: { folderId: true },
+            where: { id: { in: mine.slice(i, i + 500).map((m) => m.transcriptId) }, orgId, OR: [{ folderId: { not: null } }, { pendingFolderId: { not: null } }] },
+            select: { folderId: true, pendingFolderId: true },
         });
-        const folderIds = folders.map((f) => f.folderId).filter((id): id is string => !!id);
+        const folderIds = folders.flatMap((f) => [f.folderId, f.pendingFolderId]).filter((id): id is string => !!id);
         if (folderIds.length) removed += (await db.folderPermission.deleteMany({ where: { folderId: { in: folderIds }, userId } })).count;
     }
     return removed;
