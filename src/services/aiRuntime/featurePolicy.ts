@@ -23,7 +23,7 @@ import type { OrgRuntimePolicy } from './runtimePolicyContract.js';
  *     le serveur ne le connaît pas : « activé » suit « autorisé » ;
  *   - `web_access` (L00i, PC92) : défaut `none`, administrateurs compris ; activé = `AiFeatureOptIn` à la
  *     `warningVersion` courante de l'accès web ;
- *   - `subagents`, `agent_memory`, `personal_ai_providers` (L17, PC146) : défaut `none`, sans opt-in : « activé » suit « autorisé » ;
+ *   - `subagents`, `agent_memory`, `personal_ai_providers` (L17, PC146), `call_transcription` (L19a) : défaut `none`, sans opt-in : « activé » suit « autorisé » ;
  *   - fonctionnalités réservées (PC42) : jamais autorisées ni activées.
  */
 
@@ -54,6 +54,7 @@ const DEFAULT_MODE: Record<PolicyFeature, PolicyMode> = {
     subagents: 'none',
     agent_memory: 'none',
     personal_ai_providers: 'none',
+    call_transcription: 'none',
     runtime_transcription: 'none',
     rich_push: 'none',
 };
@@ -153,7 +154,8 @@ export async function isFeatureAllowed(
         }
         case 'subagents':
         case 'agent_memory':
-        case 'personal_ai_providers': {
+        case 'personal_ai_providers':
+        case 'call_transcription': {
             // PC146 : fermées par défaut ; sans opt-in séparé (l'acte du membre est sa propre activation), « activé »
             // suit « autorisé ». Chaque usage relit cette décision (15 §12.2).
             const eff = await readEffectivePolicy(db, orgId, feature);
