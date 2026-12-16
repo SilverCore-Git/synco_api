@@ -20,7 +20,7 @@ export type Row = Record<string, unknown>;
 interface ModelDef {
     defaults: () => Row;
     uniques: string[][];
-    id?: () => string;
+    id?: () => string | number;
 }
 
 let seq = 0;
@@ -30,6 +30,8 @@ export function resetRequestSequence(): void {
     requestSeq = 0;
 }
 const nextCuid = (): string => `c${String(++seq).padStart(10, '0')}`;
+let segmentSeq = 0;
+const nextSegmentId = (): number => ++segmentSeq;
 
 const MODELS: Record<string, ModelDef> = {
     aiChatSession: {
@@ -93,7 +95,7 @@ const MODELS: Record<string, ModelDef> = {
     storedFile: {
         defaults: () => ({
             orgId: null, workspaceId: null, messageId: null, dmMessageId: null, taskId: null, folderId: null,
-            supportMessageId: null, supportTicketId: null, keyVersion: 1,
+            supportMessageId: null, supportTicketId: null, threadId: null, keyVersion: 1,
         }),
         uniques: [['id']],
     },
@@ -105,6 +107,15 @@ const MODELS: Record<string, ModelDef> = {
         uniques: [['id']],
         id: nextCuid,
     },
+    // Transcription des appels (L19a)
+    callTranscript: {
+        defaults: () => ({ endedAt: null, endedBy: null, status: 'active', activeKey: null, folderId: null, finalizerUserId: null, finalizerLeaseUntil: null, segmentCount: 0 }),
+        uniques: [['id'], ['activeKey']],
+    },
+    callTranscriptParticipant: { defaults: () => ({ lastLeftAt: null, consent: 'pending', consentAt: null, deviceUnable: false, firstJoinedAt: new Date() }), uniques: [['id'], ['transcriptId', 'userId']] },
+    callTranscriptSegment: { defaults: () => ({}), uniques: [['id'], ['transcriptId', 'speakerUserId', 'seq']], id: nextSegmentId },
+    folder: { defaults: () => ({ parentId: null, workspaceId: null }), uniques: [['id']], id: nextCuid },
+    role: { defaults: () => ({}), uniques: [['id']], id: nextCuid },
     category: { defaults: () => ({ organizationId: null, workspaceId: null, index: 0 }), uniques: [['id']], id: nextCuid },
     threadKey: { defaults: () => ({ version: 1, creatorId: null, commitment: null, signature: null, envelopeResetAt: null, envelopeResetBy: null, envelopeDelegationId: null }), uniques: [['id'], ['threadId', 'userId']] },
     // Rotation des clés (docs/plan/14 §9)
