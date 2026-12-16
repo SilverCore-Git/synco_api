@@ -3,6 +3,8 @@ import getUserProfile from '@/utils/getUserProfile.js';
 import getPermission from '@/utils/getPermission.js';
 import { requireThreadAccess } from '@/utils/access.js';
 import { prisma } from '@/lib/prisma.js';
+import { transcriptionForToken } from '@/services/callTranscripts/callTranscriptService.js';
+import { defaultTranscriptDeps } from '@/services/callTranscripts/callTranscriptDeps.js';
 import { Router, Request, Response } from 'express';
 import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
 
@@ -108,6 +110,17 @@ router.post('/token', async (req: Request, res: Response) => {
             if (!guard.ok) return res.status(guard.status).json({ error: guard.error });
         }
 
+        // Transcription en cours (L19a, CALL_TRANSCRIPTION_FEATURE.md §4.1) : un arrivant la voit AVANT que son micro soit
+        // capté. Seul un salon chiffré peut être transcrit. L'appel ne dépend jamais de la transcription (panne : null).
+        let transcription: Awaited<ReturnType<typeof transcriptionForToken>> = null;
+        if (e2eeRequired && thread.type === 'vocal') {
+            try {
+                transcription = await transcriptionForToken(defaultTranscriptDeps, { userId, threadId });
+            } catch (error) {
+                console.error('[LiveKit] état de la transcription non lu :', error instanceof Error ? error.name : 'erreur');
+            }
+        }
+
         return res.json({
             url: `${wsProtocol}://${LIVEKIT_HOST}`,
             token,
@@ -122,6 +135,7 @@ router.post('/token', async (req: Request, res: Response) => {
             signature: threadKey?.signature ?? null,
             envelopeResetAt: threadKey?.envelopeResetAt?.toISOString() ?? null, // Q21 (Synco AI, L03d)
             envelopeDelegationId: threadKey?.envelopeDelegationId ?? null,
+            transcription,
         });
 
     } 
