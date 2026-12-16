@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember, requireThreadAccess } from '@/utils/access.js';
 import { getSupportRole } from '@/services/supportService.js';
+import { transcriptFoldersDeniedTo, type TranscriptAccessDb } from '@/services/callTranscripts/transcriptFolderAccess.js';
 
 /** Lire, ou supprimer (FILE_DELETE ; MESSAGE_DELETE pour une pièce jointe). */
 export type FileAction = 'READ' | 'DELETE';
@@ -71,7 +72,10 @@ export async function fileContainerAllows(
     userId: string,
     file: FileScope,
     perm: { isOwner: boolean },
+    transcriptDb: TranscriptAccessDb = prisma,
 ): Promise<boolean> {
+    // Dossier de transcription d'appel : participant de la transcription, propriétaire d'org compris (revue I3).
+    if (file.folderId && (await transcriptFoldersDeniedTo(transcriptDb, userId, [file.folderId])).size > 0) return false;
     if (file.dmMessageId) {
         const dm = await prisma.dMMessage.findUnique({
             where: { id: file.dmMessageId },
@@ -146,8 +150,11 @@ export type FolderScope = {
 export async function canAccessFolder(
     userId: string,
     folder: FolderScope,
-    permission: FileAction
+    permission: FileAction,
+    transcriptDb: TranscriptAccessDb = prisma,
 ): Promise<boolean> {
+    // Dossier de transcription d'appel : participant de la transcription, propriétaire d'org compris (revue I3).
+    if (folder.id && (await transcriptFoldersDeniedTo(transcriptDb, userId, [folder.id])).size > 0) return false;
     if (folder.ownerId === userId) return true;
 
     const perm = await getPermission(userId, {
