@@ -137,16 +137,16 @@ describe('isFeatureAllowed : défauts et lignes (12 §11.1, §11.2)', () => {
         expect((await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'runtime_mode', fake.now())).enabled).toBe(false);
     });
 
-    test('call_transcription (L19a) : fermée par défaut, administrateurs compris ; ouverte par la ligne (all, list) ; « activé » suit « autorisé »', async () => {
-        for (const u of [W.A, W.B]) expect(await isFeatureAllowed(fake.asDb(), W.O1, u, 'call_transcription')).toEqual({ allowed: false, enabled: false });
+    test('call_transcription (L19a) : ouverte par défaut, administrateurs compris ; fermée ou restreinte par la ligne (none, list) ; « activé » suit « autorisé »', async () => {
+        for (const u of [W.A, W.B]) expect(await isFeatureAllowed(fake.asDb(), W.O1, u, 'call_transcription')).toEqual({ allowed: true, enabled: true });
         policyRow('call_transcription', 'list');
         listed('call_transcription', W.B);
         expect(await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'call_transcription')).toEqual({ allowed: true, enabled: true });
         expect(await isFeatureAllowed(fake.asDb(), W.O1, W.A, 'call_transcription')).toEqual({ allowed: false, enabled: false });
-        fake.rows('aiFeaturePolicy')[0]!.mode = 'all';
-        expect((await isFeatureAllowed(fake.asDb(), W.O1, W.A, 'call_transcription')).allowed).toBe(true);
-        // une autre org garde le défaut fermé
-        expect((await isFeatureAllowed(fake.asDb(), W.O2, W.A, 'call_transcription')).allowed).toBe(false);
+        fake.rows('aiFeaturePolicy')[0]!.mode = 'none';
+        for (const u of [W.A, W.B]) expect((await isFeatureAllowed(fake.asDb(), W.O1, u, 'call_transcription')).allowed).toBe(false);
+        // une autre org garde le défaut ouvert
+        expect((await isFeatureAllowed(fake.asDb(), W.O2, W.A, 'call_transcription')).allowed).toBe(true);
     });
 
     test('myFeatures : une entrée par fonctionnalité active, warningVersion pour les fonctionnalités à opt-in seulement', async () => {

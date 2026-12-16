@@ -47,7 +47,7 @@ export interface TranscriptDeps {
     db(): Promise<Db>;
     now(): Date;
     requireThreadAccess(userId: string, threadId: string): Promise<AccessResult>;
-    /** Politique d'org `call_transcription` (fermée par défaut) : autorisée pour cet utilisateur ? */
+    /** Politique d'org `call_transcription` (ouverte par défaut) : autorisée pour cet utilisateur ? */
     isFeatureAllowed(db: Db, orgId: string, userId: string): Promise<boolean>;
     /** Garde de rotation, sous la transaction de l'écriture (`guardThreadWriteTx`). */
     guardThreadWriteTx(db: TranscriptDb, threadId: string, keyVersion: unknown): Promise<WriteGuard>;

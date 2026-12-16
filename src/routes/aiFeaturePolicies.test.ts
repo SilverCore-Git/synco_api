@@ -78,7 +78,7 @@ describe('GET /feature-policies', () => {
             ['subagents', 'none', 0, 0, null, null], // L17 (PC146) : fermées par défaut
             ['agent_memory', 'none', 0, 0, null, null],
             ['personal_ai_providers', 'none', 0, 0, null, null],
-            ['call_transcription', 'none', 0, 0, null, null], // L19a : fermée par défaut
+            ['call_transcription', 'all', 3, 3, null, null], // L19a : ouverte par défaut
         ]);
     });
 
@@ -302,7 +302,7 @@ describe('/me et opt-in', () => {
             { feature: 'subagents', allowed: false, enabled: false, warningVersion: null },
             { feature: 'agent_memory', allowed: false, enabled: false, warningVersion: null },
             { feature: 'personal_ai_providers', allowed: false, enabled: false, warningVersion: null },
-            { feature: 'call_transcription', allowed: false, enabled: false, warningVersion: null },
+            { feature: 'call_transcription', allowed: true, enabled: true, warningVersion: null },
         ]);
     });
 
