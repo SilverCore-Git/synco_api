@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma.js';
+import { hideTranscriptFolders, type TranscriptAccessDb } from '@/services/callTranscripts/transcriptFolderAccess.js';
 import {
   type Permission,
   type PermissionValue,
@@ -424,9 +425,12 @@ export async function filterVisibleFileTree<
   userId: string,
   orgId: string,
   base: { isOwner: boolean; permissions: ResolvedPermissions },
-  folders: F[],
-  files: S[],
+  allFolders: F[],
+  allFiles: S[],
+  transcriptDb: TranscriptAccessDb = prisma,
 ): Promise<{ folders: F[]; files: S[] }> {
+  // Dossiers de transcription d'appel : seuls leurs participants les voient, propriétaire d'org compris (revue I3).
+  const { folders, files } = await hideTranscriptFolders(transcriptDb, userId, allFolders, allFiles);
   if (base.isOwner) return { folders, files };
 
   const member = await prisma.orgMember.findFirst({

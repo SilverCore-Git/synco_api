@@ -54,7 +54,7 @@ async function isInSpace(userId: string, orgId: string, workspaceId: string, ran
 
 export const shareableFileSelect = {
     id: true, ownerId: true, orgId: true, workspaceId: true, folderId: true,
-    messageId: true, dmMessageId: true, taskId: true, supportMessageId: true,
+    messageId: true, dmMessageId: true, threadId: true, taskId: true, supportMessageId: true,
 } as const;
 
 export type ShareableFile = {

@@ -42,6 +42,8 @@ const createSchema = z.object({
     dmMessageId: optionalId,
     folderId: optionalId,
     taskId: optionalId,
+    // Fichier de transcription d'appel rangé dans un dossier d'espace (L19a) : DEK emballée par la clé du salon.
+    threadId: optionalId,
     supportTicketId: z.string().uuid().optional(),
     supportChannel: optionalChannel,
     supportMessageId: optionalId,

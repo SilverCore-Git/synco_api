@@ -62,6 +62,7 @@ import e2eeV4Router from './routes/e2eeV4.js';
 import keyRotationsRouter from './routes/keyRotations.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
+import callTranscriptionsRouter from './routes/callTranscriptions.js';
 import CDNRouter from './cdn/cdnRoutes.js';
 import systemRouter from './routes/system.js';
 import appMinVersionRouter from './routes/appMinVersion.js';
@@ -110,6 +111,7 @@ import { fileManager } from './cdn/FileManager.js';
 import { cdnConfig } from './cdn/cdnConfig.js';
 import { startCdnCallbackServer } from './cdn/cdnInternalServer.js';
 import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
+import { startCallTranscriptMaintenance } from './services/callTranscripts/callTranscriptMaintenance.js';
 import { startPrivacyPurges } from './privacy/purgeEngine.js';
 import { PURGE_TASKS } from './privacy/purgeTasks.js';
 import { startPrivacyMaintenance } from './privacy/privacyMaintenance.js';
@@ -436,6 +438,15 @@ mountAiRuntimeUserRoutes(app);
 // l'URL (espaces, salons, messages, tâches, fichiers...) sont couvertes par
 // le même refus posé dans resolvePermissionsFull (utils/resolvePermission.ts).
 app.use('/api/orgs/:orgId', orgBanMiddleware);
+// Transcription des appels (L19a) : une phrase définitive par orateur toutes les quelques secondes au plus.
+const callTranscriptionsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 600,
+  keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+app.use('/api/orgs/:orgId/threads/:threadId/call-transcriptions', callTranscriptionsLimiter, callTranscriptionsRouter);
 app.use('/api/orgs/:orgId/stats', statsRouter);
 app.use('/api/orgs/:orgId/members/search', createOrgMemberSearchRouter());
 app.use('/api/orgs/:orgId/links', orgLinksRouter);
@@ -488,6 +499,8 @@ server.listen(PORT, process.env.HOST, async () => {
       process.exit(1);
     });
     startCdnMaintenance();
+    // Transcription des appels : arrêt après 4 h ou salle vide.
+    startCallTranscriptMaintenance();
     // Synco AI Runtime : expirations de délégations, délais d'attente, purge de la boîte de réception.
     startAiRuntimeMaintenance();
     // Purges RGPD (C2 §5) : durées du catalogue, lots bornés, un bail par tâche.

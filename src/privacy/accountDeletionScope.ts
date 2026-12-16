@@ -154,6 +154,15 @@ export const SUBJECT_COLUMNS: Readonly<Partial<Record<ModelName, Readonly<Record
     SupportTicketEvent: { actorId: kept("Journal du ticket d'une autre personne ; part avec le ticket (clôture + 1 an)") },
     SupportTag: { createdBy: kept(STAFF_AUTHOR) },
     PinnedMessagesSeen: { userId: explicit },
+    // Transcription des appels (L19a) : présence, accord et phrases temporaires partent avec la personne ; la transcription
+    // (état d'un appel de l'org) reste, avec l'identifiant de celui qui l'a démarrée ou arrêtée.
+    CallTranscript: {
+        startedBy: owned("Auteur du démarrage d'une transcription d'appel de l'organisation : état de l'appel, attribué à la fiche anonyme"),
+        endedBy: kept("Auteur de l'arrêt d'une transcription d'appel de l'organisation : état de l'appel, attribué à la fiche anonyme"),
+        finalizerUserId: explicit,
+    },
+    CallTranscriptParticipant: { userId: explicit },
+    CallTranscriptSegment: { speakerUserId: explicit },
     // Liens de téléchargement (DOWNLOAD_LINKS_FEATURE.md) : ceux qu'elle a créés sont révoqués par l'étape `shareLinks`.
     ShareLink: { createdById: owned("Lien sur un fichier de l'organisation, révoqué à l'effacement : il reste visible des gestionnaires de l'espace jusqu'à sa suppression") },
     ShareLinkRecipient: { userId: explicit },

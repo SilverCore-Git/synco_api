@@ -8,6 +8,7 @@ import { Prisma } from '@prisma/client';
 import { fileManager } from '@/cdn/FileManager.js';
 import { io } from '@/websocket/ws.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
+import { folderDeleteTarget, forgetTranscriptFolders, mayDeleteTranscriptFolders } from './callTranscripts/callTranscriptCleanup.js';
 
 /**
  * Fichiers et dossiers d'un espace : logique extraite de `routes/spaces.ts` (L15g) pour que les routes et
@@ -95,7 +96,7 @@ export const FOLDER_SCAN_MAX = 2000;
 
 const SCAN_FILE_SELECT = {
     id: true, originalName: true, mimeType: true, createdAt: true, ownerId: true, orgId: true, workspaceId: true,
-    messageId: true, dmMessageId: true, taskId: true, supportMessageId: true, folderId: true,
+    messageId: true, dmMessageId: true, threadId: true, taskId: true, supportMessageId: true, folderId: true,
 } as const;
 const SCAN_FOLDER_SELECT = { id: true, name: true, parentId: true, ownerId: true, orgId: true, workspaceId: true, createdAt: true } as const;
 
@@ -478,7 +479,9 @@ export async function updateFolder(userId: string, spaceId: string, folderId: st
 
 /** DELETE /spaces/:spaceId/folders/:folderId : le dossier, ses sous-dossiers et tous les fichiers qu'ils contiennent. */
 export async function deleteFolder(userId: string, spaceId: string, folderId: string): Promise<ServiceResult<{ folderId: string }>> {
-    const perm = await getPermission(userId, { spaceId });
+    // Résolu sur le dossier pour un dossier de transcription d'appel seulement (ses droits propres comptent) ; sinon sur
+    // l'espace, comme avant : la résolution par dossier donnerait FILE_DELETE à son créateur.
+    const perm = await getPermission(userId, await folderDeleteTarget(prisma, spaceId, folderId));
     // Membre de l'espace, pas seulement de l'org (audit QA12).
     if (!perm || !perm.permissions['FILE_DELETE'] || !(await isSpaceMember(userId, spaceId, perm))) return fail(403, UNAUTHORIZED);
 
@@ -488,6 +491,9 @@ export async function deleteFolder(userId: string, spaceId: string, folderId: st
         allFolders.filter(f => f.parentId === parentId).flatMap(child => [child.id, ...childrenOf(child.id)]);
     const targetFolderIds = [folderId, ...childrenOf(folderId)];
 
+    // Dossier de transcription d'appel dans l'arbre (L19a) : seuls ses participants peuvent l'emporter, même à travers un dossier parent.
+    if (!(await mayDeleteTranscriptFolders(prisma, userId, targetFolderIds))) return fail(403, UNAUTHORIZED);
+
     const filesToDelete = await prisma.storedFile.findMany({
         where: { workspaceId: spaceId, folderId: { in: targetFolderIds } },
     });
@@ -496,6 +502,7 @@ export async function deleteFolder(userId: string, spaceId: string, folderId: st
     }
 
     await prisma.folder.deleteMany({ where: { id: folderId, workspaceId: spaceId } });
+    await forgetTranscriptFolders(prisma, targetFolderIds);
     // Room de l'espace, pas de l'org (audit QI10).
     emitFolderDeleted(folderId, spaceId);
     return ok({ folderId });

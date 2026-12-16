@@ -5,6 +5,7 @@ import { requireSpaceAccess } from '@/utils/access.js';
 import { revokeSpaceMembership } from './membershipRevocation.js';
 import { createAndSendNotification } from './notificationService.js';
 import { fileManager } from '@/cdn/FileManager.js';
+import { deleteTranscriptDataOfThreads } from '@/services/callTranscripts/callTranscriptCleanup.js';
 import { io } from '@/websocket/ws.js';
 import { defaultConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
@@ -350,6 +351,11 @@ export async function deleteSpace(userId: string, spaceId: string, options: { de
     for (const file of threadAttachments) {
         await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /spaces] Failed to delete thread attachment file', file.id, err));
     }
+
+    // Transcriptions d'appel des salons de l'espace (L19a) : toujours supprimées avec leurs salons (clés perdues), que
+    // `deleteFiles` soit demandé ou non.
+    const doomedThreads = await prisma.thread.findMany({ where: { workspaceId: spaceId }, select: { id: true } });
+    await deleteTranscriptDataOfThreads(prisma, doomedThreads.map(t => t.id), (id) => fileManager.deleteFile(id));
 
     // Fichiers et dossiers du gestionnaire de fichiers (WorkSpace -> StoredFile/Folder
     // en onDelete: SetNull) : supprimés seulement sur demande explicite.

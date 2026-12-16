@@ -3,6 +3,7 @@ import getPermission from '@/utils/getPermission.js';
 import parsePrismaCategory from '@/utils/parsePrismaCategory.js';
 import { requireSpaceAccess } from '@/utils/access.js';
 import { fileManager } from '@/cdn/FileManager.js';
+import { deleteTranscriptDataOfThreads } from '@/services/callTranscripts/callTranscriptCleanup.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import type { Category } from '@/types/types.js';
 
@@ -75,7 +76,7 @@ export async function deleteCategory(userId: string, catId: string): Promise<Ser
 
     // La suppression part en cascade sur les salons : pas question d'effacer
     // un salon privé auquel on n'a pas accès (audit QA13).
-    const threads = await prisma.thread.findMany({ where: { categoryId: catId }, select: { isPrivate: true, membersId: true } });
+    const threads = await prisma.thread.findMany({ where: { categoryId: catId }, select: { id: true, isPrivate: true, membersId: true } });
     if (!perm.isOwner && threads.some(t => t.isPrivate && !t.membersId.includes(userId))) {
         return fail(403, 'Cette catégorie contient un salon privé auquel vous n\'avez pas accès');
     }
@@ -90,6 +91,9 @@ export async function deleteCategory(userId: string, catId: string): Promise<Ser
     for (const file of attachments) {
         await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /categories] Failed to delete attachment file', file.id, err));
     }
+
+    // Transcriptions d'appel des salons (L19a) : leurs fichiers ne sont plus lisibles sans la clé des salons.
+    await deleteTranscriptDataOfThreads(prisma, threads.map(t => t.id), (id) => fileManager.deleteFile(id));
 
     await prisma.category.delete({ where: { id: catId } });
     return ok({ threadsDeleted: threads.length });

@@ -9,6 +9,8 @@ import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForThread } from '@/services/aiRuntime/delegationService.js';
 import { inGuardedWrite, lockThreadRow, purgeRotationRows, requireRotationsLocked, WriteRefused } from '@/services/keyRotation/keyRotationService.js';
 import { evictFromCalls } from '@/utils/LiveKit.js';
+import { deleteTranscriptDataOfThreads } from '@/services/callTranscripts/callTranscriptCleanup.js';
+import { revokeTranscriptAccess } from '@/services/callTranscripts/callTranscriptService.js';
 import { revokeBoardAccess } from '@/websocket/board/boardEvents.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import type { Thread } from '@/types/types.js';
@@ -158,6 +160,9 @@ export async function deleteThread(userId: string, threadId: string, options: { 
         await fileManager.deleteFile(file.id).catch(err => console.error('[DELETE /threads] Failed to delete attachment file', file.id, err));
     }
 
+    // Transcriptions d'appel du salon (L19a) : sans sa ThreadKey leurs fichiers sont illisibles, le dossier part avec lui.
+    await deleteTranscriptDataOfThreads(prisma, [threadId], (id) => fileManager.deleteFile(id));
+
     // Index de recherche du salon : `threadId` n'est pas une relation, aucune cascade ne l'efface. Même transaction
     // que le salon : pas d'index orphelin si l'un des deux échoue (lot R7).
     await prisma.$transaction(async (tx) => {
@@ -201,6 +206,8 @@ export async function removeThreadMembers(userId: string, threadId: string, user
         // Relu dans la transaction : un retrait concurrent n'écrase pas l'autre.
         const fresh = await tx.thread.findUnique({ where: { id: threadId }, select: { membersId: true, writersId: true } });
         await tx.threadKey.deleteMany({ where: { threadId, userId: { in: userIds } } });
+        // Transcriptions d'appel (L19a, §4.9) : les retirés perdent le droit sur les dossiers de ce salon.
+        await revokeTranscriptAccess(tx, [threadId], userIds);
         return tx.thread.update({
             where: { id: threadId },
             data: {

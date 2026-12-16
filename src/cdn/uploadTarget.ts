@@ -1,7 +1,8 @@
 import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
-import { isSpaceMember } from '@/utils/access.js';
+import { isSpaceMember, requireThreadAccess } from '@/utils/access.js';
 import { ensureTaskAttachmentsFolder } from './taskAttachmentFolder.js';
+import { checkThreadFileTarget } from './threadFileTarget.js';
 import { getSupportRole } from '@/services/supportService.js';
 import type { SupportChannel } from '@prisma/client';
 
@@ -18,6 +19,9 @@ export interface UploadTargetInput {
     dmMessageId?: string;
     folderId?: string;
     taskId?: string;
+    // Fichier de salon rangé dans un dossier d'espace (transcription d'appel, L19a) : réservé au finaliseur d'une
+    // transcription en cours de finalisation.
+    threadId?: string;
     // Pièce jointe de ticket de support (SUPPORT_FEATURE.md §2.3/§6) : ni
     // organisation, ni quota, ni module "files" — un conteneur à part.
     supportTicketId?: string;
@@ -111,7 +115,7 @@ async function resolveSupportUploadTarget(
 
 export async function resolveUploadTarget(ownerId: string, input: UploadTargetInput, size?: number): Promise<UploadTargetResult> {
 
-    const { orgId, workspaceId, messageId, dmMessageId, folderId, taskId, supportTicketId, supportChannel, supportMessageId } = input;
+    const { orgId, workspaceId, messageId, dmMessageId, folderId, taskId, threadId, supportTicketId, supportChannel, supportMessageId } = input;
 
     // Un ticket de support est un conteneur entièrement à part (pas
     // d'organisation, pas de quota) : s'il est présent, AUCUN autre champ de
@@ -122,7 +126,7 @@ export async function resolveUploadTarget(ownerId: string, input: UploadTargetIn
     // retrouverait finalisé avec CES références-là, jamais revérifiées
     // puisque la branche support ne les contrôle pas. Et dans l'autre sens,
     // supportChannel/supportMessageId n'ont aucun sens sans supportTicketId.
-    const hasClassicTarget = Boolean(orgId || workspaceId || messageId || dmMessageId || folderId || taskId);
+    const hasClassicTarget = Boolean(orgId || workspaceId || messageId || dmMessageId || folderId || taskId || threadId);
     if (supportTicketId && hasClassicTarget) {
         return { ok: false, status: 400, error: 'supportTicketId ne peut pas être combiné à une autre destination.' };
     }
@@ -202,6 +206,11 @@ export async function resolveUploadTarget(ownerId: string, input: UploadTargetIn
         if (!dm) {
             return { ok: false, status: 403, error: 'Invalid DM message' };
         }
+    }
+
+    if (threadId) {
+        const refusal = await checkThreadFileTarget(prisma, requireThreadAccess, new Date(), ownerId, { orgId, workspaceId, folderId, messageId, dmMessageId, taskId, threadId });
+        if (refusal) return refusal;
     }
 
     let taskAttachmentFolderId: string | undefined;
