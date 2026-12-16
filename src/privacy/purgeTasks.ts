@@ -370,6 +370,35 @@ const memoryTask: PurgeTask = {
     },
 };
 
+// ───────────────────────── Transcription des appels (L19a, CALL_TRANSCRIPTION_FEATURE.md §4.7) ─────────────────────────
+
+/**
+ * Segments chiffrés temporaires d'une transcription jamais finalisée : 30 jours après leur création (confirmé le
+ * 2026-12-15). La transcription encore « active » ou « finalisation » depuis plus longtemps est marquée `lost`
+ * (« transcription perdue » dans l'onglet Précédentes), même sans segment. Une finalisation normale supprime les
+ * segments dans sa transaction : cette tâche ne ramasse que les abandons.
+ */
+const callTranscriptSegmentsTask: PurgeTask = {
+    id: 'callTranscript.segments',
+    dataTypeId: 'content.callTranscriptSegments',
+    intervalMs: HOUR_MS,
+    async run(ctx) {
+        const before = cutoffOf(ctx.now, catalogDays('content.callTranscriptSegments'));
+        if (!ctx.dryRun) {
+            await ctx.db.callTranscript.updateMany({
+                where: { status: { in: ['active', 'finalizing'] }, startedAt: { lt: before } },
+                data: { status: 'lost', activeKey: null, finalizerUserId: null, finalizerLeaseUntil: null },
+            });
+        }
+        const where: Prisma.CallTranscriptSegmentWhereInput = { createdAt: { lt: before } };
+        return purgeBatches(ctx, {
+            ids: async (take) => (await ctx.db.callTranscriptSegment.findMany({ where, orderBy: [{ id: 'asc' }], take, select: { id: true } })).map((row) => String(row.id)),
+            remove: async (ids) => (await ctx.db.callTranscriptSegment.deleteMany({ where: { id: { in: ids.map(Number) } } })).count,
+            remaining: () => ctx.db.callTranscriptSegment.count({ where }),
+        });
+    },
+};
+
 // ───────────────────────── Plans d'action (PC56) : seule durée réglable par org ─────────────────────────
 
 /**
@@ -601,6 +630,7 @@ export const PURGE_TASKS: readonly PurgeTask[] = [
     closedGrantsTask,
     actionPlansTask(),
     memoryTask,
+    callTranscriptSegmentsTask,
     inboxTask,
     sessionEventsTask,
     envelopeEventsTask,

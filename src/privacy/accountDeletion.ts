@@ -208,6 +208,11 @@ async function deleteLocalRows(db: Db, userId: string, now: Date): Promise<void>
         await deleteMemoryOfUser(tx, userId);
         // Tableaux blancs personnels et leurs clés, dans toutes ses orgs.
         await deleteWhiteboardsOfUser(tx, userId);
+        // Transcription des appels (L19a) : sa présence, son accord et ses phrases temporaires ; un bail de finalisation
+        // qu'il tenait est libéré (un autre participant le reprendra).
+        await tx.callTranscriptParticipant.deleteMany({ where: { userId } });
+        await tx.callTranscriptSegment.deleteMany({ where: { speakerUserId: userId } });
+        await tx.callTranscript.updateMany({ where: { finalizerUserId: userId }, data: { finalizerUserId: null, finalizerLeaseUntil: null } });
 
         // Liens d'invitation créés par la personne (org et salon) : ils portent son identifiant, ils partent avec elle.
         await tx.orgInvite.deleteMany({ where: { creatorId: userId } });

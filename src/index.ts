@@ -111,6 +111,7 @@ import { fileManager } from './cdn/FileManager.js';
 import { cdnConfig } from './cdn/cdnConfig.js';
 import { startCdnCallbackServer } from './cdn/cdnInternalServer.js';
 import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
+import { startCallTranscriptMaintenance } from './services/callTranscripts/callTranscriptMaintenance.js';
 import { startPrivacyPurges } from './privacy/purgeEngine.js';
 import { PURGE_TASKS } from './privacy/purgeTasks.js';
 import { startPrivacyMaintenance } from './privacy/privacyMaintenance.js';
@@ -498,6 +499,8 @@ server.listen(PORT, process.env.HOST, async () => {
       process.exit(1);
     });
     startCdnMaintenance();
+    // Transcription des appels : arrêt après 4 h ou salle vide.
+    startCallTranscriptMaintenance();
     // Synco AI Runtime : expirations de délégations, délais d'attente, purge de la boîte de réception.
     startAiRuntimeMaintenance();
     // Purges RGPD (C2 §5) : durées du catalogue, lots bornés, un bail par tâche.

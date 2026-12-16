@@ -413,3 +413,26 @@ describe('reprise des effacements incomplets (R2)', () => {
         expect(await runPurgeTask(task, await makeCtx(deps))).toEqual({ status: 'ran', deleted: 50, backlog: 10 });
     });
 });
+
+describe('transcription des appels (L19a) : segments jamais finalisés, 30 jours', () => {
+    test('les segments de plus de 30 j partent, les autres restent ; une transcription abandonnée est marquée perdue', async () => {
+        const tr = (id: string, status: string, days: number, activeKey: string | null = null): void => {
+            fake.seed('callTranscript', { id, orgId: 'o', threadId: `t-${id}`, livekitRoom: `t-${id}`, startedBy: 'u', startedAt: ago(days), status, activeKey, finalizerUserId: status === 'finalizing' ? 'u' : null });
+        };
+        tr('old-finalizing', 'finalizing', 31);
+        tr('old-done', 'done', 40);
+        tr('recent-finalizing', 'finalizing', 5);
+        tr('old-active', 'active', 31, 't-old-active');
+        const seg = (transcriptId: string, seq: number, days: number): void => { fake.seed('callTranscriptSegment', { transcriptId, seq, speakerUserId: 'u', keyVersion: 1, ciphertext: 'gcm1:AAAAAAAA', createdAt: ago(days) }); };
+        seg('old-finalizing', 0, 31);
+        seg('old-finalizing', 1, 31);
+        seg('recent-finalizing', 0, 29);
+        const outcome = await run('callTranscript.segments');
+        expect(outcome).toEqual({ status: 'ran', deleted: 2, backlog: 0 });
+        expect(fake.rows('callTranscriptSegment').map((s) => s.transcriptId)).toEqual(['recent-finalizing']);
+        const status = Object.fromEntries(fake.rows('callTranscript').map((t) => [t.id, t.status]));
+        expect(status).toEqual({ 'old-finalizing': 'lost', 'old-done': 'done', 'recent-finalizing': 'finalizing', 'old-active': 'lost' });
+        expect(fake.rows('callTranscript').find((t) => t.id === 'old-active')!.activeKey).toBeNull();
+        expect(fake.rows('callTranscript').find((t) => t.id === 'old-finalizing')!.finalizerUserId).toBeNull();
+    });
+});
