@@ -39,6 +39,9 @@ export const defaultTranscriptDeps: TranscriptDeps = {
     },
     afterRightsChanged(userIds, spaceId, folderId) {
         void Promise.all([import('@/utils/getPermission.js'), import('@/websocket/ws.js')]).then(([perms, { io }]) => {
+            // Les droits du dossier changent pour tous les rôles de l'org (DENY) : le cache de droits (30 s) est vidé en entier,
+            // pas seulement pour les participants (revue M5).
+            perms.invalidateAllPermissions();
             for (const id of userIds) perms.invalidateUserPermissions(id);
             if (spaceId) io.to(`space:${spaceId}`).emit('files:access-updated', { spaceId, kind: 'folder', id: folderId });
         }).catch((e) => console.error('[call-transcription] cache de droits non vidé :', e instanceof Error ? e.message : 'erreur'));

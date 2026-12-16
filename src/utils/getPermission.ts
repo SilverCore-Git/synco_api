@@ -122,4 +122,15 @@ export function invalidateUserPermissions(userId: string): void {
     }
 }
 
+/**
+ * Vide tout le cache de droits (500 entrées au plus, 30 s de durée de vie : coût nul). Pour un changement de droits qui
+ * touche des personnes qu'on ne peut pas énumérer sans parcourir les membres de l'org (droits d'un dossier posés pour tous
+ * les rôles, revue M5). Renvoie le nombre d'entrées retirées.
+ */
+export function invalidateAllPermissions(): number {
+    const size = permissionCache.size;
+    permissionCache.clear();
+    return size;
+}
+
 export default getPermission;
