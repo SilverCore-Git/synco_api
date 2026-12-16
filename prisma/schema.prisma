@@ -664,6 +664,10 @@ model Thread {
   // Relations
   messages Message[]
 
+  // Transcriptions d'appel (L19a) : les lignes partent avec le salon, le dossier et ses fichiers sont supprimés par
+  // threadsService.deleteThread (callTranscriptCleanup.ts).
+  callTranscripts CallTranscript[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -993,6 +997,11 @@ model StoredFile {
   folderId String?
   folder   Folder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
 
+  // Fichier de salon rangé dans un dossier d'espace (transcription d'appel, L19a) : sa DEK est emballée par la clé du
+  // salon, pas par celle de l'espace (`threadId` l'emporte à la résolution de clé côté app). Sans @relation : le
+  // dossier et ses fichiers sont supprimés avec le salon par callTranscriptCleanup.ts.
+  threadId String?
+
   // Image pasted/attached directly to a Task for context (owned by the task,
   // deleted with it) — distinct from taskLinks below, which references an
   // existing file without owning it.
@@ -1031,6 +1040,7 @@ model StoredFile {
   @@index([supportMessageId])
   // Plafond de 200 Mo par ticket (somme des pièces jointes du ticket).
   @@index([supportTicketId])
+  @@index([threadId])
   @@map("files")
 }
 
@@ -1072,6 +1082,8 @@ model CdnTransfer {
   messageId   String?
   dmMessageId String?
   taskId      String?
+  // Fichier de salon rangé dans un dossier d'espace (transcription d'appel, L19a).
+  threadId    String?
 
   // Pièce jointe de ticket de support (SUPPORT_FEATURE.md §2.3/§6).
   supportMessageId String?
@@ -3451,4 +3463,84 @@ model Whiteboard {
   @@index([userId, orgId, updatedAt])
   @@index([orgId])
   @@map("whiteboards")
+}
+
+
+// ============================================
+// Transcription des appels (L19a, CALL_TRANSCRIPTION_FEATURE.md §4.6)
+// ============================================
+
+// Une transcription par appel de salon vocal chiffré. Chacun transcrit SA voix sur son appareil : le serveur ne
+// voit jamais d'audio ni le clair d'un segment (AES-256-GCM sous une clé dérivée de la ThreadKey). Le résultat est
+// un dossier de fichiers chiffrés, écrit par un appareil « finaliseur ».
+model CallTranscript {
+  id       String @id @default(uuid())
+  orgId    String
+  threadId String
+  thread   Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  livekitRoom String
+  startedBy   String
+  startedAt   DateTime @default(now())
+  endedAt     DateTime?
+  endedBy     String? // null : fin de l'appel (dernier participant parti, ou 4 h)
+
+  // active | finalizing | done | lost (segments jamais finalisés, purgés après 30 jours)
+  status String @default("active")
+  // = threadId tant que la transcription est active, sinon null : « une seule active par salon » (unicité).
+  activeKey String? @unique
+
+  // Dossier de l'appel dans les fichiers de l'espace (posé à la finalisation, droits posés par l'API).
+  folderId String?
+
+  // Bail de finalisation (5 min, renouvelable) : l'appareil qui relit les segments et écrit le dossier.
+  finalizerUserId     String?
+  finalizerLeaseUntil DateTime?
+
+  segmentCount Int @default(0)
+
+  participants CallTranscriptParticipant[]
+  segments     CallTranscriptSegment[]
+
+  @@index([threadId, status])
+  @@index([status, startedAt])
+  @@map("call_transcripts")
+}
+
+// Personnes présentes pendant la transcription (au plus 200 par transcription) : leur consentement, leur
+// présence, et la liste des droits du dossier final. Aucune ligne par membre de l'org.
+model CallTranscriptParticipant {
+  id           String         @id @default(uuid())
+  transcriptId String
+  transcript   CallTranscript @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+  userId       String
+
+  firstJoinedAt DateTime  @default(now())
+  lastLeftAt    DateTime? // null : encore présent
+
+  // pending | accepted | refused
+  consent       String    @default("pending")
+  consentAt     DateTime?
+  deviceUnable  Boolean   @default(false)
+
+  @@unique([transcriptId, userId])
+  @@index([userId])
+  @@map("call_transcript_participants")
+}
+
+// Segments chiffrés TEMPORAIRES (phrases définitives seulement, jamais les brouillons) : supprimés à la finalisation,
+// ou 30 jours après leur création si personne ne finalise.
+model CallTranscriptSegment {
+  id            Int            @id @default(autoincrement())
+  transcriptId  String
+  transcript    CallTranscript @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+  seq           Int
+  speakerUserId String
+  keyVersion    Int
+  ciphertext    String         @db.Text // gcm1 sous TrK, 6 Kio au plus
+  createdAt     DateTime       @default(now())
+
+  @@unique([transcriptId, speakerUserId, seq])
+  @@index([createdAt])
+  @@map("call_transcript_segments")
 }
