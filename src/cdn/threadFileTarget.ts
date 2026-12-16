@@ -36,7 +36,7 @@ export async function checkThreadFileTarget(
         select: { id: true },
     });
     if (!transcript) return refuse('Invalid thread');
-    const folder = await db.folder.findFirst({ where: { id: t.folderId, orgId: t.orgId }, select: { ownerId: true } });
-    if (!folder || folder.ownerId !== ownerId) return refuse('Invalid folder');
+    const folder = await db.folder.findFirst({ where: { id: t.folderId, orgId: t.orgId }, select: { ownerId: true, workspaceId: true } });
+    if (!folder || folder.ownerId !== ownerId || (folder.workspaceId ?? undefined) !== t.workspaceId) return refuse('Invalid folder');
     return null;
 }

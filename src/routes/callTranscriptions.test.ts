@@ -153,6 +153,13 @@ describe('démarrage (4.1)', () => {
         expect(rows('callTranscript')).toHaveLength(1);
     });
 
+    test('salon d\'organisation sans espace : 409 thread_no_space, rien n\'est créé (revue M9)', async () => {
+        fake.seed('thread', { id: 'thread-org', organizationId: O1, type: 'vocal', membersId: [A, B], ownerId: A, keyVersion: 1 });
+        for (const u of [A, B]) fake.seed('threadKey', { threadId: 'thread-org', userId: u, version: 1 });
+        expect(await start(B, 'thread-org')).toEqual({ status: 409, body: { error: 'thread_no_space' } });
+        expect(rows('callTranscript')).toHaveLength(0);
+    });
+
     test('corps invalide ou champ en trop : 400', async () => {
         for (const body of [{}, { keyVersion: 0 }, { keyVersion: '1' }, { keyVersion: 1, orgId: O2 }]) expect((await start(B, T, body)).status).toBe(400);
         expect(rows('callTranscript')).toHaveLength(0);
@@ -550,6 +557,16 @@ describe('dossier de l\'appel créé par l\'API (revue I1)', () => {
         expect(await folderCall()).toEqual({ status: 409, body: { error: 'key_rotation_required' } });
         expect(rows('folder').filter((f) => f.ownerId === B)).toHaveLength(0);
         expect(rows('folderPermission')).toHaveLength(0);
+    });
+
+    test('le parent doit être un dossier sous la racine « Transcriptions d\'appels » à la racine de l\'espace (revue M9, échoue sans ce contrôle)', async () => {
+        await finalizing();
+        fake.seed('folder', { id: 'racine-sans-parent', orgId: O1, workspaceId: S1, parentId: null, ownerId: A, name: 'Docs' }); // à la racine : pas de grand-parent
+        fake.seed('folder', { id: 'sous-docs', orgId: O1, workspaceId: S1, parentId: 'racine-sans-parent', ownerId: A, name: 'salon' }); // grand-parent mal nommé
+        fake.seed('folder', { id: 'profond', orgId: O1, workspaceId: S1, parentId: PARENT, ownerId: A, name: 'trop profond' }); // grand-parent = salon, pas la racine
+        for (const parentId of ['racine-sans-parent', 'sous-docs', 'profond', 'root-appels']) expect(await folderCall(B, { parentId, name: 'x', keyVersion: 1 }), parentId).toEqual({ status: 409, body: { error: 'folder_invalid' } });
+        expect(rows('folder').filter((f) => f.ownerId === B)).toHaveLength(0);
+        expect((await folderCall()).status).toBe(201);
     });
 
     test('parent hors de l\'espace du salon ou inconnu : 409 folder_invalid ; nom ou corps invalide : 400', async () => {

@@ -33,6 +33,8 @@ export type ConsentValue = 'pending' | 'accepted' | 'refused';
 export const INFO_FILE_NAME = "Informations de l'appel.md";
 export const MERGED_FILE_NAME = 'Transcription complète.md';
 export const SPEAKER_FILE_PREFIX = 'Transcription — ';
+/** Dossier racine des transcriptions dans l'espace du salon ; le dossier de l'appel est sous `<salon>` sous cette racine (§4.7). */
+export const ROOT_FOLDER_NAME = "Transcriptions d'appels";
 /** Informations + fusionnée + un fichier par personne transcrite. */
 export const FOLDER_FILES_MAX = 2 + PARTICIPANT_MAX;
 
@@ -53,6 +55,7 @@ export type TranscriptErrorCode =
     | 'feature_not_allowed'
     | 'thread_not_vocal'
     | 'thread_not_encrypted'
+    | 'thread_no_space'
     | 'thread_key_missing'
     | 'transcription_active'
     | 'transcription_not_active'
@@ -79,6 +82,7 @@ export const TRANSCRIPT_ERROR_STATUS: Readonly<Record<TranscriptErrorCode, numbe
     feature_not_allowed: 403,
     thread_not_vocal: 409,
     thread_not_encrypted: 409,
+    thread_no_space: 409,
     thread_key_missing: 409,
     transcription_active: 409,
     transcription_not_active: 409,

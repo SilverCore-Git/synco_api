@@ -52,6 +52,11 @@ describe('dépôt d\'un fichier de salon dans un dossier d\'espace', () => {
         expect(await check()).toMatchObject({ ok: false });
     });
 
+    test('refus : un dossier d\'un autre espace, même créé par le finaliseur et en attente (revue M9)', async () => {
+        fake.rows('folder')[0]!.workspaceId = 'space-2';
+        expect(await check()).toMatchObject({ ok: false, error: 'Invalid folder' });
+    });
+
     test('refus : sans accès au salon, autre org, autre espace, salon inconnu', async () => {
         allowed.delete(B);
         expect(await check()).toMatchObject({ ok: false });

@@ -9,6 +9,7 @@ import {
     LIST_PAGE,
     MERGED_FILE_NAME,
     PARTICIPANT_ALLOW_KEYS,
+    ROOT_FOLDER_NAME,
     PARTICIPANT_MAX,
     ROLE_DENY_KEYS,
     ROLE_MAX,
@@ -186,6 +187,9 @@ export async function startTranscription(deps: TranscriptDeps, input: { userId: 
     const ctx = await authorize(deps, db, input.userId, input.orgId, input.threadId);
     if (!ctx.ok) return err<ReturnType<typeof publicState>>(ctx.code);
     if (ctx.value.type !== 'vocal') return err<ReturnType<typeof publicState>>('thread_not_vocal');
+    // Le dossier final vit dans les fichiers de l'espace du salon : un salon d'organisation sans espace n'en a pas, la
+    // transcription ne serait jamais finalisable (revue M9).
+    if (!ctx.value.workspaceId) return err<ReturnType<typeof publicState>>('thread_no_space');
     if (!(await deps.isFeatureAllowed(db, input.orgId, input.userId))) return err<ReturnType<typeof publicState>>('feature_not_allowed');
 
     // Salon sans ThreadKey : pas de transcription. Sans copie de la clé chez l'auteur : il ne pourrait pas chiffrer.
@@ -569,10 +573,15 @@ export async function createTranscriptFolder(deps: TranscriptDeps, input: { user
     }
 }
 
-/** Le dossier parent doit exister dans l'espace du salon. */
+/**
+ * Le dossier parent doit être, dans l'espace du salon, le dossier `<salon>` placé sous le dossier racine
+ * `Transcriptions d'appels` (lui-même à la racine de l'espace) : le dossier de l'appel ne se range pas n'importe où (§4.7, revue M9).
+ */
 async function checkFolderParent(tx: TranscriptDb, orgId: string, workspaceId: string, parentId: string): Promise<void> {
-    const parent = await tx.folder.findFirst({ where: { id: parentId, orgId, workspaceId }, select: { id: true } });
-    if (!parent) throw new Refusal('folder_invalid');
+    const parent = await tx.folder.findFirst({ where: { id: parentId, orgId, workspaceId }, select: { id: true, parentId: true } });
+    if (!parent || parent.parentId === null) throw new Refusal('folder_invalid');
+    const root = await tx.folder.findFirst({ where: { id: parent.parentId, orgId, workspaceId }, select: { parentId: true, name: true } });
+    if (!root || root.parentId !== null || root.name !== ROOT_FOLDER_NAME) throw new Refusal('folder_invalid');
 }
 
 /**
