@@ -951,7 +951,7 @@ export async function linkFileToTask(userId: string, orgId: string, taskId: stri
     if (!(await canAccessTaskScope(userId, orgId, task.spaceId))) return fail(403, NO_SPACE_ACCESS);
     const scope = await prisma.storedFile.findUnique({
         where: { id: fileId },
-        select: { id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true },
+        select: { id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, threadId: true, taskId: true, folderId: true },
     });
     if (!scope || !(await canAccessStoredFile(userId, scope, 'READ'))) return fail(403, 'Accès refusé à ce fichier.');
 

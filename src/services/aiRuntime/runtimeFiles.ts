@@ -84,7 +84,7 @@ export async function openRuntimeFileDownload(
     const file = await ctx.db.storedFile.findUnique({
         where: { id: fileId },
         select: {
-            id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true,
+            id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, threadId: true, taskId: true, folderId: true,
             supportMessageId: true, supportTicketId: true, blobId: true, size: true, mimeType: true, originalName: true,
             encryptedFileKey: true, keyVersion: true, iv: true,
         },

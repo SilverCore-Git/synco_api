@@ -53,8 +53,9 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
         // Pièce jointe d'un salon hors espace (salon d'organisation) : sa DEK
         // est emballée par la clé du salon, que le client doit pouvoir
         // retrouver.
-        let threadId: string | undefined;
-        if (!file.workspaceId && file.messageId) {
+        // Fichier de transcription d'appel (L19a) : rangé dans un espace, mais sa clé est celle du salon.
+        let threadId: string | undefined = file.threadId ?? undefined;
+        if (!threadId && !file.workspaceId && file.messageId) {
             const message = await prisma.message.findUnique({ where: { id: file.messageId }, select: { threadId: true } });
             threadId = message?.threadId ?? undefined;
         }

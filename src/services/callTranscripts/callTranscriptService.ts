@@ -551,6 +551,22 @@ export async function revokeTranscriptAccess(db: Pick<Db, 'callTranscript' | 'fo
     return removed;
 }
 
+/** Départ d'une org : les dossiers de transcription de CETTE org auxquels la personne a participé (jamais une ligne par membre de l'org). */
+export async function revokeTranscriptAccessInOrg(db: Pick<Db, 'callTranscript' | 'callTranscriptParticipant' | 'folderPermission'>, orgId: string, userId: string): Promise<number> {
+    const mine = await db.callTranscriptParticipant.findMany({ where: { userId }, select: { transcriptId: true }, take: 5000 });
+    if (mine.length === 0) return 0;
+    let removed = 0;
+    for (let i = 0; i < mine.length; i += 500) {
+        const folders = await db.callTranscript.findMany({
+            where: { id: { in: mine.slice(i, i + 500).map((m) => m.transcriptId) }, orgId, folderId: { not: null } },
+            select: { folderId: true },
+        });
+        const folderIds = folders.map((f) => f.folderId).filter((id): id is string => !!id);
+        if (folderIds.length) removed += (await db.folderPermission.deleteMany({ where: { folderId: { in: folderIds }, userId } })).count;
+    }
+    return removed;
+}
+
 /**
  * Entretien périodique (toutes les 5 min) : arrête les transcriptions actives de plus de 4 h, et celles dont la
  * salle LiveKit est vide (plus personne : un départ non signalé). Un serveur d'appel muet n'arrête rien (jamais

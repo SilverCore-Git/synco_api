@@ -12,6 +12,9 @@ export type FileScope = {
     workspaceId?: string | null;
     orgId?: string | null;
     messageId?: string | null;
+    // Fichier de salon rangé dans un dossier d'espace (transcription d'appel, L19a) : le droit du dossier ne suffit pas,
+    // il faut aussi l'accès au salon dont la clé protège le fichier.
+    threadId?: string | null;
     dmMessageId?: string | null;
     taskId?: string | null;
     folderId?: string | null;
@@ -80,6 +83,7 @@ export async function fileContainerAllows(
         const msg = await prisma.message.findUnique({ where: { id: file.messageId }, select: { threadId: true } });
         return !!msg && (await requireThreadAccess(userId, msg.threadId)).ok;
     }
+    if (file.threadId && !(await requireThreadAccess(userId, file.threadId)).ok) return false;
     if (file.taskId) {
         const task = await prisma.task.findUnique({ where: { id: file.taskId }, select: { spaceId: true, organizationId: true } });
         if (!task || task.organizationId !== file.orgId) return false;

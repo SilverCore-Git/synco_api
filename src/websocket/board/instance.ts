@@ -11,7 +11,7 @@ import { BoardHub, type BoardAccess } from './boardHub.js';
 export async function resolveBoardAccess(userId: string, fileId: string): Promise<BoardAccess | null> {
     const file = await prisma.storedFile.findUnique({
         where: { id: fileId },
-        select: { id: true, ownerId: true, workspaceId: true, orgId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true, supportMessageId: true },
+        select: { id: true, ownerId: true, workspaceId: true, orgId: true, messageId: true, dmMessageId: true, threadId: true, taskId: true, folderId: true, supportMessageId: true },
     });
     if (!file || file.dmMessageId || file.supportMessageId) return null;
     let threadId: string | null = null;

@@ -150,7 +150,9 @@ async function open(
  * la même règle que les messages — refus `409 key_rotation_required` / `key_rotated`, `400 invalid_body`. Contrôlé à
  * l'ouverture (refus précoce) ET à la finalisation, sous le verrou de ligne et dans la transaction qui écrit le fichier (I1).
  */
-async function guardTransferKeyTx(db: TxClient, target: { messageId?: string | null; workspaceId?: string | null }, keyVersion: unknown): Promise<WriteGuard> {
+async function guardTransferKeyTx(db: TxClient, target: { messageId?: string | null; threadId?: string | null; workspaceId?: string | null }, keyVersion: unknown): Promise<WriteGuard> {
+    // Fichier de transcription d'appel : rangé dans un espace, mais chiffré sous la clé du SALON (`threadId` l'emporte).
+    if (target.threadId) return guardThreadWriteTx(db, target.threadId, keyVersion);
     if (target.messageId) {
         const message = await db.message.findUnique({ where: { id: target.messageId }, select: { threadId: true } });
         return message ? guardThreadWriteTx(db, message.threadId, keyVersion) : { ok: true, version: 1 };
@@ -159,7 +161,7 @@ async function guardTransferKeyTx(db: TxClient, target: { messageId?: string | n
     return { ok: true, version: 1 };
 }
 
-async function guardTransferKey(target: { messageId?: string | null; workspaceId?: string | null }, keyVersion: unknown): Promise<void> {
+async function guardTransferKey(target: { messageId?: string | null; threadId?: string | null; workspaceId?: string | null }, keyVersion: unknown): Promise<void> {
     const guard = await prisma.$transaction((tx) => guardTransferKeyTx(tx, target, keyVersion));
     if (!guard.ok) throw new TransferError(guard.status, guard.error);
 }
@@ -196,6 +198,7 @@ export async function openCreateTransfer(ownerId: string, input: CreateTransferI
         messageId: input.messageId ?? null,
         dmMessageId: input.dmMessageId ?? null,
         taskId: input.taskId ?? null,
+        threadId: input.threadId ?? null,
         supportTicketId: input.supportTicketId ?? null,
         supportMessageId: input.supportMessageId ?? null,
         supportChannel: input.supportChannel ?? null,
@@ -267,6 +270,7 @@ async function checkTransferRights(transfer: CdnTransfer): Promise<Rights> {
         // Pièce jointe de tâche : le dossier a été choisi à l'ouverture.
         folderId: transfer.taskId ? undefined : transfer.folderId ?? undefined,
         taskId: transfer.taskId ?? undefined,
+        threadId: transfer.threadId ?? undefined,
         supportMessageId: transfer.supportMessageId ?? undefined,
         supportTicketId: transfer.supportTicketId ?? undefined,
         supportChannel: transfer.supportChannel ?? undefined,
@@ -382,6 +386,7 @@ export async function completeTransfer(tid: string, body: CompleteBody): Promise
                     messageId: transfer.messageId,
                     dmMessageId: transfer.dmMessageId,
                     taskId: transfer.taskId,
+                    threadId: transfer.threadId,
                     supportMessageId: transfer.supportMessageId,
                     supportTicketId: transfer.supportTicketId,
                 },
@@ -425,8 +430,8 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
         }
         const file = await prisma.$transaction(async (tx) => {
             // Un transfert de remplacement ne porte pas `messageId` : celui du fichier remplacé.
-            const replaced = await tx.storedFile.findUnique({ where: { id: transfer.fileId }, select: { messageId: true } });
-            const guard = await guardTransferKeyTx(tx, { messageId: transfer.messageId ?? replaced?.messageId, workspaceId: transfer.workspaceId }, transfer.keyVersion);
+            const replaced = await tx.storedFile.findUnique({ where: { id: transfer.fileId }, select: { messageId: true, threadId: true } });
+            const guard = await guardTransferKeyTx(tx, { messageId: transfer.messageId ?? replaced?.messageId, threadId: transfer.threadId ?? replaced?.threadId, workspaceId: transfer.workspaceId }, transfer.keyVersion);
             if (!guard.ok) throw new KeyGuardRefused(guard.error);
             const { count } = await tx.cdnTransfer.updateMany({
                 where: { id: transfer.id, status: 'OPEN' },

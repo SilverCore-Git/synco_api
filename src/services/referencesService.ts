@@ -71,7 +71,7 @@ export async function validateReferences(
             case 'file': {
                 const file = await prisma.storedFile.findUnique({
                     where: { id: ref.id },
-                    select: { id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true },
+                    select: { id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, threadId: true, taskId: true, folderId: true },
                 });
                 if (!file || file.orgId !== scope.orgId) return null;
                 return (await canAccessStoredFile(senderId, file, 'READ')) ? ref : null;

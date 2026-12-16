@@ -62,6 +62,8 @@ export interface StoredFileForRuntime {
     workspaceId: string | null;
     messageId: string | null;
     dmMessageId: string | null;
+    /** Fichier de salon rangé dans un dossier d'espace (transcription d'appel) : l'accès au salon s'ajoute à celui du dossier. */
+    threadId?: string | null;
     taskId: string | null;
     folderId: string | null;
     supportMessageId: string | null;

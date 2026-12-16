@@ -1,0 +1,71 @@
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { FakeDb } from '@/services/aiRuntime/conversationTestkit.js';
+import { deleteTranscriptDataOfThreads, forgetTranscriptFolders, mayDeleteTranscriptFolders } from './callTranscriptCleanup.js';
+import { revokeTranscriptAccessInOrg } from './callTranscriptService.js';
+
+let fake: FakeDb;
+const T1 = 'thread-1';
+const T2 = 'thread-2';
+const A = 'user-a';
+const B = 'user-b';
+
+beforeEach(() => {
+    fake = new FakeDb();
+    for (const [t, f, tid] of [[T1, 'f1', 'tr1'], [T2, 'f2', 'tr2']] as const) {
+        fake.seed('folder', { id: f, orgId: 'o', workspaceId: 's', parentId: 'p', ownerId: A });
+        fake.seed('callTranscript', { id: tid, orgId: 'o', threadId: t, livekitRoom: t, startedBy: A, startedAt: fake.now(), status: 'done', folderId: f });
+        fake.seed('storedFile', { id: `file-${t}-1`, threadId: t, folderId: f });
+        fake.seed('storedFile', { id: `file-${t}-2`, threadId: t, folderId: f });
+    }
+    fake.seed('storedFile', { id: 'autre', threadId: null, folderId: null });
+});
+
+describe('suppression avec le salon (4.9)', () => {
+    test('les fichiers et le dossier de transcription du salon partent, ceux des autres salons restent', async () => {
+        const removed: string[] = [];
+        const db = fake.asDb();
+        const r = await deleteTranscriptDataOfThreads(db, [T1], async (id) => {
+            removed.push(id);
+            fake.setTable('storedFile', fake.rows('storedFile').filter((f) => f.id !== id));
+        });
+        expect(r).toEqual({ files: 2, folders: 1 });
+        expect(removed.sort()).toEqual(['file-thread-1-1', 'file-thread-1-2']);
+        expect(fake.rows('folder').map((f) => f.id)).toEqual(['f2']);
+        expect(fake.rows('storedFile').map((f) => f.id).sort()).toEqual(['autre', 'file-thread-2-1', 'file-thread-2-2']);
+    });
+
+    test('un fichier qui ne part pas n\'enferme pas la boucle ; le dossier est tout de même supprimé', async () => {
+        const r = await deleteTranscriptDataOfThreads(fake.asDb(), [T1], async () => { throw new Error('disque'); });
+        expect(r.files).toBe(0);
+        expect(r.folders).toBe(1);
+    });
+});
+
+describe('suppression d\'un dossier (4.7, 4.8)', () => {
+    test('seul un participant emporte un dossier de transcription, même via un dossier parent (échoue sans le contrôle)', async () => {
+        fake.seed('callTranscriptParticipant', { transcriptId: 'tr1', userId: A, firstJoinedAt: fake.now() });
+        const db = fake.asDb();
+        expect(await mayDeleteTranscriptFolders(db, A, ['parent', 'f1'])).toBe(true);
+        expect(await mayDeleteTranscriptFolders(db, B, ['parent', 'f1'])).toBe(false);
+        expect(await mayDeleteTranscriptFolders(db, B, ['parent', 'sans-transcription'])).toBe(true);
+        // deux dossiers de transcription, participant d'un seul : refus
+        expect(await mayDeleteTranscriptFolders(db, A, ['f1', 'f2'])).toBe(false);
+    });
+
+    test('les transcriptions qui pointaient vers un dossier supprimé n\'ont plus de dossier', async () => {
+        expect(await forgetTranscriptFolders(fake.asDb(), ['f1'])).toBe(1);
+        expect(fake.rows('callTranscript').map((t) => t.folderId)).toEqual([null, 'f2']);
+        expect(await forgetTranscriptFolders(fake.asDb(), [])).toBe(0);
+    });
+});
+
+describe('départ d\'une org (4.9)', () => {
+    test('il perd le droit sur les dossiers de CETTE org où il a participé, rien d\'autre', async () => {
+        fake.seed('callTranscript', { id: 'tr3', orgId: 'autre-org', threadId: 'x', livekitRoom: 'x', startedBy: A, startedAt: fake.now(), status: 'done', folderId: 'f3' });
+        for (const t of ['tr1', 'tr3']) fake.seed('callTranscriptParticipant', { transcriptId: t, userId: B, firstJoinedAt: fake.now() });
+        for (const f of ['f1', 'f2', 'f3']) for (const u of [A, B]) fake.seed('folderPermission', { folderId: f, userId: u, permission: 'READ', value: 'ALLOW' });
+        expect(await revokeTranscriptAccessInOrg(fake.asDb(), 'o', B)).toBe(1);
+        expect(fake.rows('folderPermission').filter((p) => p.userId === B).map((p) => p.folderId).sort()).toEqual(['f2', 'f3']);
+        expect(fake.rows('folderPermission').filter((p) => p.userId === A)).toHaveLength(3);
+    });
+});

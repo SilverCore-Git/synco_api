@@ -510,7 +510,7 @@ describe('finalisation (4.7, 4.9)', () => {
         expect(tr()).toMatchObject({ status: 'done', folderId: F, activeKey: null });
         expect(rows('callTranscriptSegment')).toHaveLength(0);
         expect(rights).toEqual([{ users: expect.arrayContaining([A, B]), spaceId: S1, folderId: F }]);
-        expect(notified.at(-1)!.event).toMatchObject({ type: 'done', folderId: F });
+        expect(notified[notified.length - 1]!.event).toMatchObject({ type: 'done', folderId: F });
         // la transcription terminée ne se finalise plus, et ne se relit plus
         expect(await finalize()).toEqual({ status: 409, body: { error: 'transcription_not_finalizing' } });
         expect((await call(url('/segments'), 'GET', as(A))).status).toBe(410);
