@@ -80,8 +80,14 @@ class FileManager {
         return file;
     }
 
-    public async updateMetadata(id: string, update: { originalName?: string; folderId?: string | null }): Promise<StoredFile> {
-        return prisma.storedFile.update({ where: { id }, data: update });
+    /**
+     * Met à jour les métadonnées. Avec `expectedFileKey`, l'écriture n'a lieu que si `encryptedFileKey`
+     * vaut toujours cette valeur ; sinon renvoie null.
+     */
+    public async updateMetadata(id: string, update: { originalName?: string; folderId?: string | null; encryptedFileKey?: string }, expectedFileKey?: string): Promise<StoredFile | null> {
+        if (expectedFileKey === undefined) return prisma.storedFile.update({ where: { id }, data: update });
+        const { count } = await prisma.storedFile.updateMany({ where: { id, encryptedFileKey: expectedFileKey }, data: update });
+        return count === 1 ? prisma.storedFile.findUnique({ where: { id } }) : null;
     }
 
     /** Supprime la ligne puis le blob (un blob orphelin serait de toute façon balayé). */

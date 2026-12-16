@@ -8,6 +8,7 @@ import cdnTransferRoutes from './cdnTransferRoutes.js';
 import { canAccessStoredFile } from './fileAccess.js';
 import { emitFileEvent, emitFileDeleted } from './fileEvents.js';
 import { fileManager, FileNotFoundError, toFileResponse } from './FileManager.js';
+import { checkRenameKey } from './renameManifest.js';
 import { closeBoard } from '@/websocket/board/boardEvents.js';
 
 /**
@@ -84,6 +85,8 @@ router.get('/meta/:id', async (req: Request, res: Response): Promise<void> => {
 const updateFileMetaSchema = z.object({
     originalName: z.string().min(1).max(255).optional(),
     folderId: z.string().nullable().optional(),
+    // Manifeste v3 rescellé avec le nouveau nom (FC11) : seul ce segment peut changer, cf. renameManifest.ts.
+    encryptedFileKey: z.string().min(1).max(4096).optional(),
 }).strict();
 
 router.patch('/meta/:id', express.json(), async (req: Request, res: Response): Promise<void> => {
@@ -129,7 +132,19 @@ router.patch('/meta/:id', express.json(), async (req: Request, res: Response): P
             }
         }
 
-        const updated = await fileManager.updateMetadata(id, parsed.data);
+        const keyCheck = checkRenameKey(file, parsed.data);
+        if (!keyCheck.ok) {
+            res.status(keyCheck.status).json({ error: keyCheck.error });
+            return;
+        }
+
+        // Conditionnel à la clé lue : une réécriture du contenu entre-temps change la DEK, le manifeste
+        // rescellé par le client ne vaudrait plus rien.
+        const updated = await fileManager.updateMetadata(id, parsed.data, parsed.data.encryptedFileKey ? file.encryptedFileKey : undefined);
+        if (!updated) {
+            res.status(409).json({ error: 'Le fichier a été modifié entre-temps, réessayez.' });
+            return;
+        }
         res.status(200).json(toFileResponse(updated));
         emitFileEvent('file-updated', updated);
     } catch (error) {
