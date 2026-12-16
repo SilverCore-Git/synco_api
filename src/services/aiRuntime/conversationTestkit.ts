@@ -109,7 +109,7 @@ const MODELS: Record<string, ModelDef> = {
     },
     // Transcription des appels (L19a)
     callTranscript: {
-        defaults: () => ({ endedAt: null, endedBy: null, status: 'active', activeKey: null, folderId: null, pendingFolderId: null, finalizerUserId: null, finalizerLeaseUntil: null, segmentCount: 0 }),
+        defaults: () => ({ endedAt: null, endedBy: null, status: 'active', activeKey: null, folderId: null, pendingFolderId: null, finalizerUserId: null, finalizerLeaseUntil: null, segmentCount: 0, pausedAt: null }),
         uniques: [['id'], ['activeKey']],
     },
     callTranscriptParticipant: { defaults: () => ({ lastLeftAt: null, consent: 'pending', consentAt: null, deviceUnable: false, firstJoinedAt: new Date() }), uniques: [['id'], ['transcriptId', 'userId']] },

@@ -59,6 +59,8 @@ export type TranscriptErrorCode =
     | 'thread_key_missing'
     | 'transcription_active'
     | 'transcription_not_active'
+    | 'transcription_not_paused'
+    | 'transcription_paused'
     | 'transcription_not_finalizing'
     | 'consent_required'
     | 'speaker_mismatch'
@@ -86,6 +88,8 @@ export const TRANSCRIPT_ERROR_STATUS: Readonly<Record<TranscriptErrorCode, numbe
     thread_key_missing: 409,
     transcription_active: 409,
     transcription_not_active: 409,
+    transcription_not_paused: 409,
+    transcription_paused: 409,
     transcription_not_finalizing: 409,
     consent_required: 403,
     speaker_mismatch: 403,
@@ -144,9 +148,9 @@ export const listQuerySchema = z.object({
     before: z.string().datetime().optional(),
 });
 
-/** Événement socket `voc:transcription` (démarrage, arrêt, accords et refus, présence, fin). */
+/** Événement socket `voc:transcription` (démarrage, arrêt, pause et reprise, accords et refus, présence, fin). */
 export interface TranscriptionEvent {
-    type: 'started' | 'stopped' | 'consent' | 'presence' | 'finalizing' | 'done';
+    type: 'started' | 'stopped' | 'paused' | 'resumed' | 'consent' | 'presence' | 'finalizing' | 'done';
     orgId: string;
     threadId: string;
     transcriptId: string;
@@ -156,4 +160,6 @@ export interface TranscriptionEvent {
     deviceUnable?: boolean;
     present?: boolean;
     folderId?: string | null;
+    /** Transcription active mise en pause (aucun appareil ne capte). */
+    paused?: boolean;
 }

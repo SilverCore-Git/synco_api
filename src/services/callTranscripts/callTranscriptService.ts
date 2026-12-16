@@ -164,8 +164,11 @@ async function audience(db: TranscriptDb, t: Pick<TranscriptRow, 'id' | 'started
     return candidates.filter((u) => keep.has(u));
 }
 
-const eventOf = (t: Pick<TranscriptRow, 'id' | 'orgId' | 'threadId' | 'status' | 'folderId'>, type: TranscriptionEvent['type'], extra: Partial<TranscriptionEvent> = {}): TranscriptionEvent =>
-    ({ type, orgId: t.orgId, threadId: t.threadId, transcriptId: t.id, status: t.status as TranscriptStatus, folderId: t.folderId, ...extra });
+const eventOf = (t: Pick<TranscriptRow, 'id' | 'orgId' | 'threadId' | 'status' | 'folderId' | 'pausedAt'>, type: TranscriptionEvent['type'], extra: Partial<TranscriptionEvent> = {}): TranscriptionEvent =>
+    ({ type, orgId: t.orgId, threadId: t.threadId, transcriptId: t.id, status: t.status as TranscriptStatus, folderId: t.folderId, paused: isPaused(t), ...extra });
+
+/** En pause : seulement une transcription active (l'arrêt efface la pause). */
+const isPaused = (t: Pick<TranscriptRow, 'status' | 'pausedAt'>): boolean => t.status === 'active' && !!t.pausedAt;
 
 const publicState = (t: TranscriptRow) => ({
     transcriptId: t.id,
@@ -175,6 +178,7 @@ const publicState = (t: TranscriptRow) => ({
     endedAt: t.endedAt ? t.endedAt.toISOString() : null,
     endedBy: t.endedBy,
     folderId: t.status === 'done' ? t.folderId : null,
+    paused: isPaused(t),
 });
 
 // ───────────────────────── 4.1 Démarrage, arrêt, état ─────────────────────────
@@ -242,7 +246,7 @@ export async function endTranscription(deps: TranscriptDeps, db: TranscriptDb, t
     const now = deps.now();
     const done = await db.callTranscript.updateMany({
         where: { id: t.id, status: 'active' },
-        data: { status: 'finalizing', activeKey: null, endedAt: now, endedBy },
+        data: { status: 'finalizing', activeKey: null, endedAt: now, endedBy, pausedAt: null },
     });
     if (done.count === 0) return false;
     const finalizer = await pickFinalizer(db, t);
@@ -266,6 +270,30 @@ export async function stopTranscription(deps: TranscriptDeps, input: { userId: s
     if (!(await endTranscription(deps, db, t, input.userId))) return err<ReturnType<typeof publicState>>('transcription_not_active');
     const fresh = await db.callTranscript.findFirst({ where: { id: t.id } });
     return ok(publicState(fresh ?? t));
+}
+
+/**
+ * `POST /:id/pause` et `POST /:id/resume` : mêmes droits que l'arrêt (auteur du démarrage ou gestionnaire du salon).
+ * La transcription reste ACTIVE (le salon reste occupé, les accords tiennent) : chaque appareil coupe ou relance sa
+ * capture à l'évènement. Les phrases déjà dites avant la pause, encore en route, restent acceptées. Conditionnée par
+ * l'état courant : deux pauses simultanées n'en font qu'une.
+ */
+export async function setPaused(deps: TranscriptDeps, input: { userId: string; orgId: string; threadId: string; transcriptId: string; paused: boolean }) {
+    const db = await deps.db();
+    const ctx = await authorize(deps, db, input.userId, input.orgId, input.threadId);
+    if (!ctx.ok) return err<ReturnType<typeof publicState>>(ctx.code);
+    const t = await loadTranscript(db, ctx.value, input.transcriptId);
+    if (!t) return err<ReturnType<typeof publicState>>('not_found');
+    if (t.startedBy !== input.userId && !ctx.value.canManage) return err<ReturnType<typeof publicState>>('forbidden');
+    if (t.status !== 'active') return err<ReturnType<typeof publicState>>('transcription_not_active');
+    const changed = await db.callTranscript.updateMany({
+        where: { id: t.id, status: 'active', pausedAt: input.paused ? null : { not: null } },
+        data: { pausedAt: input.paused ? deps.now() : null },
+    });
+    if (changed.count === 0) return err<ReturnType<typeof publicState>>(input.paused ? 'transcription_paused' : 'transcription_not_paused');
+    const fresh = (await db.callTranscript.findFirst({ where: { id: t.id } })) ?? t;
+    deps.notify(await audience(db, fresh), eventOf(fresh, input.paused ? 'paused' : 'resumed', { userId: input.userId }));
+    return ok(publicState(fresh));
 }
 
 /** `GET /:id` : l'état et les participants (consentement, présence), pour la bande, les pastilles et le fichier d'informations. */
@@ -329,12 +357,12 @@ export async function transcriptionForToken(deps: TranscriptDeps, input: { userI
     if (active) {
         const me = await participantOf(db, active.id, input.userId);
         const full = !me && (await db.callTranscriptParticipant.count({ where: { transcriptId: active.id } })) >= PARTICIPANT_MAX;
-        return { transcriptId: active.id, status: 'active' as const, startedBy: active.startedBy, startedAt: active.startedAt.toISOString(), consent: (me?.consent ?? 'pending') as ConsentValue, participantLimitReached: full };
+        return { transcriptId: active.id, status: 'active' as const, paused: !!active.pausedAt, startedBy: active.startedBy, startedAt: active.startedAt.toISOString(), consent: (me?.consent ?? 'pending') as ConsentValue, participantLimitReached: full };
     }
     const finalizing = await db.callTranscript.findFirst({ where: { threadId: input.threadId, status: 'finalizing' }, orderBy: [{ startedAt: 'desc' }] });
     if (finalizing) {
         const me = await participantOf(db, finalizing.id, input.userId);
-        if (me) return { transcriptId: finalizing.id, status: 'finalizing' as const, startedBy: finalizing.startedBy, startedAt: finalizing.startedAt.toISOString(), consent: me.consent as ConsentValue, participantLimitReached: false };
+        if (me) return { transcriptId: finalizing.id, status: 'finalizing' as const, paused: false, startedBy: finalizing.startedBy, startedAt: finalizing.startedAt.toISOString(), consent: me.consent as ConsentValue, participantLimitReached: false };
     }
     return null;
 }

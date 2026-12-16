@@ -418,6 +418,47 @@ describe('arrêt, présence, état', () => {
     });
 });
 
+describe('pause et reprise', () => {
+    test('l\'auteur ou un gestionnaire met en pause puis reprend la MÊME transcription ; un autre membre : 403', async () => {
+        await ongoing();
+        const before = id();
+        expect((await call(url('/pause'), 'POST', as(C))).status).toBe(403);
+        notified.length = 0;
+        const paused = await call(url('/pause'), 'POST', as(B));
+        expect(paused.status).toBe(200);
+        expect(paused.body).toMatchObject({ status: 'active', paused: true });
+        expect(tr()).toMatchObject({ status: 'active', activeKey: T });
+        expect(notified[0]!.event).toMatchObject({ type: 'paused', paused: true, userId: B });
+        expect(await call(url('/pause'), 'POST', as(A))).toEqual({ status: 409, body: { error: 'transcription_paused' } });
+        // le salon reste occupé : pas de seconde transcription pendant la pause
+        expect((await start(A)).status).toBe(409);
+        // une phrase dite juste avant la pause, encore en route, est acceptée ; les accords tiennent
+        expect((await seg(B, 0)).status).toBe(201);
+        const resumed = await call(url('/resume'), 'POST', as(A));
+        expect(resumed.body).toMatchObject({ status: 'active', paused: false });
+        expect(id()).toBe(before);
+        expect(tr().pausedAt).toBeNull();
+        expect(notified[notified.length - 1]!.event).toMatchObject({ type: 'resumed', paused: false });
+        expect(await call(url('/resume'), 'POST', as(A))).toEqual({ status: 409, body: { error: 'transcription_not_paused' } });
+        expect((await seg(B, 1)).status).toBe(201);
+    });
+
+    test('l\'arrêt d\'une transcription en pause la finalise et efface la pause ; plus de pause ensuite', async () => {
+        await ongoing();
+        await call(url('/pause'), 'POST', as(B));
+        const stopped = await call(url('/stop'), 'POST', as(B));
+        expect(stopped.body).toMatchObject({ status: 'finalizing', paused: false });
+        expect(tr().pausedAt).toBeNull();
+        expect(await call(url('/resume'), 'POST', as(B))).toEqual({ status: 409, body: { error: 'transcription_not_active' } });
+    });
+
+    test('le jeton LiveKit annonce la pause à un arrivant', async () => {
+        await ongoing();
+        await call(url('/pause'), 'POST', as(B));
+        expect(await transcriptionForToken(deps, { userId: C, threadId: T })).toMatchObject({ status: 'active', paused: true });
+    });
+});
+
 describe('jeton LiveKit, entretien', () => {
     test('l\'état suit le jeton : arrivée enregistrée, consentement rendu ; finalisation : seulement un ancien participant', async () => {
         await ongoing();

@@ -3484,6 +3484,8 @@ model CallTranscript {
   startedAt   DateTime @default(now())
   endedAt     DateTime?
   endedBy     String? // null : fin de l'appel (dernier participant parti, ou 4 h)
+  // En pause depuis (transcription active, aucun appareil ne capte) ; null : elle capte. Reprise = même transcription.
+  pausedAt    DateTime?
 
   // active | finalizing | done | lost (segments jamais finalisés, purgés après 30 jours)
   status String @default("active")

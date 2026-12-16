@@ -21,6 +21,7 @@ import {
     listTranscripts,
     postSegment,
     setConsent,
+    setPaused,
     setPresence,
     startTranscription,
     stopTranscription,
@@ -36,6 +37,7 @@ import {
  *   GET    /?before                → { transcriptions: […], next }  (celles dont on est participant)
  *   GET    /:id                    → état et participants
  *   POST   /:id/stop               → 200 état (auteur du démarrage ou gestionnaire du salon)
+ *   POST   /:id/pause | /:id/resume → 200 état · 409 transcription_paused | transcription_not_paused (mêmes droits que l'arrêt)
  *   POST   /:id/consent            { accepted?, deviceUnable? } → { consent, deviceUnable }
  *   POST   /:id/presence           { present } → { stopped }
  *   POST   /:id/segments           { seq, keyVersion, ciphertext, speakerUserId? } → 201 · 403 consent_required | speaker_mismatch
@@ -100,6 +102,16 @@ export function createCallTranscriptionsRouter(deps: TranscriptDeps = defaultTra
             fail(res, 'POST /:id/stop', e);
         }
     });
+
+    for (const [path, paused] of [['pause', true], ['resume', false]] as const) {
+        router.post(`/:id/${path}`, async (req, res) => {
+            try {
+                reply(res, await setPaused(deps, { ...withId(req), paused }));
+            } catch (e) {
+                fail(res, `POST /:id/${path}`, e);
+            }
+        });
+    }
 
     router.post('/:id/consent', async (req, res) => {
         try {
