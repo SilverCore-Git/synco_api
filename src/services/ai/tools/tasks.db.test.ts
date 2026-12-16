@@ -223,6 +223,23 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
         if (!wrong.ok) expect(wrong.error).toContain('spaceId');
     });
 
+    test('liste par titre : retrouvée dans l\'espace d\'autrui pour un membre, jamais pour un non-membre ; inconnue : erreur qui donne les listes', async () => {
+        // Le modèle passait le titre affiché comme listId (prod : liste « Félix » de l'espace « Synco »).
+        const spaceName = (await prisma.workSpace.findUnique({ where: { id: SPACE }, select: { name: true } }))!.name;
+        const withSpace = await callTool('create_task', MEMBER, { title: 'Par titre', spaceId: spaceName, listId: 'LISTE ESPACE' });
+        expect(withSpace.ok && (withSpace.data as { todoListId: string | null }).todoListId).toBe(SPACE_LIST);
+        const noSpace = await callTool('create_task', MEMBER, { title: 'Par titre seul', listId: 'liste espace' });
+        expect(noSpace.ok && (noSpace.data as { spaceId: string | null }).spaceId).toBe(SPACE);
+        const peer = await callTool('create_task', PEER, { title: 'x', listId: 'Liste espace' });
+        expect(peer.ok).toBe(false);
+        if (!peer.ok) { expect(peer.status).toBe(404); expect(peer.error).not.toContain(SPACE_LIST); }
+        const unknown = await callTool('create_task', MEMBER, { title: 'x', spaceId: SPACE, listId: 'Félix' });
+        expect(unknown.ok).toBe(false);
+        if (!unknown.ok) { expect(unknown.status).toBe(404); expect(unknown.error).toContain(SPACE_LIST); }
+        const lists = await callTool('list_task_lists', MEMBER, { spaceId: spaceName });
+        expect(lists.ok && (lists.data as { lists: { id: string }[] }).lists.map((l) => l.id)).toContain(SPACE_LIST);
+    });
+
     test('espace : sans TASK_CREATE dans l\'espace, liste et sous-tâche sont refusées (outil et route)', async () => {
         await prisma.spacePermission.create({ data: { spaceId: SPACE, userId: MEMBER, permission: 'TASK_CREATE', value: 'DENY' } });
         const { invalidateUserPermissions } = await import('@/utils/getPermission.js');
