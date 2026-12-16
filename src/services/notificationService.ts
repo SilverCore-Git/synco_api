@@ -517,15 +517,20 @@ export const NOTIFICATIONS_PAGE_MAX = 100;
 export interface ListNotificationsInput {
   read?: boolean;
   type?: NotificationType;
+  /** Plusieurs types à la fois (catégories de l'historique) ; s'ajoute à `type` si les deux sont donnés. */
+  types?: NotificationType[];
   limit: number;
   offset: number;
 }
 
 /** Liste paginée de SES notifications (GET /api/notifications) : la page, le total filtré et le compteur de non lues. */
 export async function listUserNotifications(userId: string, input: ListNotificationsInput) {
-  const where: { userId: string; isRead?: boolean; type?: NotificationType } = { userId };
+  const where: { userId: string; isRead?: boolean; AND?: { type: NotificationType | { in: NotificationType[] } }[] } = { userId };
   if (input.read !== undefined) where.isRead = input.read;
-  if (input.type) where.type = input.type;
+  const typeFilters: { type: NotificationType | { in: NotificationType[] } }[] = [];
+  if (input.type) typeFilters.push({ type: input.type });
+  if (input.types?.length) typeFilters.push({ type: { in: input.types } });
+  if (typeFilters.length) where.AND = typeFilters;
 
   const [notifications, total, unreadCount] = await Promise.all([
     prisma.notification.findMany({

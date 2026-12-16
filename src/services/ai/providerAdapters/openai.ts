@@ -67,6 +67,7 @@ export function createOpenAiAdapter(baseUrl = 'https://api.openai.com/v1/chat/co
                 },
                 body: JSON.stringify(body),
             });
+            params.onResponse?.(res.headers);
 
             if (!res.ok || !res.body) {
                 const errText = await res.text().catch(() => '');

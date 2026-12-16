@@ -11,6 +11,7 @@ import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForSpace } from '@/services/aiRuntime/delegationService.js';
 import { guardThreadWriteTx, lockSpaceRow, purgeRotationRows, requireRotationsLocked, WriteRefused } from '@/services/keyRotation/keyRotationService.js';
 import { evictFromCalls } from '@/utils/LiveKit.js';
+import { revokeBoardAccess } from '@/websocket/board/boardEvents.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 export interface CreateSpaceMetaInput {
@@ -322,6 +323,7 @@ export async function leaveSpace(userId: string, spaceId: string): Promise<Servi
     // Sortir toutes les sessions de l'utilisateur de la room du space, puis
     // prévenir toute l'org (même room que space:update, cf. websocket/routes/space.ts).
     io.in(`user:${userId}`).socketsLeave(`space:${spaceId}`);
+    void revokeBoardAccess([userId]);
     io.to(`org:${workspace.orgId}`).emit('space:updated', {
         orgId: workspace.orgId,
         spaceId,

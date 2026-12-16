@@ -327,6 +327,8 @@ model Organization {
   aiApiKey       String? /// @encrypted
   /// Clés API par provider (JSON {"openai":"sk-…"}), remplace la clé unique aiApiKey héritée.
   aiProviderKeys String? /// @encrypted
+  /// Clés des services de recherche web de l'org (JSON {"brave":"…"}), cf. services/ai/web/orgWebSearch.ts.
+  webSearchKeys  String? /// @encrypted
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -371,6 +373,7 @@ model Organization {
 
   @@index([bannedAt])
   @@map("organizations")
+  aiProviderUsage AiProviderUsage[]
 }
 
 // Organization Member
@@ -3380,4 +3383,72 @@ model ShareLinkEvent {
 
   @@index([linkId, createdAt])
   @@map("share_link_events")
+}
+
+/// Consommation mensuelle d'un fournisseur IA par org, mesurée par Synco sur les appels faits avec la clé DE L'ORG
+/// (jamais une clé personnelle de membre). Affichée dans Paramètres > Synco AI (services/ai/providerAccount.ts).
+model AiProviderUsage {
+  id              String       @id @default(cuid())
+  organizationId  String
+  provider        String
+  /// Mois civil UTC, « AAAA-MM ».
+  month           String
+  requests        Int          @default(0)
+  inputTokens     BigInt       @default(0)
+  outputTokens    BigInt       @default(0)
+  reasoningTokens BigInt       @default(0)
+  updatedAt       DateTime     @updatedAt
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, provider, month])
+}
+
+// ============================================
+// Tableaux blancs personnels (Excalidraw « rapide », ouvert depuis l'accueil ou Ctrl+Maj+B)
+// Privés à (utilisateur, org), jamais partagés. Titre et scène sont des gcm1 sous la clé personnelle WK, tirée et
+// scellée par l'appareil : l'API ne lit rien. Comme la mémoire IA, aucun @relation vers User ni Organization : les
+// suppressions sont EXPLICITES (whiteboardLifecycle.ts) au départ de l'org, à la suppression du compte et de l'org.
+// `prisma db push` requis.
+// ============================================
+
+/// Clé WK d'un utilisateur dans une org, scellée pour lui (RSA-OAEP vers sa propre clé publique, contexte wb:<orgId>:<userId>).
+/// Pas d'enveloppe ECDSA (crypto post-quantique seulement) : `signature` est réservé à ML-DSA-65.
+model WhiteboardKey {
+  userId       String
+  orgId        String
+  /// version de WK, ≥ 1
+  wkVersion    Int
+  /// RSA-OAEP-SHA256, b64
+  encryptedKey String   @db.Text /// @encrypted
+  /// réservé (ML-DSA-65)
+  signature    String?  @db.Text
+  createdAt    DateTime @default(now())
+
+  @@id([userId, orgId, wkVersion])
+  @@index([orgId])
+  @@map("whiteboard_keys")
+}
+
+/// Un tableau : gcm1 sous WK, AAD wb:<orgId>:<userId>:<id>:<champ>. Déjà chiffré de bout en bout : la scène n'est pas
+/// rechiffrée au repos (elle peut peser plusieurs Mo), le titre l'est.
+model Whiteboard {
+  /// UUID v4 tiré par l'appareil (il entre dans l'AAD)
+  id         String   @id
+  userId     String
+  orgId      String
+  wkVersion  Int
+  /// gcm1 sous WK
+  title      String   @db.Text /// @encrypted
+  /// gcm1 sous WK (scène Excalidraw sérialisée, images comprises)
+  scene      String   @db.Text
+  /// taille du chiffré (octets b64), pour la liste sans charger la scène
+  sceneBytes Int
+  /// incrémentée à chaque écriture de la scène : PUT exige `expectedRevision` (409 board_changed sinon)
+  revision   Int      @default(1)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId, orgId, updatedAt])
+  @@index([orgId])
+  @@map("whiteboards")
 }

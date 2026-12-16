@@ -158,6 +158,7 @@ export function createAnthropicAdapter(opts: AnthropicAdapterOptions = {}): Prov
                         body: payload,
                         redirect: 'error',
                     });
+                    params.onResponse?.(res.headers);
                     if (res.ok && res.body) break;
                     let errorType = '';
                     try { errorType = safeErrorType(((await res.json()) as SseEvent)?.error?.type); } catch { /* corps illisible */ }

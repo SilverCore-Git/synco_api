@@ -224,6 +224,25 @@ export const DATA_CATALOG = [
         notes: ["Aucune adresse IP n'est conservée ; sans clé étrangère, le journal survit au lien le temps de sa purge (cdnMaintenance.ts)"],
     },
     {
+        id: 'content.whiteboards', ref: 83, theme: 'content',
+        label: 'Tableaux blancs personnels', purpose: "Dessiner et garder ses propres tableaux blancs, ouverts depuis l'accueil",
+        models: ['Whiteboard', 'WhiteboardKey'],
+        personal: 'pseudonymous', protection: ['e2ee', 'server_encrypted'],
+        legalBasis: 'contract', legalReviewed: false,
+        retention: { kind: 'lifetime', lifetimeOf: 'container', orgOverridable: false, summary: 'Tant que vous les gardez' },
+        earlyDeletion: ["suppression par l'utilisateur", "départ ou exclusion de l'organisation", 'suppression du compte', "suppression de l'organisation"],
+        purgeStatus: 'on_event', processors: [], export: 'ciphertext_and_metadata',
+        deletedBy: [
+            'services/membershipRevocation.ts (départ ou exclusion) : deleteWhiteboardsOf, dans la transaction de révocation',
+            'privacy/accountDeletion.ts (suppression du compte) : deleteWhiteboardsOfUser',
+            "services/aiRuntime/featurePolicyCleanup.ts (suppression de l'organisation) : deleteOrganizationWithPolicies",
+        ],
+        notes: [
+            "Titre et scène chiffrés de bout en bout sous une clé personnelle (wb:<org>:<utilisateur>), scellée pour la personne (RSA) : en clair, dates, révision et taille du chiffré",
+            "Jamais partagés entre membres ni entre organisations ; seul le titre est rechiffré au repos (la scène l'est déjà de bout en bout)",
+        ],
+    },
+    {
         id: 'content.pinnedSeen', ref: 82, theme: 'content',
         label: 'Messages épinglés déjà vus', purpose: 'Signaler les nouveaux messages épinglés',
         models: ['PinnedMessagesSeen'],

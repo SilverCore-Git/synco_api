@@ -9,6 +9,7 @@ import { makeCtx, errorTag } from '@/services/aiRuntime/conversationResult.js';
 import { removeEntriesForThread } from '@/services/aiRuntime/delegationService.js';
 import { inGuardedWrite, lockThreadRow, purgeRotationRows, requireRotationsLocked, WriteRefused } from '@/services/keyRotation/keyRotationService.js';
 import { evictFromCalls } from '@/utils/LiveKit.js';
+import { revokeBoardAccess } from '@/websocket/board/boardEvents.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import type { Thread } from '@/types/types.js';
 import { deleteIndexForThread } from './searchIndexCleanup.js';
@@ -223,6 +224,7 @@ export async function removeThreadMembers(userId: string, threadId: string, user
         invalidateUserPermissions(id);
         io.in(`user:${id}`).socketsLeave(`thread:${threadId}`);
     }
+    void revokeBoardAccess(userIds);
     const response = parsePrismaThread(thread);
     const orgIdToEmit = await threadOrgId(thread);
     if (orgIdToEmit) {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { NotificationType } from '@prisma/client';
 
 export const RegisterTokenSchema = z.object({
   token: z.string().min(1, 'Token is required'),
@@ -12,11 +13,19 @@ export const ListTokensSchema = z.object({
   offset: z.coerce.number().min(0).default(0)
 });
 
+// Une query string n'est jamais un booléen : `z.boolean()` refusait `?read=false` en 400, et
+// `z.coerce.boolean()` lirait « false » comme vrai. On accepte donc le texte 'true' / 'false'.
+const QueryBoolean = z.enum(['true', 'false']).transform(v => v === 'true');
+
 export const ListNotificationsSchema = z.object({
   limit: z.coerce.number().min(1).max(100).default(20),
   offset: z.coerce.number().min(0).default(0),
-  read: z.boolean().optional(),
-  type: z.enum(['MESSAGE', 'CALL', 'MENTION', 'INVITATION', 'CUSTOM', 'MISSED_CALL', 'MISSED_MEET', 'WORKSPACE_ADDED']).optional()
+  read: QueryBoolean.optional(),
+  type: z.enum(['MESSAGE', 'CALL', 'MENTION', 'INVITATION', 'CUSTOM', 'MISSED_CALL', 'MISSED_MEET', 'WORKSPACE_ADDED']).optional(),
+  // Historique filtré par catégorie (paramètres › Notifications) : plusieurs types séparés par des virgules.
+  types: z.string().max(1000).optional()
+    .transform(v => v ? v.split(',').map(t => t.trim()).filter(Boolean) : undefined)
+    .pipe(z.array(z.enum(NotificationType)).min(1).max(50).optional())
 });
 
 export const CreateNotificationSchema = z.object({

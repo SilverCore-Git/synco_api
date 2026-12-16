@@ -8,6 +8,7 @@ import cdnTransferRoutes from './cdnTransferRoutes.js';
 import { canAccessStoredFile } from './fileAccess.js';
 import { emitFileEvent, emitFileDeleted } from './fileEvents.js';
 import { fileManager, FileNotFoundError, toFileResponse } from './FileManager.js';
+import { closeBoard } from '@/websocket/board/boardEvents.js';
 
 /**
  * Fichiers (montés sous /api/cdn). Le contenu ne transite jamais par
@@ -149,6 +150,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
         await fileManager.deleteFile(fileId);
         res.status(200).json({ message: `Fichier ${fileId} supprimé avec succès.` });
         emitFileDeleted(fileId, file.workspaceId);
+        closeBoard(fileId);
     } catch (error) {
         if (error instanceof FileNotFoundError) {
             res.status(404).json({ error: "File not found" });

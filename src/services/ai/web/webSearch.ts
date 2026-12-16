@@ -15,7 +15,7 @@ export class WebSearchError extends Error {
 /** `fetch` injectable pour les tests (aucun appel réseau réel). */
 export type HttpGet = (url: string, init: { method: 'GET' | 'POST'; headers: Record<string, string>; body?: string; signal: AbortSignal; redirect: 'error' }) => Promise<Response>;
 
-async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+export async function readCapped(res: Response, max: number): Promise<Uint8Array> {
     if (!res.body) return new Uint8Array();
     const reader = res.body.getReader();
     const parts: Uint8Array[] = [];
@@ -39,8 +39,16 @@ async function readCapped(res: Response, max: number): Promise<Uint8Array> {
     return out;
 }
 
-/** Une recherche chez le service configuré ; jamais la clé ni la requête dans un journal. */
-export async function webSearch(s: WebSearchService, body: SearchBody, get: HttpGet = fetch as unknown as HttpGet): Promise<SearchResult[]> {
+/**
+ * Une recherche chez le service configuré ; jamais la clé ni la requête dans un journal. `observe` reçoit les en-têtes
+ * de la réponse (quota restant de Brave, `webSearchAccount.ts`), même quand le service refuse la requête.
+ */
+export async function webSearch(
+    s: WebSearchService,
+    body: SearchBody,
+    get: HttpGet = fetch as unknown as HttpGet,
+    observe?: (status: number, headers: Headers) => void,
+): Promise<SearchResult[]> {
     const req = providerRequest(s, body);
     const signal = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
     let res: Response;
@@ -49,6 +57,11 @@ export async function webSearch(s: WebSearchService, body: SearchBody, get: Http
         res = await get(req.url, { method: req.method, headers: req.headers, ...(req.body !== undefined && { body: req.body }), signal, redirect: 'error' });
     } catch (e) {
         throw new WebSearchError(signal.aborted || (e as Error)?.name === 'TimeoutError' ? 'web_timeout' : 'web_provider');
+    }
+    try {
+        observe?.(res.status, res.headers);
+    } catch {
+        /* lecture du quota : jamais bloquante */
     }
     if (!res.ok) {
         console.warn(`[web] recherche refusée par le service (${s.provider}, ${res.status})`);

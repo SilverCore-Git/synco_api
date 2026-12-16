@@ -135,6 +135,7 @@ export async function readOrgSettings(userId: string, orgId: string, wanted: rea
             reasoningEffort: cfg.reasoningEffort,
             providers,
             personalProviders: { allowedKinds: cfg.personalProviders?.allowedKinds ?? null },
+            webSearch: cfg.webSearch ? { provider: cfg.webSearch.provider } : null,
             runtime: cfg.runtime
                 ? { enabled: cfg.runtime.enabled, maxDelegationDays: cfg.runtime.maxDelegationDays, toolPolicy: cfg.runtime.toolPolicy, limits: cfg.runtime.limits }
                 : { enabled: false },
