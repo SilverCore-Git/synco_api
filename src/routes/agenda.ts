@@ -37,6 +37,8 @@ const createEventSchema = z.object({
     title: z.string().min(1).max(200),
     description: z.string().max(5000).optional().nullable(),
     location: z.string().max(500).optional().nullable(),
+    // Salon (texte ou vocal) où se tient l'événement — voir CalendarEvent.threadId.
+    threadId: z.string().min(1).max(64).optional().nullable(),
     startAt: z.string().datetime(),
     endAt: z.string().datetime(),
     allDay: z.boolean().optional(),
@@ -53,6 +55,7 @@ const updateEventSchema = z.object({
     title: z.string().min(1).max(200).optional(),
     description: z.string().max(5000).optional().nullable(),
     location: z.string().max(500).optional().nullable(),
+    threadId: z.string().min(1).max(64).optional().nullable(),
     startAt: z.string().datetime().optional(),
     endAt: z.string().datetime().optional(),
     allDay: z.boolean().optional(),

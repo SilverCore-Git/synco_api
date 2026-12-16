@@ -668,6 +668,9 @@ model Thread {
   // threadsService.deleteThread (callTranscriptCleanup.ts).
   callTranscripts CallTranscript[]
 
+  // Événements d'agenda qui se tiennent dans ce salon (CalendarEvent.threadId).
+  calendarEvents CalendarEvent[] @relation("ThreadCalendarEvents")
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -2283,6 +2286,14 @@ model CalendarEvent {
   description String? @db.Text /// @encrypted
   location    String? @db.Text /// @encrypted
 
+  // Salon (texte ou vocal) où se tient l'événement, à la place ou en plus du
+  // lieu libre. Attribut de la série : les exceptions d'occurrence n'en
+  // portent pas, elles suivent la racine. Supprimer le salon délie
+  // l'événement sans le supprimer. Exposé à chaque lecteur seulement s'il a
+  // lui-même accès au salon (agendaService.resolveThreadRefs).
+  threadId String?
+  thread   Thread? @relation("ThreadCalendarEvents", fields: [threadId], references: [id], onDelete: SetNull)
+
   startAt  DateTime
   endAt    DateTime
   allDay   Boolean  @default(false)
@@ -2339,6 +2350,7 @@ model CalendarEvent {
   @@index([organizationId, startAt])
   @@index([creatorId])
   @@index([recurrenceParentId])
+  @@index([threadId])
   @@map("calendar_events")
 }
 
