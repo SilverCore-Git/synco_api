@@ -137,9 +137,21 @@ describe('isFeatureAllowed : défauts et lignes (12 §11.1, §11.2)', () => {
         expect((await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'runtime_mode', fake.now())).enabled).toBe(false);
     });
 
+    test('call_transcription (L19a) : ouverte par défaut, administrateurs compris ; fermée ou restreinte par la ligne (none, list) ; « activé » suit « autorisé »', async () => {
+        for (const u of [W.A, W.B]) expect(await isFeatureAllowed(fake.asDb(), W.O1, u, 'call_transcription')).toEqual({ allowed: true, enabled: true });
+        policyRow('call_transcription', 'list');
+        listed('call_transcription', W.B);
+        expect(await isFeatureAllowed(fake.asDb(), W.O1, W.B, 'call_transcription')).toEqual({ allowed: true, enabled: true });
+        expect(await isFeatureAllowed(fake.asDb(), W.O1, W.A, 'call_transcription')).toEqual({ allowed: false, enabled: false });
+        fake.rows('aiFeaturePolicy')[0]!.mode = 'none';
+        for (const u of [W.A, W.B]) expect((await isFeatureAllowed(fake.asDb(), W.O1, u, 'call_transcription')).allowed).toBe(false);
+        // une autre org garde le défaut ouvert
+        expect((await isFeatureAllowed(fake.asDb(), W.O2, W.A, 'call_transcription')).allowed).toBe(true);
+    });
+
     test('myFeatures : une entrée par fonctionnalité active, warningVersion pour les fonctionnalités à opt-in seulement', async () => {
         const r = await myFeatures(ctx, W.O1, W.B);
-        expect(r.map((f) => f.feature)).toEqual(['autonomous_mode', 'runtime_mode', 'tool_auto_accept', 'web_access', 'subagents', 'agent_memory', 'personal_ai_providers']);
+        expect(r.map((f) => f.feature)).toEqual(['autonomous_mode', 'runtime_mode', 'tool_auto_accept', 'web_access', 'subagents', 'agent_memory', 'personal_ai_providers', 'call_transcription']);
         expect(r.find((f) => f.feature === 'web_access')).toEqual({ feature: 'web_access', allowed: false, enabled: false, warningVersion: 1, provider: null, via: 'runtime' });
         expect(r.find((f) => f.feature === 'autonomous_mode')).toMatchObject({ allowed: false, enabled: false, warningVersion: AUTONOMY_WARNING_VERSION });
         expect(r.find((f) => f.feature === 'tool_auto_accept')?.warningVersion).toBeNull();

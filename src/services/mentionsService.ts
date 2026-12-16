@@ -114,7 +114,7 @@ export async function searchMentionsDetailed(userId: string, input: MentionSearc
     if (requestedTypes.has('file')) {
         const files = await prisma.storedFile.findMany({
             where: { orgId, workspaceId: spaceId ?? undefined },
-            select: { originalName: true, mimeType: true, id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true },
+            select: { originalName: true, mimeType: true, id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, threadId: true, taskId: true, folderId: true },
             take: CANDIDATE_TAKE * 3,
         });
         if (files.length >= CANDIDATE_TAKE * 3) saturated.add('file');
@@ -165,7 +165,7 @@ export async function searchMentionsDetailed(userId: string, input: MentionSearc
 
 /** Colonnes d'un fichier que FileCard affiche. encryptedFileKey / iv / blobId restent servis par GET /api/cdn/meta/:id (audit QA9). */
 const FILE_CARD_SELECT = {
-    id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true,
+    id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, threadId: true, taskId: true, folderId: true,
     originalName: true, mimeType: true, size: true, createdAt: true,
     _count: { select: { filePermissions: true } },
 } as const;
@@ -241,7 +241,7 @@ export async function resolveMentions(userId: string, orgId: string, items: Ment
             case 'file': {
                 const file = await prisma.storedFile.findFirst({
                     where: { id: item.id, orgId },
-                    select: { originalName: true, id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true },
+                    select: { originalName: true, id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, threadId: true, taskId: true, folderId: true },
                 });
                 if (!file || !(await canAccessStoredFile(userId, file, 'READ'))) return { ...item, ok: false as const };
                 return { ...item, ok: true as const, label: file.originalName, spaceId: file.workspaceId };

@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma.js';
 import getPermission from '@/utils/getPermission.js';
 import { isSpaceMember, requireThreadAccess } from '@/utils/access.js';
 import { getSupportRole } from '@/services/supportService.js';
+import { transcriptFoldersDeniedTo, type TranscriptAccessDb } from '@/services/callTranscripts/transcriptFolderAccess.js';
 
 /** Lire, ou supprimer (FILE_DELETE ; MESSAGE_DELETE pour une pièce jointe). */
 export type FileAction = 'READ' | 'DELETE';
@@ -12,6 +13,9 @@ export type FileScope = {
     workspaceId?: string | null;
     orgId?: string | null;
     messageId?: string | null;
+    // Fichier de salon rangé dans un dossier d'espace (transcription d'appel, L19a) : le droit du dossier ne suffit pas,
+    // il faut aussi l'accès au salon dont la clé protège le fichier.
+    threadId?: string | null;
     dmMessageId?: string | null;
     taskId?: string | null;
     folderId?: string | null;
@@ -68,7 +72,10 @@ export async function fileContainerAllows(
     userId: string,
     file: FileScope,
     perm: { isOwner: boolean },
+    transcriptDb: TranscriptAccessDb = prisma,
 ): Promise<boolean> {
+    // Dossier de transcription d'appel : participant de la transcription, propriétaire d'org compris (revue I3).
+    if (file.folderId && (await transcriptFoldersDeniedTo(transcriptDb, userId, [file.folderId])).size > 0) return false;
     if (file.dmMessageId) {
         const dm = await prisma.dMMessage.findUnique({
             where: { id: file.dmMessageId },
@@ -80,6 +87,7 @@ export async function fileContainerAllows(
         const msg = await prisma.message.findUnique({ where: { id: file.messageId }, select: { threadId: true } });
         return !!msg && (await requireThreadAccess(userId, msg.threadId)).ok;
     }
+    if (file.threadId && !(await requireThreadAccess(userId, file.threadId)).ok) return false;
     if (file.taskId) {
         const task = await prisma.task.findUnique({ where: { id: file.taskId }, select: { spaceId: true, organizationId: true } });
         if (!task || task.organizationId !== file.orgId) return false;
@@ -142,8 +150,11 @@ export type FolderScope = {
 export async function canAccessFolder(
     userId: string,
     folder: FolderScope,
-    permission: FileAction
+    permission: FileAction,
+    transcriptDb: TranscriptAccessDb = prisma,
 ): Promise<boolean> {
+    // Dossier de transcription d'appel : participant de la transcription, propriétaire d'org compris (revue I3).
+    if (folder.id && (await transcriptFoldersDeniedTo(transcriptDb, userId, [folder.id])).size > 0) return false;
     if (folder.ownerId === userId) return true;
 
     const perm = await getPermission(userId, {

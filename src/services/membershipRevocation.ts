@@ -10,6 +10,7 @@ import { deletePersonalProvidersOf } from '@/services/ai/personalProviders.js';
 import { removeEntriesForSpace, revokeDelegations } from '@/services/aiRuntime/delegationService.js';
 import { lockSpaceRow, requireRotationsLocked, type RotationReason } from '@/services/keyRotation/keyRotationService.js';
 import { evictFromCalls } from '@/utils/LiveKit.js';
+import { revokeTranscriptAccess, revokeTranscriptAccessInOrg } from '@/services/callTranscripts/callTranscriptService.js';
 import { revokeBoardAccess } from '@/websocket/board/boardEvents.js';
 import { deleteMemoryOf } from '@/services/ai/memory/memoryLifecycle.js';
 import { deleteWhiteboardsOf } from '@/services/whiteboards/whiteboardLifecycle.js';
@@ -74,6 +75,8 @@ export async function revokeSpaceMembership(spaceId: string, userIds: string[], 
     }
     await tx.threadKey.deleteMany({ where: { userId: { in: userIds }, thread: { workspaceId: spaceId } } });
     await tx.workspaceKey.deleteMany({ where: { userId: { in: userIds }, workspaceId: spaceId } });
+    // Transcriptions d'appel (L19a, §4.9) : ils perdent le droit sur les dossiers des salons de l'espace.
+    await revokeTranscriptAccess(tx, threads.map(t => t.id), userIds);
   }, { timeout: REVOCATION_TX_TIMEOUT_MS });
 
   // PC120 : les retirés sortent des appels en cours des salons de l'espace.
@@ -139,6 +142,8 @@ export async function revokeOrgMembership(orgId: string, orgMemberId: string, us
     }
     await tx.threadKey.deleteMany({ where: { userId, thread: inOrg } });
     await tx.workspaceKey.deleteMany({ where: { userId, workspace: { orgId } } });
+    // Transcriptions d'appel (L19a, §4.9) : il perd le droit sur les dossiers de cette org (borné par SES participations).
+    await revokeTranscriptAccessInOrg(tx, orgId, userId);
     await tx.calendarAccessGrant.updateMany({
       where: {
         organizationId: orgId,

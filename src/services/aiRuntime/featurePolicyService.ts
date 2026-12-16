@@ -72,6 +72,7 @@ async function enabledCountOf(db: PolicyReadDb, ctx: ServiceCtx, orgId: string, 
             return db.aiRuntimeDelegation.count({ where: { orgId, status: 'active', expiresAt: { gt: ctx.now } } });
         case 'subagents':
         case 'agent_memory':
+        case 'call_transcription':
             return memberCount; // sans opt-in : « activé » suit « autorisé »
         case 'personal_ai_providers':
             // Nombre de fournisseurs personnels en service (annoncé avant un retrait : leurs clés sont effacées, PC145).

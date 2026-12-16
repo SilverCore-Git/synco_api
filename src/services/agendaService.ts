@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma.js';
 import { Prisma } from '@prisma/client';
 import getPermission from '@/utils/getPermission.js';
 import { filterOrgMemberIds } from '@/utils/orgMembership.js';
+import { requireThreadAccess } from '@/utils/access.js';
 import { io } from '@/websocket/ws.js';
 import { createAndSendNotification } from './notificationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
@@ -96,9 +97,62 @@ export async function checkAgendaModule(orgId: string): Promise<ServiceResult<nu
     return ok(null);
 }
 
+// ─── Salon de l'événement ───────────────────────────────────────────────────
+
+/**
+ * Salon où se tient un événement, tel que le voit UN lecteur. Un invité qui
+ * n'a pas accès au salon (salon privé, espace dont il n'est pas membre) sait
+ * seulement que l'événement a lieu dans un salon : ni son nom ni son espace.
+ */
+export type EventThreadRef =
+    | { id: string; accessible: true; name: string; type: 'text' | 'vocal'; spaceId: string | null }
+    | { id: string; accessible: false };
+
+/** Résout les salons d'une liste d'événements pour `userId` (une lecture par salon distinct). */
+async function resolveThreadRefs(userId: string, threadIds: (string | null | undefined)[]): Promise<Map<string, EventThreadRef>> {
+    const ids = [...new Set(threadIds.filter((id): id is string => !!id))];
+    const refs = new Map<string, EventThreadRef>();
+    if (ids.length === 0) return refs;
+
+    const threads = await prisma.thread.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, name: true, type: true, workspaceId: true }
+    });
+    await Promise.all(threads.map(async t => {
+        const access = await requireThreadAccess(userId, t.id);
+        refs.set(t.id, access.ok
+            ? { id: t.id, accessible: true, name: t.name, type: t.type === 'vocal' ? 'vocal' : 'text', spaceId: t.workspaceId }
+            : { id: t.id, accessible: false });
+    }));
+    return refs;
+}
+
+async function threadRefFor(userId: string, threadId: string | null): Promise<EventThreadRef | null> {
+    if (!threadId) return null;
+    return (await resolveThreadRefs(userId, [threadId])).get(threadId) ?? null;
+}
+
+/**
+ * Lier un événement à un salon : le salon doit appartenir à l'org et celui
+ * qui fait le lien doit y avoir accès — sinon on pourrait sonder l'existence
+ * d'un salon privé par son id. Même message dans les deux cas.
+ */
+async function assertCanLinkThread(userId: string, orgId: string, threadId: string): Promise<ServiceResult<never> | null> {
+    const thread = await prisma.thread.findFirst({
+        where: { id: threadId, OR: [{ organizationId: orgId }, { workspace: { orgId } }] },
+        select: { id: true }
+    });
+    const access = thread ? await requireThreadAccess(userId, threadId) : null;
+    if (!access?.ok) return fail(403, "Ce salon est introuvable ou vous n'y avez pas accès.");
+    return null;
+}
+
 // ─── Lecture des occurrences ────────────────────────────────────────────────
 
-export async function listEvents(userId: string, orgId: string, targetUserId: string, from: Date, to: Date): Promise<ServiceResult<OccurrenceInstance[]>> {
+/** Occurrence telle que renvoyée au client : le salon est un attribut de la série, résolu pour le lecteur. */
+export type EventOccurrence = OccurrenceInstance & { thread: EventThreadRef | null };
+
+export async function listEvents(userId: string, orgId: string, targetUserId: string, from: Date, to: Date): Promise<ServiceResult<EventOccurrence[]>> {
     if (targetUserId !== userId) {
         const denied = await assertCanView(userId, orgId, targetUserId);
         if (denied) return denied;
@@ -148,7 +202,12 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
     const colorOf = (ev: { source: string; color: string | null; externalMappings: { connection: { color: string | null } }[] }) =>
         ev.source !== 'NATIVE' ? (ev.externalMappings[0]?.connection.color ?? ev.color) : ev.color;
 
-    const results: OccurrenceInstance[] = [];
+    // Résolu pour le DEMANDEUR (userId), pas pour l'agenda consulté : un
+    // collègue qui regarde mon agenda ne voit le nom d'un salon que s'il en
+    // est lui-même membre.
+    const threadRefs = await resolveThreadRefs(userId, roots.map(r => r.threadId));
+
+    const results: EventOccurrence[] = [];
     for (const root of roots) {
         const rootAttendees = root.attendees.map(a => ({ userId: a.userId, status: a.status }));
         const rootLike: RootEventLike = {
@@ -183,7 +242,8 @@ export async function listEvents(userId: string, orgId: string, targetUserId: st
             externalConnectionId: exc.source !== 'NATIVE' ? (exc.externalMappings[0]?.connectionId ?? null) : null
         }));
 
-        results.push(...expandOccurrences(rootLike, exceptions, from, to));
+        const thread = root.threadId ? (threadRefs.get(root.threadId) ?? null) : null;
+        results.push(...expandOccurrences(rootLike, exceptions, from, to).map(o => ({ ...o, thread })));
     }
 
     results.sort((a, b) => new Date(a.startAt).getTime() - new Date(b.startAt).getTime());
@@ -196,6 +256,7 @@ export interface CreateEventInput {
     title: string;
     description?: string | null;
     location?: string | null;
+    threadId?: string | null;
     startAt: string;
     endAt: string;
     allDay?: boolean;
@@ -215,6 +276,11 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
         if (denied) return denied;
     }
 
+    if (input.threadId) {
+        const denied = await assertCanLinkThread(userId, orgId, input.threadId);
+        if (denied) return denied;
+    }
+
     const requestedAttendeeIds = Array.from(new Set((input.attendeeIds || []).filter(id => id !== ownerId)));
     const uniqueAttendeeIds = await filterOrgMemberIds(orgId, requestedAttendeeIds);
 
@@ -223,6 +289,7 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
             title: input.title,
             description: input.description ?? null,
             location: input.location ?? null,
+            threadId: input.threadId ?? null,
             startAt: new Date(input.startAt),
             endAt: new Date(input.endAt),
             allDay: input.allDay ?? false,
@@ -260,7 +327,7 @@ export async function createEvent(userId: string, orgId: string, input: CreateEv
 
     schedulePushToExternalCalendars(event.id);
 
-    return ok(event);
+    return ok({ ...event, thread: await threadRefFor(userId, event.threadId) });
 }
 
 // Jamais awaité par les appelants : un calendrier Google connecté lent ou en
@@ -284,13 +351,14 @@ export async function getEvent(userId: string, orgId: string, eventId: string): 
 
     const reminders = await prisma.eventReminder.findMany({ where: { eventId, userId } });
 
-    return ok({ ...event, reminders });
+    return ok({ ...event, reminders, thread: await threadRefFor(userId, event.threadId) });
 }
 
 export interface UpdateEventInput {
     title?: string;
     description?: string | null;
     location?: string | null;
+    threadId?: string | null;
     startAt?: string;
     endAt?: string;
     allDay?: boolean;
@@ -312,12 +380,21 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
 
     const { attendeeIds, ...data } = input;
 
+    // Ne revalider que si le salon change : le panneau renvoie le salon à
+    // chaque sauvegarde, et un éditeur qui n'a pas accès au salon choisi par
+    // un autre doit pouvoir modifier le reste de l'événement.
+    if (data.threadId && data.threadId !== event.threadId) {
+        const deniedThread = await assertCanLinkThread(userId, orgId, data.threadId);
+        if (deniedThread) return deniedThread;
+    }
+
     const updated = await prisma.calendarEvent.update({
         where: { id: eventId },
         data: {
             ...(data.title !== undefined && { title: data.title }),
             ...(data.description !== undefined && { description: data.description }),
             ...(data.location !== undefined && { location: data.location }),
+            ...(data.threadId !== undefined && { threadId: data.threadId }),
             ...(data.startAt !== undefined && { startAt: new Date(data.startAt) }),
             ...(data.endAt !== undefined && { endAt: new Date(data.endAt) }),
             ...(data.allDay !== undefined && { allDay: data.allDay }),
@@ -366,7 +443,7 @@ export async function updateEvent(userId: string, orgId: string, eventId: string
 
     schedulePushToExternalCalendars(updated.id);
 
-    return ok(updated);
+    return ok({ ...updated, thread: await threadRefFor(userId, updated.threadId) });
 }
 
 export async function deleteEvent(userId: string, orgId: string, eventId: string): Promise<ServiceResult<{ eventId: string }>> {

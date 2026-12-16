@@ -668,6 +668,36 @@ export async function listSpaceTodoLists(userId: string, orgId: string, spaceId:
     return ok({ lists, unlistedTasks });
 }
 
+/**
+ * Listes de tâches (id, titre, espace) que l'utilisateur peut viser : celles d'un espace dont il est membre ou,
+ * sans espace précisé, les siennes (comme `listMyTasks`) et celles de tous ses espaces. Sert à l'agent pour
+ * retrouver une liste par son titre.
+ */
+export async function listTodoListRefs(userId: string, orgId: string, spaceId?: string): Promise<ServiceResult<Array<{ id: string; title: string; spaceId: string | null }>>> {
+    const select = { id: true, title: true, spaceId: true } as const;
+    if (spaceId) {
+        if (!(await canAccessTaskScope(userId, orgId, spaceId))) return fail(403, NO_SPACE_ACCESS);
+        return ok(await prisma.todoList.findMany({ where: { organizationId: orgId, spaceId }, select, orderBy: { createdAt: 'asc' }, take: 500 }));
+    }
+    const perm = await getPermission(userId, { orgId });
+    if (!perm) return fail(403, NOT_MEMBER);
+    return ok(await prisma.todoList.findMany({
+        where: {
+            organizationId: orgId,
+            OR: [
+                { assigneeId: userId },
+                { creatorId: userId },
+                { tasks: { some: { assignees: { some: { id: userId } } } } },
+                // Même règle que isSpaceMember : le propriétaire voit tous les espaces.
+                { space: perm.isOwner ? { orgId } : { orgId, membersId: { has: userId } } }
+            ]
+        },
+        select,
+        orderBy: { createdAt: 'asc' },
+        take: 500
+    }));
+}
+
 export interface CreateTodoListInput {
     title: string;
     description?: string | null;
@@ -951,7 +981,7 @@ export async function linkFileToTask(userId: string, orgId: string, taskId: stri
     if (!(await canAccessTaskScope(userId, orgId, task.spaceId))) return fail(403, NO_SPACE_ACCESS);
     const scope = await prisma.storedFile.findUnique({
         where: { id: fileId },
-        select: { id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, taskId: true, folderId: true },
+        select: { id: true, ownerId: true, orgId: true, workspaceId: true, messageId: true, dmMessageId: true, threadId: true, taskId: true, folderId: true },
     });
     if (!scope || !(await canAccessStoredFile(userId, scope, 'READ'))) return fail(403, 'Accès refusé à ce fichier.');
 

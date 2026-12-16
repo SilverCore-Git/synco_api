@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {
     createTask, createTaskInList, updateTask, deleteTask, getTask, listMyTasks, checkTodoModule,
-    listSpaceTodoLists, listMyArchivedTasks, listSpaceArchivedTasks, reorderMyTasks,
+    listSpaceTodoLists, listTodoListRefs, listMyArchivedTasks, listSpaceArchivedTasks, reorderMyTasks,
     createTodoList, updateTodoList, deleteTodoList,
     listTags, createTag, updateTag, deleteTag, linkFileToTask, unlinkFileFromTask,
 } from '../../tasksService.js';
@@ -29,6 +29,29 @@ async function resolveSpaceId(userId: string, orgId: string, wanted: string): Pr
     }
     return fail(404, `Aucun espace « ${wanted} » parmi ceux de l'utilisateur. spaceId attend l'id rendu par list_spaces `
         + `(espaces : ${spaces.map((sp) => `${sp.name} = ${sp.id}`).join(' ; ') || 'aucun'}).`);
+}
+
+/**
+ * La liste demandée : par identifiant, sinon par titre exact (casse et accents ignorés) parmi les listes de l'espace
+ * visé, ou à défaut parmi les miennes et celles de mes espaces. Le modèle passait le titre affiché (« Félix ») comme
+ * listId et recevait un « introuvable » qui l'envoyait vers spaceId, sans jamais retrouver la liste.
+ * Rien ne correspond : `null`, l'appelant construit l'erreur (avec les listes disponibles).
+ */
+async function resolveListId(
+    userId: string, orgId: string, wanted: string, spaceId?: string,
+): Promise<ServiceResult<{ id: string | null; lists: Array<{ id: string; title: string }> }>> {
+    const r = await listTodoListRefs(userId, orgId, spaceId);
+    // Refus d'accès : createTaskInList le rendra, avec le même message que la route.
+    if (!r.ok) return ok({ id: null, lists: [] });
+    const lists = r.data;
+    if (lists.some((l) => l.id === wanted)) return ok({ id: wanted, lists });
+    const named = lists.filter((l) => normName(l.title) === normName(wanted));
+    if (named.length === 1) return ok({ id: named[0]!.id, lists });
+    if (named.length > 1) {
+        return fail(409, `Plusieurs listes s'appellent « ${wanted} » : ${named.map((l) => l.id).join(', ')}. `
+            + "Demande à l'utilisateur laquelle (ask_question) puis passe son id comme listId.");
+    }
+    return ok({ id: null, lists });
 }
 
 /** Plafond de lecture des outils de liste : au-delà, le résultat est tronqué et signalé (`truncated`). */
@@ -76,7 +99,7 @@ const createTaskParams = z.object({
     title: z.string().min(1).max(200),
     description: z.string().max(5000).optional(),
     spaceId: z.string().min(1).max(200).optional().describe("Espace (projet) où créer la tâche : l'id rendu par list_spaces (le nom exact est accepté s'il est unique)."),
-    listId: id.optional().describe("Liste de tâches d'un espace (list_task_lists), jamais un identifiant d'espace."),
+    listId: id.optional().describe("Liste de tâches (list_task_lists) : son id, ou son titre exact s'il est unique ; jamais un identifiant d'espace."),
     parentId: id.optional(),
     tagIds: z.array(id).max(20).optional(),
 });
@@ -91,8 +114,9 @@ const updateTaskParams = z.object({
 });
 const completeTaskParams = z.object({ taskId: id });
 const deleteTaskParams = z.object({ taskId: id });
-const listTaskListsParams = z.object({ spaceId: id.optional() });
-const listArchivedParams = z.object({ spaceId: id.optional(), limit: z.number().int().min(1).max(200).optional() });
+const spaceRef = z.string().min(1).max(200).describe("Espace : l'id rendu par list_spaces (le nom exact est accepté s'il est unique).");
+const listTaskListsParams = z.object({ spaceId: spaceRef.optional() });
+const listArchivedParams = z.object({ spaceId: spaceRef.optional(), limit: z.number().int().min(1).max(200).optional() });
 const reorderParams = z.object({ order: z.array(id).min(1).max(500) });
 const createListParams = z.object({
     title: z.string().min(1).max(200),
@@ -139,11 +163,14 @@ export const tasksTools: ToolSpec[] = [
                 spaceId = resolved.data;
             }
             if (!a.listId) return createTask(userId, orgId, spaceId ? { ...input, spaceId } : input);
-            const r = await createTaskInList(userId, orgId, a.listId, spaceId ? { ...input, spaceId } : input);
-            // Erreur que le modèle peut corriger seul : il passait souvent l'identifiant d'un espace comme listId.
+            const list = await resolveListId(userId, orgId, a.listId, spaceId);
+            if (!list.ok) return list;
+            // Pas trouvée dans le périmètre : on laisse createTaskInList trancher (id d'une liste ailleurs, accès…).
+            const r = await createTaskInList(userId, orgId, list.data.id ?? a.listId, spaceId ? { ...input, spaceId } : input);
             if (!r.ok && r.status === 404) {
-                return fail(404, "Liste introuvable : listId désigne une liste de tâches (list_task_lists), pas un espace. "
-                    + "Pour créer la tâche dans un espace, passe spaceId (list_spaces) sans listId.");
+                const available = list.data.lists.slice(0, 50).map((l) => `${l.title} = ${l.id}`).join(' ; ') || 'aucune';
+                return fail(404, `Aucune liste « ${a.listId} »${spaceId ? ' dans cet espace' : ''}. listId attend l'id (ou le titre exact) `
+                    + `d'une liste rendue par list_task_lists (listes : ${available}). Un identifiant d'espace va dans spaceId, sans listId.`);
             }
             return r;
         }),
@@ -245,8 +272,12 @@ export const tasksTools: ToolSpec[] = [
         parameters: listTaskListsParams,
         category: 'server',
         mutating: false,
-        execute: run(listTaskListsParams, async ({ orgId, userId }, a) =>
-            capLists(a.spaceId ? await listSpaceTodoLists(userId, orgId, a.spaceId, READ_CAP + 1) : await listMyTasks(userId, orgId, READ_CAP + 1))),
+        execute: run(listTaskListsParams, async ({ orgId, userId }, a) => {
+            if (!a.spaceId) return capLists(await listMyTasks(userId, orgId, READ_CAP + 1));
+            const space = await resolveSpaceId(userId, orgId, a.spaceId);
+            if (!space.ok) return space;
+            return capLists(await listSpaceTodoLists(userId, orgId, space.data, READ_CAP + 1));
+        }),
     },
     {
         name: 'list_archived_tasks',
@@ -264,7 +295,13 @@ export const tasksTools: ToolSpec[] = [
         mutating: false,
         execute: run(listArchivedParams, async ({ orgId, userId }, a) => {
             const limit = a.limit ?? 50;
-            const res = a.spaceId ? await listSpaceArchivedTasks(userId, orgId, a.spaceId, limit + 1) : await listMyArchivedTasks(userId, orgId, limit + 1);
+            let spaceId: string | undefined;
+            if (a.spaceId) {
+                const space = await resolveSpaceId(userId, orgId, a.spaceId);
+                if (!space.ok) return space;
+                spaceId = space.data;
+            }
+            const res = spaceId ? await listSpaceArchivedTasks(userId, orgId, spaceId, limit + 1) : await listMyArchivedTasks(userId, orgId, limit + 1);
             if (!res.ok) return res;
             const all: unknown[] = res.data.archivedTasks;
             return ok({ archivedTasks: all.slice(0, limit), truncated: all.length > limit });

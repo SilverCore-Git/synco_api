@@ -242,6 +242,43 @@ export const DATA_CATALOG = [
             "Jamais partagés entre membres ni entre organisations ; seul le titre est rechiffré au repos (la scène l'est déjà de bout en bout)",
         ],
     },
+    // Refs 84-85 : transcription des appels vocaux (vibe/features/CALL_TRANSCRIPTION_FEATURE.md, L19a).
+    {
+        id: 'content.callTranscripts', ref: 84, theme: 'content',
+        label: "Transcriptions d'appels vocaux (état et participants)", purpose: "Savoir qui transcrit sa voix pendant un appel, recueillir l'accord de chacun et donner accès au dossier final à ses seuls participants",
+        models: ['CallTranscript', 'CallTranscriptParticipant'],
+        personal: 'pseudonymous', protection: ['clear'],
+        legalBasis: 'consent', legalReviewed: false,
+        retention: { kind: 'lifetime', lifetimeOf: 'container', orgOverridable: false, summary: "Tant que le salon existe ; le dossier de transcription reste jusqu'à sa suppression par un participant ou la suppression du salon" },
+        earlyDeletion: ['suppression du salon (lignes, fichiers et dossier de transcription)', "suppression d'un dossier de transcription par un participant", 'suppression du compte'],
+        purgeStatus: 'on_event', processors: [], export: 'metadata',
+        deletedBy: [
+            'services/threadsService.ts, categoriesService.ts, spacesService.ts : deleteTranscriptDataOfThreads (fichiers, blobs et dossier) avant la suppression du salon ; les lignes partent en cascade',
+            'privacy/accountDeletion.ts (suppression du compte) : lignes de participant de la personne',
+        ],
+        notes: [
+            "Aucun audio, nulle part : chacun transcrit sa propre voix sur son appareil, seul le texte chiffré de bout en bout (clé dérivée de la clé du salon) quitte l'appareil",
+            "Accord explicite de chaque personne, valable pour un appel ; le refus ou l'absence de réponse n'empêchent pas d'être présent ni d'avoir accès au dossier",
+            "Pas de durée de conservation bornée pour le dossier final (jusqu'à suppression par un participant ou du salon) : à inscrire tel quel au registre [À VALIDER PAR UN JURISTE]",
+            "Le nom du dossier (salon, date, horaires) est chiffré au repos mais lisible par Synco ; les fichiers sont chiffrés de bout en bout",
+        ],
+    },
+    {
+        id: 'content.callTranscriptSegments', ref: 85, theme: 'content',
+        label: "Phrases chiffrées d'une transcription en cours", purpose: "Relayer les phrases aux personnes qui arrivent en cours d'appel et permettre d'écrire le dossier final à la fin",
+        models: ['CallTranscriptSegment'],
+        personal: 'pseudonymous', protection: ['e2ee'],
+        legalBasis: 'consent', legalReviewed: false,
+        retention: {
+            kind: 'fixed', days: 30, orgOverridable: false,
+            anchor: { model: 'CallTranscriptSegment', field: 'createdAt' },
+            summary: "Supprimées dès que le dossier final est écrit ; 30 jours au plus si personne ne le finalise",
+        },
+        earlyDeletion: ['finalisation de la transcription (dossier écrit)', 'suppression du salon', 'suppression du compte'],
+        purgeJob: 'callTranscript.segments', purgeStatus: 'running', processors: ['livekit'], export: 'none',
+        deletedBy: ['privacy/accountDeletion.ts (suppression du compte) : phrases de la personne'],
+        notes: ['Chaque phrase est un message AES-256-GCM que le serveur ne peut pas ouvrir ; en clair : transcription, orateur, numéro d\'ordre, version de clé, date. Les brouillons ne sont jamais stockés ; ils transitent chiffrés par le canal de données LiveKit'],
+    },
     {
         id: 'content.pinnedSeen', ref: 82, theme: 'content',
         label: 'Messages épinglés déjà vus', purpose: 'Signaler les nouveaux messages épinglés',

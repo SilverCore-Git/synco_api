@@ -8,6 +8,8 @@ export const ACTIVE_FEATURES = [
     'autonomous_mode', 'runtime_mode', 'tool_auto_accept', 'web_access',
     // L17-model+byok (PC146) : fermées par défaut, sans opt-in (« activé » suit « autorisé »)
     'subagents', 'agent_memory', 'personal_ai_providers',
+    // L19a : transcription des appels vocaux, fermée par défaut (conception CALL_TRANSCRIPTION_FEATURE.md §4.11)
+    'call_transcription',
 ] as const;
 
 /** Réservées (PC42) : ni écran ni écriture, `PUT` → `409 feature_reserved`. */

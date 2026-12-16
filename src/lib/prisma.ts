@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { fieldEncryptionExtension } from 'prisma-field-encryption';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
+import { aiSessionEventsExtension } from './aiSessionEvents.js';
 
 const connectionString = process.env.DATABASE_URL;
 
@@ -19,7 +20,7 @@ const globalClient = new PrismaClient({ adapter });
 
 export const prisma = globalClient.$extends(
   fieldEncryptionExtension()
-)
+).$extends(aiSessionEventsExtension)
 
 pool.on('error', (err: any) => {
     console.error('Unexpected error on idle client', err);
