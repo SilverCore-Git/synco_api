@@ -12,6 +12,7 @@ mock.module('@/websocket/ws.js', () => ({
 
 const { prisma } = await import('../../lib/prisma.js');
 const { getAgendaStats, getAiStats, getMessageStats, getOverviewStats, getWhiteboardStats } = await import('./moduleStatsService.js');
+const { getToolSpec } = await import('../ai/toolRegistry.js');
 
 const RUN = `mst${Date.now().toString(36)}`;
 const OWNER = `${RUN}-owner`, ALICE = `${RUN}-alice`, STRANGER = `${RUN}-stranger`;
@@ -96,5 +97,38 @@ describe('statistiques par module (base locale)', () => {
             const r = await get(STRANGER, ORG, org, query);
             expect(r.ok).toBe(false);
         }
+    });
+});
+
+describe('outil get_stats de Synco AI (base locale)', () => {
+    const call = (userId: string, args: unknown) => getToolSpec('get_stats')!.execute!({ orgId: ORG, userId, args });
+    const status = (r: Awaited<ReturnType<typeof call>>) => (r.ok ? 0 : r.status);
+
+    test('module éteint : refusé comme sur la page', async () => {
+        await prisma.organization.update({ where: { id: ORG }, data: { activeModules: {} } });
+        expect(status(await call(OWNER, { kind: 'agenda' }))).toBe(403);
+        expect(status(await call(OWNER, { kind: 'ai' }))).toBe(403);
+    });
+
+    test('propriétaire : chaque page lue, le kind rappelé dans le résultat', async () => {
+        await prisma.organization.update({ where: { id: ORG }, data: { activeModules: { agenda: true, ai: true, whiteboard: true } } });
+        const scopes = await call(OWNER, { kind: 'scopes' });
+        if (!scopes.ok) throw new Error(scopes.error);
+        expect(scopes.data.org).toBe(true);
+        expect(scopes.data.spaces.map((s: { id: string }) => s.id)).toContain(SPACE);
+        for (const kind of ['overview', 'messages', 'agenda', 'ai', 'whiteboards']) {
+            const r = await call(OWNER, { kind, from: query.from, to: query.to, timezone: 'UTC' });
+            if (!r.ok) throw new Error(`${kind} : ${r.error}`);
+            expect(r.data.kind).toBe(kind);
+        }
+        const messages = await call(OWNER, { kind: 'messages', spaceId: SPACE, from: query.from });
+        expect(messages.ok && messages.data.kpis.messages).toBe(2);
+    });
+
+    test('hors de l’organisation : rien n’est rendu', async () => {
+        for (const kind of ['scopes', 'overview', 'messages', 'agenda', 'ai', 'whiteboards']) {
+            expect(status(await call(STRANGER, { kind })), kind).toBe(403);
+        }
+        expect(status(await call(STRANGER, { kind: 'messages', spaceId: SPACE }))).toBe(403);
     });
 });

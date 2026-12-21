@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
     createSpaceMeta, updateSpaceMeta, getSpace, removeSpaceMembers, leaveSpace, deleteSpace, ensureSpaceInOrg,
 } from '../../spacesService.js';
-import { getStats } from '../../statsService.js';
+import { getStats, STATS_KINDS } from '../../statsService.js';
 import { ok, type ServiceResult } from '../serviceResult.js';
 import { listSpaces } from '../../orgInfoService.js';
 import type { ToolSpec } from '../toolSpec.js';
@@ -205,22 +205,31 @@ export const spacesTools: ToolSpec[] = [
         domain: 'spaces',
         risk: 'R0',
         defaultPolicy: 'auto',
-        keywords: ['statistiques', 'stats', 'activité', 'tâches', 'fichiers', 'volume', 'analytics'],
+        keywords: [
+            'statistiques', 'stats', 'activité', 'tâches', 'fichiers', 'messages', 'agenda', 'événements', 'réunions',
+            'tableaux blancs', 'consommation', 'jetons', 'membres actifs', 'volume', 'tendance', 'analytics', 'usage', 'tokens',
+        ],
         core: false,
         runtime: 'yes',
-        description: "Statistiques d'activité des tâches ou des fichiers, pour toute l'organisation ou pour un espace (30 derniers jours par défaut). Le détail par membre dépend des droits de l'utilisateur.",
+        description: [
+            "Statistiques de Paramètres › Statistiques, avec les droits de l'utilisateur : celles de l'organisation demandent la permission « statistiques de l'organisation », celles d'un espace la permission « statistiques de l'espace » ; le détail des autres membres n'est rendu qu'à qui le voit dans l'app.",
+            "kind : `scopes` (portées que l'utilisateur peut consulter : à appeler d'abord en cas de doute), `overview` (membres actifs, espaces les plus actifs), `tasks`, `files`, `messages`, `agenda`, `ai` (consommation Synco AI : requêtes, jetons, conversations) et `whiteboards` ; `ai` et `whiteboards` n'existent qu'à l'échelle de l'organisation.",
+            "Période : 30 derniers jours par défaut, deux ans au plus ; `previous` compare à la période précédente de même durée. Un refus (permission, module désactivé) se rapporte tel quel à l'utilisateur, sans chercher à le contourner.",
+        ].join(' '),
         parameters: z.object({
-            scope: z.enum(['org', 'space']),
+            kind: z.enum(STATS_KINDS),
+            scope: z.enum(['org', 'space']).optional().describe("Absent : l'organisation, ou l'espace si spaceId est donné."),
             spaceId: id.optional(),
-            kind: z.enum(['tasks', 'files']),
             from: z.iso.datetime().optional(),
             to: z.iso.datetime().optional(),
+            timezone: z.string().max(64).optional().describe('Fuseau IANA des tranches, Europe/Paris par défaut.'),
+            memberIds: z.array(id).min(1).max(100).optional().describe('Restreindre à ces membres.'),
         }),
         category: 'server',
         mutating: false,
         execute: async ({ orgId, userId, args }) => {
             const result = await getStats(userId, orgId, args);
-            return result.ok ? ok(truncateStats(result.data)) : result;
+            return result.ok ? ok(args.kind === 'scopes' ? result.data : truncateStats(result.data)) : result;
         },
     },
 ];
