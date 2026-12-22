@@ -182,7 +182,7 @@ export const tasksTools: ToolSpec[] = [
                 + `listId attend l'id (ou le titre exact) d'une liste rendue par list_task_lists (listes : ${available()}). `
                 + "Un identifiant d'espace va dans spaceId, sans listId.");
             // L'id de la liste passé aussi comme parentId : le 404 « tâche parente » se lisait comme une liste introuvable.
-            if (a.parentId && (a.parentId === a.listId || a.parentId === list.data.id)) {
+            if (a.parentId && list.data.id !== null && a.parentId === list.data.id) {
                 return fail(400, `parentId « ${a.parentId} » est l'identifiant d'une liste, pas d'une tâche. Pour une tâche de `
                     + 'premier niveau dans cette liste, omets parentId ; pour une sous-tâche, parentId est l\'id de la tâche parente.');
             }

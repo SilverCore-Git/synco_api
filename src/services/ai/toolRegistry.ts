@@ -13,6 +13,7 @@ import { searchTools } from './tools/search.js';
 import { webTools } from './tools/web.js';
 import { agentTools } from './tools/agent.js';
 import { orgConfigTools } from './tools/orgConfig.js';
+import { dropPlaceholderArgs } from './toolArgs.js';
 
 export type {
     ToolCategory, ToolExecutionContext, ToolSpec, ToolDomain, ToolRisk, ToolDefaultPolicy, ToolRuntime, RuntimeToolSpec,
@@ -26,6 +27,16 @@ export type {
  * au chargement des modules, un champ Date dans un outil casse tout le serveur : utiliser
  * `z.iso.datetime()` (voir le commentaire de `tools/reports.ts`).
  */
+/**
+ * Toute exécution passe par ici (route, boucle serveur, runtime) : les champs facultatifs « de remplissage » que
+ * certains modèles envoient (`" "`, `","`, `"null"`) sont retirés avant la validation de l'outil.
+ */
+function withPlaceholderArgsDropped(spec: ToolSpec): ToolSpec {
+    const run = spec.execute;
+    if (!run) return spec;
+    return { ...spec, execute: (ctx) => run({ ...ctx, args: dropPlaceholderArgs(spec.parameters, ctx.args) }) };
+}
+
 export const toolRegistry: ToolSpec[] = [
     ...tasksTools,
     ...agendaTools,
@@ -41,7 +52,7 @@ export const toolRegistry: ToolSpec[] = [
     ...webTools,
     ...agentTools,
     ...orgConfigTools,
-];
+].map(withPlaceholderArgsDropped);
 
 /**
  * Contrôles du registre, faits au chargement (et testés) : noms uniques, aucun outil exclu (PC87), aucun outil
