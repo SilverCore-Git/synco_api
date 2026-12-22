@@ -23,6 +23,28 @@ describe('get_stats : listes tronquées', () => {
     });
 });
 
+describe('get_stats : toutes les pages de Paramètres › Statistiques', () => {
+    const params = () => getToolSpec('get_stats')!.parameters;
+
+    test('chaque page est un kind accepté, l\'ancien appel reste valide', () => {
+        for (const kind of ['scopes', 'overview', 'tasks', 'files', 'messages', 'agenda', 'ai', 'whiteboards']) {
+            expect(params().safeParse({ kind }).success, kind).toBe(true);
+        }
+        expect(params().safeParse({ scope: 'space', spaceId: 's1', kind: 'tasks', from: '2026-01-01T00:00:00Z' }).success).toBe(true);
+        expect(params().safeParse({ kind: 'messages', memberIds: ['u1'], timezone: 'Europe/Paris' }).success).toBe(true);
+        expect(params().safeParse({ kind: 'secrets' }).success).toBe(false);
+        expect(params().safeParse({ kind: 'messages', memberIds: [] }).success).toBe(false);
+    });
+
+    test('refus sans accès à la base : espace sans identifiant, page propre à l\'organisation', async () => {
+        const { getStats } = await import('../../statsService.js');
+        const status = (r: Awaited<ReturnType<typeof getStats>>) => (r.ok ? 0 : r.status);
+        expect(status(await getStats('u', 'o', { scope: 'space', kind: 'messages' }))).toBe(400);
+        expect(status(await getStats('u', 'o', { spaceId: 's', kind: 'ai' }))).toBe(400);
+        expect(status(await getStats('u', 'o', { scope: 'space', spaceId: 's', kind: 'whiteboards' }))).toBe(400);
+    });
+});
+
 // `add_thread_members` (kind `thread.add_members`, 12 §4.2 ; catalogue L14 §3.6) : outil client, RP, `ask!`.
 describe('add_thread_members', () => {
     const spec = () => getToolSpec('add_thread_members')!;
