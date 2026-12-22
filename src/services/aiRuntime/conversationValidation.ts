@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SIGNATURE_B64_MAX } from '@/validators/index.js';
 
 /**
  * Formats d'entrée de L03 (synco_ai_runtime/docs/plan/00 §3.2, 03, 04, 05 §6.2, 08, 09).
@@ -192,7 +193,8 @@ export const entryCiphertextSchema = z
     .max(256)
     .refine((v) => v.startsWith('sre1.') && B64U.test(v.slice(5)) && v.length - 5 >= 80);
 
-export const mandateSignatureSchema = z.string().min(64).max(256).regex(B64);
+/** Signature du mandat par l'identité du propriétaire : ECDSA P-256 ou ML-DSA-87 (E2EE v5). */
+export const mandateSignatureSchema = z.string().min(64).max(SIGNATURE_B64_MAX).regex(B64);
 
 /** Entrée telle que reçue : `kind` est une chaîne libre, contrôlée par `checkEntryKind`. */
 export const rawEntrySchema = z

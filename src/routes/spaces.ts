@@ -126,7 +126,7 @@ const shareKeySchema = z.object({
   })).min(1).max(500),
   // FC4 §2 : une seule clé, une seule signature pour tout le lot partagé.
   commitment: z.string().max(200).optional(),
-  signature: z.string().max(200).optional(),
+  signature: validators.signatureB64.optional(),
 }).strict();
 
 // POST /api/spaces/:spaceId/key/share - Copies de la clé pour des membres qui ne l'ont pas
@@ -707,7 +707,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
         })),
         // FC4 §2 : une ThreadKey par entrée, donc une enveloppe par entrée.
         commitment: z.string().max(200).optional(),
-        signature: z.string().max(200).optional(),
+        signature: validators.signatureB64.optional(),
         // Rotation des clés (docs/plan/14 §4.2) : version de la clé scellée, comparée à la version courante.
         keyVersion: z.number().int().positive().optional(),
       })).optional()

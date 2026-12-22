@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
+import { SIGNATURE_B64_MAX, signatureB64 } from '../validators/index.js';
 import { prisma } from '@/lib/prisma.js';
 import { io } from '@/websocket/ws.js';
 import { SUPER_ADMIN_ID } from '@/config/admin.config.js';
@@ -29,11 +30,11 @@ const router = Router();
 // Schémas
 // ---------------------------------------------------------------------------
 
-// Bornes de §5 : encryptedKey ≤ 4096, commitment/signature ≤ 200.
+// Bornes de §5 : encryptedKey ≤ 4096, commitment ≤ 200, signature ECDSA ou ML-DSA-87 (E2EE v5).
 const keyInSchema = z.object({
     encryptedKey: z.string().min(1).max(4096),
     commitment: z.string().max(200).optional(),
-    signature: z.string().max(200).optional(),
+    signature: signatureB64.optional(),
 });
 
 const staffKeyInSchema = keyInSchema.extend({
@@ -146,7 +147,7 @@ router.get('/staff-key/shares', async (req: Request, res: Response): Promise<voi
 const createStaffKeySchema = z.object({
     version: z.number().int().positive(),
     publicKey: z.string().min(1).max(20000),
-    signature: z.string().min(1).max(2000),
+    signature: z.string().min(1).max(SIGNATURE_B64_MAX),
     shares: z.array(z.object({
         userId: z.string().min(1).max(64),
         encryptedPrivateKey: z.string().min(1).max(16384),

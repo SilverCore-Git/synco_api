@@ -16,6 +16,7 @@ import {
 import { checkSwitchToRuntime, inboxTransition, pushForStatus, wakeReason } from './conversationState.js';
 import { AbortTx, err, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { z } from 'zod';
+import { SIGNATURE_B64_MAX } from '@/validators/index.js';
 import { isRuntimeModeAllowed } from './featurePolicy.js';
 import { hasRunningPlan, rejectProposedPlanOnMessage, stopLivePlans, stopRunningPlan } from './actionPlanState.js';
 
@@ -168,7 +169,7 @@ export const switchToRuntimeSchema = z
             .object({
                 encryptedKey: z.string().min(1).max(4096),
                 commitment: z.string().min(1).max(512).optional(),
-                signature: z.string().min(1).max(512).optional(),
+                signature: z.string().min(1).max(SIGNATURE_B64_MAX).optional(),
                 /** L00h (14 §8.2) : `2` = enveloppe FC4 sur `aiconv:<orgId>:<sessionId>` ; absent = ancien contexte `aiconv:<sessionId>`. */
                 envelopeCtxVersion: z.literal(2).optional(),
             })
@@ -545,7 +546,7 @@ export const upgradeEnvelopeSchema = z
     .object({
         envelopeCtxVersion: z.literal(2),
         commitment: z.string().min(1).max(512),
-        signature: z.string().min(1).max(512),
+        signature: z.string().min(1).max(SIGNATURE_B64_MAX),
     })
     .strict();
 export type UpgradeEnvelopeBody = z.infer<typeof upgradeEnvelopeSchema>;

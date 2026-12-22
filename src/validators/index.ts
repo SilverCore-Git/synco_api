@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { userProfileSchema } from '@/utils/userProfile.js';
 
+// E2EE v5 (inventaire §4.3) : bornes valables pour les deux générations de clés.
+/** Signature en base64 : ECDSA P-256 (88 caractères) ou ML-DSA-87 (6 172, la plus longue). */
+export const SIGNATURE_B64_MAX = 6200;
+export const signatureB64 = z.string().max(SIGNATURE_B64_MAX);
+/** Clé publique de signature : JWK EC P-256, ou AKP ML-DSA-87 (≈ 3 500 caractères). */
+export const publicSignKeyField = z.string().min(1).max(4000);
+
 // Organization validators
 export const createOrgSchema = z.object({
   name: z.string().min(1).max(255),
@@ -147,7 +154,7 @@ export const createThreadSchema = z.object({
   // le même secret sous un scellé RSA différent). creatorId n'est jamais lu
   // du corps de la requête : c'est toujours l'appelant authentifié.
   commitment: z.string().max(200).optional(),
-  signature: z.string().max(200).optional(),
+  signature: signatureB64.optional(),
 });
 
 export const updateThreadSchema = z.object({
@@ -194,7 +201,7 @@ export const linkPreviewQuerySchema = z.object({
 // PATCH /me/signKey seul (rotation, cas déjà couvert) n'a besoin que de la
 // clé publique.
 export const updateUserSignKeySchema = z.object({
-  publicSignKey: z.string().min(1).max(2000),
+  publicSignKey: publicSignKeyField,
   encryptedSignPrivateKey: z.string().min(1).max(2000).optional(),
   signKeyIv: z.string().min(1).max(200).optional(),
 }).strict();
@@ -297,8 +304,8 @@ export const reactionSchema = z.object({
 // ---------------------------------------------------------------------------
 
 const v4Platform = z.enum(['web', 'ios', 'android', 'desktop']);
-// Preuve de possession de l'identité : signature ECDSA P-256 (64 octets) en base64 (audit V4A1).
-const v4Proof = z.string().min(80).max(200);
+// Preuve de possession de l'identité : signature ECDSA P-256 ou ML-DSA-87 en base64 (audit V4A1).
+const v4Proof = z.string().min(80).max(SIGNATURE_B64_MAX);
 export const v4ProofSchema = z.object({ proof: v4Proof.optional() }).strict().optional();
 const v4Jwk = z.string().min(50).max(1000);      // JWK ECDH P-256 sérialisé
 const v4Envelope = z.string().min(20).max(4096);
@@ -309,8 +316,8 @@ export const v4DeviceSchema = z.object({
   name: z.string().trim().min(1).max(64),
   platform: v4Platform,
   publicKey: v4Jwk,
-  // Signature ECDSA P-256 (64 octets en base64) de la clé de signature d'identité du compte.
-  certificate: z.string().min(80).max(200),
+  // Signature (ECDSA P-256 ou ML-DSA-87, base64) de la clé de signature d'identité du compte.
+  certificate: z.string().min(80).max(SIGNATURE_B64_MAX),
   envelope: v4Envelope,
 }).strict();
 
@@ -326,7 +333,7 @@ export const v4InitSchema = z.object({
   identity: v4IdentitySchema.extend({
     // Compte neuf : clés publiques fournies. Migration : doivent égaler celles déjà stockées.
     publicKey: z.string().min(1).max(5000),
-    publicSignKey: z.string().min(1).max(2000),
+    publicSignKey: publicSignKeyField,
   }).strict(),
   recoveryEnvelope: v4Envelope.optional(),
   // Migration depuis v3 : preuve du PIN actuel (même vérificateur que /me/pin/unlock).
@@ -338,7 +345,7 @@ export const v4ResetSchema = z.object({
   device: v4DeviceSchema,
   identity: v4IdentitySchema.extend({
     publicKey: z.string().min(1).max(5000),
-    publicSignKey: z.string().min(1).max(2000),
+    publicSignKey: publicSignKeyField,
   }).strict(),
   recoveryEnvelope: v4Envelope.optional(),
 }).strict();
@@ -380,12 +387,12 @@ export const v4RotateIdentitySchema = z.object({
   transition: z.object({
     seq: z.number().int().min(0).max(10000),
     publicKey: z.string().min(1).max(5000),
-    publicSignKey: z.string().min(1).max(2000),
-    signature: z.string().min(80).max(200),
+    publicSignKey: publicSignKeyField,
+    signature: z.string().min(80).max(SIGNATURE_B64_MAX),
   }).strict(),
   identity: v4IdentitySchema,
   // Un certificat neuf (signé par la NOUVELLE identité) et une enveloppe par appareil restant.
-  devices: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope, certificate: z.string().min(80).max(200) }).strict()).min(1).max(30),
+  devices: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope, certificate: z.string().min(80).max(SIGNATURE_B64_MAX) }).strict()).min(1).max(30),
   removeDeviceIds: z.array(z.string().uuid()).max(20).optional(),
   recoveryEnvelope: v4Envelope.optional(),
   pinRecoveryEnvelope: v4Envelope.optional(),

@@ -323,7 +323,7 @@ const addThreadMembersSchema = z.object({
     userId: z.string().min(1).max(64),
     encryptedKey: z.string().min(1).max(4096),
     commitment: z.string().max(200).optional(),
-    signature: z.string().max(200).optional(),
+    signature: validators.signatureB64.optional(),
   })).max(100).optional(),
 });
 
