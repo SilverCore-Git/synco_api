@@ -128,6 +128,7 @@ const MODELS: Record<string, ModelDef> = {
     workspaceKey: { defaults: () => ({ version: 1, creatorId: null }), uniques: [['id'], ['workspaceId', 'userId', 'version']] },
     user: { defaults: () => ({ publicKey: null, publicSignKey: null, deletedAt: null, erasedAt: null }), uniques: [['id']] },
     identityTransition: { defaults: () => ({}), uniques: [['id'], ['userId', 'seq']], id: nextCuid },
+    messageKeyCertificate: { defaults: () => ({ revokedAt: null }), uniques: [['id']] },
     message: { defaults: () => ({ senderId: null }), uniques: [['id']], id: nextCuid },
     encryptedSearchIndex: { defaults: () => ({ threadId: null, userId: null }), uniques: [['id']] },
     // Purges RGPD (R1)

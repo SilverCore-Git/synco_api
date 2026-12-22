@@ -86,7 +86,7 @@ export const DATA_CATALOG = [
     {
         id: 'e2ee.identity', ref: 5, theme: 'account',
         label: 'Clés de chiffrement', purpose: 'Chiffrer de bout en bout',
-        models: ['IdentityTransition'],
+        models: ['IdentityTransition', 'MessageKeyCertificate'],
         columns: [{ model: 'User', fields: ['publicKey', 'encryptedPrivateKey', 'keyIv', 'pinSalt', 'publicSignKey', 'encryptedSignPrivateKey', 'signKeyIv', 'identityArchive'] }],
         personal: 'pseudonymous', protection: ['server_encrypted', 'e2ee'],
         legalBasis: 'contract', legalReviewed: false,
