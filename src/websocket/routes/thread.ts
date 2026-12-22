@@ -437,7 +437,8 @@ export default (io: Server, socket: Socket) => {
         context: 'home' | 'workspace' | 'dm',
         references?: RawReference[],
         transferOrigin?: TransferOriginInput,
-        plan?: unknown
+        plan?: unknown,
+        poll?: unknown
     }, callback?: (res: any) => void) => {
 
         const userId = socket.data.userId;
