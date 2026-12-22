@@ -20,6 +20,12 @@ jobs:
       - name: Installation des dépendances
         run: bun install
 
+      - name: Provenance des paquets npm
+        run: npm audit signatures
+
+      - name: Tests E2EE v5 (ML-DSA, version E2EE)
+        run: bun test tests/vectors/synco-e2ee/pq.test.ts src/utils/e2eeVersion.test.ts
+
       - name: Génération du client Prisma
         env:
           DATABASE_URL: "postgresql://user:password@localhost:5432/db"
