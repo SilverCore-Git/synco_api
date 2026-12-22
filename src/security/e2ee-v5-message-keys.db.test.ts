@@ -149,7 +149,7 @@ describe('lecture', () => {
     expect((await send(V5, 'POST', '/api/e2ee/v5/message-keys', body)).status).toBe(201);
     const res = await send(V4, 'POST', '/api/e2ee/v5/message-keys/lookup', { mkids: [mkid, 'A'.repeat(22), mkid] });
     expect(res.status).toBe(200);
-    expect((await res.json()).map((c: { mkid: string }) => c.mkid)).toEqual([mkid]);
+    expect(((await res.json()) as Array<{ mkid: string }>).map((c: { mkid: string }) => c.mkid)).toEqual([mkid]);
     expect((await send(V4, 'POST', '/api/e2ee/v5/message-keys/lookup', { mkids: ['court'] })).status).toBe(400);
     expect((await send(V4, 'GET', '/api/e2ee/v5/message-keys/court')).status).toBe(400);
     expect((await send(V4, 'GET', `/api/e2ee/v5/message-keys/${'B'.repeat(22)}`)).status).toBe(404);
