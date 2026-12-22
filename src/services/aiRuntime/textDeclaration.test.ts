@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-    checkRuntimeMessageIv, checkTextDeclarations, declarationTargetDigest, parseTextDeclaration, userDmNonceAllowed, userIvAllowed,
+    MAX_TD_LENGTH, checkRuntimeMessageIv, checkTextDeclarations, declarationTargetDigest, parseTextDeclaration, userDmNonceAllowed, userIvAllowed,
 } from './textDeclaration.js';
 
 // Vecteurs figés par L00i / L00j (copies conformes de synco_ai_runtime/docs/plan/vectors/).
@@ -55,8 +55,16 @@ describe('text-declaration.json : declarationCases (forme et condensat de cible)
         expect(parseTextDeclaration(`td1:${body}:${Buffer.alloc(63).toString('base64url')}`)).toBeNull();
         const extra = Buffer.from(json.replace('{', '{"x":1,'), 'utf8').toString('base64url');
         expect(parseTextDeclaration(`td1:${extra}:${sig}`)).toBeNull();
-        expect(parseTextDeclaration(`td1:${'A'.repeat(3000)}:${sig}`)).toBeNull();
+        expect(parseTextDeclaration(`td1:${'A'.repeat(9000)}:${sig}`)).toBeNull();
+        expect(parseTextDeclaration(`td1:${body}:${Buffer.alloc(4626).toString('base64url')}`)).toBeNull();
         expect(parseTextDeclaration(`td2:${body}:${sig}`)).toBeNull();
+    });
+    test('E2EE v5 : signature ML-DSA-87 (4 627 octets) admise, même déclaration', () => {
+        const ok = (TD.declarationCases[0] as { segment: string; targetDigestHex: string });
+        const [, body] = ok.segment.split(':');
+        const segment = `td1:${body}:${Buffer.alloc(4627, 7).toString('base64url')}`;
+        expect(segment.length).toBeLessThanOrEqual(MAX_TD_LENGTH);
+        expect(declarationTargetDigest(parseTextDeclaration(segment)!)).toBe(ok.targetDigestHex);
     });
 });
 

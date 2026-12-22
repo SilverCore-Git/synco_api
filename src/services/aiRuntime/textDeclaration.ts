@@ -7,7 +7,9 @@ import { ID_PATTERN } from './conversationValidation.js';
  * contrôles de l'API sur le format `m3` (12 §4.3). L'API ne voit que la FORME de la déclaration (cible, action,
  * empreinte salée) : elle ne vérifie aucune signature d'utilisateur (03 §12), c'est le rôle des lecteurs.
  *
- *   td = "td1:" b64u(utf8(JCS(déclaration))) ":" b64u(signature P1363, 64 octets)
+ *   td = "td1:" b64u(utf8(JCS(déclaration))) ":" b64u(signature)
+ *   signature : ECDSA P-256 P1363 (64 octets) ou, pour une identité v5, ML-DSA-87 (4 627 octets, domaine
+ *   synco-e5-text-decl, spéc E2EE v5 D29).
  *
  * Vecteurs : tests/vectors/action-plan/text-declaration.json (`apiDecisionCases`, `apiExecuteCases`) et
  * message-v3.json (`apiCases`), copies conformes de synco_ai_runtime/docs/plan/vectors/.
@@ -17,8 +19,11 @@ const TD_SEGMENT = /^td1:([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ARG_REF = /^\$([1-9][0-9]{0,2})\.(id|spaceId|threadId|peerId)$/;
-/** Longueur maximale d'un segment `td` (déclaration de quelques centaines d'octets) : borne avant tout décodage. */
-export const MAX_TD_LENGTH = 2048;
+/** Longueur maximale d'un segment `td` (déclaration de quelques centaines d'octets et signature ML-DSA-87 de 6 170
+ * caractères) : borne avant tout décodage. */
+export const MAX_TD_LENGTH = 8192;
+/** Longueurs de signature admises : ECDSA P-256 P1363, ML-DSA-87. */
+const TD_SIGNATURE_BYTES = new Set([64, 4627]);
 
 export type DeclarationKind = 'message.send' | 'message.edit';
 const TARGET_FIELDS: Record<DeclarationKind, readonly string[]> = { 'message.send': ['threadId', 'replyTo'], 'message.edit': ['messageId'] };
@@ -56,7 +61,7 @@ function readStringMap(value: unknown, allowed: readonly string[], valueOk: (v: 
 
 /**
  * Forme d'un segment `td1:` : `b64u` stricts, JSON UTF-8 dont la sérialisation JCS redonne les mêmes octets, `v = 1`,
- * champs et types de 12 §10.7, signature de 64 octets. `null` sinon (`400 invalid_body` à la décision).
+ * champs et types de 12 §10.7, signature de 64 ou 4 627 octets. `null` sinon (`400 invalid_body` à la décision).
  */
 export function parseTextDeclaration(td: string): TextDeclaration | null {
     if (td.length > MAX_TD_LENGTH) return null;
@@ -64,7 +69,7 @@ export function parseTextDeclaration(td: string): TextDeclaration | null {
     if (!m) return null;
     const body = fromB64uStrict(m[1]!);
     const sig = fromB64uStrict(m[2]!);
-    if (!body || !sig || sig.length !== 64) return null;
+    if (!body || !sig || !TD_SIGNATURE_BYTES.has(sig.length)) return null;
     let text: string;
     let value: unknown;
     try {
