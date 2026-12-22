@@ -14,6 +14,7 @@ import { threadNonceAllowed, userIvAllowed } from "@/services/aiRuntime/textDecl
 
 import { LRUCache } from 'lru-cache';
 import { deleteMessageAndIndex } from '@/services/searchIndexCleanup.js';
+import { SIGNATURE_B64_MAX } from '../../validators/index.js';
 
 // Reusable select fragment — only fetch fields needed for display
 const userSelectMinimal = {
@@ -256,7 +257,7 @@ export default (io: Server, socket: Socket) => {
             // FC4 §2 : enveloppe optionnelle (absente si le distributeur n'est
             // pas encore migré), bornée si présente.
             if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
-                || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) return;
+                || (signature !== undefined && (typeof signature !== 'string' || signature.length > SIGNATURE_B64_MAX))) return;
             // Rotation des clés (14 §4.1, §4.4, I1) : la copie partagée est celle de la version COURANTE, annoncée par le
             // distributeur (`keyVersion`, absent = ancien client : accepté seulement sur un salon jamais renouvelé) ; pendant
             // une rotation exigée, partager l'ancienne clé est une écriture refusée. Garde et écriture dans une transaction.

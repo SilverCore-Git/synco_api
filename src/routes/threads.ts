@@ -221,7 +221,7 @@ router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Pr
       return;
     }
     if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
-      || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+      || (signature !== undefined && (typeof signature !== 'string' || signature.length > validators.SIGNATURE_B64_MAX))) {
       res.status(400).json({ error: 'Enveloppe invalide.' });
       return;
     }

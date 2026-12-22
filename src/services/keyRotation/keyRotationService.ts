@@ -5,6 +5,7 @@ import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { CHAIN_PATTERN, commitPlan, currentAccess, parseKeyVersion, writeVerdict, type AccessResource } from '@/services/keyRotation/logic.js';
 import { deleteStaleIndexForThread } from '@/services/searchIndexCleanup.js';
 import { lockThreadRow } from './rowLocks.js';
+import { SIGNATURE_B64_MAX } from '../../validators/index.js';
 
 /**
  * Rotation des clés de salon et d'espace après un retrait (synco_ai_runtime/docs/plan/14 §4–§5).
@@ -426,7 +427,7 @@ export async function commitRotation(userId: string, rotationId: string, input: 
     const { commitment, signature, chain, epoch } = input;
     if (!Number.isSafeInteger(epoch)) return fail(400, 'invalid_body');
     if (typeof commitment !== 'string' || commitment.length === 0 || commitment.length > 200) return fail(400, 'invalid_body');
-    if (typeof signature !== 'string' || signature.length === 0 || signature.length > 200) return fail(400, 'invalid_body');
+    if (typeof signature !== 'string' || signature.length === 0 || signature.length > SIGNATURE_B64_MAX) return fail(400, 'invalid_body');
     if (typeof chain !== 'string' || !CHAIN_PATTERN.test(chain)) return fail(400, 'invalid_body');
 
     let committed: { kind: RotationKind; ref: string; version: number } | null = null;

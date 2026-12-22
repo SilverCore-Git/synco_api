@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma.js';
 import { Router, Request, Response } from 'express';
+import { SIGNATURE_B64_MAX } from '../validators/index.js';
 
 const router = Router({ mergeParams: true });
 
@@ -85,7 +86,7 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
         }
         // FC4 §2 : enveloppe optionnelle, bornée si présente.
         if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
-            || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+            || (signature !== undefined && (typeof signature !== 'string' || signature.length > SIGNATURE_B64_MAX))) {
             res.status(400).json({ error: 'Invalid payload' });
             return;
         }

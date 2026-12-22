@@ -39,6 +39,19 @@ describe('bornes v5', () => {
   });
 });
 
+describe('bornes écrites à la main (FC4)', () => {
+  // Les routes qui lisent `signature` sans zod (clés de MP, session IA, salons, espaces, rotation,
+  // socket) doivent garder la borne commune : plus aucune borne de 200 caractères.
+  test('aucune signature bornée à 200 caractères', () => {
+    const root = join(new URL('.', import.meta.url).pathname, '..');
+    for (const f of ['routes/dmKeys.ts', 'routes/aiSessionKey.ts', 'routes/threads.ts', 'routes/spaces.ts', 'services/keyRotation/keyRotationService.ts', 'websocket/routes/thread.ts']) {
+      const src = readFileSync(join(root, f), 'utf8');
+      expect(src).not.toMatch(/signature\.length > 200\b/);
+      expect(src).toMatch(/signature\.length > (validators\.)?SIGNATURE_B64_MAX/);
+    }
+  });
+});
+
 describe('identifiant de salon (D19)', () => {
   test('création : UUID en minuscules seulement ; messages : cuid ou UUID', async () => {
     const { clientThreadIdSchema, createMessageSchema } = await import('./index.js');

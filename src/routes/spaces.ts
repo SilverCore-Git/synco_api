@@ -232,7 +232,7 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
     // FC4 §2 : enveloppe optionnelle (absente pour un compte pas encore
     // migré), mais bornée si présente.
     if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
-      || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+      || (signature !== undefined && (typeof signature !== 'string' || signature.length > validators.SIGNATURE_B64_MAX))) {
       res.status(400).json({ error: 'Invalid payload' });
       return;
     }

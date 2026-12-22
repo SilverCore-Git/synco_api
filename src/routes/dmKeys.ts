@@ -2,6 +2,7 @@ import express, { Router, Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
 import { sharesOrgWith } from '@/websocket/routes/dm.js';
+import { SIGNATURE_B64_MAX } from '../validators/index.js';
 
 const router = Router();
 
@@ -71,7 +72,7 @@ router.post('/:peerId/key', express.json(), async (req: Request, res: Response):
     }
     // FC4 §2 : une seule clé, une seule signature pour les deux copies.
     if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
-      || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+      || (signature !== undefined && (typeof signature !== 'string' || signature.length > SIGNATURE_B64_MAX))) {
       res.status(400).json({ error: 'Invalid payload' });
       return;
     }
