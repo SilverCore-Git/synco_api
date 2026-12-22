@@ -54,6 +54,17 @@ async function resolveListId(
     return ok({ id: null, lists });
 }
 
+/** Messages de `createTaskInList` / `createTask` (tasksService) que l'outil reformule pour le modèle. */
+const LIST_NOT_FOUND = 'List not found';
+const PARENT_NOT_FOUND = 'Parent task not found';
+
+/** Tâche parente introuvable : dire que c'est parentId qui est en cause (et non la liste ou l'espace). */
+function explainParentError(r: ServiceResult<unknown>, parentId: string | undefined): ServiceResult<unknown> {
+    if (r.ok || r.status !== 404 || r.error !== PARENT_NOT_FOUND || !parentId) return r;
+    return fail(404, `parentId « ${parentId} » ne correspond à aucune tâche. Pour une tâche de premier niveau, omets parentId ; `
+        + "pour une sous-tâche, parentId est l'id d'une tâche rendue par read_tasks ou list_task_lists.");
+}
+
 /** Plafond de lecture des outils de liste : au-delà, le résultat est tronqué et signalé (`truncated`). */
 const READ_CAP = 200;
 
@@ -100,7 +111,7 @@ const createTaskParams = z.object({
     description: z.string().max(5000).optional(),
     spaceId: z.string().min(1).max(200).optional().describe("Espace (projet) où créer la tâche : l'id rendu par list_spaces (le nom exact est accepté s'il est unique)."),
     listId: id.optional().describe("Liste de tâches (list_task_lists) : son id, ou son titre exact s'il est unique ; jamais un identifiant d'espace."),
-    parentId: id.optional(),
+    parentId: id.optional().describe("Seulement pour une sous-tâche : l'id de la tâche parente (read_tasks, list_task_lists) ; jamais l'id d'une liste ou d'un espace."),
     tagIds: z.array(id).max(20).optional(),
 });
 const getTaskParams = z.object({ taskId: id });
@@ -162,17 +173,32 @@ export const tasksTools: ToolSpec[] = [
                 if (!resolved.ok) return resolved;
                 spaceId = resolved.data;
             }
-            if (!a.listId) return createTask(userId, orgId, spaceId ? { ...input, spaceId } : input);
+            const scoped = spaceId ? { ...input, spaceId } : input;
+            if (!a.listId) return explainParentError(await createTask(userId, orgId, scoped), a.parentId);
             const list = await resolveListId(userId, orgId, a.listId, spaceId);
             if (!list.ok) return list;
-            // Pas trouvée dans le périmètre : on laisse createTaskInList trancher (id d'une liste ailleurs, accès…).
-            const r = await createTaskInList(userId, orgId, list.data.id ?? a.listId, spaceId ? { ...input, spaceId } : input);
-            if (!r.ok && r.status === 404) {
-                const available = list.data.lists.slice(0, 50).map((l) => `${l.title} = ${l.id}`).join(' ; ') || 'aucune';
-                return fail(404, `Aucune liste « ${a.listId} »${spaceId ? ' dans cet espace' : ''}. listId attend l'id (ou le titre exact) `
-                    + `d'une liste rendue par list_task_lists (listes : ${available}). Un identifiant d'espace va dans spaceId, sans listId.`);
+            const available = (): string => list.data.lists.slice(0, 50).map((l) => `${l.title} = ${l.id}`).join(' ; ') || 'aucune';
+            const notFound = (): ServiceResult<unknown> => fail(404, `Aucune liste « ${a.listId} »${spaceId ? ' dans cet espace' : ''}. `
+                + `listId attend l'id (ou le titre exact) d'une liste rendue par list_task_lists (listes : ${available()}). `
+                + "Un identifiant d'espace va dans spaceId, sans listId.");
+            // L'id de la liste passé aussi comme parentId : le 404 « tâche parente » se lisait comme une liste introuvable.
+            if (a.parentId && list.data.id !== null && a.parentId === list.data.id) {
+                return fail(400, `parentId « ${a.parentId} » est l'identifiant d'une liste, pas d'une tâche. Pour une tâche de `
+                    + 'premier niveau dans cette liste, omets parentId ; pour une sous-tâche, parentId est l\'id de la tâche parente.');
             }
-            return r;
+            if (spaceId && list.data.id === null) {
+                // Pas dans l'espace demandé : la liste existe-t-elle ailleurs (perso, autre espace) ? createTaskInList
+                // y créerait la tâche en silence, hors de l'espace voulu.
+                const elsewhere = await resolveListId(userId, orgId, a.listId);
+                if (!elsewhere.ok) return elsewhere;
+                if (elsewhere.data.id === null) return notFound();
+                return fail(400, `La liste « ${a.listId} » n'est pas dans cet espace. Retire spaceId pour créer la tâche dans `
+                    + `cette liste, ou choisis une liste de l'espace (listes : ${available()}).`);
+            }
+            const r = await createTaskInList(userId, orgId, list.data.id ?? a.listId, scoped);
+            // Seule une liste introuvable devient « Aucune liste » ; les autres 404 (tâche parente…) gardent leur sens.
+            if (!r.ok && r.status === 404 && r.error === LIST_NOT_FOUND) return notFound();
+            return explainParentError(r, a.parentId);
         }),
     },
     {

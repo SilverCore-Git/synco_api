@@ -23,7 +23,7 @@ import type { FileStatsResponse, StatsScopesResponse, StatsSpaceRef, StatsTag, S
 
 export type StatsScope = { kind: 'org' } | { kind: 'space'; spaceId: string };
 
-interface StatsAccess {
+export interface StatsAccess {
     orgId: string;
     scope: StatsScope;
     perm: PermissionResult;
@@ -49,7 +49,7 @@ async function readableSpaces(userId: string, orgId: string, perm: PermissionRes
     return new Set(spaces.map(s => s.id));
 }
 
-async function resolveAccess(userId: string, orgId: string, scope: StatsScope): Promise<ServiceResult<StatsAccess>> {
+export async function resolveAccess(userId: string, orgId: string, scope: StatsScope): Promise<ServiceResult<StatsAccess>> {
     if (scope.kind === 'org') {
         const perm = await getPermission(userId, { orgId });
         if (!perm || (!perm.isOwner && !perm.permissions['ORG_STATS'])) {
@@ -107,7 +107,7 @@ export async function listStatsScopes(userId: string, orgId: string): Promise<Se
 }
 
 /** Filtre par membre : sur soi seulement, sauf avec le détail par membre. */
-function memberFilter(access: StatsAccess, userId: string, raw: string | undefined): ServiceResult<string[]> {
+export function memberFilter(access: StatsAccess, userId: string, raw: string | undefined): ServiceResult<string[]> {
     const ids = parseIdList(raw);
     if (!access.canSeeMembers && ids.some(id => id !== userId)) {
         return fail(403, "Vous n'avez pas la permission de voir les statistiques des autres membres.");
@@ -117,7 +117,7 @@ function memberFilter(access: StatsAccess, userId: string, raw: string | undefin
 
 const spaceWhere = (access: StatsAccess) => (access.scope.kind === 'space' ? { spaceId: access.scope.spaceId } : {});
 
-async function loadUsers(ids: Iterable<string>): Promise<StatsUser[]> {
+export async function loadUsers(ids: Iterable<string>): Promise<StatsUser[]> {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return [];
     const users = await prisma.user.findMany({
@@ -136,7 +136,7 @@ async function loadTags(orgId: string, ids: Iterable<string>): Promise<StatsTag[
     });
 }
 
-async function loadSpaces(orgId: string, ids: Iterable<string | null>): Promise<StatsSpaceRef[]> {
+export async function loadSpaces(orgId: string, ids: Iterable<string | null>): Promise<StatsSpaceRef[]> {
     const unique = [...new Set(ids)].filter((id): id is string => !!id);
     if (unique.length === 0) return [];
     const spaces = await prisma.workSpace.findMany({

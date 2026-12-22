@@ -240,6 +240,48 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
         expect(lists.ok && (lists.data as { lists: { id: string }[] }).lists.map((l) => l.id)).toContain(SPACE_LIST);
     });
 
+    test('espace et liste : avec et sans liste, la tâche arrive au bon endroit ; un parentId erroné n\'est jamais lu comme une liste introuvable', async () => {
+        const spaceName = (await prisma.workSpace.findUnique({ where: { id: SPACE }, select: { name: true } }))!.name;
+        const placed = (r: Awaited<ReturnType<typeof callTool>>) => r.ok
+            ? { spaceId: (r.data as { spaceId: string | null }).spaceId, todoListId: (r.data as { todoListId: string | null }).todoListId }
+            : r;
+        // Avec liste : par id, avec l'espace (id ou nom) ou sans.
+        expect(placed(await callTool('create_task', MEMBER, { title: 'a', spaceId: SPACE, listId: SPACE_LIST }))).toEqual({ spaceId: SPACE, todoListId: SPACE_LIST });
+        expect(placed(await callTool('create_task', MEMBER, { title: 'b', spaceId: spaceName, listId: SPACE_LIST }))).toEqual({ spaceId: SPACE, todoListId: SPACE_LIST });
+        expect(placed(await callTool('create_task', MEMBER, { title: 'c', listId: SPACE_LIST }))).toEqual({ spaceId: SPACE, todoListId: SPACE_LIST });
+        // Sans liste : dans l'espace, ou dans l'organisation.
+        expect(placed(await callTool('create_task', MEMBER, { title: 'd', spaceId: SPACE }))).toEqual({ spaceId: SPACE, todoListId: null });
+        expect(placed(await callTool('create_task', MEMBER, { title: 'e' }))).toEqual({ spaceId: null, todoListId: null });
+
+        // prod : liste « Félix » trouvée dans « Synco », puis son id rejeté — le 404 venait en fait de parentId.
+        const badParent = await callTool('create_task', MEMBER, { title: 'x', spaceId: SPACE, listId: SPACE_LIST, parentId: `${RUN}-nope` });
+        expect(badParent.ok).toBe(false);
+        if (!badParent.ok) { expect(badParent.status).toBe(404); expect(badParent.error).toContain('parentId'); expect(badParent.error).not.toContain('Aucune liste'); }
+        const badParentNoList = await callTool('create_task', MEMBER, { title: 'x', parentId: `${RUN}-nope` });
+        expect(!badParentNoList.ok && badParentNoList.error).toContain('parentId');
+        const listAsParent = await callTool('create_task', MEMBER, { title: 'x', spaceId: SPACE, listId: SPACE_LIST, parentId: SPACE_LIST });
+        expect(listAsParent.ok).toBe(false);
+        if (!listAsParent.ok) { expect(listAsParent.status).toBe(400); expect(listAsParent.error).toContain('parentId'); expect(listAsParent.error).not.toContain('Aucune liste'); }
+        // Sous-tâche légitime dans une liste de l'espace : toujours acceptée.
+        expect(placed(await callTool('create_task', OWNER, { title: 'sub', listId: SPACE_LIST, parentId: SPACE_TASK }))).toEqual({ spaceId: SPACE, todoListId: SPACE_LIST });
+
+        // Export du 2026-12-22 : le modèle remplit tous les champs facultatifs (« » ou « , ») ; la tâche est créée
+        // comme s'il les avait omis, sans erreur sur parentId.
+        for (const filler of [' ', ',']) {
+            const filled = await callTool('create_task', MEMBER, { title: 'faire a manger', description: 'pates au beurre', spaceId: filler, listId: filler, parentId: filler, tagIds: [] });
+            expect(placed(filled)).toEqual({ spaceId: null, todoListId: null });
+        }
+
+        // Liste hors de l'espace demandé : refus explicite, plus de tâche créée en silence hors de l'espace.
+        const outside = await callTool('create_task', OWNER, { title: 'x', spaceId: SPACE, listId: LIST });
+        expect(outside.ok).toBe(false);
+        if (!outside.ok) { expect(outside.status).toBe(400); expect(outside.error).toContain("n'est pas dans cet espace"); expect(outside.error).toContain(SPACE_LIST); }
+        // Une liste vraiment inconnue reste un 404 qui donne les listes de l'espace.
+        const unknown = await callTool('create_task', OWNER, { title: 'x', spaceId: SPACE, listId: `${RUN}-nolist` });
+        expect(unknown.ok).toBe(false);
+        if (!unknown.ok) { expect(unknown.status).toBe(404); expect(unknown.error).toContain(SPACE_LIST); }
+    });
+
     test('espace : sans TASK_CREATE dans l\'espace, liste et sous-tâche sont refusées (outil et route)', async () => {
         await prisma.spacePermission.create({ data: { spaceId: SPACE, userId: MEMBER, permission: 'TASK_CREATE', value: 'DENY' } });
         const { invalidateUserPermissions } = await import('@/utils/getPermission.js');
