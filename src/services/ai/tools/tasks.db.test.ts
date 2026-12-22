@@ -265,6 +265,13 @@ run('outils Tâches : refus identiques à ceux des routes', () => {
         // Sous-tâche légitime dans une liste de l'espace : toujours acceptée.
         expect(placed(await callTool('create_task', OWNER, { title: 'sub', listId: SPACE_LIST, parentId: SPACE_TASK }))).toEqual({ spaceId: SPACE, todoListId: SPACE_LIST });
 
+        // Export du 2026-12-22 : le modèle remplit tous les champs facultatifs (« » ou « , ») ; la tâche est créée
+        // comme s'il les avait omis, sans erreur sur parentId.
+        for (const filler of [' ', ',']) {
+            const filled = await callTool('create_task', MEMBER, { title: 'faire a manger', description: 'pates au beurre', spaceId: filler, listId: filler, parentId: filler, tagIds: [] });
+            expect(placed(filled)).toEqual({ spaceId: null, todoListId: null });
+        }
+
         // Liste hors de l'espace demandé : refus explicite, plus de tâche créée en silence hors de l'espace.
         const outside = await callTool('create_task', OWNER, { title: 'x', spaceId: SPACE, listId: LIST });
         expect(outside.ok).toBe(false);
