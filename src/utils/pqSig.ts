@@ -31,7 +31,7 @@ export function signDomain(domain: string): Uint8Array {
 }
 
 /** base64url sans remplissage, forme canonique exigée (bits de fin nuls). */
-function fromB64u(text: string): Uint8Array {
+export function fromB64u(text: string): Uint8Array {
     if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) throw new Error('base64url invalide');
     const bytes = new Uint8Array(Buffer.from(text, 'base64url'));
     if (Buffer.from(bytes).toString('base64url') !== text) throw new Error('base64url non canonique');
