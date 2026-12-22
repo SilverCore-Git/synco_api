@@ -136,8 +136,12 @@ export const createThreadSchema = z.object({
   keys: z.array(z.object({
     userId: z.string().min(1),
     encryptedKey: z.string().min(1).max(8192),
+  // Au plus 500 clés par requête : dans une organisation ou un espace plus grand, le créateur envoie les
+  // suivantes par lots sur POST /api/threads/:threadId/keys (THREAD_KEYS_BATCH_MAX, threadKeyBatchService.ts).
   })).max(500).optional(),
-  accessMembersId: z.array(z.string()).max(500).optional(),
+  // Liste d'accès d'un salon privé : de simples identifiants, envoyés en une fois même au-delà de 500 membres
+  // (orgs de 1000 membres et plus). 10 000 identifiants tiennent avec un lot de 500 clés dans le corps de 1 Mo.
+  accessMembersId: z.array(z.string().max(64)).max(10000).optional(),
   // FC4 §2 : enveloppe signée de la ThreadKey distribuée ci-dessus (une seule
   // clé, une seule signature pour tout le lot — chaque destinataire reçoit
   // le même secret sous un scellé RSA différent). creatorId n'est jamais lu
