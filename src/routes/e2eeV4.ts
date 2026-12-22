@@ -9,6 +9,7 @@ import {
 } from '@/services/e2eeV4Service.js';
 import { io } from '@/websocket/ws.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
+import { resetKeyRequestsData } from '@/services/threadKeyRequestService.js';
 import {
   PinRecoveryError, beginPinRecovery, commitPinRecovery, evaluatePinRecovery, pinRecoveryStatus, verifyPinRecovery,
 } from '@/services/pinRecoveryService.js';
@@ -302,8 +303,12 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
       return;
     }
 
+    // Salons dont la copie va disparaître : une demande de clé chacun, servie par un autre membre qui a
+    // vérifié la nouvelle clé publique (threadKeyRequestService.ts).
+    const lostThreads = (await prisma.threadKey.findMany({ where: { userId }, select: { threadId: true } })).map((k) => k.threadId);
     await prisma.$transaction([
       prisma.threadKey.deleteMany({ where: { userId } }),
+      resetKeyRequestsData(userId, lostThreads),
       prisma.userDevice.deleteMany({ where: { userId } }),
       prisma.accountRecovery.deleteMany({ where: { userId } }),
       prisma.pinRecovery.deleteMany({ where: { userId } }),

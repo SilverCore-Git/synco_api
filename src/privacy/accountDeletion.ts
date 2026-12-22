@@ -190,6 +190,7 @@ async function deleteLocalRows(db: Db, userId: string, now: Date): Promise<void>
         }
 
         await tx.threadKey.deleteMany({ where: { userId } });
+        await tx.threadKeyRequest.deleteMany({ where: { requesterId: userId } });
         // Rotation des clés (14 §9) : copies préparées supprimées ; le bail et le maillon restent, sans l'identifiant.
         await tx.e2eeKeyRotationCopy.deleteMany({ where: { userId } });
         await tx.e2eeKeyRotation.updateMany({ where: { claimedBy: userId }, data: { claimedBy: null } });

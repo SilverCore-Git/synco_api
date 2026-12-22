@@ -18,6 +18,7 @@ import { buildEmailChangedEmail } from '@/services/securityEmails.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
 import { signPeerTicket } from '@/utils/peerTicket.js';
+import { resetKeyRequestsData } from '@/services/threadKeyRequestService.js';
 
 const router = Router();
 
@@ -238,10 +239,13 @@ router.post('/me/resetE2EE', validateRequest(validators.resetE2EESchema), async 
       return;
     }
 
-    // Delete all thread keys for this user to make old messages undecipherable
-    await prisma.threadKey.deleteMany({
-      where: { userId: userId }
-    });
+    // Copies de clés de salon chiffrées pour l'ancienne clé publique : supprimées, et redemandées (une
+    // demande par salon, servie par un membre qui a vérifié la nouvelle clé : threadKeyRequestService.ts).
+    const lostThreads = (await prisma.threadKey.findMany({ where: { userId }, select: { threadId: true } })).map((k) => k.threadId);
+    await prisma.$transaction([
+      prisma.threadKey.deleteMany({ where: { userId: userId } }),
+      resetKeyRequestsData(userId, lostThreads),
+    ]);
 
     // Keep user in threads but without thread keys - they will need to be re-generated
     await prisma.user.update({
