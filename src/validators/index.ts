@@ -7,6 +7,13 @@ export const SIGNATURE_B64_MAX = 6200;
 export const signatureB64 = z.string().max(SIGNATURE_B64_MAX);
 /** Clé publique de signature : JWK EC P-256, ou AKP ML-DSA-87 (≈ 3 500 caractères). */
 export const publicSignKeyField = z.string().min(1).max(4000);
+/**
+ * E2EE v5 (D19) : identifiant de salon tiré par le client, UUID en minuscules (crypto.randomUUID), pour
+ * lier le scellé de la clé à `thread:<id>` dès la création. Les salons existants gardent leur cuid.
+ */
+export const clientThreadIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+/** Identifiant d'un salon existant : cuid (tiré par le serveur) ou UUID (tiré par le client, D19). */
+export const threadIdSchema = z.union([z.string().cuid(), clientThreadIdSchema]);
 
 // Organization validators
 export const createOrgSchema = z.object({
@@ -130,6 +137,8 @@ export const updateCategorySchema = z.object({
 
 // Thread validators
 export const createThreadSchema = z.object({
+  // Absent : identifiant tiré par le serveur (cuid), comme avant.
+  id: clientThreadIdSchema.optional(),
   name: z.string().min(1).max(255),
   type: z.enum(['text', 'vocal']),
   index: z.number().int().min(0),
@@ -169,7 +178,7 @@ export const updateThreadSchema = z.object({
 
 // Message validators
 export const createMessageSchema = z.object({
-  threadId: z.string().cuid(),
+  threadId: threadIdSchema,
   content: z.string().min(1), // Encrypted content
   nonce: z.string().min(1),
   // Rotation des clés (docs/plan/14 §4.2) : brut, validé par la garde d'écriture (400 invalid_body).

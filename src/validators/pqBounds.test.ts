@@ -38,3 +38,18 @@ describe('bornes v5', () => {
     expect(createThreadSchema.shape.signature.safeParse(MLDSA87_SIG).success).toBe(true);
   });
 });
+
+describe('identifiant de salon (D19)', () => {
+  test('création : UUID en minuscules seulement ; messages : cuid ou UUID', async () => {
+    const { clientThreadIdSchema, createMessageSchema } = await import('./index.js');
+    const uuid = '0b5e6a1c-7d2f-4c39-9e1a-3f2b8c4d5e6f';
+    expect(clientThreadIdSchema.safeParse(uuid).success).toBe(true);
+    expect(clientThreadIdSchema.safeParse(uuid.toUpperCase()).success).toBe(false);
+    expect(clientThreadIdSchema.safeParse('ckthread000000000000000000').success).toBe(false);
+    expect(createThreadSchema.safeParse({ id: 'pas-un-uuid', name: 'a', type: 'text', index: 0, categoryId: 'ckcategory00000000000000000' }).success).toBe(false);
+    for (const threadId of [uuid, 'ckthread000000000000000000']) {
+      expect(createMessageSchema.safeParse({ threadId, content: 'x', nonce: 'n' }).success).toBe(true);
+    }
+    expect(createMessageSchema.safeParse({ threadId: 'a|b', content: 'x', nonce: 'n' }).success).toBe(false);
+  });
+});
