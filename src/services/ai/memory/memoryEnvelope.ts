@@ -1,4 +1,5 @@
 import { memoryContext } from './memoryContract.js';
+import { verifyIdentitySignature } from '@/utils/identitySig.js';
 
 /**
  * Enveloppe FC4 de `MK` (15 §4.4, `vectors/memory-envelope.json`) : octets signés par l'utilisateur,
@@ -14,7 +15,7 @@ export function memoryEnvelopeBytes(orgId: string, userId: string, mkVersion: nu
 }
 
 export async function verifyMemoryEnvelope(input: {
-    /** Clé publique de signature de l'utilisateur (JWK ECDSA P-256, JSON). */
+    /** Clé publique de signature de l'utilisateur : JWK ECDSA P-256, ou AKP ML-DSA-87 (E2EE v5). */
     publicSignKey: string;
     orgId: string;
     userId: string;
@@ -22,12 +23,6 @@ export async function verifyMemoryEnvelope(input: {
     commitment: string;
     signature: string;
 }): Promise<boolean> {
-    try {
-        const key = await crypto.subtle.importKey('jwk', JSON.parse(input.publicSignKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-        const message = new TextEncoder().encode(memoryEnvelopeBytes(input.orgId, input.userId, input.mkVersion, input.commitment));
-        const signature = Uint8Array.from(Buffer.from(input.signature, 'base64'));
-        return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, signature, message);
-    } catch {
-        return false;
-    }
+    const message = new TextEncoder().encode(memoryEnvelopeBytes(input.orgId, input.userId, input.mkVersion, input.commitment));
+    return verifyIdentitySignature(input.publicSignKey, input.signature, message, 'keyEnvelope');
 }

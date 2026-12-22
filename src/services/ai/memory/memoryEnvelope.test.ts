@@ -94,3 +94,17 @@ describe('souvenirs gcm1 sous MK (AAD aimem:<org>:<utilisateur>:<entrée>:memory
     expect(memoryEntryBodySchema.safeParse({ mkVersion: 1, content: `gcm1:${'A'.repeat(4000)}`, length: 3000 }).success).toBe(false);
   });
 });
+
+describe('enveloppe de MK signée par une identité v5 (ML-DSA-87, D29)', () => {
+  test('domaine synco-e5-key-envelope exigé', async () => {
+    const { ml_dsa87 } = await import('@noble/post-quantum/ml-dsa.js');
+    const pair = ml_dsa87.keygen(new Uint8Array(32).fill(3));
+    const publicSignKey = JSON.stringify({ alg: 'ML-DSA-87', kty: 'AKP', pub: Buffer.from(pair.publicKey).toString('base64url') });
+    const message = new TextEncoder().encode(memoryEnvelopeBytes(orgId, userId, 1, vectors.memoryKey.commitment));
+    const sign = (domain: string) => Buffer.from(ml_dsa87.sign(message, pair.secretKey, { context: new TextEncoder().encode(domain) })).toString('base64');
+    const base = { publicSignKey, orgId, userId, mkVersion: 1, commitment: vectors.memoryKey.commitment };
+    expect(await verifyMemoryEnvelope({ ...base, signature: sign('synco-e5-key-envelope') })).toBe(true);
+    expect(await verifyMemoryEnvelope({ ...base, signature: sign('synco-e5-action-proof') })).toBe(false);
+    expect(await verifyMemoryEnvelope({ ...base, mkVersion: 2, signature: sign('synco-e5-key-envelope') })).toBe(false);
+  });
+});
