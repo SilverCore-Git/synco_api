@@ -104,6 +104,7 @@ model User {
   accountRecovery     AccountRecovery?
   pinRecovery         PinRecovery?
   identityTransitions IdentityTransition[]
+  messageKeyCertificates MessageKeyCertificate[]
   deviceLinkRequests  DeviceLinkRequest[]
 
   activityReports ActivityReport[] @relation("UserActivityReports")
@@ -246,6 +247,30 @@ model IdentityTransition {
 
   @@unique([userId, seq])
   @@map("identity_transitions")
+}
+
+// E2EE v5 (D26-D28) : clé de messages ML-DSA-44 d'un appareil, certifiée par l'identité ML-DSA-87
+// du compte (certificat `mkc1`). Pas de cascade sur UserDevice : la suppression d'un appareil pose
+// `revokedAt`, et les messages signés avant restent vérifiables.
+model MessageKeyCertificate {
+  /// mkid : base64url des 16 premiers octets de SHA-256(clé canonique).
+  id       String @id
+  userId   String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deviceId String
+
+  /// Clé publique ML-DSA-44, forme canonique AKP.
+  publicKey   String   @db.Text
+  issuedAt    DateTime
+  /// Signature ML-DSA-87 (base64) de l'identité sur synco-mkc1|user|appareil|mkid|clé|issuedAt.
+  certificate String   @db.Text
+  revokedAt   DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([userId, deviceId])
+  @@map("message_key_certificates")
 }
 
 model AccountRecovery {
