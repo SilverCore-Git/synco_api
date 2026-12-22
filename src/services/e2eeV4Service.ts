@@ -1,5 +1,7 @@
 import { prisma } from '@/lib/prisma.js';
 import { safeEquals } from '@/utils/safeCompare.js';
+import { canonicalDeviceKey, canonicalEncryptionKey, canonicalIdentitySignKey, v5Enabled, verifyIdentitySignature } from '@/utils/identitySig.js';
+import { SIGNATURE_B64_MAX } from '@/validators/index.js';
 import { sendEmail } from './emailService.js';
 import { buildDeviceEventEmail } from './securityEmails.js';
 import { computeLockout, sendPinLockoutAlert, FREE_ATTEMPTS, ALERT_THRESHOLD } from './pinSecurityService.js';
@@ -25,6 +27,9 @@ export function canonicalJwkString(raw: string): string | null {
  * Vérifie le certificat d'un appareil contre la clé de signature d'identité du compte. Mêmes octets
  * signés que le client (synco_app, e2eeV4.ts) : le serveur ne peut pas fabriquer de certificat, mais
  * il peut refuser d'enregistrer un appareil que l'identité n'a pas certifié.
+ *
+ * E2EE v5 (D15, D29) : une identité ML-DSA-87 certifie une clé d'appareil ML-KEM-1024 ; une identité
+ * ECDSA, une clé d'appareil EC P-256. Les deux générations ne se mélangent pas.
  */
 export async function verifyDeviceCertificate(
   identitySignPublicKey: string,
@@ -32,17 +37,11 @@ export async function verifyDeviceCertificate(
   userId: string,
   device: { id: string; platform: string; publicKey: string },
 ): Promise<boolean> {
-  try {
-    const dev = JSON.parse(device.publicKey);
-    if (dev?.kty !== 'EC' || dev.crv !== 'P-256' || typeof dev.x !== 'string' || typeof dev.y !== 'string') return false;
-    const canonical = JSON.stringify({ kty: 'EC', crv: 'P-256', x: dev.x, y: dev.y });
-    const message = new TextEncoder().encode(`synco-e4-device-cert|${userId}|${device.id}|${device.platform}|${canonical}`);
-    const key = await crypto.subtle.importKey('jwk', JSON.parse(identitySignPublicKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-    const signature = Uint8Array.from(Buffer.from(certificate, 'base64'));
-    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, signature, message);
-  } catch {
-    return false;
-  }
+  const dev = canonicalDeviceKey(device.publicKey);
+  const identity = canonicalIdentitySignKey(identitySignPublicKey);
+  if (!dev || !identity || dev.generation !== identity.generation) return false;
+  const message = new TextEncoder().encode(`synco-e4-device-cert|${userId}|${device.id}|${device.platform}|${dev.canonical}`);
+  return verifyIdentitySignature(identity.canonical, certificate, message, 'deviceCert');
 }
 
 export type PinProofResult =
@@ -116,6 +115,23 @@ export async function notifyDeviceEvent(userId: string, event: DeviceEvent, devi
 
 // --- Rotation d'identité ------------------------------------------------------
 
+/**
+ * Contrôle d'une identité fournie par le client (création, réinitialisation) : une paire v5 doit
+ * être complète (ML-KEM-1024 + ML-DSA-87) et n'est acceptée qu'une fois la P2 activée (E2EE_V5).
+ * Une paire v4 passe comme avant. Rend null si tout va bien, sinon la réponse d'erreur.
+ */
+export function checkIdentityGeneration(publicKey: string, publicSignKey: string): { status: number; body: { error: string; reason: string } } | null {
+  const enc = canonicalEncryptionKey(publicKey);
+  const sig = canonicalIdentitySignKey(publicSignKey);
+  const anyV5 = enc?.generation === 'v5' || sig?.generation === 'v5';
+  if (!anyV5) return null;
+  if (enc?.generation !== 'v5' || sig?.generation !== 'v5') {
+    return { status: 400, body: { error: "Identité incohérente : ML-KEM-1024 et ML-DSA-87 vont ensemble.", reason: 'identity_mixed' } };
+  }
+  if (!v5Enabled()) return { status: 409, body: { error: "Les identités v5 ne sont pas encore ouvertes sur ce serveur.", reason: 'v5_disabled' } };
+  return null;
+}
+
 /** JWK RSA canonique (RFC 7638 : e, kty, n) — même forme que synco_app (keyTrust, session.ts). */
 export function canonicalRsa(raw: string): string | null {
   try {
@@ -142,31 +158,29 @@ export function canonicalEc(raw: string): string | null {
 export const identityTransitionMessage = (userId: string, seq: number, oldSign: string, newPub: string, newSign: string) =>
   new TextEncoder().encode(`synco-e4-identity-transition|${userId}|${seq}|${oldSign}|${newPub}|${newSign}`);
 
-/** Signature de la transition par l'ANCIENNE clé de signature (celle que stocke encore le serveur). */
+/**
+ * Signature de la transition par l'ANCIENNE clé de signature (celle que stocke encore le serveur) :
+ * ECDSA pour une identité v4, ML-DSA-87 pour une identité v5 (D29). La nouvelle paire est d'une seule
+ * génération (RSA + ECDSA, ou ML-KEM + ML-DSA), et une identité v5 ne redescend jamais en v4.
+ */
 export async function verifyIdentityTransition(
   oldPublicSignKey: string, userId: string, seq: number, newPublicKey: string, newPublicSignKey: string, signature: string,
 ): Promise<boolean> {
-  const oldSign = canonicalEc(oldPublicSignKey);
-  const newPub = canonicalRsa(newPublicKey);
-  const newSign = canonicalEc(newPublicSignKey);
-  if (!oldSign || !newPub || !newSign) return false;
-  try {
-    const key = await crypto.subtle.importKey('jwk', JSON.parse(oldSign), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-    return await crypto.subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' }, key,
-      Uint8Array.from(Buffer.from(signature, 'base64')),
-      identityTransitionMessage(userId, seq, oldSign, newPub, newSign),
-    );
-  } catch {
-    return false;
-  }
+  const oldSign = canonicalIdentitySignKey(oldPublicSignKey);
+  const newPub = canonicalEncryptionKey(newPublicKey);
+  const newSign = canonicalIdentitySignKey(newPublicSignKey);
+  if (!oldSign || !newPub || !newSign || newPub.generation !== newSign.generation) return false;
+  if (oldSign.generation === 'v5' && newSign.generation !== 'v5') return false;
+  return verifyIdentitySignature(
+    oldSign.canonical, signature, identityTransitionMessage(userId, seq, oldSign.canonical, newPub.canonical, newSign.canonical), 'identityTransition',
+  );
 }
 
 // --- Preuve de possession de l'identité (audit 2026-10-18, V4A1) -------------
 //
 // Une session Keycloak seule ne doit pas pouvoir écraser l'état chiffré d'un compte v4 (enveloppes,
 // identité scellée, récupération, récupération par PIN, réponses de liaison) : chaque écriture
-// destructrice porte une signature ECDSA de la clé de signature d'identité, sur l'action, le corps
+// destructrice porte une signature (ECDSA, ou ML-DSA-87 en v5) de la clé de signature d'identité, sur l'action, le corps
 // exact de la requête et un ancrage (empreinte de l'identité scellée actuelle, qui change à chaque
 // rotation : une preuve ne se rejoue pas après une rotation).
 
@@ -193,14 +207,9 @@ export async function actionProofMessage(userId: string, action: ProofAction, se
 /** Vérifie la preuve contre la clé de signature et l'identité scellée ACTUELLES du compte. */
 export async function verifyActionProof(userId: string, action: ProofAction, body: Record<string, unknown> | undefined): Promise<boolean> {
   const proof = body?.proof;
-  if (typeof proof !== 'string' || proof.length > 200) return false;
+  if (typeof proof !== 'string' || proof.length > SIGNATURE_B64_MAX) return false;
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { publicSignKey: true, encryptedPrivateKey: true } });
   if (!user?.publicSignKey || !user.encryptedPrivateKey) return false;
-  try {
-    const key = await crypto.subtle.importKey('jwk', JSON.parse(user.publicSignKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-    const message = new TextEncoder().encode(await actionProofMessage(userId, action, user.encryptedPrivateKey, body ?? {}));
-    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, Uint8Array.from(Buffer.from(proof, 'base64')), message);
-  } catch {
-    return false;
-  }
+  const message = new TextEncoder().encode(await actionProofMessage(userId, action, user.encryptedPrivateKey, body ?? {}));
+  return verifyIdentitySignature(user.publicSignKey, proof, message, 'actionProof');
 }

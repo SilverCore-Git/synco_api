@@ -307,7 +307,7 @@ const v4Platform = z.enum(['web', 'ios', 'android', 'desktop']);
 // Preuve de possession de l'identité : signature ECDSA P-256 ou ML-DSA-87 en base64 (audit V4A1).
 const v4Proof = z.string().min(80).max(SIGNATURE_B64_MAX);
 export const v4ProofSchema = z.object({ proof: v4Proof.optional() }).strict().optional();
-const v4Jwk = z.string().min(50).max(1000);      // JWK ECDH P-256 sérialisé
+const v4Jwk = z.string().min(50).max(3000);      // JWK ECDH P-256, ou AKP ML-KEM-1024 (≈ 2 140 caractères, E2EE v5)
 const v4Envelope = z.string().min(20).max(4096);
 const v4Blob = z.string().min(1).max(20000);
 

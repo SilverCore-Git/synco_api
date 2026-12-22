@@ -4,9 +4,10 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import {
   LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
-  canonicalEc, canonicalJwkString, canonicalRsa, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
+  canonicalJwkString, checkIdentityGeneration, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
   verifyActionProof, verifyIdentityTransition, verifyPinProof, type ProofAction,
 } from '@/services/e2eeV4Service.js';
+import { canonicalEncryptionKey, canonicalIdentitySignKey, v5Enabled } from '@/utils/identitySig.js';
 import { io } from '@/websocket/ws.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
 import {
@@ -70,6 +71,9 @@ router.post('/init', validateRequest(validators.v4InitSchema), async (req: Reque
         return;
       }
     }
+
+    const generationError = checkIdentityGeneration(identity.publicKey, identity.publicSignKey);
+    if (generationError) { res.status(generationError.status).json(generationError.body); return; }
 
     // L'appareil doit être certifié par l'identité du compte (celle qui sera enregistrée).
     if (!(await verifyDeviceCertificate(identity.publicSignKey, device.certificate, userId, device))) {
@@ -297,6 +301,9 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
     const account = await loadAccount(userId);
     if (!isV4Account(account?.pinSalt)) { res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." }); return; }
 
+    const generationError = checkIdentityGeneration(identity.publicKey, identity.publicSignKey);
+    if (generationError) { res.status(generationError.status).json(generationError.body); return; }
+
     if (!(await verifyDeviceCertificate(identity.publicSignKey, device.certificate, userId, device))) {
       res.status(400).json({ error: "Certificat d'appareil invalide." });
       return;
@@ -361,9 +368,16 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
       pinRecoveryEnvelope?: string;
       identityArchive: string;
     };
-    const newPublicKey = canonicalRsa(transition.publicKey);
-    const newPublicSignKey = canonicalEc(transition.publicSignKey);
-    if (!newPublicKey || !newPublicSignKey) { res.status(400).json({ error: 'Clés publiques invalides.' }); return; }
+    // Nouvelle paire d'une seule génération ; une paire v5 attend l'ouverture de la P2 (E2EE_V5).
+    const newPub = canonicalEncryptionKey(transition.publicKey);
+    const newSign = canonicalIdentitySignKey(transition.publicSignKey);
+    if (!newPub || !newSign || newPub.generation !== newSign.generation) { res.status(400).json({ error: 'Clés publiques invalides.' }); return; }
+    if (newSign.generation === 'v5' && !v5Enabled()) {
+      res.status(409).json({ error: "Les identités v5 ne sont pas encore ouvertes sur ce serveur.", reason: 'v5_disabled' });
+      return;
+    }
+    const newPublicKey = newPub.canonical;
+    const newPublicSignKey = newSign.canonical;
     const toRemove = [...new Set(removeDeviceIds ?? [])];
 
     const result = await prisma.$transaction(async (tx) => {
@@ -422,7 +436,7 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
         else { await tx.pinRecovery.delete({ where: { userId } }); pinRecoveryDisabled = true; }
       }
       await tx.identityTransition.create({
-        data: { userId, seq, oldPublicSignKey: canonicalEc(account.publicSignKey) ?? account.publicSignKey, newPublicKey, newPublicSignKey, signature: transition.signature },
+        data: { userId, seq, oldPublicSignKey: canonicalIdentitySignKey(account.publicSignKey)?.canonical ?? account.publicSignKey, newPublicKey, newPublicSignKey, signature: transition.signature },
       });
       await tx.deviceLinkRequest.deleteMany({ where: { userId } });
       return { status: 200, removedNames: removed.map((d) => d.name), pinRecoveryDisabled };

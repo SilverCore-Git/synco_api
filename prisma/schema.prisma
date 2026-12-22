@@ -240,7 +240,7 @@ model IdentityTransition {
   oldPublicSignKey String @db.Text
   newPublicKey     String @db.Text
   newPublicSignKey String @db.Text
-  /// ECDSA P-256 (base64) par l'ancienne clé de signature.
+  /// Signature (base64) par l'ancienne clé de signature : ECDSA P-256, ou ML-DSA-87 (E2EE v5).
   signature        String
 
   createdAt DateTime @default(now())
