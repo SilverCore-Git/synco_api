@@ -9,6 +9,7 @@ import getPermission from '@/utils/getPermission.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { getThread, updateThread, deleteThread, addThreadMembers } from '@/services/threadsService.js';
 import { createThread } from '@/services/threadCreationService.js';
+import { distributeThreadKeyBatch, threadKeyBatchSchema } from '@/services/threadKeyBatchService.js';
 import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 
 const router = Router();
@@ -254,6 +255,33 @@ router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Pr
 
     res.status(201).json({ ok: true, count: result.count });
 
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/threads/:threadId/keys - Clés du salon au-delà des 500 portées par la création, par lots
+// (organisation ou espace de plus de 500 membres ; cf. threadKeyBatchService.ts).
+router.post('/:threadId/keys', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const parsed = threadKeyBatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Clés invalides.' });
+      return;
+    }
+    const threadId = String(req.params.threadId);
+    const result = await distributeThreadKeyBatch(req.user!.sub, threadId, parsed.data);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    // Un destinataire qui a ouvert le salon avant de recevoir sa copie réessaie (même signal que distribute-thread-keys).
+    if (result.data.count > 0) {
+      const { io } = await import('@/websocket/ws.js');
+      for (const k of parsed.data.keys) io.to(`user:${k.userId}`).emit('keys-distributed', { threadId });
+    }
+    res.status(201).json({ ok: true, ...result.data });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });
