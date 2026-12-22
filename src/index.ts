@@ -59,6 +59,7 @@ import pushActionsRouter from './routes/pushActions.js';
 import privacyTombstonesRouter from './routes/privacyTombstones.js';
 import usersRouter from './routes/users.js';
 import e2eeV4Router from './routes/e2eeV4.js';
+import e2eeV5Router from './routes/e2eeV5.js';
 import keyRotationsRouter from './routes/keyRotations.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
@@ -462,6 +463,10 @@ app.use('/api/messages', messagesRouter);
 app.use('/api/link-preview', linkPreviewLimiter, linkPreviewRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/e2ee/v4', e2eeLimiter, e2eeV4Router);
+// E2EE v5 : seule la publication d'un certificat est limitée comme la v4 ; les lectures (chargement
+// des salons) suivent la limite générale de l'API.
+app.post('/api/e2ee/v5/message-keys', e2eeLimiter);
+app.use('/api/e2ee/v5', e2eeV5Router);
 // Rotation des clés de salon et d'espace (docs/plan/14 §5.1) : limites propres à chaque route.
 app.use('/api/e2ee', keyRotationsRouter);
 app.use('/api/reactions', reactionsRouter);

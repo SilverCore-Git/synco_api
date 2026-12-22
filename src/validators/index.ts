@@ -410,3 +410,19 @@ export const v4LinkAnswerSchema = z.object({
   envelope: v4Envelope,
   proof: v4Proof.optional(),
 }).strict();
+
+// ── E2EE v5 : certificats de clé de messages (D26) ──
+const v5Mkid = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
+
+export const v5PublishMessageKeySchema = z.object({
+  deviceId: z.string().uuid(),
+  // Clé ML-DSA-44 (AKP) : 1312 octets en base64url, plus l'enveloppe JSON.
+  publicKey: z.string().min(1).max(2000),
+  issuedAt: z.number().int().nonnegative(),
+  // Signature ML-DSA-87 : 4627 octets, 6172 caractères en base64.
+  certificate: z.string().length(6172).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+}).strict();
+
+export const v5LookupMessageKeysSchema = z.object({
+  mkids: z.array(v5Mkid).min(1).max(200),
+}).strict();

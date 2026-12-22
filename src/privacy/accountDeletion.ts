@@ -231,6 +231,7 @@ async function deleteLocalRows(db: Db, userId: string, now: Date): Promise<void>
         await tx.userDevice.deleteMany({ where: { userId } });
         await tx.pinRecovery.deleteMany({ where: { userId } });
         await tx.identityTransition.deleteMany({ where: { userId } });
+        await tx.messageKeyCertificate.deleteMany({ where: { userId } });
         await tx.accountRecovery.deleteMany({ where: { userId } });
         await tx.deviceLinkRequest.deleteMany({ where: { userId } });
         await tx.userPinSecret.deleteMany({ where: { userId } });

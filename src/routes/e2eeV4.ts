@@ -262,6 +262,10 @@ router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: R
         else { await tx.pinRecovery.delete({ where: { userId } }); pinRecoveryDisabled = true; }
       }
       if (removed.length) await tx.userDevice.deleteMany({ where: { userId, id: { in: removed.map((d) => d.id) } } });
+      // Clés de messages des appareils retirés : révoquées, jamais supprimées (D28).
+      if (removed.length) {
+        await tx.messageKeyCertificate.updateMany({ where: { userId, deviceId: { in: removed.map((d) => d.id) }, revokedAt: null }, data: { revokedAt: new Date() } });
+      }
       // Les liaisons en cours portaient l'ancienne AK.
       await tx.deviceLinkRequest.deleteMany({ where: { userId } });
       return { status: 200, removedNames: removed.map((d) => d.name), pinRecoveryDisabled };
@@ -305,6 +309,8 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
     await prisma.$transaction([
       prisma.threadKey.deleteMany({ where: { userId } }),
       prisma.userDevice.deleteMany({ where: { userId } }),
+      // Nouvelle identité : les clés de messages certifiées par l'ancienne sont révoquées (D28).
+      prisma.messageKeyCertificate.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),
       prisma.accountRecovery.deleteMany({ where: { userId } }),
       prisma.pinRecovery.deleteMany({ where: { userId } }),
       prisma.deviceLinkRequest.deleteMany({ where: { userId } }),
@@ -405,6 +411,9 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
         await tx.userDevice.update({ where: { id: d.deviceId }, data: { deviceEnvelope: d.envelope, certificate: d.certificate } });
       }
       if (removed.length) await tx.userDevice.deleteMany({ where: { userId, id: { in: removed.map((d) => d.id) } } });
+      if (removed.length) {
+        await tx.messageKeyCertificate.updateMany({ where: { userId, deviceId: { in: removed.map((d) => d.id) }, revokedAt: null }, data: { revokedAt: new Date() } });
+      }
       if (hasRecovery && recoveryEnvelope) await tx.accountRecovery.update({ where: { userId }, data: { recoveryEnvelope } });
       const pin = await tx.pinRecovery.findUnique({ where: { userId }, select: { envelope: true } });
       let pinRecoveryDisabled = false;
