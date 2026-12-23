@@ -31,10 +31,22 @@ router.get('/:peerId/key', async (req: Request, res: Response): Promise<void> =>
 
     const [userOneId, userTwoId] = sortedPair(userId, peerId);
 
-    const key = await prisma.dMConversationKey.findFirst({
-      where: { userOneId, userTwoId, ownerId: userId },
-      orderBy: { version: 'desc' }
-    });
+    // `?version=n` (E2EE v5, D27) : un MP `d4` est chiffré avec la clé de version k, qui n'est plus
+    // forcément la dernière après une rotation. Sans `version` : la plus récente, comme avant.
+    const wanted = req.query.version === undefined ? undefined : Number(req.query.version);
+    if (wanted !== undefined && (!Number.isSafeInteger(wanted) || wanted < 1)) {
+      res.status(400).json({ error: 'invalid_body' });
+      return;
+    }
+
+    const key = wanted !== undefined
+      ? await prisma.dMConversationKey.findUnique({
+        where: { userOneId_userTwoId_ownerId_version: { userOneId, userTwoId, ownerId: userId, version: wanted } },
+      })
+      : await prisma.dMConversationKey.findFirst({
+        where: { userOneId, userTwoId, ownerId: userId },
+        orderBy: { version: 'desc' }
+      });
 
     if (!key) {
       res.status(404).json({ error: 'Key not found' });
