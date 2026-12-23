@@ -68,6 +68,7 @@ export const SUBJECT_COLUMNS: Readonly<Partial<Record<ModelName, Readonly<Record
     Thread: { ownerId: kept("Salon partagé de l'organisation : même règle que l'espace"), membersId: explicit, writersId: explicit },
     ThreadInvite: { creatorId: explicit },
     ThreadKey: { userId: explicit, creatorId: kept(KEY_AUTHOR), envelopeResetBy: kept("Auteur de la réinitialisation d'une enveloppe de salon (Q21) ; part avec la copie") },
+    ThreadKeyRequest: { requesterId: explicit },
     OrgKey: { userId: explicit },
     // Rotation des clés (14 §9) : sans @relation, `accountDeletion.ts` vide ou supprime ; le maillon lui-même est gardé
     // (sans lui les membres restants perdraient l'historique).
