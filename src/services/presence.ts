@@ -7,7 +7,14 @@ import { ok, fail, type ServiceResult } from "./ai/serviceResult.js";
 // rate limiter in websocket/ws.ts: a multi-instance deployment would need a
 // shared store (e.g. Redis) to track connections across processes. Not
 // applicable to this single-instance deployment (see docker-compose.yml).
-const userSockets = new Map<string, Map<string, { foreground: boolean }>>();
+//
+// `attentive` is distinct from `foreground` (which drives the visible status, with a 60 s grace on
+// mobile): it says the screen behind this socket is really being looked at right now (visible,
+// focused window, recent input on desktop/web; app in the foreground on mobile). It only decides
+// whether a push/e-mail is still needed for a conversation that socket has open. It starts false:
+// a client that never sends `presence:attention` (older build) keeps receiving every push.
+type SocketEntry = { foreground: boolean; attentive: boolean; socket: Socket };
+const userSockets = new Map<string, Map<string, SocketEntry>>();
 const offlineGraceTimers = new Map<string, NodeJS.Timeout>();
 const OFFLINE_GRACE_MS = 8_000;
 
@@ -60,7 +67,7 @@ export async function registerConnection(io: Server, socket: Socket) {
         sockets = new Map();
         userSockets.set(userId, sockets);
     }
-    sockets.set(socket.id, { foreground: true });
+    sockets.set(socket.id, { foreground: true, attentive: false, socket });
 
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { data: true } });
     const preference = ((user?.data as { lastStatus?: UserStatus })?.lastStatus) || 'online';
@@ -220,6 +227,25 @@ async function setForegroundState(io: Server, socket: Socket, foreground: boolea
     const anyForeground = Array.from(sockets!.values()).some(s => s.foreground);
     const orgRooms = orgRoomsOf(socket);
     await recomputeLiveStatus(io, userId, orgRooms, anyForeground);
+}
+
+/** `presence:attention` : ce socket est-il réellement regardé (cf. SocketEntry). Ne touche pas au statut. */
+export function setAttention(socket: Socket, attentive: boolean) {
+    const entry = userSockets.get(socket.data.userId as string)?.get(socket.id);
+    if (entry) entry.attentive = attentive;
+}
+
+/**
+ * L'utilisateur a-t-il cette conversation (room `thread:<id>` ou `dm:<a>_<b>`) ouverte sur un écran qu'il regarde ?
+ * Si oui, le message est déjà sous ses yeux : ni push mobile ni e-mail (notificationService).
+ */
+export function isWatchingRoom(userId: string, room: string): boolean {
+    const sockets = userSockets.get(userId);
+    if (!sockets) return false;
+    for (const { attentive, socket } of sockets.values()) {
+        if (attentive && socket.connected && socket.rooms.has(room)) return true;
+    }
+    return false;
 }
 
 export function setBackground(io: Server, socket: Socket) {

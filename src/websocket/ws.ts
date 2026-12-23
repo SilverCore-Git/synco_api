@@ -40,6 +40,7 @@ const LIGHT_EVENTS = new Set([
     'typing',
     'presence:foreground',
     'presence:background',
+    'presence:attention',
     'voc:get-update',
     'auth:refresh',
 ]);
