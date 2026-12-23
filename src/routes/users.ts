@@ -18,6 +18,8 @@ import { buildEmailChangedEmail } from '@/services/securityEmails.js';
 // Source unique : une seconde déclaration locale portait le même repli codé
 // en dur sans passer par IS_SUPER_ADMIN_CONFIGURED (audit QA21).
 import { signPeerTicket } from '@/utils/peerTicket.js';
+import { v5Enabled } from '@/utils/identitySig.js';
+import { V5_REQUIRED } from '@/services/e2eeV4Service.js';
 
 const router = Router();
 
@@ -131,6 +133,13 @@ router.get('/me/cancreateorg', async (req: Request, res: Response): Promise<void
     res.status(500).json({ error: 'Internal Server Error' });
   }
   
+});
+
+// D36 : une fois la v5 ouverte (E2EE_V5=on), ces routes ne créent plus d'identité RSA neuve ; la
+// création et la réinitialisation passent par /api/e2ee/v4 avec une identité v5.
+router.use(['/me/initE2EE', '/me/resetE2EE'], (_req: Request, res: Response, next) => {
+  if (v5Enabled()) { res.status(V5_REQUIRED.status).json(V5_REQUIRED.body); return; }
+  next();
 });
 
 // POST /api/users/me/initE2EE - Set E2EE keys for the first time

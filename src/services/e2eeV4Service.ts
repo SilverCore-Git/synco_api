@@ -115,16 +115,30 @@ export async function notifyDeviceEvent(userId: string, event: DeviceEvent, devi
 
 // --- Rotation d'identité ------------------------------------------------------
 
+/** Réponse commune aux routes qui créeraient une identité RSA neuve alors que la v5 est ouverte (D36). */
+export const V5_REQUIRED = {
+  status: 409,
+  body: { error: "Ce serveur crée désormais des identités E2EE v5 : mettez l'application à jour.", reason: 'v5_required' },
+} as const;
+
 /**
  * Contrôle d'une identité fournie par le client (création, réinitialisation) : une paire v5 doit
  * être complète (ML-KEM-1024 + ML-DSA-87) et n'est acceptée qu'une fois la P2 activée (E2EE_V5).
- * Une paire v4 passe comme avant. Rend null si tout va bien, sinon la réponse d'erreur.
+ * Une paire v4 passe comme avant, sauf si elle est neuve (`fresh`) alors que la v5 est ouverte (D36).
+ * Rend null si tout va bien, sinon la réponse d'erreur.
  */
-export function checkIdentityGeneration(publicKey: string, publicSignKey: string): { status: number; body: { error: string; reason: string } } | null {
+export function checkIdentityGeneration(
+  publicKey: string, publicSignKey: string, opts: { fresh?: boolean } = {},
+): { status: number; body: { error: string; reason: string } } | null {
   const enc = canonicalEncryptionKey(publicKey);
   const sig = canonicalIdentitySignKey(publicSignKey);
   const anyV5 = enc?.generation === 'v5' || sig?.generation === 'v5';
-  if (!anyV5) return null;
+  if (!anyV5) {
+    // D36 : une fois la v5 ouverte, plus aucune identité RSA neuve (création, réinitialisation).
+    // La migration v3 → v4 (mêmes clés) n'est pas une identité neuve.
+    if (opts.fresh && v5Enabled()) return V5_REQUIRED;
+    return null;
+  }
   if (enc?.generation !== 'v5' || sig?.generation !== 'v5') {
     return { status: 400, body: { error: "Identité incohérente : ML-KEM-1024 et ML-DSA-87 vont ensemble.", reason: 'identity_mixed' } };
   }

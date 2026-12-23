@@ -72,7 +72,8 @@ router.post('/init', validateRequest(validators.v4InitSchema), async (req: Reque
       }
     }
 
-    const generationError = checkIdentityGeneration(identity.publicKey, identity.publicSignKey);
+    // Compte neuf : identité neuve (v5 obligatoire une fois ouverte, D36). Migration : mêmes clés.
+    const generationError = checkIdentityGeneration(identity.publicKey, identity.publicSignKey, { fresh: !account.publicKey });
     if (generationError) { res.status(generationError.status).json(generationError.body); return; }
 
     // L'appareil doit être certifié par l'identité du compte (celle qui sera enregistrée).
@@ -299,9 +300,15 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
     const { device, identity, recoveryEnvelope } = req.body;
 
     const account = await loadAccount(userId);
-    if (!isV4Account(account?.pinSalt)) { res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." }); return; }
+    if (!account) { res.status(404).json({ error: 'Utilisateur introuvable.' }); return; }
+    // D6 : un compte v3 (ou plus ancien) qui a oublié son PIN se réinitialise ici, en v5 seulement.
+    const fromPin = !isV4Account(account.pinSalt);
+    if (fromPin && (!account.publicKey || canonicalEncryptionKey(identity.publicKey)?.generation !== 'v5')) {
+      res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." });
+      return;
+    }
 
-    const generationError = checkIdentityGeneration(identity.publicKey, identity.publicSignKey);
+    const generationError = checkIdentityGeneration(identity.publicKey, identity.publicSignKey, { fresh: true });
     if (generationError) { res.status(generationError.status).json(generationError.body); return; }
 
     if (!(await verifyDeviceCertificate(identity.publicSignKey, device.certificate, userId, device))) {
@@ -324,6 +331,7 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
       prisma.user.update({
         where: { id: userId },
         data: {
+          ...(fromPin ? { pinSalt: 'v4:' } : {}),
           publicKey: identity.publicKey,
           publicSignKey: identity.publicSignKey,
           encryptedPrivateKey: identity.encryptedPrivateKey,
@@ -334,6 +342,8 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
           identityArchive: null,
         },
       }),
+      // Ancien compte à PIN : plus aucun vérificateur côté serveur (comme /init).
+      ...(fromPin ? [prisma.userPinSecret.deleteMany({ where: { userId } })] : []),
       prisma.userDevice.create({
         data: { id: device.id, userId, name: device.name, platform: device.platform, devicePublicKey: device.publicKey, certificate: device.certificate, deviceEnvelope: device.envelope, lastUsedAt: new Date() },
       }),
