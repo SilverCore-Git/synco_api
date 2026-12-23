@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-    MAX_TD_LENGTH, checkRuntimeMessageIv, checkTextDeclarations, declarationTargetDigest, parseTextDeclaration, userDmNonceAllowed, userIvAllowed,
+    MAX_TD_LENGTH, checkRuntimeMessageIv, checkTextDeclarations, declarationTargetDigest, parseTextDeclaration, threadNonceAllowed, userDmNonceAllowed, userIvAllowed,
 } from './textDeclaration.js';
 
 // Vecteurs figés par L00i / L00j (copies conformes de synco_ai_runtime/docs/plan/vectors/).
@@ -87,5 +87,19 @@ describe('contrôle à l\'exécution (canal du runtime)', () => {
         expect(userDmNonceAllowed('d2.AAEC.cid.sig')).toBe(true);
         expect(userIvAllowed('m3.mal')).toBe(false);
         expect(userIvAllowed(undefined)).toBe(true);
+    });
+    test('E2EE v5 (D31) : m5 / d5 d\'auteur ai admis, tout autre auteur ou forme refusé ; m4 / d4 inchangés', () => {
+        const mkid = 'A'.repeat(22);
+        expect(userIvAllowed(`m5.AAEC.cid-1.ai.${mkid}.sig.0`)).toBe(true);
+        expect(userIvAllowed(`m5.AAEC.cid-1.rt1:${crypto.randomUUID()}.${mkid}.sig.0`)).toBe(false);
+        expect(userIvAllowed(`m5.AAEC.cid-1.ai.${mkid}.sig`)).toBe(false);
+        expect(userIvAllowed(`m5.AAEC.cid-1.ai.${mkid}.sig.01`)).toBe(false);
+        expect(userDmNonceAllowed(`d5.AAEC.cid-1.3.ai.${mkid}.sig.2`)).toBe(true);
+        expect(userDmNonceAllowed(`d5.AAEC.cid-1.3.human.${mkid}.sig.2`)).toBe(false);
+        expect(userDmNonceAllowed(`d5.AAEC.cid-1.ai.${mkid}.sig.2`)).toBe(false);
+        // Le nonce d'un message de salon ne peut pas porter un d5 interdit non plus.
+        expect(threadNonceAllowed(`d5.AAEC.cid-1.3.x.${mkid}.sig.2`)).toBe(false);
+        expect(userIvAllowed(`m4.AAEC.cid-1.${mkid}.sig.0`)).toBe(true);
+        expect(userDmNonceAllowed(`d4.AAEC.cid-1.1.${mkid}.sig.0`)).toBe(true);
     });
 });

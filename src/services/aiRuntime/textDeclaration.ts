@@ -175,11 +175,25 @@ export function readM3Header(iv: string): M3Header | null {
 }
 
 /**
+ * E2EE v5 (D31) : `m5.<iv>.<clientMsgId>.<author>.<mkid>.<sig>.<rev>` (salon) et
+ * `d5.<iv>.<clientMsgId>.<k>.<author>.<mkid>.<sig>.<rev>` (MP), messages rédigés par l'IA et signés par la
+ * clé de messages de l'appareil. Un appareil n'écrit que l'auteur `ai` ; `rt1:` relève du runtime (P3).
+ */
+function v5AuthorIsAi(field: string, kind: 'm5' | 'd5'): boolean {
+    const parts = field.slice(3).split('.');
+    if (parts.length !== (kind === 'm5' ? 6 : 7)) return false;
+    const author = parts[kind === 'm5' ? 2 : 3];
+    const rev = parts[parts.length - 1] ?? '';
+    return author === 'ai' && ID_PATTERN.test(parts[1] ?? '') && /^(?:0|[1-9][0-9]{0,15})$/.test(rev);
+}
+
+/**
  * Sockets de l'utilisateur (`send-message`, `edit-message`) : un `iv` `m3` d'auteur `rt1:` (ou un `m3` mal formé)
  * est refusé — seul le runtime écrit au nom de sa délégation. `ai` est libre (mention d'honnêteté de l'appareil),
  * `m2` et l'ancien format sont inchangés.
  */
 export function userIvAllowed(iv: unknown): boolean {
+    if (typeof iv === 'string' && iv.startsWith('m5.')) return v5AuthorIsAi(iv, 'm5');
     if (typeof iv !== 'string' || !iv.startsWith('m3.')) return true;
     const h = readM3Header(iv);
     return h !== null && h.author === 'ai';
@@ -196,6 +210,7 @@ export function threadNonceAllowed(nonce: unknown): boolean {
 
 /** Sockets MP : un nonce `d3` doit être d'auteur `ai` (aucune MP en mode autonome, EX-13). */
 export function userDmNonceAllowed(nonce: unknown): boolean {
+    if (typeof nonce === 'string' && nonce.startsWith('d5.')) return v5AuthorIsAi(nonce, 'd5');
     if (typeof nonce !== 'string' || !nonce.startsWith('d3.')) return true;
     const parts = nonce.slice(3).split('.');
     return parts.length === 5 && parts[2] === 'ai' && ID_PATTERN.test(parts[1] ?? '') && /^(?:0|[1-9][0-9]{0,15})$/.test(parts[4] ?? '');
