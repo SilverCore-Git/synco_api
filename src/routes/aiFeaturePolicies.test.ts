@@ -79,6 +79,7 @@ describe('GET /feature-policies', () => {
             ['agent_memory', 'none', 0, 0, null, null],
             ['personal_ai_providers', 'none', 0, 0, null, null],
             ['call_transcription', 'all', 3, 3, null, null], // L19a : ouverte par défaut
+            ['voice_note_transcription', 'all', 3, 3, null, null], // messages vocaux : ouverte par défaut
         ]);
     });
 
@@ -303,6 +304,7 @@ describe('/me et opt-in', () => {
             { feature: 'agent_memory', allowed: false, enabled: false, warningVersion: null },
             { feature: 'personal_ai_providers', allowed: false, enabled: false, warningVersion: null },
             { feature: 'call_transcription', allowed: true, enabled: true, warningVersion: null },
+            { feature: 'voice_note_transcription', allowed: true, enabled: true, warningVersion: null },
         ]);
     });
 
@@ -326,7 +328,7 @@ describe('/me et opt-in', () => {
     });
 
     test('opt-in : 404 pour toute fonctionnalité sauf autonomous_mode (PUT et DELETE), réservées comprises', async () => {
-        for (const f of ['runtime_mode', 'tool_auto_accept', 'subagents', 'agent_memory', 'personal_ai_providers', 'call_transcription', 'inconnue']) {
+        for (const f of ['runtime_mode', 'tool_auto_accept', 'subagents', 'agent_memory', 'personal_ai_providers', 'call_transcription', 'voice_note_transcription', 'inconnue']) {
             expect(await call(url(`/me/${f}/opt-in`), 'PUT', as(W.B), { warningVersion: 1 })).toEqual({ status: 404, body: { error: 'not_found' } });
             expect(await call(url(`/me/${f}/opt-in`), 'DELETE', as(W.B))).toEqual({ status: 404, body: { error: 'not_found' } });
         }
