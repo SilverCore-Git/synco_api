@@ -4,6 +4,7 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { MKID_RE, messageKeyId, verifyMkc1 } from '@/utils/messageKeyCert.js';
 import { pqSignPublicKey, canonicalPqSignKey } from '@/utils/pqSig.js';
+import { v5Enabled } from '@/utils/identitySig.js';
 
 /**
  * E2EE v5 : certificats de clé de messages (spéc D26-D28, synco_app msgV5.ts).
@@ -37,6 +38,12 @@ function identityPq87(publicSignKey: string | null | undefined): string | null {
     return null;
   }
 }
+
+// GET /api/e2ee/v5/status — la v5 est-elle ouverte sur ce serveur (E2EE_V5, D36) ? L'app choisit ainsi
+// la génération des identités qu'elle crée (compte neuf, réinitialisation). Aucune donnée de compte.
+router.get('/status', (_req: Request, res: Response): void => {
+  res.json({ enabled: v5Enabled() });
+});
 
 // POST /api/e2ee/v5/message-keys — publie la clé de messages d'un appareil du compte. Une seule clé
 // active par appareil : la précédente est révoquée à cet instant.
