@@ -33,10 +33,14 @@ const userRateLimits = new LRUCache<string, { count: number; resetTime: number }
 // - 'default' : tout le reste, avec un quota large ; un refus est signalé
 //   via l'accusé de réception quand l'émetteur en attend un.
 const LIGHT_EVENTS = new Set([
+    // Lecture seule : état d'un sondage à l'affichage, liste des votants.
+    'poll:get',
+    'poll:voters',
     'dm:typing',
     'typing',
     'presence:foreground',
     'presence:background',
+    'presence:attention',
     'voc:get-update',
     'auth:refresh',
 ]);

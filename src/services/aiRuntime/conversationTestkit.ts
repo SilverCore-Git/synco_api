@@ -118,6 +118,7 @@ const MODELS: Record<string, ModelDef> = {
     role: { defaults: () => ({}), uniques: [['id']], id: nextCuid },
     category: { defaults: () => ({ organizationId: null, workspaceId: null, index: 0 }), uniques: [['id']], id: nextCuid },
     threadKey: { defaults: () => ({ version: 1, creatorId: null, commitment: null, signature: null, envelopeResetAt: null, envelopeResetBy: null, envelopeDelegationId: null }), uniques: [['id'], ['threadId', 'userId']] },
+    threadKeyRequest: { defaults: () => ({ createdAt: new Date() }), uniques: [['threadId', 'requesterId']] },
     // Rotation des clés (docs/plan/14 §9)
     e2eeKeyRotation: {
         defaults: () => ({ claimedBy: null, claimEpoch: 0, claimExpiresAt: null, completedAt: null }),

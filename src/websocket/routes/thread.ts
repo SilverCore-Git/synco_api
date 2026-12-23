@@ -8,6 +8,7 @@ import { ensureThreadAttachmentsFolder } from "@/cdn/threadAttachmentFolder.js";
 import type { RawReference } from "@/services/referencesService.js";
 import type { TransferOriginInput } from "@/services/messageTransferService.js";
 import { requireThreadAccess } from "@/utils/access.js";
+import { listPendingForHolder, recordKeyRequest, resolveKeyRequest } from "@/services/threadKeyRequestService.js";
 import { updateThread, deleteThread } from "@/services/threadsService.js";
 import { sendThreadMessage, editThreadMessage } from "@/services/messagesService.js";
 import { threadNonceAllowed, userIvAllowed } from "@/services/aiRuntime/textDeclaration.js";
@@ -193,6 +194,10 @@ export default (io: Server, socket: Socket) => {
             });
             if (already) return;
 
+            // Gardée jusqu'à ce qu'une copie soit écrite : un détenteur qui se connecte plus tard la sert
+            // (pending-key-requests), au lieu de la perdre si personne n'est en ligne maintenant.
+            await recordKeyRequest(threadId, userId);
+
             // La clé publique diffusée est celle enregistrée côté serveur,
             // jamais celle fournie par le client dans le payload.
             const me = await prisma.user.findUnique({ where: { id: userId }, select: { publicKey: true } });
@@ -209,6 +214,21 @@ export default (io: Server, socket: Socket) => {
             }
         } catch (e) {
             console.error("Erreur request-thread-keys", e);
+        }
+    });
+
+    // Demandes de clé en attente que ce membre peut servir (salons dont il détient une copie). Le client ne
+    // scelle que pour une clé publique qu'il a déjà vérifiée : jamais de confiance au premier contact ici.
+    socket.on("pending-key-requests", async (payload: { after?: unknown } | undefined, ack?: (res: unknown) => void) => {
+        if (typeof ack !== 'function') return;
+        try {
+            const userId = socket.data.userId;
+            if (!userId) return ack({ requests: [], next: null });
+            const after = typeof payload?.after === 'string' && payload.after.length <= 200 ? payload.after : undefined;
+            ack(await listPendingForHolder(userId, after));
+        } catch (e) {
+            console.error("Erreur pending-key-requests", e);
+            ack({ requests: [], next: null, error: true });
         }
     });
 
@@ -270,9 +290,10 @@ export default (io: Server, socket: Socket) => {
             if (!written.ok) return;
             const created = written.value;
             if (created.count === 0) return;
+            const fromRequest = await resolveKeyRequest(threadId, targetUserId);
 
             // Notify the target user so they can retry joining
-            io.to(`user:${targetUserId}`).emit("keys-distributed", { threadId });
+            io.to(`user:${targetUserId}`).emit("keys-distributed", { threadId, fromRequest });
         } catch (e) {
             console.error("Erreur distribute-thread-keys", e);
         }
@@ -437,7 +458,8 @@ export default (io: Server, socket: Socket) => {
         context: 'home' | 'workspace' | 'dm',
         references?: RawReference[],
         transferOrigin?: TransferOriginInput,
-        plan?: unknown
+        plan?: unknown,
+        poll?: unknown
     }, callback?: (res: any) => void) => {
 
         const userId = socket.data.userId;

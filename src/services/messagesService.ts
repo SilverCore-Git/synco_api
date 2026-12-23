@@ -16,6 +16,7 @@ import { threadNonceAllowed } from './aiRuntime/textDeclaration.js';
 import { inGuardedWrite } from './keyRotation/keyRotationService.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import { deleteMessageAndIndex } from './searchIndexCleanup.js';
+import { parsePollCreate, pollCreateData, type PollCreateInput } from './polls/pollLogic.js';
 
 /**
  * Messages de salon et MP côté serveur (routes/messages.ts, routes/users.ts, outils de l'agent L15f). Le contenu
@@ -135,6 +136,8 @@ export interface SendThreadMessageInput {
     plan?: unknown;
     /** Version de la clé du salon sous laquelle `content` est chiffré (14 §4.2) ; brute (non validée), absent = ancien client. */
     keyVersion?: unknown;
+    /** Sondage (brut, validé ici) : `content` en est la question, les libellés sont chiffrés sous la même clé. */
+    poll?: unknown;
 }
 
 /**
@@ -193,6 +196,13 @@ export async function sendThreadMessage(
 
     const transferOrigin = await validateTransferOrigin(userId, payload.transferOrigin);
 
+    let poll: PollCreateInput | null = null;
+    if (payload.poll !== undefined && payload.poll !== null) {
+        const parsedPoll = parsePollCreate(payload.poll);
+        if (!parsedPoll.ok) return writeFail(400, parsedPoll.error, parsedPoll.error);
+        poll = parsedPoll.data;
+    }
+
     // Rotation des clés (14 §4.2, I1) : garde et écriture dans la même transaction, sous le verrou de ligne du salon ;
     // aucune écriture sous une clé à renouveler ou retirée, même si un retrait ou un commit se glisse entre-temps.
     const written = await inGuardedWrite('thread', payload.threadId, payload.keyVersion, (tx, version) => tx.message.create({
@@ -207,6 +217,7 @@ export async function sendThreadMessage(
             keyVersion: version === 1 ? null : version,
             transferId: transferOrigin?.kind === 'thread' ? transferOrigin.id : undefined,
             transferOriginDmMessageId: transferOrigin?.kind === 'dm' ? transferOrigin.id : undefined,
+            ...(poll ? { isPoll: true, poll: { create: pollCreateData(poll, userId, version === 1 ? null : version) } } : {}),
         },
         include: {
             replyMessage: {
@@ -228,6 +239,7 @@ export async function sendThreadMessage(
         replyToId: newMessage.replyToId,
         replyMessage: newMessage.replyMessage,
         keyVersion: newMessage.keyVersion,
+        isPoll: newMessage.isPoll,
         createdAt: newMessage.createdAt,
         sender,
     };
@@ -298,6 +310,7 @@ export async function sendThreadMessage(
                         userId: memberId,
                         senderId: userId,
                         type: 'MESSAGE',
+                        watchRoom: `thread:${payload.threadId}`,
                         title: `Nouveau message dans ${threadData.name}`,
                         body: `${sender.name} vous a écrit`, // We don't send content to avoid leak
                         data: {

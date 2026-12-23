@@ -52,6 +52,7 @@ model User {
   sentMessages       DMMessage[]         @relation("SentMessages")
   receivedMessages   DMMessage[]         @relation("ReceivedMessages")
   dmMessageReactions DMMessageReaction[]
+  pollVotes          PollVote[]
   orgMembers         OrgMember[]
   cdnTransfers       CdnTransfer[]
   files              StoredFile[]
@@ -641,6 +642,7 @@ model Thread {
   writersId  String[] @default([])
 
   e2eeKeys ThreadKey[]
+  keyRequests ThreadKeyRequest[]
   invites  ThreadInvite[]
 
   // Rotation des clés (docs/plan/14 §3.1) : version COURANTE de la clé du salon, 1 tant que jamais renouvelée.
@@ -731,6 +733,22 @@ model ThreadKey {
   @@unique([threadId, userId])
   // L03f : recherche des réinitialisations rt1 en attente (`envelopeResetAt` non nul).
   @@index([envelopeResetAt])
+}
+
+// Demande de clé de salon en attente : un membre sans copie de la clé (après une réinitialisation du
+// chiffrement, typiquement) attend qu'un détenteur la scelle pour lui. Aucune donnée secrète : seulement
+// qui attend quelle clé, ce que l'API sait déjà (membres du salon moins détenteurs d'une copie). Gardée
+// pour que la demande survive à l'absence des détenteurs ; supprimée dès la copie écrite, ou après 30 jours.
+// Sans @relation vers User (la fiche n'est jamais supprimée) : privacy/accountDeletion.ts la supprime.
+model ThreadKeyRequest {
+  threadId    String
+  thread      Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  requesterId String
+  createdAt   DateTime @default(now())
+
+  @@id([threadId, requesterId])
+  @@index([requesterId])
+  @@index([createdAt])
 }
 
 model OrgKey {
@@ -841,6 +859,10 @@ model Message {
 
   references MessageReference[]
 
+  // Sondage (synco_app/vibe/features/POLLS_FEATURE.md) : le contenu chiffré est la question, le reste vit dans Poll.
+  isPoll Boolean @default(false)
+  poll   Poll?
+
   // Épinglage (panneau « Messages épinglés » du salon). pinnedById est un
   // pointeur loose (pas de relation) : le client résout le nom parmi les
   // membres de l'org qu'il connaît déjà ; un auteur supprimé n'efface pas
@@ -901,7 +923,7 @@ model DMMessage {
 
   // Message riche façon "invitation à un salon vocal" (Discord-like).
   // Champs dénormalisés au moment de l'envoi (snapshot), pas de fetch à l'affichage.
-  type                  String  @default("text") // 'text' | 'voice_invite'
+  type                  String  @default("text") // 'text' | 'voice_invite' | 'poll'
   voiceInviteThreadId   String?
   voiceInviteOrgId      String?
   voiceInviteSpaceId    String?
@@ -916,6 +938,9 @@ model DMMessage {
   reactions DMMessageReaction[]
 
   references MessageReference[]
+
+  // Sondage (type 'poll') : le contenu chiffré est la question, le reste vit dans Poll.
+  poll Poll?
 
   // Épinglage, symétrique de Message.pinnedAt/pinnedById.
   pinnedAt   DateTime?
@@ -941,6 +966,78 @@ model DMMessageReaction {
 
   @@unique([dmMessageId, userId, emoji])
   @@map("dm_message_reactions")
+}
+
+// Sondage attaché à un message de salon (messageId) OU à un MP (dmMessageId),
+// jamais les deux. Spéc : synco_app/vibe/features/POLLS_FEATURE.md.
+// Question = contenu chiffré du message ; options = libellés chiffrés côté
+// client (clé du salon à la version keyVersion, ou clé AES du MP). Le serveur
+// ne voit en clair que la structure et les votes. anonymous : les votants ne
+// sortent jamais du serveur (décomptes seuls), mais restent connus de lui pour
+// empêcher le double vote.
+model Poll {
+  id String @id @default(cuid())
+
+  messageId String?  @unique
+  message   Message? @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  dmMessageId String?    @unique
+  dmMessage   DMMessage? @relation(fields: [dmMessageId], references: [id], onDelete: Cascade)
+
+  creatorId String
+
+  anonymous      Boolean   @default(false)
+  multipleChoice Boolean   @default(false)
+  allowOther     Boolean   @default(false)
+  endsAt         DateTime?
+  // Clôture anticipée par l'auteur.
+  closedAt       DateTime?
+
+  createdAt DateTime @default(now())
+
+  options PollOption[]
+  votes   PollVote[]
+
+  @@map("polls")
+}
+
+model PollOption {
+  id     String @id @default(cuid())
+  pollId String
+  poll   Poll   @relation(fields: [pollId], references: [id], onDelete: Cascade)
+
+  label      String /// @encrypted
+  iv         String /// @encrypted
+  // Version de la clé du salon (null = 1, comme Message.keyVersion) ; toujours null pour un MP.
+  keyVersion Int?
+
+  authorId String
+  // Ajoutée par un votant via « Autre ».
+  isOther  Boolean @default(false)
+  position Int
+
+  createdAt DateTime @default(now())
+
+  votes PollVote[]
+
+  @@index([pollId, position])
+  @@map("poll_options")
+}
+
+model PollVote {
+  id       String     @id @default(cuid())
+  pollId   String
+  poll     Poll       @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  optionId String
+  option   PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  userId   String
+  user     User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([optionId, userId])
+  @@index([pollId, userId])
+  @@map("poll_votes")
 }
 
 // Dernière consultation du panneau « Messages épinglés » d'une conversation
