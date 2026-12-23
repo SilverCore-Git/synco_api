@@ -422,7 +422,8 @@ export const v4LinkCreateSchema = z.object({
 }).strict();
 
 export const v4LinkAnswerSchema = z.object({
-  responderPublicKey: v4Jwk,
+  // Clé ECDH éphémère de l'appareil qui répond ; absente pour une liaison ML-KEM (v5, D34).
+  responderPublicKey: v4Jwk.optional(),
   envelope: v4Envelope,
   proof: v4Proof.optional(),
 }).strict();

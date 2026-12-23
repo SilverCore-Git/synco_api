@@ -7,7 +7,7 @@ import {
   canonicalJwkString, checkIdentityGeneration, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
   verifyActionProof, verifyIdentityTransition, verifyPinProof, type ProofAction,
 } from '@/services/e2eeV4Service.js';
-import { canonicalEncryptionKey, canonicalIdentitySignKey, v5Enabled } from '@/utils/identitySig.js';
+import { canonicalDeviceKey, canonicalEncryptionKey, canonicalIdentitySignKey, v5Enabled } from '@/utils/identitySig.js';
 import { io } from '@/websocket/ws.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
 import {
@@ -593,6 +593,10 @@ router.post('/link', validateRequest(validators.v4LinkCreateSchema), async (req:
 
     const account = await loadAccount(userId);
     if (!isV4Account(account?.pinSalt)) { res.status(409).json({ error: "Ce compte n'utilise pas le chiffrement v4." }); return; }
+    // Clé de liaison de la génération du compte : ECDH pour une identité v4, ML-KEM-1024 pour une v5 (D34).
+    const linkKey = canonicalDeviceKey(publicKey);
+    const idGen = account?.publicSignKey ? canonicalIdentitySignKey(account.publicSignKey)?.generation : undefined;
+    if (!linkKey || (idGen && linkKey.generation !== idGen)) { res.status(400).json({ error: 'Clé de liaison invalide pour ce compte.' }); return; }
 
     await prisma.deviceLinkRequest.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
     if ((await prisma.deviceLinkRequest.count({ where: { userId } })) >= MAX_OPEN_LINK_REQUESTS) {
@@ -634,10 +638,19 @@ router.post('/link/:id/answer', validateRequest(validators.v4LinkAnswerSchema), 
       res.status(403).json({ error: "Preuve de possession de l'identité absente ou invalide.", reason: 'identity_proof_required' });
       return;
     }
+    // ECDH (v4) : clé éphémère de la réponse obligatoire ; ML-KEM (v5, D34) : enveloppe pq1 seule.
+    const request = await prisma.deviceLinkRequest.findFirst({
+      where: { id: String(req.params.id), userId: req.user!.sub }, select: { devicePublicKey: true },
+    });
+    const pq = request ? canonicalDeviceKey(request.devicePublicKey)?.generation === 'v5' : false;
+    if (request && (pq ? (req.body.responderPublicKey !== undefined || !String(req.body.envelope).startsWith('pq1:')) : !req.body.responderPublicKey)) {
+      res.status(400).json({ error: 'Réponse de liaison incohérente avec la demande.' });
+      return;
+    }
     const { count } = await prisma.deviceLinkRequest.updateMany({
       // Une seule réponse par demande : un second dépôt ne peut pas écraser le premier.
       where: { id: String(req.params.id), userId: req.user!.sub, expiresAt: { gt: new Date() }, envelope: null },
-      data: { responderPublicKey: req.body.responderPublicKey, envelope: req.body.envelope },
+      data: { responderPublicKey: req.body.responderPublicKey ?? null, envelope: req.body.envelope },
     });
     if (count === 0) { res.status(404).json({ error: 'Demande introuvable, expirée ou déjà traitée.' }); return; }
     // Push vers le nouvel appareil (même compte) : évite qu'il interroge GET /link/:id en boucle.
