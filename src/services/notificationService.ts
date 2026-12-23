@@ -5,6 +5,7 @@ import { appDomain } from './emailLayout.js';
 import { buildNotificationEmail, type NotificationEmailDetail, type NotificationEmailKind } from './emailTemplates.js';
 import { prisma } from '../lib/prisma.js';
 import { signPushTicket } from '../utils/pushTicket.js';
+import { isWatchingRoom } from './presence.js';
 import type { Notification, NotificationType } from '@prisma/client';
 import { markNotificationRead } from '../privacy/markRead.js';
 import { markReadData } from '../privacy/earlyDeletion.js';
@@ -424,8 +425,18 @@ export async function sendPushNotification(
   };
 }
 
+/** Room socket.io d'un MP entre deux utilisateurs (même clé que join-dm, websocket/routes/dm.ts). */
+export function dmRoomOf(a: string, b: string): string {
+  return `dm:${[a, b].sort().join('_')}`;
+}
+
 /**
  * Créer une notification et envoyer des notifications push
+ *
+ * `watchRoom` : room de la conversation d'où vient la notification (`thread:<id>`, dmRoomOf). Si le
+ * destinataire l'a ouverte sur un écran qu'il regarde (web, bureau ou mobile, presence.isWatchingRoom),
+ * le message est déjà sous ses yeux : pas de push sur ses autres appareils ni d'e-mail. La notification
+ * est enregistrée quand même (centre de notifications ; le client la marque lue s'il est sur ce salon).
  */
 export async function createAndSendNotification(
   data: {
@@ -436,6 +447,7 @@ export async function createAndSendNotification(
     body: string;
     data?: Record<string, unknown>;
     metadata?: Record<string, unknown>;
+    watchRoom?: string;
   }
 ): Promise<Notification> {
   const notification = await prisma.notification.create({
@@ -449,6 +461,8 @@ export async function createAndSendNotification(
       metadata: data.metadata
     }
   });
+
+  if (data.watchRoom && isWatchingRoom(data.userId, data.watchRoom)) return notification;
 
   // Envoyer les notifications push en arrière-plan (ne pas attendre)
   sendPushNotification(data.userId, notification).catch(error => {

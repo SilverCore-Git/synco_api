@@ -310,6 +310,7 @@ export async function sendThreadMessage(
                         userId: memberId,
                         senderId: userId,
                         type: 'MESSAGE',
+                        watchRoom: `thread:${payload.threadId}`,
                         title: `Nouveau message dans ${threadData.name}`,
                         body: `${sender.name} vous a écrit`, // We don't send content to avoid leak
                         data: {

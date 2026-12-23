@@ -493,6 +493,7 @@ export default (io: Server, socket: Socket) => {
                     userId: validated.recipientId,
                     senderId: userId,
                     type: 'MESSAGE',
+                    watchRoom: dmRoomId,
                     title: `Nouveau message privé`,
                     body: `${newMessage.sender.name} vous a écrit`,
                     data: {
@@ -643,6 +644,7 @@ export default (io: Server, socket: Socket) => {
                 userId: validated.recipientId,
                 senderId: userId,
                 type: 'MESSAGE',
+                watchRoom: dmRoomId,
                 title: `Invitation à un salon vocal`,
                 body: `T'invite à rejoindre le salon vocal « ${thread.name} »`,
                 data: {
