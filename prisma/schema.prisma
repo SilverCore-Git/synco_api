@@ -1171,6 +1171,9 @@ model CdnTransfer {
   // Remplacement par le PDF signé d'une demande de signature (E_SIGNATURE_FEATURE.md §3.3) : à la bascule, la demande
   // passe à SIGNED et le blob préparé est conservé (baseBlobId) au lieu d'être supprimé.
   signatureRequestId String?
+  // Envoi d'un PDF signé par un membre (signature directe) : admis malgré une demande en attente,
+  // sous la même DEK, comme le PDF signé d'une demande.
+  selfSigned         Boolean @default(false)
 
   ownerId      String
   owner        User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
@@ -3699,8 +3702,13 @@ model SignatureRequest {
   authHash      String
   // DEK du fichier sous KEK_sig ("s1:…"), liée à la demande et au fichier.
   wrappedDek    String @db.Text /// @encrypted
-  // { label, message, fileName } sous KEK_sig.
+  // { fileName, message, from, field, signerLabel } sous KEK_sig.
   sealedMeta    String @db.Text /// @encrypted
+  // Zone (champ de signature du PDF) que cette demande fait signer : une demande, une zone.
+  // Le signataire la lit dans sealedMeta (authentifiée) ; ici pour l'app et l'unicité.
+  fieldName     String? /// @encrypted
+  // Nom donné par le créateur au signataire attendu (« Jean, service achats »).
+  signerLabel   String? /// @encrypted
 
   // Version préparée (zones posées), conservée après la signature pour pouvoir
   // la restaurer. Clé et iv : ceux du fichier à la création.

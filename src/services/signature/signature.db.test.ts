@@ -96,7 +96,7 @@ async function newRequest(actor: string, file: { id: string; blobId: string }, e
     const result = await svc.createRequest(actor, ORG, {
         id, fileId: file.id, keyVersion: 1, wrappedSecret: 'c2VjcmV0', authHash: authHashOf(auth),
         wrappedDek: `s1:${Buffer.alloc(60, 1).toString('base64')}`, sealedMeta: 'c2VhbGVk', expiresAt: inOneDay(),
-        baseBlobId: file.blobId, baseSha256: 'a'.repeat(64), baseLength: 1000, ...extra,
+        baseBlobId: file.blobId, baseSha256: 'a'.repeat(64), baseLength: 1000, fieldName: `zone-${newId()}`, ...extra,
     });
     return { id, auth, result };
 }
@@ -171,16 +171,19 @@ describe('demande de signature', () => {
         expect((await newRequest(ALICE, file)).result.ok).toBe(true);
     });
 
-    test('verrou : une seule demande, plus d\'édition ni de signature directe', async () => {
+    test('verrou : une demande par zone, plus d\'édition, signature directe toujours possible', async () => {
         const file = await createFile(ALICE);
-        expect((await newRequest(ALICE, file)).result.ok).toBe(true);
-        expect((await newRequest(ALICE, file)).result).toMatchObject({ ok: false, status: 409, error: 'file_locked_for_signature' });
-        expect(await svc.selfSign(ALICE, { fileId: file.id, digest: digestB64(), algorithm: 'sha256' }, meta)).toMatchObject({ ok: false, status: 409 });
+        expect((await newRequest(ALICE, file, { fieldName: 'Signature1', signerLabel: 'Jean' })).result.ok).toBe(true);
+        expect((await newRequest(ALICE, file, { fieldName: 'Signature2' })).result.ok).toBe(true);
+        expect((await newRequest(ALICE, file, { fieldName: 'Signature1' })).result).toMatchObject({ ok: false, status: 409, error: 'zone_already_requested' });
+        expect((await svc.selfSign(ALICE, { fileId: file.id, digest: digestB64(), algorithm: 'sha256' }, meta)).ok).toBe(true);
         await expect(transfers.openReplaceTransfer(ALICE, file.id, {
             size: 100, partSize: 65552, encryptedFileKey: v3Key(), keyVersion: 1, iv: IV,
         })).rejects.toMatchObject({ status: 409, message: 'file_locked_for_signature' });
         const list = await svc.listForFile(BOB, ORG, file.id);
         expect(list.ok && list.data.locked).toBe(true);
+        expect(list.ok && list.data.requests.map((r) => r.fieldName).sort()).toEqual(['Signature1', 'Signature2']);
+        expect(list.ok && list.data.requests.find((r) => r.fieldName === 'Signature1')?.signerLabel).toBe('Jean');
     });
 
     test('public : mauvaise preuve = 404 journalisé ; ouverture avec ticket', async () => {
@@ -198,16 +201,14 @@ describe('demande de signature', () => {
         expect(opened.data.download.ticket).toStartWith('sct1.');
     });
 
-    test('public : trois signatures au plus, nom journalisé', async () => {
+    test('public : cinq signatures au plus, nom journalisé', async () => {
         const file = await createFile(ALICE);
         const { id, auth } = await newRequest(ALICE, file);
         const sign = () => svc.publicSign(id, auth, { digest: digestB64(), algorithm: 'sha256', signerName: 'Jeanne Martin' }, meta);
-        expect((await sign()).ok).toBe(true);
-        expect((await sign()).ok).toBe(true);
-        expect((await sign()).ok).toBe(true);
+        for (let i = 0; i < 5; i++) expect((await sign()).ok).toBe(true);
         expect(await sign()).toMatchObject({ ok: false, status: 429 });
         const events = await prisma.signatureEvent.findMany({ where: { requestId: id, type: 'DIGEST_SIGNED' } });
-        expect(events.length).toBe(3);
+        expect(events.length).toBe(5);
         expect(events[0]!.signerName).toBe('Jeanne Martin');
         expect(events[0]!.digest).toMatch(/^[0-9a-f]{64}$/);
     });
@@ -215,11 +216,14 @@ describe('demande de signature', () => {
     test('public : envoi du PDF signé seulement après signature, même DEK', async () => {
         const file = await createFile(ALICE);
         const { id, auth } = await newRequest(ALICE, file);
-        const upload = (key: string, size = 100) => svc.publicUpload(id, auth, { size, partSize: 65552, encryptedFileKey: key, iv: 'v2:65536:BBBBBBBBBBB=' }, meta);
+        const upload = (key: string, size = 100, expectedBlobId = file.blobId) =>
+            svc.publicUpload(id, auth, { expectedBlobId, size, partSize: 65552, encryptedFileKey: key, iv: 'v2:65536:BBBBBBBBBBB=' }, meta);
         expect(await upload(v3Key('bmV3'))).toMatchObject({ ok: false, status: 409 });
         await svc.publicSign(id, auth, { digest: digestB64(), algorithm: 'sha256', signerName: 'Jeanne Martin' }, meta);
         expect(await upload(v3Key('bmV3', Buffer.alloc(40, 4).toString('base64')))).toMatchObject({ ok: false, status: 400 });
         expect(await upload(v3Key('bmV3'), 32 + 9 * 1024 * 1024 + 16)).toMatchObject({ ok: false, status: 400 });
+        expect(await upload(v3Key('bmV3'), 20)).toMatchObject({ ok: false, status: 400 });
+        expect(await upload(v3Key('bmV3'), 100, crypto.randomUUID())).toMatchObject({ ok: false, status: 409, error: 'file_changed' });
         expect((await upload(v3Key('bmV3'))).ok).toBe(true);
     });
 
@@ -227,7 +231,7 @@ describe('demande de signature', () => {
         const file = await createFile(ALICE);
         const { id, auth } = await newRequest(ALICE, file);
         await svc.publicSign(id, auth, { digest: digestB64(), algorithm: 'sha256', signerName: 'Jeanne Martin' }, meta);
-        const ticket = await svc.publicUpload(id, auth, { size: 100, partSize: 65552, encryptedFileKey: v3Key('bmV3'), iv: 'v2:65536:BBBBBBBBBBB=' }, meta);
+        const ticket = await svc.publicUpload(id, auth, { expectedBlobId: file.blobId, size: 100, partSize: 65552, encryptedFileKey: v3Key('bmV3'), iv: 'v2:65536:BBBBBBBBBBB=' }, meta);
         expect(ticket.ok).toBe(true);
         if (!ticket.ok) return;
         const transfer = await prisma.cdnTransfer.findUniqueOrThrow({ where: { id: ticket.data.tid } });
@@ -246,14 +250,76 @@ describe('demande de signature', () => {
         // Le blob préparé n'est pas supprimé.
         expect(await fs.stat(path.join(storageDir, `${file.blobId}.enc`)).then(() => true)).toBe(true);
         expect(await prisma.signatureEvent.count({ where: { requestId: id, type: 'SIGNED' } })).toBe(1);
-        const notifications = await prisma.notification.findMany({ where: { userId: ALICE }, select: { title: true, body: true } });
-        expect(notifications.some((n) => n.title === 'Document signé' && n.body.includes('Jeanne Martin'))).toBe(true);
+        const notifications = await prisma.notification.findMany({ where: { userId: ALICE }, select: { title: true, body: true, data: true } });
+        const notified = notifications.find((n) => n.title === 'Document entièrement signé' && n.body.includes('Jeanne Martin'));
+        expect(notified).toBeTruthy();
+        expect((notified!.data as { route?: string }).route).toBe(`/${ORG}/${SPACE}/files?select=${file.id}`);
 
         // Plus de verrou ; la demande ne sert plus.
         expect(await svc.publicOpen(id, auth, meta)).toMatchObject({ ok: false, status: 404 });
         expect((await svc.selfSign(ALICE, { fileId: file.id, digest: digestB64(), algorithm: 'sha256' }, meta)).ok).toBe(true);
         const base = await svc.baseDownload(BOB, id);
         expect(base.ok && base.data.blobId).toBe(file.blobId);
+    });
+
+    test('plusieurs signataires : chacun sa zone, l\'un après l\'autre, sur la version à jour', async () => {
+        const file = await createFile(ALICE);
+        const first = await newRequest(ALICE, file, { fieldName: 'Signature1', signerLabel: 'Jean' });
+        const second = await newRequest(ALICE, file, { fieldName: 'Signature2', signerLabel: 'Léa' });
+        const signAndUpload = async (r: { id: string; auth: string }, name: string, expectedBlobId: string, size: number, manifest: string) => {
+            await svc.publicSign(r.id, r.auth, { digest: digestB64(), algorithm: 'sha256', signerName: name }, meta);
+            return svc.publicUpload(r.id, r.auth, { expectedBlobId, size, partSize: 65552, encryptedFileKey: v3Key(manifest), iv: 'v2:65536:BBBBBBBBBBB=' }, meta);
+        };
+
+        // Les deux ouvrent la même version ; Jean envoie le premier.
+        const t1 = await signAndUpload(first, 'Jean Dupont', file.blobId, 100, 'b25l');
+        expect(t1.ok).toBe(true);
+        if (!t1.ok) return;
+        expect((await transfers.completeTransfer(t1.data.tid, { tid: t1.data.tid, fid: (await prisma.cdnTransfer.findUniqueOrThrow({ where: { id: t1.data.tid } })).blobId, size: 100, hash: 'h1' })).status).toBe(200);
+        const v2 = await prisma.storedFile.findUniqueOrThrow({ where: { id: file.id } });
+        // Le faux CDN n'écrit rien : le blob de la version signée est posé à la main.
+        await fs.writeFile(path.join(storageDir, `${v2.blobId}.enc`), Buffer.alloc(100, 2));
+        let notes = await prisma.notification.findMany({ where: { userId: ALICE }, orderBy: { createdAt: 'desc' }, take: 1 });
+        expect(notes[0]!.body).toContain('Encore 1 signature en attente');
+
+        // Léa a signé l'ancienne version : refus, elle rouvre (version de Jean) et resigne.
+        expect(await signAndUpload(second, 'Léa Martin', file.blobId, 140, 'dHdv')).toMatchObject({ ok: false, status: 409, error: 'file_changed' });
+        const reopened = await svc.publicOpen(second.id, second.auth, meta);
+        expect(reopened.ok && reopened.data.blobId).toBe(v2.blobId);
+        const t2 = await signAndUpload(second, 'Léa Martin', v2.blobId, 140, 'dHdv');
+        expect(t2.ok).toBe(true);
+        if (!t2.ok) return;
+        const transfer2 = await prisma.cdnTransfer.findUniqueOrThrow({ where: { id: t2.data.tid } });
+        expect((await transfers.completeTransfer(transfer2.id, { tid: transfer2.id, fid: transfer2.blobId, size: 140, hash: 'h2' })).status).toBe(200);
+
+        const requests = await prisma.signatureRequest.findMany({ where: { fileId: file.id } });
+        expect(requests.every((r) => r.status === 'SIGNED')).toBe(true);
+        expect((await svc.listForFile(ALICE, ORG, file.id)).ok).toBe(true);
+        notes = await prisma.notification.findMany({ where: { userId: ALICE }, orderBy: { createdAt: 'desc' }, take: 1 });
+        expect(notes[0]!.title).toBe('Document entièrement signé');
+        // La version préparée reste ; la version intermédiaire (contenue dans la suivante) est supprimée.
+        expect(await fs.stat(path.join(storageDir, `${file.blobId}.enc`)).then(() => true)).toBe(true);
+    });
+
+    test('signature directe pendant une demande : envoi admis après le cachet, même DEK', async () => {
+        const file = await createFile(ALICE);
+        expect((await newRequest(ALICE, file, { fieldName: 'Signature2' })).result.ok).toBe(true);
+        const input = { fileId: file.id, expectedBlobId: file.blobId, size: 100, partSize: 65552, encryptedFileKey: v3Key('bWluZQ=='), iv: 'v2:65536:CCCCCCCCCCC=' };
+        expect(await svc.selfUpload(ALICE, input)).toMatchObject({ ok: false, status: 409 });
+        await svc.selfSign(ALICE, { fileId: file.id, digest: digestB64(), algorithm: 'sha256' }, meta);
+        expect(await svc.selfUpload(CAROL, input)).toMatchObject({ ok: false, status: 403 });
+        expect(await svc.selfUpload(ALICE, { ...input, encryptedFileKey: v3Key('bWluZQ==', Buffer.alloc(40, 9).toString('base64')) })).toMatchObject({ ok: false, status: 400 });
+        const ticket = await svc.selfUpload(ALICE, input);
+        expect(ticket.ok).toBe(true);
+        if (!ticket.ok) return;
+        const transfer = await prisma.cdnTransfer.findUniqueOrThrow({ where: { id: ticket.data.tid } });
+        expect(transfer.selfSigned).toBe(true);
+        expect((await transfers.completeTransfer(transfer.id, { tid: transfer.id, fid: transfer.blobId, size: 100, hash: 'h3' })).status).toBe(200);
+        const after = await prisma.storedFile.findUniqueOrThrow({ where: { id: file.id } });
+        expect(after.blobId).toBe(transfer.blobId);
+        // La demande reste en attente, et son signataire ouvre la version signée.
+        const list = await svc.listForFile(ALICE, ORG, file.id);
+        expect(list.ok && list.data.locked).toBe(true);
     });
 
     test('une édition finalisée pendant la demande est refusée', async () => {

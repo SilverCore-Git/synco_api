@@ -4,12 +4,12 @@ import type { ServiceResult } from '../services/ai/serviceResult.js';
 import { checkFilesEnabled } from '../middleware/filesModule.js';
 import {
     baseDownload, cancelRequest, createRequest, getSecret, isRelayResponse, listForFile, memberRevocation, memberTimestamp,
-    proofForFile, publicOpen, publicRevocation, publicSign, publicTimestamp, publicUpload, sealInfo, selfSign, type ClientMeta,
+    proofForFile, publicOpen, publicRevocation, publicSign, publicTimestamp, publicUpload, sealInfo, selfSign, selfUpload, type ClientMeta,
 } from '../services/signature/signatureService.js';
 import type { RelayResponse } from '../services/signature/relays.js';
 import { MAX_TSQ_BYTES, revocationRequestSchema } from '../services/signature/relays.js';
 import {
-    createRequestSchema, listQuerySchema, publicSignSchema, publicUploadSchema, requestAuthSchema, requestIdSchema, selfSignSchema,
+    createRequestSchema, listQuerySchema, publicSignSchema, publicUploadSchema, requestAuthSchema, requestIdSchema, selfSignSchema, selfUploadSchema,
 } from '../services/signature/schemas.js';
 
 /**
@@ -94,6 +94,13 @@ signaturesRouter.post('/self/sign', memberSignLimiter, handle('self sign', async
     const parsed = selfSignSchema.safeParse(req.body);
     if (!parsed.success) return void invalid(res);
     send(res, await selfSign(req.user!.sub, parsed.data, clientMeta(req)));
+}));
+
+// PDF signé par le membre : ticket d'envoi sous la même DEK, admis malgré une demande en attente.
+signaturesRouter.post('/self/upload', memberSignLimiter, handle('self upload', async (req, res) => {
+    const parsed = selfUploadSchema.safeParse(req.body);
+    if (!parsed.success) return void invalid(res);
+    send(res, await selfUpload(req.user!.sub, parsed.data));
 }));
 
 signaturesRouter.post('/timestamp', memberRelayLimiter, tsq, handle('timestamp', async (req, res) => {

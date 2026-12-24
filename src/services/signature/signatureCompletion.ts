@@ -11,19 +11,44 @@ export async function onSignedPdfStored(requestId: string): Promise<void> {
     try {
         const request = await prisma.signatureRequest.findUnique({
             where: { id: requestId },
-            select: { id: true, fileId: true, orgId: true, workspaceId: true, createdById: true, signerName: true, signedBlobId: true },
+            select: {
+                id: true, fileId: true, orgId: true, workspaceId: true, createdById: true, signerName: true, signerLabel: true,
+                file: { select: { originalName: true } },
+            },
         });
         if (!request) return;
         await prisma.signatureEvent.create({
             data: { fileId: request.fileId, requestId: request.id, type: 'SIGNED', signerName: request.signerName },
         });
+
+        // Les autres zones demandées sur ce fichier : encore en attente, ou toutes signées.
+        const now = new Date();
+        const remaining = await prisma.signatureRequest.count({
+            where: { fileId: request.fileId, status: 'PENDING', expiresAt: { gt: now } },
+        });
+        const who = request.signerName ?? request.signerLabel ?? 'Le signataire';
+        const fileName = request.file.originalName;
+        const body = remaining === 0
+            ? `${who} a signé « ${fileName} ». Toutes les signatures demandées sont faites.`
+            : `${who} a signé « ${fileName} ». Encore ${remaining} signature${remaining > 1 ? 's' : ''} en attente.`;
+
         const notification = await createAndSendNotification({
             userId: request.createdById,
             senderId: request.createdById,
             type: 'CUSTOM',
-            title: 'Document signé',
-            body: `${request.signerName ?? 'Le signataire'} a signé le PDF que vous lui avez envoyé.`,
-            data: { type: 'SIGNATURE_SIGNED', requestId: request.id, fileId: request.fileId, orgId: request.orgId, workspaceId: request.workspaceId },
+            title: remaining === 0 ? 'Document entièrement signé' : 'Document signé',
+            body,
+            data: {
+                type: 'SIGNATURE_SIGNED',
+                requestId: request.id,
+                fileId: request.fileId,
+                orgId: request.orgId,
+                workspaceId: request.workspaceId,
+                remaining,
+                // Ouvre le PDF dans les fichiers de l'espace (SpaceFiles, ?select=).
+                route: `/${request.orgId}/${request.workspaceId}/files?select=${request.fileId}`,
+                actionText: 'Ouvrir le PDF',
+            },
         });
         io.to(`user:${request.createdById}`).emit('notification:push', notification);
     } catch (error) {

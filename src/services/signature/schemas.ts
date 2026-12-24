@@ -5,8 +5,11 @@ export const SIGNATURE_LIMITS = {
     minLifetimeMs: 5 * 60 * 1000,
     maxLifetimeMs: 90 * 24 * 3600 * 1000,
     maxActiveRequestsPerUser: 200,
-    /** Signatures demandées au cachet par demande (une signature, et deux nouvelles tentatives). */
-    maxSignCalls: 3,
+    /**
+     * Signatures demandées au cachet par demande : une signature, et des nouvelles tentatives (dont
+     * celles d'un signataire devancé par un autre, qui resigne sur la version à jour).
+     */
+    maxSignCalls: 5,
     /** Le PDF signé ne dépasse pas la version préparée de plus de ceci (apparences, DSS, horodatages). */
     maxGrowthBytes: 8 * 1024 * 1024,
     /** Taille du PDF préparé, en clair. */
@@ -43,6 +46,10 @@ export const createRequestSchema = z.object({
     baseBlobId: id,
     baseSha256: hex64,
     baseLength: z.number().int().min(1).max(SIGNATURE_LIMITS.maxBaseBytes),
+    /** Zone (nom complet du champ de signature) que la demande fait signer. */
+    fieldName: z.string().trim().min(1).max(200),
+    /** Signataire attendu, pour s'y retrouver (facultatif). */
+    signerLabel: z.string().trim().min(1).max(120).optional(),
 }).strict();
 
 export const listQuerySchema = z.object({ fileId: id }).strict();
@@ -60,13 +67,18 @@ export const publicSignSchema = z.object({
 }).strict();
 
 export const publicUploadSchema = z.object({
+    /** Version sur laquelle le PDF a été signé : refus (409 file_changed) si une autre signature est passée avant. */
+    expectedBlobId: id,
     size: z.number().int().min(1),
     partSize: z.number().int().min(1),
     encryptedFileKey: z.string().min(1).max(8192),
     iv: z.string().min(1).max(256),
 }).strict();
 
+export const selfUploadSchema = publicUploadSchema.extend({ fileId: id }).strict();
+
 export type CreateRequestInput = z.infer<typeof createRequestSchema>;
 export type SelfSignInput = z.infer<typeof selfSignSchema>;
 export type PublicSignInput = z.infer<typeof publicSignSchema>;
 export type PublicUploadInput = z.infer<typeof publicUploadSchema>;
+export type SelfUploadInput = z.infer<typeof selfUploadSchema>;

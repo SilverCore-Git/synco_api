@@ -6,15 +6,15 @@ import { fileManager } from '@/cdn/FileManager.js';
 import { cdnConfig } from '@/cdn/cdnConfig.js';
 import { signDownloadTicket } from '@/cdn/cdnTickets.js';
 import { revokeSignatureTickets, signatureTicketSub } from '@/cdn/cdnClient.js';
-import { TransferError, openSignedReplaceTransfer, type TransferTicket } from '@/cdn/cdnTransfers.js';
+import { TransferError, openSelfSignedReplaceTransfer, openSignedReplaceTransfer, type TransferTicket } from '@/cdn/cdnTransfers.js';
 import { ok, fail, type ServiceResult } from '@/services/ai/serviceResult.js';
 import { RankCache, canShareFile, isOwnerOrAbove, shareableFileSelect } from '@/services/shareLinks/access.js';
-import { activeRequestWhere, isFileLockedForSignature, FILE_LOCKED } from './fileLock.js';
+import { activeRequestWhere } from './fileLock.js';
 import { SEAL_MAX_CMS_BYTES, sealDigest } from './sealSigner.js';
 import { signatureConfig, type SealHash, type SignatureConfig } from './signatureConfig.js';
 import { relayRevocation, relayTimestamp, type RelayResponse, type RevocationRelayRequest } from './relays.js';
 import {
-    SIGNATURE_LIMITS, type CreateRequestInput, type PublicSignInput, type PublicUploadInput, type SelfSignInput,
+    SIGNATURE_LIMITS, type CreateRequestInput, type PublicSignInput, type PublicUploadInput, type SelfSignInput, type SelfUploadInput,
 } from './schemas.js';
 
 /**
@@ -83,7 +83,9 @@ export async function createRequest(actorId: string, orgId: string, input: Creat
     if (file.mimeType !== PDF_MIME) return fail(400, 'Seul un PDF peut être signé.');
     if (!isV3(file.encryptedFileKey)) return fail(409, 'Rouvrez et enregistrez ce PDF avant de demander une signature.');
     if (file.blobId !== input.baseBlobId) return fail(409, 'file_changed');
-    if (await isFileLockedForSignature(file.id)) return fail(409, FILE_LOCKED);
+    // Plusieurs demandes peuvent attendre sur un fichier (une par zone) : jamais deux sur la même zone.
+    const pending = await prisma.signatureRequest.findMany({ where: { fileId: file.id, ...activeRequestWhere() }, select: { fieldName: true } });
+    if (pending.some((r) => r.fieldName === input.fieldName)) return fail(409, 'zone_already_requested');
 
     const active = await prisma.signatureRequest.count({ where: { createdById: actorId, ...activeRequestWhere() } });
     if (active >= SIGNATURE_LIMITS.maxActiveRequestsPerUser) return fail(429, 'Trop de demandes de signature en attente.');
@@ -101,6 +103,8 @@ export async function createRequest(actorId: string, orgId: string, input: Creat
                 authHash: input.authHash,
                 wrappedDek: input.wrappedDek,
                 sealedMeta: input.sealedMeta,
+                fieldName: input.fieldName,
+                signerLabel: input.signerLabel ?? null,
                 baseBlobId: file.blobId,
                 baseEncryptedFileKey: file.encryptedFileKey,
                 baseIv: file.iv,
@@ -119,7 +123,7 @@ export async function createRequest(actorId: string, orgId: string, input: Creat
 
 const requestSummarySelect = {
     id: true, status: true, expiresAt: true, createdAt: true, signedAt: true, cancelledAt: true, signerName: true,
-    createdById: true, orgId: true, createdBy: { select: { id: true, name: true } },
+    fieldName: true, signerLabel: true, createdById: true, orgId: true, createdBy: { select: { id: true, name: true } },
 } as const;
 
 /** Demandes et signatures directes d'un fichier : tout lecteur du fichier les voit (bandeau du PDF). */
@@ -151,6 +155,8 @@ export async function listForFile(actorId: string, orgId: string, fileId: string
             signedAt: r.signedAt,
             cancelledAt: r.cancelledAt,
             signerName: r.signerName,
+            fieldName: r.fieldName,
+            signerLabel: r.signerLabel,
             createdBy: r.createdBy,
             canManage: await isOwnerOrAbove(actorId, r.createdById, r.orgId, ranks),
         }))),
@@ -267,7 +273,6 @@ export async function selfSign(actorId: string, input: SelfSignInput, m: ClientM
     if (!file || !(await canWriteStoredFile(actorId, file))) return fail(403, 'Vous ne pouvez pas signer ce fichier.');
     if (file.mimeType !== PDF_MIME) return fail(400, 'Seul un PDF peut être signé.');
     if (file.orgId && !(await orgAllowsFiles(file.orgId))) return fail(403, 'Module Fichiers désactivé.');
-    if (await isFileLockedForSignature(file.id)) return fail(409, FILE_LOCKED);
 
     const result = await seal(config, input.digest, input.algorithm);
     if (result.ok) {
@@ -277,6 +282,30 @@ export async function selfSign(actorId: string, input: SelfSignInput, m: ClientM
         });
     }
     return result;
+}
+
+/** Fenêtre entre la signature d'une empreinte par le cachet et l'envoi du PDF signé. */
+const SELF_UPLOAD_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * Envoi du PDF qu'un membre vient de signer : même DEK (les demandes en attente l'ouvrent encore),
+ * admis malgré le verrou, seulement après une signature récente par le cachet sur ce fichier.
+ */
+export async function selfUpload(actorId: string, input: SelfUploadInput): Promise<ServiceResult<TransferTicket>> {
+    const file = await prisma.storedFile.findUnique({ where: { id: input.fileId } });
+    if (!file || !(await canWriteStoredFile(actorId, file))) return fail(403, 'Vous ne pouvez pas signer ce fichier.');
+    if (file.mimeType !== PDF_MIME) return fail(400, 'Seul un PDF peut être signé.');
+    const recent = await prisma.signatureEvent.count({
+        where: { fileId: file.id, userId: actorId, type: 'SELF_SIGNED', createdAt: { gt: new Date(Date.now() - SELF_UPLOAD_WINDOW_MS) } },
+    });
+    if (recent === 0) return fail(409, 'Signez le document avant de l\'envoyer.');
+    const { fileId, ...content } = input;
+    try {
+        return ok(await openSelfSignedReplaceTransfer(actorId, fileId, { ...content, keyVersion: file.keyVersion, mimeType: PDF_MIME }, SIGNATURE_LIMITS.maxGrowthBytes));
+    } catch (error) {
+        if (error instanceof TransferError) return fail(error.status, error.message);
+        throw error;
+    }
 }
 
 /** Relais d'horodatage pour un membre : il doit pouvoir écrire un PDF (pas de relais ouvert). */
@@ -330,7 +359,9 @@ async function loadPublic(requestId: string, auth: string, m: ClientMeta): Promi
         prisma.storedFile.findUnique({ where: { id: request.fileId } }),
         prisma.user.findUnique({ where: { id: request.createdById }, select: { bannedAt: true } }),
     ]);
-    if (!file || file.blobId !== request.baseBlobId || !creator || creator.bannedAt) return null;
+    // Le fichier a pu recevoir d'autres signatures depuis la création (verrou : rien d'autre ne l'a
+    // modifié) ; le client du signataire vérifie qu'il prolonge la version préparée.
+    if (!file || !creator || creator.bannedAt) return null;
     if (!(await orgAllowsFiles(request.orgId))) return null;
     if (!(await canShareFile(request.createdById, file)) || !(await canWriteStoredFile(request.createdById, file))) return null;
     return { request, file };
