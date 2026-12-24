@@ -80,6 +80,7 @@ describe('GET /feature-policies', () => {
             ['personal_ai_providers', 'none', 0, 0, null, null],
             ['call_transcription', 'all', 3, 3, null, null], // L19a : ouverte par défaut
             ['voice_note_transcription', 'all', 3, 3, null, null], // messages vocaux : ouverte par défaut
+            ['cloud_transcription', 'none', 0, 0, null, null], // l'audio part chez un fournisseur cloud : fermée par défaut
         ]);
     });
 
@@ -305,6 +306,7 @@ describe('/me et opt-in', () => {
             { feature: 'personal_ai_providers', allowed: false, enabled: false, warningVersion: null },
             { feature: 'call_transcription', allowed: true, enabled: true, warningVersion: null },
             { feature: 'voice_note_transcription', allowed: true, enabled: true, warningVersion: null },
+            { feature: 'cloud_transcription', allowed: false, enabled: false, warningVersion: null },
         ]);
     });
 

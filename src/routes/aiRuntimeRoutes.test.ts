@@ -325,6 +325,21 @@ describe('tickets (02 §3, §4, §7)', () => {
         expect((await call('POST', `/api/orgs/${ORG}/ai/gateway-ticket`, MEMBER)).body).toEqual({ error: 'gateway_not_configured' });
     });
 
+    test('gateway-ticket { purpose: transcription } : gw = la passerelle de transcription, jamais celle du chat', async () => {
+        const url = `/api/orgs/${ORG}/ai/gateway-ticket`;
+        const STT_GW = 'https://stt-gateway.example.com';
+        // Passerelle de chat configurée, aucune de transcription : refus, jamais un ticket pour la passerelle du chat.
+        expect((await call('POST', url, MEMBER, { purpose: 'transcription' })).body).toEqual({ error: 'gateway_not_configured' });
+        store.orgs.set(ORG, { aiEnabled: true, banned: false, aiConfig: {
+            providers: { gateway: { enabled: true, gatewayUrl: GW } },
+            transcription: { providers: { gateway: { enabled: true, gatewayUrl: STT_GW, modelId: 'whisper' } } },
+        } });
+        expect((await call('POST', url, MEMBER, { purpose: 'transcription' })).body).toMatchObject({ url: STT_GW });
+        expect(issued[issued.length - 1]).toEqual({ family: 'sgt1', input: { sub: MEMBER, org: ORG, gw: STT_GW } });
+        expect((await call('POST', url, MEMBER, { purpose: 'autre' })).status).toBe(400);
+        expect((await call('POST', url, MEMBER, { purpose: 'transcription', personalId: 'p1' })).status).toBe(400);
+    });
+
     test('gateway-ticket { personalId } : gw = la passerelle personnelle du membre ; refus relayés', async () => {
         const url = `/api/orgs/${ORG}/ai/gateway-ticket`;
         expect(await call('POST', url, MEMBER, { personalId: 'pg1' })).toEqual({ status: 200, body: { ticket: 'sgt1.test', expiresAt: (NOW + 300) * 1000, url: PERSONAL_GW } });

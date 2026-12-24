@@ -28,6 +28,8 @@ import type { OrgRuntimePolicy } from './runtimePolicyContract.js';
  *     par appel), sans opt-in : « activé » suit « autorisé » ;
  *   - `voice_note_transcription` (messages vocaux) : défaut `all` (Whisper sur l'appareil du destinataire, rien n'est
  *     envoyé), sans opt-in : « activé » suit « autorisé » ;
+ *   - `cloud_transcription` : défaut `none` (PC146 : l'audio part chez un fournisseur cloud), sans opt-in : « activé »
+ *     suit « autorisé » ; l'accord de chacun, par appel, reste demandé par l'appareil ;
  *   - fonctionnalités réservées (PC42) : jamais autorisées ni activées.
  */
 
@@ -60,6 +62,7 @@ const DEFAULT_MODE: Record<PolicyFeature, PolicyMode> = {
     personal_ai_providers: 'none',
     call_transcription: 'all', // ouverte par défaut : transcription locale, chiffrée de bout en bout, accord de chacun
     voice_note_transcription: 'all', // ouverte par défaut : le destinataire transcrit sur son appareil, rien ne sort
+    cloud_transcription: 'none', // fermée par défaut : l'audio part chez un fournisseur cloud
     runtime_transcription: 'none',
     rich_push: 'none',
 };
@@ -161,7 +164,8 @@ export async function isFeatureAllowed(
         case 'agent_memory':
         case 'personal_ai_providers':
         case 'call_transcription':
-        case 'voice_note_transcription': {
+        case 'voice_note_transcription':
+        case 'cloud_transcription': {
             // PC146 : fermées par défaut (sauf call_transcription, ouverte) ; sans opt-in séparé (l'acte du membre est sa propre activation), « activé »
             // suit « autorisé ». Chaque usage relit cette décision (15 §12.2).
             const eff = await readEffectivePolicy(db, orgId, feature);

@@ -152,6 +152,8 @@ describe('quotas des routes IA : trois compteurs, et hors du quota global par IP
         expect(aiLimitBucket('/proxy')).toBe('model');
         expect(aiLimitBucket('/chat')).toBe('model');
         expect(aiLimitBucket('/chat/s1/tool-result')).toBe('model');
+        expect(aiLimitBucket('/transcription/transcribe')).toBe('model'); // appel payé au fournisseur de transcription
+        expect(aiLimitBucket('/transcription/usage')).toBe('tooling');
         expect(aiLimitBucket('/tools/list_tasks/execute')).toBe('tooling');
         expect(aiLimitBucket('/tools')).toBe('tooling');
         expect(aiLimitBucket('/sessions/s1/plans/p1')).toBe('runtime');

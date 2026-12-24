@@ -74,6 +74,7 @@ async function enabledCountOf(db: PolicyReadDb, ctx: ServiceCtx, orgId: string, 
         case 'agent_memory':
         case 'call_transcription':
         case 'voice_note_transcription':
+        case 'cloud_transcription':
             return memberCount; // sans opt-in : « activé » suit « autorisé »
         case 'personal_ai_providers':
             // Nombre de fournisseurs personnels en service (annoncé avant un retrait : leurs clés sont effacées, PC145).

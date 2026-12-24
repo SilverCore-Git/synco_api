@@ -331,6 +331,8 @@ model Organization {
   aiProviderKeys String? /// @encrypted
   /// Clés des services de recherche web de l'org (JSON {"brave":"…"}), cf. services/ai/web/orgWebSearch.ts.
   webSearchKeys  String? /// @encrypted
+  /// Clés des fournisseurs de transcription cloud (JSON {"mistral":"…"}), cf. services/ai/transcription/sttConfig.ts.
+  transcriptionKeys String? /// @encrypted
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
