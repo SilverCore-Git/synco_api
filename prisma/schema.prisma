@@ -117,6 +117,7 @@ model User {
   supportMessagesSent     SupportMessage[]         @relation("SupportMessagesSent")
   supportMessageReactions SupportMessageReaction[]
   shareLinksCreated       ShareLink[]              @relation("ShareLinkCreator")
+  signatureRequests       SignatureRequest[]       @relation("SignatureRequestCreator")
   shareLinksReceived      ShareLinkRecipient[]
   pinnedMessagesSeen      PinnedMessagesSeen[]
 
@@ -366,6 +367,7 @@ model Organization {
   agendaFeedTokens            AgendaFeedToken[]
   activityReports             ActivityReport[]
   shareLinks                  ShareLink[]
+  signatureRequests           SignatureRequest[]
 
   // Un ticket de support peut référencer une organisation à titre de contexte
   // (facultatif) — jamais pour y donner accès : les admins d'organisation ne
@@ -1122,8 +1124,10 @@ model StoredFile {
   updatedAt       DateTime         @updatedAt
   filePermissions FilePermission[]
   taskLinks       TaskFileLink[]
-  shareLinks      ShareLink[]
-  shareLinkItems  ShareLinkItem[]
+  shareLinks        ShareLink[]
+  shareLinkItems    ShareLinkItem[]
+  signatureRequests SignatureRequest[]
+  signatureEvents   SignatureEvent[]
 
   @@index([ownerId])
   @@index([orgId])
@@ -1164,6 +1168,12 @@ model CdnTransfer {
   // Remplacement : blob que le client a lu (`file.update_text`, baseVersion). Si le fichier a changé avant la
   // finalisation, rien n'est écrit (409 file_changed).
   expectedBlobId String?
+  // Remplacement par le PDF signé d'une demande de signature (E_SIGNATURE_FEATURE.md §3.3) : à la bascule, la demande
+  // passe à SIGNED et le blob préparé est conservé (baseBlobId) au lieu d'être supprimé.
+  signatureRequestId String?
+  // Envoi d'un PDF signé par un membre (signature directe) : admis malgré une demande en attente,
+  // sous la même DEK, comme le PDF signé d'une demande.
+  selfSigned         Boolean @default(false)
 
   ownerId      String
   owner        User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
@@ -3657,4 +3667,102 @@ model CallTranscriptSegment {
   @@unique([transcriptId, speakerUserId, seq])
   @@index([createdAt])
   @@map("call_transcript_segments")
+}
+
+// ---------------------------------------------------------------------------
+// Signature électronique des PDF (vibe/features/E_SIGNATURE_FEATURE.md)
+// ---------------------------------------------------------------------------
+
+enum SignatureRequestStatus {
+  PENDING
+  SIGNED
+  CANCELLED
+  SUSPENDED
+}
+
+/// Demande de signature par lien public. Le serveur ne voit ni le PDF, ni le
+/// secret du lien : DEK sous KEK_sig, secret sous la clé d'espace, empreinte de
+/// AUTH_sig. Une demande PENDING non expirée verrouille le contenu du fichier.
+/// Supprimée avec le fichier : la preuve vit aussi longtemps que le document.
+model SignatureRequest {
+  id String @id // 16 octets aléatoires en base64url, tirés par le client
+
+  orgId        String
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  fileId       String
+  file         StoredFile   @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  createdById  String
+  createdBy    User         @relation("SignatureRequestCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  // Espace dont la clé emballe wrappedSecret : le créateur réaffiche le lien.
+  workspaceId   String
+  keyVersion    Int
+  wrappedSecret String @db.Text /// @encrypted
+  // SHA-256(AUTH_sig) en hex.
+  authHash      String
+  // DEK du fichier sous KEK_sig ("s1:…"), liée à la demande et au fichier.
+  wrappedDek    String @db.Text /// @encrypted
+  // { fileName, message, from, field, signerLabel } sous KEK_sig.
+  sealedMeta    String @db.Text /// @encrypted
+  // Zone (champ de signature du PDF) que cette demande fait signer : une demande, une zone.
+  // Le signataire la lit dans sealedMeta (authentifiée) ; ici pour l'app et l'unicité.
+  fieldName     String? /// @encrypted
+  // Nom donné par le créateur au signataire attendu (« Jean, service achats »).
+  signerLabel   String? /// @encrypted
+
+  // Version préparée (zones posées), conservée après la signature pour pouvoir
+  // la restaurer. Clé et iv : ceux du fichier à la création.
+  baseBlobId           String
+  baseEncryptedFileKey String @db.Text /// @encrypted
+  baseIv               String /// @encrypted
+  baseSize             BigInt
+  // SHA-256 et longueur du clair préparé, déclarés par le client du créateur :
+  // le PDF signé doit commencer par ces octets (§3.4).
+  baseSha256           String
+  baseLength           Int
+
+  status       SignatureRequestStatus @default(PENDING)
+  expiresAt    DateTime
+  signerName   String? /// @encrypted
+  signCalls    Int                    @default(0)
+  signedBlobId String?
+  signedAt     DateTime?
+  cancelledAt  DateTime?
+  suspendedAt  DateTime?
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+
+  events SignatureEvent[]
+
+  @@index([fileId, status])
+  @@index([orgId])
+  @@index([createdById])
+  @@map("signature_requests")
+}
+
+/// Dossier de preuve : chaque étape d'une signature, horodatée par le serveur.
+/// IP et user-agent conservés pour la preuve, chiffrés au repos, supprimés avec
+/// le fichier.
+model SignatureEvent {
+  id         String            @id @default(uuid())
+  fileId     String
+  file       StoredFile        @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  requestId  String?
+  request    SignatureRequest? @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  // Signataire Synco (signature directe, création, annulation).
+  userId     String?
+  // CREATED | OPENED | AUTH_FAILED | DIGEST_SIGNED | SIGNED | CANCELLED | SUSPENDED | SELF_SIGNED
+  type       String
+  // Empreinte signée par le cachet (hex) et son algorithme.
+  digest     String?
+  algorithm  String?
+  // Nom déclaré par le signataire externe.
+  signerName String? /// @encrypted
+  ip         String? /// @encrypted
+  userAgent  String? /// @encrypted
+  createdAt  DateTime          @default(now())
+
+  @@index([fileId, createdAt])
+  @@index([requestId, type, createdAt])
+  @@map("signature_events")
 }

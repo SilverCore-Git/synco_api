@@ -64,7 +64,10 @@ export async function sweepOrphanBlobs(now = Date.now()): Promise<number> {
         // même transaction, donc l'une des deux lectures la voit forcément.
         const transfers = await prisma.cdnTransfer.findMany({ where: { blobId: { in: batch }, status: 'OPEN' }, select: { blobId: true } });
         const files = await prisma.storedFile.findMany({ where: { blobId: { in: batch } }, select: { blobId: true } });
+        // Version préparée d'une demande de signature, conservée après la signature (E_SIGNATURE_FEATURE.md §3.3).
+        const signatureBases = await prisma.signatureRequest.findMany({ where: { baseBlobId: { in: batch } }, select: { baseBlobId: true } });
         const referenced = new Set([...files, ...transfers].map((row) => row.blobId));
+        for (const row of signatureBases) referenced.add(row.baseBlobId);
         for (const blobId of batch) {
             if (referenced.has(blobId)) continue;
             await fileManager.deleteBlob(blobId);
