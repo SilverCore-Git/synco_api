@@ -29,7 +29,7 @@ export async function updateOrganization(
   if (!perm) return svcFail(403, 'Unauthorized');
   if (!perm.isOwner && !perm.permissions['ORG_GENERAL']) return svcFail(403, 'Unauthorized');
 
-  let aiKeysUpdate: { aiProviderKeys: string | null; webSearchKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
+  let aiKeysUpdate: { aiProviderKeys: string | null; webSearchKeys: string | null; transcriptionKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
   let writtenAiConfig: NormalizedAiConfig | undefined = undefined;
 
   if (activeModules && activeModules.aiConfig) {
@@ -43,7 +43,7 @@ export async function updateOrganization(
     // une colonne chiffrée dédiée, jamais dans activeModules (lisible par tous les membres).
     const stored = await prisma.organization.findUnique({
       where: { id: orgId },
-      select: { activeModules: true, aiApiKey: true, aiProviderKeys: true, webSearchKeys: true },
+      select: { activeModules: true, aiApiKey: true, aiProviderKeys: true, webSearchKeys: true, transcriptionKeys: true },
     });
     let update: ReturnType<typeof applyAiConfigUpdate>;
     try {
@@ -52,6 +52,7 @@ export async function updateOrganization(
         aiApiKey: stored?.aiApiKey,
         aiProviderKeys: stored?.aiProviderKeys,
         webSearchKeys: stored?.webSearchKeys,
+        transcriptionKeys: stored?.transcriptionKeys,
       });
     } catch (e) {
       if (e instanceof AiConfigError) return svcFail(400, e.message, e.code ? { code: e.code } : {});
@@ -59,7 +60,10 @@ export async function updateOrganization(
     }
     activeModules.aiConfig = update.storedConfig;
     writtenAiConfig = update.normalized;
-    aiKeysUpdate = { aiProviderKeys: update.providerKeysJson, webSearchKeys: update.webSearchKeysJson, clearLegacyKey: !!stored?.aiApiKey };
+    aiKeysUpdate = {
+      aiProviderKeys: update.providerKeysJson, webSearchKeys: update.webSearchKeysJson,
+      transcriptionKeys: update.transcriptionKeysJson, clearLegacyKey: !!stored?.aiApiKey,
+    };
   }
 
   const currentOrg = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -94,6 +98,7 @@ export async function updateOrganization(
         ...(aiKeysUpdate && {
           aiProviderKeys: aiKeysUpdate.aiProviderKeys,
           webSearchKeys: aiKeysUpdate.webSearchKeys,
+          transcriptionKeys: aiKeysUpdate.transcriptionKeys,
           ...(aiKeysUpdate.clearLegacyKey && { aiApiKey: null }),
         }),
       },
