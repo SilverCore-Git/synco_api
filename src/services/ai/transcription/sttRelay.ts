@@ -1,4 +1,4 @@
-import { STT_CLOUD_ENDPOINTS, type SttCloudProviderId } from './sttConfig.js';
+import { STT_CLOUD_ENDPOINTS, STT_CLOUD_STYLE, type SttCloudProviderId } from './sttConfig.js';
 
 /**
  * Relais de transcription vers un fournisseur cloud (TRANSCRIPTION_PROVIDERS_FEATURE.md §5, chemin A).
@@ -55,22 +55,68 @@ export interface RelayInput {
     wav: Uint8Array;
 }
 
-/**
- * Appelle `/audio/transcriptions` (compatible OpenAI) du fournisseur, à l'URL FIXE de `STT_CLOUD_ENDPOINTS`. Rend le
- * texte brut. Les messages d'erreur du fournisseur ne sont jamais renvoyés tels quels (ils peuvent citer la requête).
- */
-export async function relayTranscription(input: RelayInput, fetchImpl: typeof fetch = fetch): Promise<string> {
+/** Nom des langues pour la consigne du mode `chat-audio` (le code ISO suffit aux autres). */
+const LANG_NAMES: Record<string, string> = { fr: 'French', en: 'English', de: 'German', es: 'Spanish', it: 'Italian', nl: 'Dutch', pt: 'Portuguese' };
+
+/** Consigne fixe du mode `chat-audio` : aucun texte venu du client n'y entre, seulement un code de langue validé. */
+export function chatAudioPrompt(lang?: string): string {
+    const l = lang ? (LANG_NAMES[lang] ?? lang) : null;
+    return 'Transcribe this audio verbatim' + (l ? ` (spoken language: ${l})` : '') + '. Reply with the transcript only: '
+        + 'no introduction, no translation, no comment, no timestamps. If there is no intelligible speech, reply with nothing.';
+}
+
+function base64(bytes: Uint8Array): string {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+}
+
+function buildRequest(input: RelayInput): { headers: Record<string, string>; body: string | FormData } {
+    const auth = { Authorization: `Bearer ${input.apiKey}` };
+    if (STT_CLOUD_STYLE[input.provider] === 'chat-audio') {
+        return {
+            headers: { ...auth, 'content-type': 'application/json' },
+            body: JSON.stringify({
+                model: input.model,
+                temperature: 0,
+                messages: [{
+                    role: 'user',
+                    content: [
+                        { type: 'text', text: chatAudioPrompt(input.lang) },
+                        { type: 'input_audio', input_audio: { data: base64(input.wav), format: 'wav' } },
+                    ],
+                }],
+            }),
+        };
+    }
     const form = new FormData();
     form.append('file', new Blob([input.wav], { type: 'audio/wav' }), 'audio.wav');
     form.append('model', input.model);
     if (input.lang) form.append('language', input.lang);
     form.append('response_format', 'json');
+    return { headers: auth, body: form };
+}
+
+function textOf(provider: SttCloudProviderId, body: unknown): string | null {
+    if (STT_CLOUD_STYLE[provider] === 'chat-audio') {
+        const content = (body as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
+        return typeof content === 'string' ? content.trim() : null;
+    }
+    const text = (body as { text?: unknown } | null)?.text;
+    return typeof text === 'string' ? text : null;
+}
+
+/**
+ * Appelle le fournisseur à l'URL FIXE de `STT_CLOUD_ENDPOINTS` (route de transcription, ou chat avec l'audio pour
+ * Gemini). Rend le texte brut. Les messages d'erreur du fournisseur ne sont jamais renvoyés tels quels (ils peuvent
+ * citer la requête).
+ */
+export async function relayTranscription(input: RelayInput, fetchImpl: typeof fetch = fetch): Promise<string> {
+    const { headers, body: reqBody } = buildRequest(input);
     let res: Response;
     try {
         res = await fetchImpl(STT_CLOUD_ENDPOINTS[input.provider], {
             method: 'POST',
-            headers: { Authorization: `Bearer ${input.apiKey}` },
-            body: form,
+            headers,
+            body: reqBody,
             redirect: 'error',
             signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
         });
@@ -83,8 +129,8 @@ export async function relayTranscription(input: RelayInput, fetchImpl: typeof fe
     if (!res.ok) throw new SttRelayError('stt_provider_error');
     let body: unknown;
     try { body = await res.json(); } catch { throw new SttRelayError('stt_provider_error'); }
-    const text = (body as { text?: unknown } | null)?.text;
-    if (typeof text !== 'string') throw new SttRelayError('stt_provider_error');
+    const text = textOf(input.provider, body);
+    if (text === null) throw new SttRelayError('stt_provider_error');
     return text.slice(0, MAX_TEXT);
 }
 

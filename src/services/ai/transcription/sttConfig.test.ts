@@ -126,6 +126,33 @@ describe('relais', () => {
         expect(form.get('language')).toBe('fr');
     });
 
+    test('Gemini : chat avec l\'audio en input_audio, consigne fixe, texte de la réponse', async () => {
+        let seen: { url: string; init: RequestInit } | null = null;
+        const fake = (async (url: string, init: RequestInit) => {
+            seen = { url, init };
+            return new Response(JSON.stringify({ choices: [{ message: { content: '  bonjour à tous \n' } }] }), { status: 200 });
+        }) as unknown as typeof fetch;
+        const wav = silentWav(1);
+        const text = await relayTranscription({ provider: 'gemini', apiKey: 'g', model: 'gemini-2.5-flash', lang: 'fr', wav }, fake);
+        expect(text).toBe('bonjour à tous');
+        expect(seen!.url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+        expect(seen!.init.redirect).toBe('error');
+        const body = JSON.parse(seen!.init.body as string);
+        expect(body.model).toBe('gemini-2.5-flash');
+        const [prompt, audio] = body.messages[0].content;
+        expect(prompt.text).toContain('French');
+        expect(audio).toEqual({ type: 'input_audio', input_audio: { format: 'wav', data: Buffer.from(wav).toString('base64') } });
+        const bad = (async () => new Response(JSON.stringify({ choices: [] }), { status: 200 })) as unknown as typeof fetch;
+        await expect(relayTranscription({ provider: 'gemini', apiKey: 'g', model: 'm', wav }, bad)).rejects.toThrow('stt_provider_error');
+    });
+
+    test('OpenAI : route de transcription à l\'URL fixe', async () => {
+        let url = '';
+        const fake = (async (u: string) => { url = u; return new Response(JSON.stringify({ text: 'ok' }), { status: 200 }); }) as unknown as typeof fetch;
+        expect(await relayTranscription({ provider: 'openai', apiKey: 'k', model: 'gpt-4o-mini-transcribe', wav: silentWav(1) }, fake)).toBe('ok');
+        expect(url).toBe('https://api.openai.com/v1/audio/transcriptions');
+    });
+
     test('erreurs du fournisseur traduites en codes', async () => {
         const status = (s: number) => (async () => new Response('{"error":"détails internes"}', { status: s })) as unknown as typeof fetch;
         const code = async (f: typeof fetch) => {

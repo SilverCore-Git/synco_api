@@ -10,9 +10,10 @@ import { canonicalGatewayUrl } from '../orgAiConfig.js';
  *   l'org (SSRF). `custom` et `gateway` sont appelés par le navigateur, jamais par l'API.
  */
 
-export const STT_PROVIDER_IDS = ['local', 'custom', 'gateway', 'mistral', 'scaleway', 'ovhcloud'] as const;
+export const STT_PROVIDER_IDS = ['local', 'custom', 'gateway', 'mistral', 'scaleway', 'ovhcloud', 'openai', 'gemini'] as const;
 export type SttProviderId = (typeof STT_PROVIDER_IDS)[number];
-export const STT_CLOUD_PROVIDER_IDS = ['mistral', 'scaleway', 'ovhcloud'] as const;
+/** Européens d'abord ; OpenAI et Gemini (hors UE) sont permis comme pour Synco AI, avec un avertissement côté app. */
+export const STT_CLOUD_PROVIDER_IDS = ['mistral', 'scaleway', 'ovhcloud', 'openai', 'gemini'] as const;
 export type SttCloudProviderId = (typeof STT_CLOUD_PROVIDER_IDS)[number];
 export const LOCAL_STT_MODEL_IDS = ['whisper-tiny', 'whisper-base', 'whisper-small', 'whisper-large-v3-turbo'] as const;
 export const AUTO_MODEL = 'auto';
@@ -23,11 +24,21 @@ export const isSttCloudProvider = (v: unknown): v is SttCloudProviderId =>
     typeof v === 'string' && (STT_CLOUD_PROVIDER_IDS as readonly string[]).includes(v);
 const isLocalModelId = (v: unknown): boolean => typeof v === 'string' && (LOCAL_STT_MODEL_IDS as readonly string[]).includes(v);
 
-/** Point d'entrée `/audio/transcriptions` (compatible OpenAI) de chaque fournisseur cloud, vérifié le 2026-12-24. */
+/**
+ * Point d'entrée de chaque fournisseur cloud, vérifié le 2026-12-24 : `/audio/transcriptions` (compatible OpenAI),
+ * sauf Gemini, qui n'a pas cette route et transcrit par `/chat/completions` avec l'audio en `input_audio`.
+ */
 export const STT_CLOUD_ENDPOINTS: Record<SttCloudProviderId, string> = {
     mistral: 'https://api.mistral.ai/v1/audio/transcriptions',
     scaleway: 'https://api.scaleway.ai/v1/audio/transcriptions',
     ovhcloud: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/audio/transcriptions',
+    openai: 'https://api.openai.com/v1/audio/transcriptions',
+    gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+};
+
+/** Forme de l'appel : route de transcription, ou modèle de chat à qui l'on demande la transcription de l'audio. */
+export const STT_CLOUD_STYLE: Record<SttCloudProviderId, 'transcriptions' | 'chat-audio'> = {
+    mistral: 'transcriptions', scaleway: 'transcriptions', ovhcloud: 'transcriptions', openai: 'transcriptions', gemini: 'chat-audio',
 };
 
 export type SttUsage = 'calls' | 'voiceNotes';
