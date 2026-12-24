@@ -392,3 +392,37 @@ ce paragraphe fait foi.
   coupe à 10 par 15 min et par adresse).
 - **Pas encore fait** : restauration de la version d'avant signature depuis
   le bandeau, export du dossier de preuve en PDF.
+
+## 13. Multisignature et notification (2026-12-24)
+
+Une zone = un signataire. Une signature ne remplit jamais plusieurs zones.
+
+- **Demande = une zone** : `SignatureRequest.fieldName` (nom du champ,
+  chiffré) et `signerLabel` (pour qui, chiffré) ; la méta scellée du lien
+  porte aussi `field` et `signerLabel`. Plusieurs demandes en attente sur un
+  même fichier, jamais deux sur la même zone (`409 zone_already_requested`).
+- **Verrou** : toute demande en attente bloque les modifications ordinaires.
+  Restent permis : le PDF signé d'une demande, et la signature d'un membre
+  (`POST /api/signatures/self/upload`, événement `SELF_SIGNED` de moins de
+  15 min, transfert `selfSigned`). Les deux gardent la DEK (`sameDataKey`)
+  et doivent prolonger la version courante : `expectedBlobId` = blob actuel,
+  sinon `409 file_changed` (le signataire rouvre et resigne sa zone).
+- **Ouverture publique** : la version servie est la version courante ; elle
+  doit commencer par la base de la demande (empreinte du préfixe
+  `baseLength`), d'autres signataires ayant pu ajouter leurs révisions. Le
+  PDF envoyé doit prolonger octet pour octet la version ouverte.
+- **Blobs** : une version intermédiaire est supprimée à la bascule, sauf si
+  elle est la base d'une demande. 5 appels `sign` par demande.
+- **App** : zones numérotées sur la page (`SignatureZoneControl` passé à
+  `FormLayer :controls`) : « Signer ici », « Réservée à … » ; bandeau listant
+  chaque demande (zone, signataire, copier, annuler) ; dialogue de demande
+  avec choix de la zone libre et nom du signataire. Sous verrou, l'éditeur
+  s'ouvre en lecture seule plus `doc.sign` / `doc.sign.certify`.
+  `sameKeyUpload.ts` (rechiffrement sous la même DEK + envoi CDN) sert à la
+  page publique et à l'app.
+- **Notification** : à chaque PDF signé par lien, notification `CUSTOM` au
+  demandeur : « Document signé — encore N signature(s) en attente » ou
+  « Document entièrement signé », `data.route` vers le fichier
+  (`/files?select=<id>`), bouton « Ouvrir le PDF ».
+- **Limite** : les zones se placent avant le premier lien (sous verrou, plus
+  d'ajout de zone).

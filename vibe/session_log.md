@@ -1826,3 +1826,11 @@ Pas de changement de schéma, pas de `prisma db push`. Tests à base à relancer
 **Vérifications** : `signature.db.test.ts` 15/0, `cdnTransfers.test.ts` 31/0, `shareLinks.db.test.ts` 22/0 ; type-check : 4 erreurs préexistantes seulement. TSA ACCV et DFN testées en réel à travers le relais.
 
 **Reste ouvert** : certificat de cachet QTSP européen en production ; origine de share dans les CORS du CDN (déjà là pour les téléchargements) ; restauration de la version d'avant signature et export du dossier de preuve.
+
+### Signature électronique — multisignature et notification (API), 2026-12-24
+
+- Une demande = une zone (`fieldName`, `signerLabel` chiffrés) ; plusieurs demandes en attente, jamais deux sur la même zone (`zone_already_requested`).
+- PDF signé (lien ou membre) sous la même DEK et sur la version courante (`expectedBlobId`, sinon `409 file_changed`) ; `POST /api/signatures/self/upload` pour signer sous verrou ; blobs intermédiaires supprimés sauf bases de demandes.
+- Notification au demandeur à chaque signature (restantes, lien vers le fichier).
+- Spec : §13 de `E_SIGNATURE_FEATURE.md`. Commit `1df88fc`.
+- Vérifié : `signature.db.test.ts` 17/0, `cdnTransfers` + shareLinks 53/0 ; type-check : 4 erreurs préexistantes.
