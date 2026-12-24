@@ -1,6 +1,6 @@
 # Signature électronique des PDF — conception
 
-Statut : **spec, à valider** (§11). Dépôts concernés : synco_api, synco_app
+Statut : **spec validée** (§11), en cours d'implémentation sur `feat/e-signature`. Dépôts concernés : synco_api, synco_app
 (app + page share.synco.one). synco_cdn : pas de code prévu (tickets `up`
 existants).
 
@@ -182,7 +182,14 @@ wrappedDek = "s1:" + b64(iv ‖ AES-GCM(KEK_sig, DEK ; aad = "synco-sign-dek-v1|
 ### 5.2 Horodatage (`src/services/signature/tsaClient.ts`)
 
 - Proxy RFC 3161 : le client envoie l'empreinte, l'API interroge la TSA
-  (`SIGN_TSA_URL`) et rend le jeton. Seule l'empreinte sort.
+  (`SIGN_TSA_URLS`, essayées dans l'ordre) et rend le jeton. Seule
+  l'empreinte sort.
+- **Tiers européens et non commerciaux uniquement** (règle projet). Défaut :
+  `http://tss.accv.es:8318/tsa` (ACCV, agence publique de la Generalitat
+  Valenciana, ES), puis `http://zeitstempel.dfn.de` (DFN-Verein, réseau de la
+  recherche allemand, association). Les deux testées le 2026-12-24
+  (`Granted`). FreeTSA écartée (exploitée par un particulier). Vérifier le
+  statut qualifié d'ACCV sur la liste de confiance UE avant la prod.
 - Le client passe `timestampTrust` avec l'ancre de la TSA, ce qui rejette un
   jeton forgé par l'API.
 
@@ -322,15 +329,15 @@ passe les demandes expirées à `EXPIRED`.
 5. **Long terme et preuve** : DSS + horodatage de document (B-LTA), export du
    dossier de preuve en PDF.
 
-## 11. Questions ouvertes
+## 11. Décisions (2026-12-24)
 
-- **Q1. Certificat du cachet** : AC interne (gratuit, Acrobat affiche
-  « identité inconnue ») ou certificat de cachet acheté chez un QTSP
-  (Certigna, Universign… : coche verte Acrobat, cachet avancé/qualifié) ?
-  Le code est le même ; on démarre avec l'AC de dev.
-- **Q2. TSA** : laquelle en production (TSA qualifiée payante ou gratuite) ?
-  Seule l'empreinte sort.
-- **Q3. Durée de conservation** du dossier de preuve (IP, user-agent).
-- **Q4.** Plusieurs signataires / ordre imposé : hors périmètre pour
+- **Q1. Certificat du cachet** : AC interne d'abord (script de dev) ; un
+  certificat de cachet QTSP **européen** se branchera par configuration.
+- **Q2. TSA** : configurable, tiers européens non commerciaux (§5.2).
+- **Q3. Après signature** : le PDF passe en **lecture seule** dans Synco
+  (re-signer ou nouvelle demande restent possibles).
+- **Q4. Conservation de la preuve** : **tant que le fichier existe**
+  (cascade à la suppression du `StoredFile`).
+- **Q5.** Plusieurs signataires / ordre imposé : hors périmètre pour
   l'instant. Le modèle le permet (plusieurs demandes successives sur un même
   fichier).
