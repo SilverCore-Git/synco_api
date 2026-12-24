@@ -341,3 +341,54 @@ passe les demandes expirées à `EXPIRED`.
 - **Q5.** Plusieurs signataires / ordre imposé : hors périmètre pour
   l'instant. Le modèle le permet (plusieurs demandes successives sur un même
   fichier).
+
+## 12. Écarts de l'implémentation (2026-12-24)
+
+Ce qui a été construit diffère du texte ci-dessus sur les points suivants ;
+ce paragraphe fait foi.
+
+- **Pas de route `/complete`.** Le signataire finalise l'envoi auprès du CDN
+  (`POST {cdn}/v1/uploads/:tid/complete`) : la finalisation de remplacement
+  (`completeReplace`) bascule `blobId`, passe la demande `PENDING → SIGNED`
+  dans la même transaction (sinon `signature_request_closed`), garde la base
+  (`baseBlobId`, hors balayage des orphelins) et notifie le créateur
+  (`onSignedPdfStored`). Le ticket `up` est ouvert par `/upload`, seulement
+  après au moins un appel `/sign`, avec même `fileUid` et même DEK emballée
+  (`sameDataKey`) ; croissance ≤ base + 8 Mio.
+- **Zones = champs de signature AcroForm non signés**, posés avec l'outil
+  `form-signature` du plugin de formulaires d'EmbedPDF ; pas de nommage
+  `synco-sig-…`. Le signataire signe toutes les zones encore vides
+  (`listUnsignedFields()`). Pas de tracé à la volée au moment de signer :
+  on pose d'abord une zone. Les zones se posent **avant** la première
+  signature (DocMDP P=2 interdit d'en ajouter ensuite).
+- **Signature directe refusée pendant une session à plusieurs** (et si le
+  fichier a changé entre-temps) : une signature scelle une révision précise.
+  Le PDF signé est enregistré aussitôt (`save(true)`) ; les pairs qui
+  arrivent rouvrent la nouvelle version. Une demande de signature suit la
+  même règle.
+- **Base exacte d'une demande** : l'éditeur rend les octets de la version
+  enregistrée (`prepareSignatureBase`, enregistrement forcé si besoin) ;
+  FileViewer relit les métadonnées et refuse si `blobId` a bougé.
+- **Demande réservée aux fichiers d'espace** (le secret du lien est gardé
+  sous la clé d'espace) ; l'org est celle ouverte.
+- **Verrou côté app** : FileViewer lit `GET /api/orgs/:orgId/signatures` à
+  l'ouverture ; demande en attente → bandeau (copier le lien, annuler) et
+  éditeur remonté sans écriture. `writable = canWrite ∧ droit de session`.
+- **Lecture seule après signature** : outils d'annotation, menu et
+  raccourcis masqués dès qu'une signature (non horodatage) est présente ;
+  signer les zones restantes reste possible.
+- **Page share** : `/s/<id>` charge `SignPage.vue` à la demande (le moteur
+  PDF n'alourdit pas `/l/<id>`). CSP : `'wasm-unsafe-eval'`, `connect-src
+  'self'` (binaire WASM), `img-src blob:`. Le contenu servi est vérifié deux
+  fois : manifeste v3 (taille) puis SHA-256 contre `baseSha256`.
+  **Déploiement** : l'origine de share doit figurer dans les origines CORS
+  du CDN (déjà le cas pour les téléchargements, la liste vaut pour les
+  envois aussi).
+- **Fichiers** : `SignatureRequestPanel.vue` (bandeau + dialogue) remplace
+  `SignatureRequestDialog.vue` ; pas de `SignatureZonesLayer.vue` (le
+  `FormLayer` d'EmbedPDF suffit) ; `publicSigning.ts` porte le parcours sans
+  compte (tests d'aller-retour dans `publicSigning.test.ts`).
+- **Suspension** : après 100 preuves fausses en 24 h (le limiteur de débit
+  coupe à 10 par 15 min et par adresse).
+- **Pas encore fait** : restauration de la version d'avant signature depuis
+  le bandeau, export du dossier de preuve en PDF.
