@@ -11,9 +11,12 @@ import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
 import { onOrgAiStateChanged } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { deleteOrganizationWithPolicies } from '@/services/aiRuntime/featurePolicyCleanup.js';
 import { countPendingNamedInvites } from '@/services/orgMemberLimit.js';
+import { OFFICE_MODULE } from '@/middleware/officeModule.js';
 
 /** Modules d'organisation (cf. middleware/*Module.ts et synco_app). */
-const ORG_MODULES = ['todo', 'files', 'ai', 'agenda', 'whiteboard'] as const;
+const ORG_MODULES = ['todo', 'files', 'ai', 'agenda', 'whiteboard', OFFICE_MODULE] as const;
+/** Modules en bêta : disponibles dès la création, mais éteints tant que l'organisation ne les allume pas. */
+const BETA_MODULES: readonly string[] = [OFFICE_MODULE];
 
 
 const router = Router();
@@ -171,9 +174,9 @@ router.post('/', validateRequest(validators.createOrgSchema), async (req: Reques
           maxUsers: user.orgMaxUsers,
           maxStorage: user.orgMaxStorage,
           // Offre gratuite : 1 Gio (user.orgMaxStorage) et tous les modules
-          // disponibles ET activés dès la création.
+          // disponibles ET activés dès la création, sauf les modules en bêta (disponibles, éteints).
           features: [...ORG_MODULES],
-          activeModules: Object.fromEntries(ORG_MODULES.map((m) => [m, true])),
+          activeModules: Object.fromEntries(ORG_MODULES.map((m) => [m, !BETA_MODULES.includes(m)])),
           members: {
             create: {
               userId: user.id,

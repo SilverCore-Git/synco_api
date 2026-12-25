@@ -57,3 +57,11 @@ export function revokeLinkTickets(linkId: string): Promise<boolean> {
 export function abortCdnUpload(tid: string): Promise<boolean> {
     return call('DELETE', `/internal/v1/uploads/${tid}`);
 }
+
+/** `sub` des tickets de téléchargement émis pour une demande de signature (E_SIGNATURE_FEATURE.md §6.2). */
+export const signatureTicketSub = (requestId: string) => `sig:${requestId}`;
+
+/** Coupe les tickets déjà émis pour une demande de signature (annulation, suspension). */
+export function revokeSignatureTickets(requestId: string): Promise<boolean> {
+    return call('POST', '/internal/v1/revocations', { sub: signatureTicketSub(requestId), until: Math.floor(Date.now() / 1000) });
+}

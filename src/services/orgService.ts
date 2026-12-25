@@ -6,6 +6,7 @@ import { pruneAlwaysGrants } from '@/services/ai/modelGrants.js';
 import { withdrawDisallowedKinds } from '@/services/ai/personalProviders.js';
 import { ORG_MEMBER_LIMIT } from '@/config/orgLimits.js';
 import { svcFail, svcOk } from '@/services/roleService.js';
+import { OFFICE_MODULE, clampOfficeModule } from '@/middleware/officeModule.js';
 
 /**
  * Organisation : lecture et modification, partagées par `routes/orgs.ts`, `routes/users.ts` et les outils
@@ -29,7 +30,7 @@ export async function updateOrganization(
   if (!perm) return svcFail(403, 'Unauthorized');
   if (!perm.isOwner && !perm.permissions['ORG_GENERAL']) return svcFail(403, 'Unauthorized');
 
-  let aiKeysUpdate: { aiProviderKeys: string | null; webSearchKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
+  let aiKeysUpdate: { aiProviderKeys: string | null; webSearchKeys: string | null; transcriptionKeys: string | null; clearLegacyKey: boolean } | undefined = undefined;
   let writtenAiConfig: NormalizedAiConfig | undefined = undefined;
 
   if (activeModules && activeModules.aiConfig) {
@@ -43,7 +44,7 @@ export async function updateOrganization(
     // une colonne chiffrée dédiée, jamais dans activeModules (lisible par tous les membres).
     const stored = await prisma.organization.findUnique({
       where: { id: orgId },
-      select: { activeModules: true, aiApiKey: true, aiProviderKeys: true, webSearchKeys: true },
+      select: { activeModules: true, aiApiKey: true, aiProviderKeys: true, webSearchKeys: true, transcriptionKeys: true },
     });
     let update: ReturnType<typeof applyAiConfigUpdate>;
     try {
@@ -52,6 +53,7 @@ export async function updateOrganization(
         aiApiKey: stored?.aiApiKey,
         aiProviderKeys: stored?.aiProviderKeys,
         webSearchKeys: stored?.webSearchKeys,
+        transcriptionKeys: stored?.transcriptionKeys,
       });
     } catch (e) {
       if (e instanceof AiConfigError) return svcFail(400, e.message, e.code ? { code: e.code } : {});
@@ -59,7 +61,10 @@ export async function updateOrganization(
     }
     activeModules.aiConfig = update.storedConfig;
     writtenAiConfig = update.normalized;
-    aiKeysUpdate = { aiProviderKeys: update.providerKeysJson, webSearchKeys: update.webSearchKeysJson, clearLegacyKey: !!stored?.aiApiKey };
+    aiKeysUpdate = {
+      aiProviderKeys: update.providerKeysJson, webSearchKeys: update.webSearchKeysJson,
+      transcriptionKeys: update.transcriptionKeysJson, clearLegacyKey: !!stored?.aiApiKey,
+    };
   }
 
   const currentOrg = await prisma.organization.findUnique({ where: { id: orgId } });
@@ -80,6 +85,7 @@ export async function updateOrganization(
     if (!features.includes('ai')) activeModules.ai = false;
     if (!features.includes('agenda')) activeModules.agenda = false;
     if (!features.includes('whiteboard')) activeModules.whiteboard = false;
+    activeModules[OFFICE_MODULE] = clampOfficeModule(features, activeModules);
   }
 
   // PC151 : les accords « toujours autoriser » dont le fournisseur est désactivé ou le modèle retiré de la liste sont
@@ -94,6 +100,7 @@ export async function updateOrganization(
         ...(aiKeysUpdate && {
           aiProviderKeys: aiKeysUpdate.aiProviderKeys,
           webSearchKeys: aiKeysUpdate.webSearchKeys,
+          transcriptionKeys: aiKeysUpdate.transcriptionKeys,
           ...(aiKeysUpdate.clearLegacyKey && { aiApiKey: null }),
         }),
       },

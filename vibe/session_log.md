@@ -1812,3 +1812,42 @@ Pas de changement de schéma, pas de `prisma db push`. Tests à base à relancer
 - **SR5** : révoquer un `always` retire les `once` non consommés et `conversation` du même modèle ; `GET …/sessions/:sessionId/model-grants` (`93a2670`).
 - Fiches d'audit SR1, SR2, SR4, SR5 complétées d'une section « Correctif ». SR3 laissé à l'utilisateur.
 - Vérifié : `bun run type-check` 4 erreurs préexistantes ; `bun test` (`.env` chargé) 2485/0, 5 ignorés. Pas de schéma modifié, pas de SQL brut.
+### Signature électronique des PDF — API (`feat/e-signature`), 2026-12-24
+
+**Objectif** : signer un PDF soi-même ou par un lien public, PAdES-B-LTA scellé par un cachet Synco et horodaté (`vibe/features/E_SIGNATURE_FEATURE.md`, §11 décisions, §12 écarts).
+
+- Modèle `SignatureRequest` / `SignatureEvent` (cascade sur `StoredFile`), `CdnTransfer.signatureRequestId` ; `prisma db push` fait.
+- Cachet serveur (`sealSigner.ts`, CAdES-B détaché sur empreinte seule), config `SIGN_SEAL_*` (désactivé → 503), AC de dev (`scripts/signature-dev-ca.sh`, sortie dans `secrets/`, ignoré par git).
+- Relais RFC 3161 vers des TSA européennes non commerciales (ACCV, puis DFN) et relais OCSP/CRL sur liste blanche d'hôtes (`relays.ts`).
+- Routes membres (`/api/orgs/:orgId/signatures`, `/api/signatures/*`) et publiques (`/api/public/signatures/:id/open|sign|timestamp|revocation|upload`, preuve `X-Signature-Auth`, 3 appels `sign` au plus, suspension après 100 preuves fausses en 24 h).
+- Verrou : toute écriture refusée (`409 file_locked_for_signature`) tant qu'une demande est en attente ; seul le PDF signé de la demande passe (`openSignedReplaceTransfer`, `sameDataKey`), bascule `SIGNED` dans la transaction de `completeReplace`, base conservée hors balayage.
+- Commits : `eb68e18`, `2f6b5c4`, `0b63409`, `ce26c72`, `218891a`, `04de9ae`.
+
+**Vérifications** : `signature.db.test.ts` 15/0, `cdnTransfers.test.ts` 31/0, `shareLinks.db.test.ts` 22/0 ; type-check : 4 erreurs préexistantes seulement. TSA ACCV et DFN testées en réel à travers le relais.
+
+**Reste ouvert** : certificat de cachet QTSP européen en production ; origine de share dans les CORS du CDN (déjà là pour les téléchargements) ; restauration de la version d'avant signature et export du dossier de preuve.
+
+### Signature électronique — multisignature et notification (API), 2026-12-24
+
+- Une demande = une zone (`fieldName`, `signerLabel` chiffrés) ; plusieurs demandes en attente, jamais deux sur la même zone (`zone_already_requested`).
+- PDF signé (lien ou membre) sous la même DEK et sur la version courante (`expectedBlobId`, sinon `409 file_changed`) ; `POST /api/signatures/self/upload` pour signer sous verrou ; blobs intermédiaires supprimés sauf bases de demandes.
+- Notification au demandeur à chaque signature (restantes, lien vers le fichier).
+- Spec : §13 de `E_SIGNATURE_FEATURE.md`. Commit `1df88fc`.
+- Vérifié : `signature.db.test.ts` 17/0, `cdnTransfers` + shareLinks 53/0 ; type-check : 4 erreurs préexistantes.
+
+### Module d'organisation Office (bêta), 2026-12-24
+
+**Objectif** : module `office` pour l'éditeur Word/Excel/PowerPoint à venir, désactivable par organisation, en bêta (spec : `synco_app/vibe/features/OFFICE_EDITOR_FEATURE.md`). Branche `feat/office-editor`, worktree `synco_api-office`.
+
+| Fichier | Modification |
+|---|---|
+| `src/middleware/officeModule.ts` (+ test) | `isOfficeModuleOn` (disponible, allumé `true`, module Fichiers actif), `clampOfficeModule`, `readActiveModules` |
+| `src/routes/orgs.ts` | `office` dans `ORG_MODULES` ; `BETA_MODULES` : disponible mais éteint à la création |
+| `src/services/orgService.ts`, `src/routes/admin.ts` | `activeModules.office` forcé à `false` sans `office` ou sans Fichiers |
+| `scripts/office-module-backfill.ts`, `package.json` | `bun run office:module-backfill [--apply]` : rend le module disponible (éteint) aux organisations existantes |
+
+#### **Vérifications**
+Tests `officeModule` 5/0. `bun run type-check` : 3 erreurs préexistantes (orgBanMiddleware, agendaFeed, googleCalendarIntegration), aucune dans les fichiers touchés.
+
+#### **Reste ouvert**
+Lancer le rattrapage (`--apply`) sur les bases. Pas de contrôle serveur sur le relais `board:` pour les documents Office : à faire avec l'éditeur. Outil Synco AI de configuration non mis à jour (il ignore déjà `whiteboard`).
