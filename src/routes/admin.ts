@@ -12,6 +12,7 @@ import { SUPER_ADMIN_ID, IS_SUPER_ADMIN_CONFIGURED } from '@/config/admin.config
 import { revokeUserTickets } from '@/cdn/cdnClient.js';
 import { isSupportStaff } from '@/services/supportService.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
+import { OFFICE_MODULE, clampOfficeModule } from '@/middleware/officeModule.js';
 import { onOrgAiStateChanged, onUserBanned } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
 import { z } from 'zod';
 
@@ -642,6 +643,7 @@ router.patch('/organizations/:id', async (req: Request, res: Response): Promise<
         if (!features.includes('ai')) activeModules.ai = false;
         if (!features.includes('agenda')) activeModules.agenda = false;
         if (!features.includes('whiteboard')) activeModules.whiteboard = false;
+        activeModules[OFFICE_MODULE] = clampOfficeModule(features, activeModules);
     }
 
     const org = await prisma.organization.update({

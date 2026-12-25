@@ -1834,3 +1834,20 @@ Pas de changement de schéma, pas de `prisma db push`. Tests à base à relancer
 - Notification au demandeur à chaque signature (restantes, lien vers le fichier).
 - Spec : §13 de `E_SIGNATURE_FEATURE.md`. Commit `1df88fc`.
 - Vérifié : `signature.db.test.ts` 17/0, `cdnTransfers` + shareLinks 53/0 ; type-check : 4 erreurs préexistantes.
+
+### Module d'organisation Office (bêta), 2026-12-24
+
+**Objectif** : module `office` pour l'éditeur Word/Excel/PowerPoint à venir, désactivable par organisation, en bêta (spec : `synco_app/vibe/features/OFFICE_EDITOR_FEATURE.md`). Branche `feat/office-editor`, worktree `synco_api-office`.
+
+| Fichier | Modification |
+|---|---|
+| `src/middleware/officeModule.ts` (+ test) | `isOfficeModuleOn` (disponible, allumé `true`, module Fichiers actif), `clampOfficeModule`, `readActiveModules` |
+| `src/routes/orgs.ts` | `office` dans `ORG_MODULES` ; `BETA_MODULES` : disponible mais éteint à la création |
+| `src/services/orgService.ts`, `src/routes/admin.ts` | `activeModules.office` forcé à `false` sans `office` ou sans Fichiers |
+| `scripts/office-module-backfill.ts`, `package.json` | `bun run office:module-backfill [--apply]` : rend le module disponible (éteint) aux organisations existantes |
+
+#### **Vérifications**
+Tests `officeModule` 5/0. `bun run type-check` : 3 erreurs préexistantes (orgBanMiddleware, agendaFeed, googleCalendarIntegration), aucune dans les fichiers touchés.
+
+#### **Reste ouvert**
+Lancer le rattrapage (`--apply`) sur les bases. Pas de contrôle serveur sur le relais `board:` pour les documents Office : à faire avec l'éditeur. Outil Synco AI de configuration non mis à jour (il ignore déjà `whiteboard`).

@@ -6,6 +6,7 @@ import { pruneAlwaysGrants } from '@/services/ai/modelGrants.js';
 import { withdrawDisallowedKinds } from '@/services/ai/personalProviders.js';
 import { ORG_MEMBER_LIMIT } from '@/config/orgLimits.js';
 import { svcFail, svcOk } from '@/services/roleService.js';
+import { OFFICE_MODULE, clampOfficeModule } from '@/middleware/officeModule.js';
 
 /**
  * Organisation : lecture et modification, partagées par `routes/orgs.ts`, `routes/users.ts` et les outils
@@ -84,6 +85,7 @@ export async function updateOrganization(
     if (!features.includes('ai')) activeModules.ai = false;
     if (!features.includes('agenda')) activeModules.agenda = false;
     if (!features.includes('whiteboard')) activeModules.whiteboard = false;
+    activeModules[OFFICE_MODULE] = clampOfficeModule(features, activeModules);
   }
 
   // PC151 : les accords « toujours autoriser » dont le fournisseur est désactivé ou le modèle retiré de la liste sont
