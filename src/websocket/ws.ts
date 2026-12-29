@@ -11,6 +11,7 @@ import { prisma } from "@/lib/prisma.js";
 import { LRUCache } from 'lru-cache';
 import * as presence from "@/services/presence.js";
 import { isValidWsPayload, safeOn } from "./wsSafety.js";
+import { APP_TOO_OLD, appTooOldBody, isAppTooOld } from "@/utils/appVersion.js";
 import "dotenv/config";
 
 // Keyed by userId rather than per-socket: a client opening several
@@ -131,6 +132,11 @@ io.use((socket: any, next: any) => {
 
     if (!token) {
         return next(new Error("Unauthorized: No token provided"));
+    }
+
+    // App trop ancienne (D59) : `data` est transmis au client dans son `connect_error`.
+    if (isAppTooOld(socket.handshake.auth.appVersion)) {
+        return next(Object.assign(new Error(APP_TOO_OLD), { data: appTooOldBody() }));
     }
 
     verifyToken(token).then(async ({ sub, exp }) => {

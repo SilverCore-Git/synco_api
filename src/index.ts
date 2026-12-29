@@ -235,9 +235,10 @@ app.use(cors({
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   // X-Synco-Plan : en-tête facultatif des routes de création pour l'exécution d'un plan d'action (12 §8.5).
+  // X-Synco-App-Version : version de l'app (D59). À déployer AVANT l'app qui l'envoie, sinon le navigateur bloque tout.
   // X-Synco-Reauth : réauthentification récente exigée par l'app pour les actions RGPD destructrices (R11, PC167).
   // X-Link-Auth : preuve d'accès d'un lien de téléchargement (share.synco.one).
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Synco-Plan', 'X-Synco-Reauth', 'X-Link-Auth'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Synco-Plan', 'X-Synco-Reauth', 'X-Link-Auth', 'X-Synco-App-Version'],
   // Sans ça, le navigateur masque Retry-After au front (cross-origin), qui ne
   // pourrait alors pas afficher le décompte d'un 429.
   exposedHeaders: ['Retry-After', 'RateLimit-Reset'],
