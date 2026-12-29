@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isGcm1 } from '@/services/aiRuntime/conversationValidation.js';
+import { sealedKeySchema } from '@/utils/sealFormat.js';
 
 /**
  * Contrat des tableaux blancs personnels. Titre et scène sont des `gcm1` sous la clé personnelle `WK` : illisibles par
@@ -22,14 +23,11 @@ export const WHITEBOARD_PAGE_SIZE = 50;
 /** Un `boardId` entre dans l'AAD (`wb:<orgId>:<userId>:<boardId>:<champ>`) : UUID v4 tiré par l'appareil. */
 export const BOARD_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
-/** RSA-OAEP-SHA256 d'une clé de 32 octets : 256 à 512 octets scellés (RSA-2048 à RSA-4096), b64. */
-const encryptedKeySchema = z.string().min(200).max(1_400).regex(B64);
 const version = z.number().int().min(1).max(1_000_000);
 const titleSchema = z.string().max(WHITEBOARD_TITLE_MAX_CHARS).refine(isGcm1);
 const sceneSchema = z.string().max(WHITEBOARD_SCENE_MAX_CHARS).refine(isGcm1);
 
-export const whiteboardKeyBodySchema = z.object({ wkVersion: version, encryptedKey: encryptedKeySchema }).strict();
+export const whiteboardKeyBodySchema = z.object({ wkVersion: version, encryptedKey: sealedKeySchema }).strict();
 export type WhiteboardKeyBody = z.infer<typeof whiteboardKeyBodySchema>;
 
 export const createBoardBodySchema = z
