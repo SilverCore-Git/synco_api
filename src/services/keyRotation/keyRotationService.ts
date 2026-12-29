@@ -56,7 +56,7 @@ type RotationWriter = Pick<typeof prisma, 'e2eeKeyRotation'>;
 /**
  * Requête (non attendue) qui crée les rotations exigées : unique par `(kind, ref, fromVersion)`, un second retrait avant
  * le commit ne crée rien de plus (`skipDuplicates`). Interrupteur coupé : aucune écriture (`null`). Les retraits passent
- * par `requireRotationsLocked`, qui verrouille d'abord les lignes ; ceci ne sert qu'aux tests et à la rotation manuelle.
+ * par `requireRotationsLocked`, qui verrouille d'abord les lignes ; ceci ne sert qu'aux tests.
  */
 export function requireRotationsOp(db: RotationWriter, reqs: RotationRequirement[]) {
     if (!rotationEnabled() || reqs.length === 0) return null;
@@ -297,8 +297,9 @@ async function withCurrentAccess(db: RotationDb, kind: RotationKind, ref: string
 async function canRotateManually(userId: string, kind: RotationKind, ref: string, perm: { isOwner: boolean; permissions: Record<string, boolean> }): Promise<boolean> {
     if (perm.isOwner) return true;
     if (kind === 'space') return Boolean(perm.permissions['SPACE_MANAGE']);
-    const t = await prisma.thread.findUnique({ where: { id: ref }, select: { ownerId: true, isPrivate: true } });
-    return Boolean(t && t.isPrivate && (t.ownerId === userId || perm.permissions['THREAD_MANAGE']));
+    // Mêmes personnes que pour modifier le salon (threadsService.updateThread), privé ou non.
+    const t = await prisma.thread.findUnique({ where: { id: ref }, select: { ownerId: true } });
+    return Boolean(t && (t.ownerId === userId || perm.permissions['THREAD_MANAGE']));
 }
 
 async function orgOf(kind: RotationKind, ref: string): Promise<string | null> {
@@ -321,8 +322,9 @@ export interface ClaimResult {
 }
 
 export async function claimRotation(userId: string, kind: RotationKind, ref: string, manual: boolean, now = new Date()): Promise<RotationResult<ClaimResult>> {
-    // Interrupteur coupé (PC115) : aucune rotation, manuelle comprise, tant que la version minimale de l'app n'est pas relevée.
-    if (!rotationEnabled()) return fail(404, 'no_rotation');
+    // Interrupteur coupé (PC115) : rien n'est exigé automatiquement. Reste permis ce qu'une personne demande explicitement
+    // (`manual`, seule issue d'un salon dont plus aucun appareil ne peut prouver la clé), et la reprise d'une rotation déjà
+    // ouverte : sans elle, une rotation interrompue bloquerait l'écriture de tout le monde.
     const acc = await access(userId, kind, ref);
     if (!acc) return fail(403, 'forbidden');
     const version = await currentVersion(prisma, kind, ref);
@@ -333,7 +335,7 @@ export async function claimRotation(userId: string, kind: RotationKind, ref: str
         if (!manual || !(await canRotateManually(userId, kind, ref, acc.perm))) return fail(404, 'no_rotation');
         const orgId = await orgOf(kind, ref);
         if (!orgId) return fail(403, 'forbidden');
-        await requireRotationsOp(prisma, [{ kind, ref, orgId, fromVersion: version, reason: 'manual' }]);
+        await prisma.e2eeKeyRotation.createMany({ data: [{ kind, ref, orgId, fromVersion: version, reason: 'manual' }], skipDuplicates: true });
         rotation = await prisma.e2eeKeyRotation.findUnique({ where: { kind_ref_fromVersion: { kind, ref, fromVersion: version } } });
         if (!rotation) return fail(404, 'no_rotation');
     }
