@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isGcm1 } from '@/services/aiRuntime/conversationValidation.js';
+import { sealedKeySchema } from '@/utils/sealFormat.js';
 
 /**
  * Contrat de la mémoire durable de l'agent (synco_ai_runtime/docs/plan/15 §4, 07 §12, 03 §2, vecteurs
@@ -15,9 +16,9 @@ export const MEMORY_RETENTION_MS = MEMORY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 /** Taille du `gcm1` d'un souvenir (07 §12 : « ≤ 2 Kio » pour 500 caractères ; marge pour les caractères sur 3-4 octets). */
 export const MEMORY_CONTENT_MAX_CHARS = 3072;
 export const MEMORY_PAGE_SIZE = 100;
-/** Contrôles de forme de l'enveloppe (FC4) : engagement SHA-256, signature ECDSA P-256 P1363. */
+/** Contrôles de forme de l'enveloppe (FC4) : engagement SHA-256, signature ECDSA P-256 P1363 (64) ou ML-DSA-87 (4 627, compte v5). */
 const COMMITMENT_BYTES = 32;
-const SIGNATURE_BYTES = 64;
+const SIGNATURE_BYTES = [64, 4_627];
 
 /** Un `entryId` entre dans l'AAD (`aimem:<orgId>:<userId>:<entryId>:memory`) : UUID v4 tiré par l'appareil. */
 export const ENTRY_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -25,15 +26,12 @@ export const ENTRY_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const b64Bytes = (len: number) => (v: string) => B64.test(v) && Buffer.from(v, 'base64').length === len && Buffer.from(v, 'base64').toString('base64') === v;
 
-/** RSA-OAEP-SHA256 d'une clé de 32 octets : 256 à 512 octets scellés (RSA-2048 à RSA-4096), b64. */
-const encryptedKeySchema = z.string().min(200).max(1_400).regex(B64);
-
 export const memoryKeyBodySchema = z
     .object({
         mkVersion: z.number().int().min(1).max(1_000_000),
-        encryptedKey: encryptedKeySchema,
+        encryptedKey: sealedKeySchema,
         commitment: z.string().refine(b64Bytes(COMMITMENT_BYTES)),
-        signature: z.string().refine(b64Bytes(SIGNATURE_BYTES)),
+        signature: z.string().refine((v) => SIGNATURE_BYTES.some((n) => b64Bytes(n)(v))),
     })
     .strict();
 export type MemoryKeyBody = z.infer<typeof memoryKeyBodySchema>;

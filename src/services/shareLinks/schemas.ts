@@ -28,7 +28,8 @@ export const itemInputSchema = z.object({
 
 export const recipientInputSchema = z.object({
     userId: z.string().min(1).max(64),
-    wrappedSecret: b64(2048),
+    /** Secret du lien (S ‖ P) scellé en RSA-OAEP, ou en `pq1` pour un compte v5 (plus de 2 176 caractères). */
+    wrappedSecret: b64(4096),
     keyFingerprint: hex64,
 }).strict();
 
