@@ -28,7 +28,11 @@ export const PAGE_SIZE = 500;
 export const MAX_ENCRYPTED_KEY_CHARS = 4096;
 export const MAX_PENDING_LIST = 5000;
 
-/** Interrupteur serveur (D3 : tant que la version minimale de l'app n'est pas relevée, aucune rotation n'est exigée). */
+/**
+ * Interrupteur serveur (D3 : tant que la version minimale de l'app n'est pas relevée, aucune rotation n'est exigée).
+ * Recoupé avec des rotations en attente : personne ne pourrait les faire, donc elles ne suspendent plus l'écriture et ne sont
+ * plus proposées. Le retrait redevient une révocation applicative ; elles repartent dès que le réglage revient.
+ */
 export function rotationEnabled(): boolean {
     return process.env.E2EE_KEY_ROTATION === 'on';
 }
@@ -178,7 +182,7 @@ export async function guardThreadWriteTx(db: RotationDb, threadId: string, keyVe
         return parsed.ok ? { ok: true, version: 1 } : { ok: false, status: 400, error: 'invalid_body' };
     }
     const t = await db.thread.findUniqueOrThrow({ where: { id: threadId }, select: { keyVersion: true } });
-    const pending = await db.e2eeKeyRotation.findFirst({
+    const pending = !rotationEnabled() ? null : await db.e2eeKeyRotation.findFirst({
         where: { kind: 'thread', ref: threadId, fromVersion: t.keyVersion, completedAt: null, reason: { not: 'pq_upgrade' } },
         select: { id: true },
     });
@@ -197,7 +201,7 @@ export async function guardSpaceWriteTx(db: RotationDb, spaceId: string, keyVers
         return parsed.ok ? { ok: true, version: parsed.version ?? 1 } : { ok: false, status: 400, error: 'invalid_body' };
     }
     const current = top._max.version;
-    const pending = await db.e2eeKeyRotation.findFirst({
+    const pending = !rotationEnabled() ? null : await db.e2eeKeyRotation.findFirst({
         where: { kind: 'space', ref: spaceId, fromVersion: current, completedAt: null, reason: { not: 'pq_upgrade' } },
         select: { id: true },
     });
@@ -547,7 +551,7 @@ export async function listChain(userId: string, kind: RotationKind, ref: string,
 export async function listPending(userId: string, orgId: string): Promise<RotationResult<{ pending: Array<{ kind: RotationKind; ref: string; fromVersion: number; background?: true }> }>> {
     const member = await prisma.orgMember.findUnique({ where: { organizationId_userId: { organizationId: orgId, userId } }, select: { id: true } });
     if (!member) return fail(403, 'forbidden');
-    if ((await excludedFromNewKeys(prisma, [userId])).size > 0) return ok({ pending: [] });
+    if (!rotationEnabled() || (await excludedFromNewKeys(prisma, [userId])).size > 0) return ok({ pending: [] });
     const rows = await prisma.e2eeKeyRotation.findMany({
         where: { orgId, completedAt: null },
         orderBy: { requiredAt: 'asc' },
