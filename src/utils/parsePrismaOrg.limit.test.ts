@@ -12,3 +12,12 @@ describe('limite de membres (PC30) — exposée au front', () => {
         expect(parsePrismaOrg({ id: 'o', name: 'O', ownerId: 'u', members: [], homeThreads: [], pendingInviteCount: 0 }).stats.pendingInviteCount).toBe(0);
     });
 });
+
+describe('annuaire des membres', () => {
+    test('clés publiques de chiffrement et de signature servies, jamais les privées', () => {
+        const user = { id: 'u', publicKey: 'pk', publicSignKey: 'psk', encryptedPrivateKey: 'x', encryptedSignPrivateKey: 'y', pinSalt: 'z', keyIv: 'i' };
+        const [m] = parsePrismaOrg({ id: 'o', name: 'O', ownerId: 'u', members: [{ id: 'm', userId: 'u', user }], homeThreads: [] }).members!;
+        expect(m!.user).toMatchObject({ publicKey: 'pk', publicSignKey: 'psk' });
+        for (const k of ['encryptedPrivateKey', 'encryptedSignPrivateKey', 'pinSalt', 'keyIv']) expect(m!.user).not.toHaveProperty(k);
+    });
+});

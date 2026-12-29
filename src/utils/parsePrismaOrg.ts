@@ -59,6 +59,7 @@ export default function parsePrismaOrg(org: any): Org
         description: m.user.description || undefined,
         data: { status: m.user.data?.status || 'offline' },
         publicKey: m.user.publicKey || undefined,
+        publicSignKey: m.user.publicSignKey || undefined, // sans elle, aucun client ne vérifie les messages ni les clés de ce membre
         createdAt: m.user.createdAt,
         updatedAt: m.user.updatedAt
       }
