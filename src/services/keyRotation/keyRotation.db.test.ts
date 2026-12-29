@@ -88,6 +88,21 @@ run('rotation des clés (base)', () => {
         expect(await prisma.e2eeKeyRotation.count({ where: { orgId: ORG } })).toBe(2);
     });
 
+    test('réglage recoupé avec une rotation en attente : l écriture reprend, la rotation repart quand il revient', async () => {
+        process.env.E2EE_KEY_ROTATION = 'off';
+        try {
+            expect(await svc.claimRotation(A, 'thread', THREAD, false)).toMatchObject({ ok: false, status: 404, error: 'no_rotation' });
+            expect(await svc.guardThreadWrite(THREAD, 1)).toEqual({ ok: true, version: 1 });
+            expect(await svc.guardSpaceWrite(SPACE, 1)).toEqual({ ok: true, version: 1 });
+            expect(await svc.listPending(A, ORG)).toEqual({ ok: true, data: { pending: [] } });
+        } finally {
+            process.env.E2EE_KEY_ROTATION = 'on';
+        }
+        expect(await svc.guardThreadWrite(THREAD, 1)).toEqual({ ok: false, status: 409, error: 'key_rotation_required' });
+        const listed = await svc.listPending(A, ORG);
+        expect(listed.ok && listed.data.pending.length).toBe(2);
+    });
+
     test('deux prétendants : un seul bail ; bail expiré repris, l ancienne époque est perdue', async () => {
         const now = new Date();
         const a = await svc.claimRotation(A, 'thread', THREAD, false, now);
