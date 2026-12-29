@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma.js';
+import { resealMemoryKeyOp } from '@/services/ai/memory/memoryService.js';
 import { verifyIdentitySignature } from '@/utils/identitySig.js';
 import { isPqSealed } from '@/utils/sealFormat.js';
 
@@ -92,7 +93,7 @@ export async function resealPersonalKeys(userId: string, identity: string, items
     const envelope = item.commitment !== undefined ? { commitment: item.commitment, signature: item.signature! } : {};
     const { encryptedKey, version, ref } = item;
     switch (item.kind) {
-      case 'memory': return prisma.aiMemoryKey.updateMany({ where: { userId, orgId: ref, mkVersion: version }, data: { encryptedKey, ...envelope } });
+      case 'memory': return resealMemoryKeyOp(prisma, userId, ref, version, { encryptedKey, ...envelope });
       case 'whiteboard': return prisma.whiteboardKey.updateMany({ where: { userId, orgId: ref, wkVersion: version }, data: { encryptedKey } });
       case 'ai': return prisma.aiSessionKey.updateMany({ where: { userId, orgId: ref, version }, data: { encryptedKey, ...envelope, ...(item.commitment !== undefined ? { creatorId: userId } : {}) } });
       case 'conversation': return prisma.aiConversationKey.updateMany({

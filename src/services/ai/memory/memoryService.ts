@@ -253,3 +253,10 @@ export async function listEntriesForRuntime(ctx: ServiceCtx, conv: AuthorizedCon
     // Seulement les souvenirs de la clé courante : ceux d'une version périmée (course avec « Tout effacer ») ne sont jamais servis.
     return memOk(await listEntries(ctx, userId, orgId, cursor, key.mkVersion));
 }
+
+/**
+ * Rotation d'identité E2EE v5 : l'appareil de l'utilisateur remplace le scellé de `MK` (valeur et version inchangées,
+ * enveloppe déjà vérifiée par personalKeysService.ts). Rend l'opération sans l'exécuter, pour la transaction de l'appelant.
+ */
+export const resealMemoryKeyOp = (db: Pick<ServiceCtx['db'], 'aiMemoryKey'>, userId: string, orgId: string, mkVersion: number, data: { encryptedKey: string; commitment?: string; signature?: string }) =>
+    db.aiMemoryKey.updateMany({ where: { userId, orgId, mkVersion }, data });
