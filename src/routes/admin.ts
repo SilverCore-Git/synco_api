@@ -13,6 +13,7 @@ import { revokeUserTickets } from '@/cdn/cdnClient.js';
 import { isSupportStaff } from '@/services/supportService.js';
 import { emitOrgModulesUpdated } from '@/services/orgModuleEvents.js';
 import { onOrgAiStateChanged, onUserBanned } from '@/services/aiRuntime/runtimePolicyEnforcement.js';
+import { excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
 import { z } from 'zod';
 
 const router = Router();
@@ -66,7 +67,8 @@ const createStaffKeySharesForNewMember = async (
     const data = shares
         .filter((s) => validVersions.has(s.version))
         .map((s) => ({ version: s.version, userId, encryptedPrivateKey: s.encryptedPrivateKey, createdBy }));
-    if (data.length === 0) return;
+    // Échéance v5 : un compte non migré ne reçoit plus de copie ; elle sera comblée après sa migration (missing-shares).
+    if (data.length === 0 || (await excludedFromNewKeys(prisma, [userId])).size > 0) return;
     await prisma.supportStaffKeyShare.createMany({ data, skipDuplicates: true });
 };
 

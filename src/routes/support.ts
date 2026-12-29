@@ -11,6 +11,10 @@ import {
 } from '@/services/supportService.js';
 import { createAndSendNotification } from '@/services/notificationService.js';
 import type { Prisma, SupportTicketPriority, SupportTicketStatus } from '@prisma/client';
+import { allowedCopies, excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqStaffKey, staffKeyRecipients, staffKeySignedBytes, staffKeyUpgradeDue } from '@/services/supportStaffKeyPolicy.js';
+import { verifyIdentitySignature } from '@/utils/identitySig.js';
+import { migrationOpen } from '@/utils/e2eeMigration.js';
 import { supportMessageInclude, toSupportMessageDTO } from '@/services/supportMessageDto.js';
 
 /**
@@ -96,7 +100,7 @@ router.get('/me', async (req: Request, res: Response): Promise<void> => {
 // création d'un ticket) ; tout le reste réservé à l'équipe.
 // ---------------------------------------------------------------------------
 
-router.get('/staff-key', async (_req: Request, res: Response): Promise<void> => {
+router.get('/staff-key', async (req: Request, res: Response): Promise<void> => {
     const current = await prisma.supportStaffKey.findFirst({ orderBy: { version: 'desc' } });
     if (!current) {
         res.json(null);
@@ -109,7 +113,42 @@ router.get('/staff-key', async (_req: Request, res: Response): Promise<void> => 
         signature: current.signature,
         signerId: current.signerId,
         signerPublicSignKey: signer?.publicSignKey ?? null,
+        // Seul le super-admin peut agir : nouvelle version ML-KEM à créer (E2EE v5, D14).
+        ...(req.user!.sub === SUPER_ADMIN_ID ? { upgradeDue: await staffKeyUpgradeDue(prisma, await getSupportStaffIds(), current) } : {}),
     });
+});
+
+const resignStaffKeySchema = z.object({
+    signatures: z.array(z.object({ version: z.number().int().positive(), signature: z.string().min(1).max(SIGNATURE_B64_MAX) })).min(1).max(100),
+}).strict();
+
+// Après un renouvellement de l'identité du super-admin, les versions existantes restent signées par son ancienne clé :
+// un nouvel appareil ne pourrait plus les vérifier. Il les signe à nouveau ; les clés d'équipe ne changent pas.
+router.put('/staff-key/signatures', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const userId = req.user!.sub;
+        if (userId !== SUPER_ADMIN_ID) { res.status(403).json({ error: "Seul le super-admin peut signer la clé d'équipe." }); return; }
+        const parsed = resignStaffKeySchema.safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Payload invalide' }); return; }
+        const { signatures } = parsed.data;
+        const [signer, rows] = await Promise.all([
+            prisma.user.findUnique({ where: { id: userId }, select: { publicSignKey: true } }),
+            prisma.supportStaffKey.findMany({ where: { version: { in: signatures.map((s) => s.version) }, signerId: userId } }),
+        ]);
+        const keys = new Map(rows.map((r) => [r.version, r.publicKey]));
+        for (const s of signatures) {
+            const bytes = keys.has(s.version) ? staffKeySignedBytes(s.version, keys.get(s.version)!) : null;
+            if (!bytes || !signer?.publicSignKey || !(await verifyIdentitySignature(signer.publicSignKey, s.signature, bytes, 'supportStaffKey'))) {
+                res.status(400).json({ error: 'Signature invalide.', version: s.version });
+                return;
+            }
+        }
+        await prisma.$transaction(signatures.map((s) => prisma.supportStaffKey.update({ where: { version: s.version }, data: { signature: s.signature } })));
+        res.json({ success: true });
+    } catch (error) {
+        console.error("[SUPPORT] Erreur signature de la clé d'équipe:", error);
+        res.status(500).json({ error: 'Erreur interne' });
+    }
 });
 
 router.get('/staff-key/versions', async (req: Request, res: Response): Promise<void> => {
@@ -168,6 +207,12 @@ router.post('/staff-key', async (req: Request, res: Response): Promise<void> => 
         }
         const { version, publicKey, signature, shares } = parsed.data;
 
+        // E2EE v5 : migration ouverte, plus de clé d'équipe RSA ; et son auteur doit pouvoir lire sa propre copie.
+        if (migrationOpen() && (!isPqStaffKey(publicKey) || (await excludedFromNewKeys(prisma, [userId])).size > 0)) {
+            res.status(409).json({ error: "La clé d'équipe doit être créée avec la nouvelle version du chiffrement.", reason: 'v5_required' });
+            return;
+        }
+
         const current = await prisma.supportStaffKey.findFirst({ orderBy: { version: 'desc' }, select: { version: true } });
         const expected = (current?.version ?? 0) + 1;
         if (version !== expected) {
@@ -177,10 +222,7 @@ router.post('/staff-key', async (req: Request, res: Response): Promise<void> => 
 
         // shares doit couvrir chaque membre ayant une publicKey (§5).
         const staffIds = await getSupportStaffIds();
-        const staffWithKey = await prisma.user.findMany({
-            where: { id: { in: staffIds }, publicKey: { not: null } },
-            select: { id: true },
-        });
+        const staffWithKey = await staffKeyRecipients(prisma, staffIds);
         const providedIds = new Set(shares.map((s) => s.userId));
         const missing = staffWithKey.filter((m) => !providedIds.has(m.id)).map((m) => m.id);
         if (missing.length > 0) {
@@ -194,11 +236,12 @@ router.post('/staff-key', async (req: Request, res: Response): Promise<void> => 
             return;
         }
 
+        const allowed = await allowedCopies(prisma, shares);
         await prisma.$transaction(async (tx) => {
             await tx.supportStaffKey.create({ data: { version, publicKey, signature, signerId: userId } });
-            if (shares.length > 0) {
+            if (allowed.length > 0) {
                 await tx.supportStaffKeyShare.createMany({
-                    data: shares.map((s) => ({ version, userId: s.userId, encryptedPrivateKey: s.encryptedPrivateKey, createdBy: userId })),
+                    data: allowed.map((s) => ({ version, userId: s.userId, encryptedPrivateKey: s.encryptedPrivateKey, createdBy: userId })),
                     skipDuplicates: true,
                 });
             }
@@ -222,10 +265,7 @@ router.get('/staff-key/missing-shares', async (req: Request, res: Response): Pro
         return;
     }
     const staffIds = await getSupportStaffIds();
-    const staffWithKey = await prisma.user.findMany({
-        where: { id: { in: staffIds }, publicKey: { not: null } },
-        select: { id: true, publicKey: true },
-    });
+    const staffWithKey = await staffKeyRecipients(prisma, staffIds);
     const existing = await prisma.supportStaffKeyShare.findMany({
         where: { version: current.version, userId: { in: staffWithKey.map((m) => m.id) } },
         select: { userId: true },
@@ -233,7 +273,7 @@ router.get('/staff-key/missing-shares', async (req: Request, res: Response): Pro
     const have = new Set(existing.map((e) => e.userId));
     const missing = staffWithKey
         .filter((m) => !have.has(m.id))
-        .map((m) => ({ version: current.version, userId: m.id, publicKey: m.publicKey as string }));
+        .map((m) => ({ version: current.version, userId: m.id, publicKey: m.publicKey }));
     res.json(missing);
 });
 
@@ -273,7 +313,7 @@ router.post('/staff-key/shares', async (req: Request, res: Response): Promise<vo
 
         // Cible = membre ACTUEL de l'équipe uniquement.
         const staffSet = new Set(await getSupportStaffIds());
-        const targets = parsed.data.shares.filter((s) => staffSet.has(s.userId));
+        const targets = await allowedCopies(prisma, parsed.data.shares.filter((s) => staffSet.has(s.userId)));
 
         // Création seulement, jamais d'écrasement (même règle que
         // distribute-thread-keys) : createMany + skipDuplicates sur la
