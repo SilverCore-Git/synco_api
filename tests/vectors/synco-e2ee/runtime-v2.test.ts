@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { isKeyUpgrade, parseRuntimeKeyPair, runtimeFingerprintOf } from '../../../src/services/aiRuntime/runtimeFormats.js';
 import { runtimeCertBytes, validateRuntimeCertificate } from '../../../src/services/aiRuntime/runtimeRegistry.js';
+import { rt1EnvelopeBytes, rtSignatureSchema, verifyRt1Envelope } from '../../../src/services/aiRuntime/conversationE2ee.js';
 import { readVector, sameAsCrate } from './vectors.test.js';
 
 /**
@@ -12,6 +13,7 @@ import { readVector, sameAsCrate } from './vectors.test.js';
 type Jwk = Record<string, string>;
 interface RuntimeV2Vectors {
     runtime: { runtimeId: string; keys: { sig: string; kex: Jwk; csk: Jwk }; fprInput: string; fprHex: string };
+    rt1: { ctx: string; version: number; commitment: string; delegationId: string; bytes: string; signature: string };
     certificate: {
         orgId: string; url: string; adminId: string; issuedAt: number; serial: number; certBytes: string;
         adminV5: { signature: string }; adminV4: { signature: string };
@@ -68,5 +70,25 @@ describe('runtime v2 — certificat et empreinte (D37, D38)', () => {
         expect(isKeyUpgrade(v2, v1)).toBe(false);
         expect(isKeyUpgrade(v2, v2)).toBe(false);
         expect(isKeyUpgrade(v1, { ...v2, sigPublicKey: 'autre' })).toBe(false);
+    });
+});
+
+describe('runtime v2 — enveloppe rt1 signée ML-DSA-87 (D42)', () => {
+    const r = v.rt1;
+    const csk = JSON.stringify(v.runtime.keys.csk);
+
+    test('octets et signature de la crate vérifiés (domaine synco-e5-rt-entry)', () => {
+        expect(rt1EnvelopeBytes(r.ctx, r.version, r.commitment, r.delegationId)).toBe(r.bytes);
+        expect(rtSignatureSchema.safeParse(r.signature).success).toBe(true);
+        expect(verifyRt1Envelope(csk, r.bytes, r.signature)).toBe(true);
+        expect(verifyRt1Envelope(v.runtime.keys.csk, r.bytes, r.signature)).toBe(true);
+    });
+
+    test('autres octets, signature ECDSA ou clé EC : refusés', () => {
+        expect(verifyRt1Envelope(csk, r.bytes.replace('|1|', '|2|'), r.signature)).toBe(false);
+        expect(verifyRt1Envelope(csk, r.bytes, v.certificate.adminV4.signature)).toBe(false);
+        expect(verifyRt1Envelope(csk, r.bytes, 'AAAA')).toBe(false);
+        expect(verifyRt1Envelope(JSON.stringify(v.runtime.keys.kex), r.bytes, r.signature)).toBe(false);
+        expect(rtSignatureSchema.safeParse(r.signature + 'A').success).toBe(false);
     });
 });
