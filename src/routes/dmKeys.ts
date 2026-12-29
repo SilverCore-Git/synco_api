@@ -2,6 +2,10 @@ import express, { Router, Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
 import { sharesOrgWith } from '@/websocket/routes/dm.js';
+import { io } from '@/websocket/ws.js';
+import { CHAIN_PATTERN } from '@/services/keyRotation/logic.js';
+import { migrationOpen } from '@/utils/e2eeMigration.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 import { SIGNATURE_B64_MAX } from '../validators/index.js';
 
 const router = Router();
@@ -142,6 +146,89 @@ router.post('/:peerId/key', express.json(), async (req: Request, res: Response):
     res.status(201).json({ success: true, version: 1 });
   } catch (error) {
     console.error('POST DM Conversation Key Error:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// ============================================
+// Rotation de la clé de MP (E2EE v5, P4, D47)
+// ============================================
+// Une fois les DEUX participants en v5, la clé tirée du temps de RSA est remplacée : version n+1 scellée `pq1` pour
+// chacun, ancienne clé enfermée sous la nouvelle (maillon `skc1`, kind `dm`), anciennes copies supprimées. Faite par
+// l'app à l'ouverture de la conversation : la charge s'étale d'elle-même.
+
+/** Référence de la conversation dans E2eeKeyChainLink : participants triés. */
+const dmRef = (one: string, two: string) => `${one}:${two}`;
+
+class RotationLost extends Error {}
+
+router.post('/:peerId/key/rotate', express.json(), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const peerId = String(req.params.peerId);
+    const { fromVersion, encryptedKeyForMe, encryptedKeyForPeer, commitment, signature, chain } = (req.body ?? {}) as Record<string, unknown>;
+    const sealedOk = (v: unknown): v is string => typeof v === 'string' && isPqSealed(v) && v.length <= 4096;
+    if (typeof fromVersion !== 'number' || !Number.isSafeInteger(fromVersion) || fromVersion < 1
+      || !sealedOk(encryptedKeyForMe) || !sealedOk(encryptedKeyForPeer)
+      || typeof commitment !== 'string' || !commitment || commitment.length > 200
+      || typeof signature !== 'string' || !signature || signature.length > SIGNATURE_B64_MAX
+      || typeof chain !== 'string' || !CHAIN_PATTERN.test(chain)) {
+      res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
+    if (!(await sharesOrgWith(userId, peerId))) { res.status(403).json({ error: 'Unauthorized' }); return; }
+    const participants = [...new Set([userId, peerId])];
+    if (!migrationOpen() || (await prisma.user.count({ where: { id: { in: participants }, e2eeV5At: { not: null } } })) !== participants.length) {
+      res.status(409).json({ error: 'Les deux participants doivent être en v5.', reason: 'not_v5' });
+      return;
+    }
+
+    const [userOneId, userTwoId] = sortedPair(userId, peerId);
+    const version = fromVersion + 1;
+    try {
+      await prisma.$transaction(async (tx) => {
+        const copies = await tx.dMConversationKey.findMany({ where: { userOneId, userTwoId }, select: { ownerId: true, version: true, encryptedKey: true } });
+        const current = Math.max(0, ...copies.map((c) => c.version));
+        // Clé déjà renouvelée (par l'autre participant) ou déjà post-quantique : rien à faire.
+        if (current !== fromVersion || !copies.some((c) => c.ownerId === userId && c.version === current)
+          || copies.every((c) => isPqSealed(c.encryptedKey))) throw new RotationLost();
+        const shared = { userOneId, userTwoId, version, creatorId: userId, commitment, signature };
+        // L'unicité (participants, propriétaire, version) départage deux rotations simultanées.
+        await tx.dMConversationKey.createMany({
+          data: participants.map((ownerId) => ({ ...shared, ownerId, encryptedKey: ownerId === userId ? encryptedKeyForMe : encryptedKeyForPeer })),
+        });
+        await tx.e2eeKeyChainLink.create({ data: { kind: 'dm', ref: dmRef(userOneId, userTwoId), version, chain, createdBy: userId } });
+        await tx.dMConversationKey.deleteMany({ where: { userOneId, userTwoId, version: { lt: version } } });
+      }, { isolationLevel: 'Serializable' });
+    } catch (e) {
+      if (e instanceof RotationLost || (e as { code?: string })?.code === 'P2002' || isSerializationFailure(e)) {
+        res.status(409).json({ error: 'rotation_lost' });
+        return;
+      }
+      throw e;
+    }
+    for (const id of participants) io.to(`user:${id}`).emit('dm:key-rotated', { peerId: id === userId ? peerId : userId, version });
+    res.json({ version });
+  } catch (error) {
+    console.error('POST DM Conversation Key rotate Error:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/dm/:peerId/key/chain — maillons de la conversation, du plus récent au plus ancien : de la clé courante, un
+// participant remonte jusqu'à celle d'un ancien message ou fichier.
+router.get('/:peerId/key/chain', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const peerId = String(req.params.peerId);
+    if (!(await sharesOrgWith(userId, peerId))) { res.status(403).json({ error: 'Unauthorized' }); return; }
+    const [one, two] = sortedPair(userId, peerId);
+    const links = await prisma.e2eeKeyChainLink.findMany({
+      where: { kind: 'dm', ref: dmRef(one, two) }, orderBy: { version: 'desc' }, take: 100, select: { version: true, chain: true },
+    });
+    res.json({ links });
+  } catch (error) {
+    console.error('GET DM key chain Error:', error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
