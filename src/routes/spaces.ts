@@ -15,6 +15,8 @@ import { listSpaceFiles, listFolders, listFileReferences, deleteFile, deleteFold
 import { listSpaceMemberKeys } from '../services/spaceMemberKeysService.js';
 import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 import { lockSpaceRow } from '@/services/keyRotation/keyRotationService.js';
+import { V5_REQUIRED_FOR_KEYS, allowedCopies, excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 
 const router = Router();
 
@@ -152,11 +154,12 @@ router.post('/:spaceId/key/share', express.json(), async (req: Request, res: Res
     // skipDuplicates : une copie existante n'est jamais remplacée (deux
     // détenteurs peuvent partager en même temps, le premier l'emporte).
     const { count } = await prisma.workspaceKey.createMany({
-      data: parsed.data.keys.map((k) => ({
+      data: (await allowedCopies(prisma, parsed.data.keys)).map((k) => ({
         workspaceId: spaceId,
         userId: k.userId,
         version: parsed.data.version,
         encryptedKey: k.encryptedKey,
+        pq: isPqSealed(k.encryptedKey),
         creatorId: req.user!.sub,
         commitment: parsed.data.commitment ?? null,
         signature: parsed.data.signature ?? null,
@@ -237,11 +240,16 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
       return;
     }
 
-    const createData = keys.map((k: any) => ({
+    if ((await excludedFromNewKeys(prisma, [userId])).size > 0) {
+      res.status(409).json({ error: V5_REQUIRED_FOR_KEYS, reason: 'v5_required' });
+      return;
+    }
+    const createData = (await allowedCopies(prisma, keys as Array<{ userId: string; encryptedKey: string }>)).map((k) => ({
       workspaceId: spaceId,
       userId: k.userId,
       version: version,
       encryptedKey: k.encryptedKey,
+      pq: isPqSealed(k.encryptedKey),
       creatorId: userId,
       commitment: commitment ?? null,
       signature: signature ?? null,

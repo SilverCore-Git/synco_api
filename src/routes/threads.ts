@@ -11,6 +11,8 @@ import { getThread, updateThread, deleteThread, addThreadMembers } from '@/servi
 import { createThread } from '@/services/threadCreationService.js';
 import { distributeThreadKeyBatch, threadKeyBatchSchema } from '@/services/threadKeyBatchService.js';
 import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
+import { V5_REQUIRED_FOR_KEYS, allowedCopies, excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 
 const router = Router();
 
@@ -231,16 +233,21 @@ router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Pr
     // différentes casseraient l'appel pour tout le monde plutôt que de le
     // réparer (même règle de non-remplacement que /spaces/:id/key/share,
     // audit QW5).
+    if ((await excludedFromNewKeys(prisma, [userId])).size > 0) {
+      res.status(409).json({ error: V5_REQUIRED_FOR_KEYS, reason: 'v5_required' });
+      return;
+    }
     const result = await prisma.$transaction(async (tx) => {
       const existing = await tx.threadKey.count({ where: { threadId } });
       if (existing > 0) return null;
       const current = await tx.thread.findUnique({ where: { id: threadId }, select: { keyVersion: true } });
       return tx.threadKey.createMany({
-        data: keys.map((k: { userId: string; encryptedKey: string }) => ({
+        data: (await allowedCopies(tx, keys as Array<{ userId: string; encryptedKey: string }>)).map((k) => ({
           threadId,
           userId: k.userId,
           version: current?.keyVersion ?? 1,
           encryptedKey: k.encryptedKey,
+          pq: isPqSealed(k.encryptedKey),
           creatorId: userId,
           commitment: commitment ?? null,
           signature: signature ?? null,

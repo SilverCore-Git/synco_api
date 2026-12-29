@@ -14,6 +14,8 @@ import { guardThreadWriteTx, lockSpaceRow, purgeRotationRows, requireRotationsLo
 import { evictFromCalls } from '@/utils/LiveKit.js';
 import { revokeBoardAccess } from '@/websocket/board/boardEvents.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
+import { excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 
 export interface CreateSpaceMetaInput {
     name: string;
@@ -208,12 +210,14 @@ export async function updateSpaceMembers(userId: string, spaceId: string, input:
             await tx.thread.updateMany({ where: { workspaceId: spaceId, isPrivate: false }, data: { membersId: next } });
             // Création uniquement : une copie existante n'est jamais remplacée
             // (audit QW5, même règle que /key/share et distribute-thread-keys).
+            const lateUsers = await excludedFromNewKeys(tx, [...new Set(submittedKeys.flatMap((t) => t.keys.map((k) => k.userId)))]);
             await tx.threadKey.createMany({
                 data: submittedKeys.flatMap((threadKeys) =>
-                    threadKeys.keys.map((k) => ({
+                    threadKeys.keys.filter((k) => !lateUsers.has(k.userId)).map((k) => ({
                         version: versions.get(threadKeys.threadId) ?? 1,
                         userId: k.userId,
                         encryptedKey: k.encryptedKey,
+                        pq: isPqSealed(k.encryptedKey),
                         threadId: threadKeys.threadId,
                         creatorId: userId,
                         commitment: threadKeys.commitment ?? null,

@@ -15,6 +15,8 @@ import { threadNonceAllowed, userIvAllowed } from "@/services/aiRuntime/textDecl
 import { LRUCache } from 'lru-cache';
 import { deleteMessageAndIndex } from '@/services/searchIndexCleanup.js';
 import { SIGNATURE_B64_MAX } from '../../validators/index.js';
+import { excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 
 // Reusable select fragment — only fetch fields needed for display
 const userSelectMinimal = {
@@ -261,9 +263,11 @@ export default (io: Server, socket: Socket) => {
             // Rotation des clés (14 §4.1, §4.4, I1) : la copie partagée est celle de la version COURANTE, annoncée par le
             // distributeur (`keyVersion`, absent = ancien client : accepté seulement sur un salon jamais renouvelé) ; pendant
             // une rotation exigée, partager l'ancienne clé est une écriture refusée. Garde et écriture dans une transaction.
+            // Échéance v5 (D11) : plus de copie pour un compte qui n'a pas migré.
+            if ((await excludedFromNewKeys(prisma, [targetUserId])).size > 0) return;
             const written = await inGuardedWrite('thread', threadId, keyVersion, (tx, version) => tx.threadKey.createMany({
                 data: [{
-                    threadId, userId: targetUserId, version, encryptedKey,
+                    threadId, userId: targetUserId, version, encryptedKey, pq: isPqSealed(encryptedKey),
                     creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
                 }],
                 skipDuplicates: true,

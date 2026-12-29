@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { signatureB64 } from '@/validators/index.js';
 import { prisma } from '@/lib/prisma.js';
 import { inGuardedWrite } from '@/services/keyRotation/keyRotationService.js';
+import { allowedCopies } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 import { fail, ok, type ServiceResult } from '@/services/ai/serviceResult.js';
 
 /**
@@ -84,11 +86,12 @@ export async function distributeThreadKeyBatch(
 
     const written = await inGuardedWrite('thread', threadId, body.keyVersion, async (tx, version) => {
         const created = await tx.threadKey.createMany({
-            data: body.keys.map((k) => ({
+            data: (await allowedCopies(tx, body.keys)).map((k) => ({
                 threadId,
                 userId: k.userId,
                 version,
                 encryptedKey: k.encryptedKey,
+                pq: isPqSealed(k.encryptedKey),
                 creatorId: userId,
                 commitment: body.commitment ?? null,
                 signature: body.signature ?? null,

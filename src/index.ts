@@ -115,6 +115,7 @@ import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
 import { startCallTranscriptMaintenance } from './services/callTranscripts/callTranscriptMaintenance.js';
 import { startPrivacyPurges } from './privacy/purgeEngine.js';
 import { PURGE_TASKS } from './privacy/purgeTasks.js';
+import { startPqUpgradePlanner } from './services/keyRotation/pqUpgradePlanner.js';
 import { startPrivacyMaintenance } from './privacy/privacyMaintenance.js';
 
 
@@ -512,6 +513,8 @@ server.listen(PORT, process.env.HOST, async () => {
     startPrivacyPurges(PURGE_TASKS);
     // Tableau de bord RGPD : mesure de taille nocturne, récapitulatif d'alertes, reprise des exports interrompus.
     startPrivacyMaintenance();
+    // E2EE v5 (D14) : demande la rotation des clés de salon et d'espace encore scellées en RSA.
+    startPqUpgradePlanner();
 
     // Migration automatique : créer les rôles système pour les orgs existantes
     const { migrateExistingOrgs } = await import('./services/roleService.js');
