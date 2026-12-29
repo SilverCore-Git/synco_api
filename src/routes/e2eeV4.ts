@@ -542,7 +542,7 @@ router.post('/pin-recovery/begin', validateRequest(validators.v4PinRecoveryBegin
 router.post('/pin-recovery/commit', validateRequest(validators.v4PinRecoveryCommitSchema),
   pinRecoveryHandler(async (userId, req) => {
     if (!(await verifyActionProof(userId, 'pin-commit', req.body))) throw new PinRecoveryError(403, "Preuve de possession de l'identité absente ou invalide.", { reason: 'identity_proof_required' });
-    await commitPinRecovery(userId, req.body.setupId, req.body.verifyHash, req.body.envelope);
+    await commitPinRecovery(userId, req.body.setupId, req.body.verifyHash, req.body.envelope, req.body.verifyVersion);
     notifyDeviceEvent(userId, 'pin-recovery-enabled').catch(() => {});
     return { message: 'Récupération par PIN activée' };
   }));
@@ -556,7 +556,7 @@ router.post('/pin-recovery/evaluate', validateRequest(validators.v4PinRecoveryEv
   }));
 
 router.post('/pin-recovery/verify', validateRequest(validators.v4PinRecoveryVerifySchema),
-  pinRecoveryHandler((userId, req) => verifyPinRecovery(userId, req.body.token)));
+  pinRecoveryHandler((userId, req) => verifyPinRecovery(userId, req.body.token, req.body.nextVerifyHash)));
 
 router.delete('/pin-recovery', validateRequest(validators.v4ProofSchema), pinRecoveryHandler(async (userId, req) => {
   if (!(await verifyActionProof(userId, 'pin-delete', req.body))) throw new PinRecoveryError(403, "Preuve de possession de l'identité absente ou invalide.", { reason: 'identity_proof_required' });
