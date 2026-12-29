@@ -46,7 +46,8 @@ async function loadAccount(userId: string) {
   });
 }
 
-// POST /api/e2ee/v4/init — crée l'état v4 d'un compte neuf, ou migre un compte v3 (preuve du PIN exigée).
+// POST /api/e2ee/v4/init — crée l'état v4 d'un compte neuf, ou migre un compte v3 (preuve du PIN exigée)
+// ou v2 (PIN long, entièrement côté client : preuve de possession de l'identité, faute de vérificateur sur le serveur).
 router.post('/init', validateRequest(validators.v4InitSchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
@@ -58,13 +59,17 @@ router.post('/init', validateRequest(validators.v4InitSchema), async (req: Reque
 
     if (account.publicKey) {
       // Migration : la paire d'identité ne change pas, seul son enveloppe.
-      if (!account.pinSalt?.startsWith('v3:')) {
-        res.status(409).json({ error: "Migrez d'abord ce compte vers le schéma de PIN v3." });
-        return;
+      if (account.pinSalt?.startsWith('v2:')) {
+        if (!(await requireProof(req, res, 'init'))) return;
+      } else {
+        if (!account.pinSalt?.startsWith('v3:')) {
+          res.status(409).json({ error: "Migrez d'abord ce compte vers le schéma de PIN v3." });
+          return;
+        }
+        if (!verifier) { res.status(400).json({ error: 'Preuve du PIN requise pour migrer.' }); return; }
+        const proof = await verifyPinProof(userId, verifier);
+        if (!proof.ok) { res.status(proof.status).json(proof.body); return; }
       }
-      if (!verifier) { res.status(400).json({ error: 'Preuve du PIN requise pour migrer.' }); return; }
-      const proof = await verifyPinProof(userId, verifier);
-      if (!proof.ok) { res.status(proof.status).json(proof.body); return; }
 
       if (canonicalJwkString(identity.publicKey) !== canonicalJwkString(account.publicKey)) {
         res.status(409).json({ error: "La clé publique d'identité ne peut pas changer lors de la migration." });

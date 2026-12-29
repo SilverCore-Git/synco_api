@@ -347,6 +347,8 @@ export const v4InitSchema = z.object({
   recoveryEnvelope: v4Envelope.optional(),
   // Migration depuis v3 : preuve du PIN actuel (même vérificateur que /me/pin/unlock).
   verifier: z.string().min(20).max(200).optional(),
+  // Migration depuis v2 (PIN long, sans vérificateur serveur) : preuve de possession de l'identité.
+  proof: z.string().min(1).max(SIGNATURE_B64_MAX).optional(),
 }).strict();
 
 // Réinitialisation de dernier recours : même contenu qu'un compte neuf (nouvelle identité).

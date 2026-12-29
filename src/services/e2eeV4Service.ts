@@ -216,7 +216,7 @@ export async function verifyIdentityTransition(
 // exact de la requête et un ancrage (empreinte de l'identité scellée actuelle, qui change à chaque
 // rotation : une preuve ne se rejoue pas après une rotation).
 
-export type ProofAction = 'rotate' | 'rotate-identity' | 'recovery-put' | 'recovery-delete' | 'pin-commit' | 'pin-delete' | 'link-answer' | 'keys-reseal';
+export type ProofAction = 'init' | 'rotate' | 'rotate-identity' | 'recovery-put' | 'recovery-delete' | 'pin-commit' | 'pin-delete' | 'link-answer' | 'keys-reseal';
 
 /** JSON à clés triées récursivement, sans espaces : même sortie que synco_app (e2eeV4.ts, stableStringify). */
 export function stableStringify(value: unknown): string {
