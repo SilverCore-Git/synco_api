@@ -77,6 +77,7 @@ import statsRouter from './routes/stats.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import adminPrivacyRouter from './routes/adminPrivacy.js';
+import adminE2eeRouter from './routes/adminE2ee.js';
 import mePrivacyRouter from './routes/mePrivacy.js';
 import aiSessionsRouter from './routes/aiSessions.js';
 import whiteboardsRouter from './routes/whiteboards.js';
@@ -489,6 +490,8 @@ app.use('/api/system', systemRouter);
 // Routes Admin
 // RGPD (C2 §6, PC63) : avant /api/admin, même chaîne de droits.
 app.use('/api/admin/privacy', authMiddleware, banMiddleware, adminMiddleware, adminPrivacyRouter);
+// Migration E2EE v5 (D12) : avant /api/admin, même chaîne de droits.
+app.use('/api/admin/e2ee', authMiddleware, banMiddleware, adminMiddleware, adminE2eeRouter);
 app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
 
 // Error handling

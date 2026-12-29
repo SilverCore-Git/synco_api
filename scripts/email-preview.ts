@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { BuiltEmail } from '../src/services/emailBuilder.js';
 import { buildNotificationEmail, buildOrgInviteEmail, buildOrgBannedEmail, buildOrgUnbannedEmail } from '../src/services/emailTemplates.js';
 import {
-    buildEmailChangedEmail, buildPinLockoutEmail, buildPinResetCodeEmail, buildPinResetDoneEmail, buildDeviceEventEmail,
+    buildEmailChangedEmail, buildPinLockoutEmail, buildPinResetCodeEmail, buildPinResetDoneEmail, buildDeviceEventEmail, buildE2eeMigrationReminderEmail,
 } from '../src/services/securityEmails.js';
 import { renderReport } from '../src/services/activityReport/render.js';
 
@@ -45,6 +45,8 @@ const PREVIEWS: Record<string, () => BuiltEmail> = {
     'security-pin-reset-code': () => buildPinResetCodeEmail('482913'),
     'security-pin-reset-done': () => buildPinResetDoneEmail(),
     'security-device-added': () => buildDeviceEventEmail('Nouvel appareil ajouté', 'L\'appareil « Firefox sur Fedora » a été ajouté à votre compte.'),
+    'security-e2ee-migration': () => buildE2eeMigrationReminderEmail('2027-03-31T08:00:00Z', false),
+    'security-e2ee-migration-late': () => buildE2eeMigrationReminderEmail('2027-03-31T08:00:00Z', true),
     'activity-report': () => renderReport({
         reportName: 'Hebdo produit', introText: 'Le résumé de la semaine.', scopeLabel: 'Atelier Nord',
         periodLabel: '2 – 8 novembre', appDomain: APP, ctaLink: APP,
