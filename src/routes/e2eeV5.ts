@@ -4,7 +4,11 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import { MKID_RE, messageKeyId, verifyMkc1 } from '@/utils/messageKeyCert.js';
 import { pqSignPublicKey, canonicalPqSignKey } from '@/utils/pqSig.js';
-import { v5Enabled } from '@/utils/identitySig.js';
+import { canonicalDeviceKey, canonicalIdentitySignKey, v5Enabled } from '@/utils/identitySig.js';
+import { migrationSchedule } from '@/utils/e2eeMigration.js';
+import { e2eeVersionOf } from '@/utils/e2eeVersion.js';
+import { verifyActionProof, verifyPreparedDeviceKey } from '@/services/e2eeV4Service.js';
+import { listPersonalKeys, resealPersonalKeys, type ResealItem } from '@/services/personalKeysService.js';
 
 /**
  * E2EE v5 : certificats de clé de messages (spéc D26-D28, synco_app msgV5.ts).
@@ -43,6 +47,88 @@ function identityPq87(publicSignKey: string | null | undefined): string | null {
 // la génération des identités qu'elle crée (compte neuf, réinitialisation). Aucune donnée de compte.
 router.get('/status', (_req: Request, res: Response): void => {
   res.json({ enabled: v5Enabled() });
+});
+
+// GET /api/e2ee/v5/migration — ce que l'écran de migration doit savoir : calendrier du serveur (D46), version
+// du compte (D9) et migration forcée par un administrateur (D13).
+router.get('/migration', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user!.sub }, select: { pinSalt: true, publicKey: true, publicSignKey: true, e2eeMigrationForcedAt: true },
+    });
+    if (!user) { res.status(404).json({ error: 'Utilisateur introuvable.' }); return; }
+    const schedule = migrationSchedule();
+    res.json({
+      ...schedule,
+      version: e2eeVersionOf(user.pinSalt, user.publicKey, user.publicSignKey),
+      forced: schedule.open && user.e2eeMigrationForcedAt !== null,
+    });
+  } catch (error) {
+    console.error('Erreur dans GET /e2ee/v5/migration:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// PUT /api/e2ee/v5/devices/:id/prepared-key — un appareil v4 publie la clé ML-KEM-1024 qu'il gardera après la
+// migration (D45). Sans attendre l'ouverture : plus les appareils préparés sont nombreux, moins il y en a à relier.
+router.put('/devices/:id/prepared-key', validateRequest(validators.v5PreparedDeviceKeySchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const id = String(req.params.id);
+    const { publicKey, certificate } = req.body as { publicKey: string; certificate: string };
+    const [account, device] = await Promise.all([
+      prisma.user.findUnique({ where: { id: userId }, select: { publicSignKey: true } }),
+      prisma.userDevice.findFirst({ where: { id, userId }, select: { id: true } }),
+    ]);
+    if (!device) { res.status(404).json({ error: 'Appareil introuvable.' }); return; }
+    if (!account?.publicSignKey || canonicalIdentitySignKey(account.publicSignKey)?.generation !== 'v4') {
+      res.status(409).json({ error: "Ce compte n'a pas d'identité v4.", reason: 'not_v4' });
+      return;
+    }
+    if (!(await verifyPreparedDeviceKey(account.publicSignKey, certificate, userId, { id, publicKey }))) {
+      res.status(400).json({ error: 'Clé préparée invalide ou non certifiée par votre identité.' });
+      return;
+    }
+    await prisma.userDevice.updateMany({ where: { id, userId }, data: { pqPublicKey: canonicalDeviceKey(publicKey)!.canonical, pqCertificate: certificate } });
+    res.json({ message: 'Clé préparée' });
+  } catch (error) {
+    console.error('Erreur dans PUT /e2ee/v5/devices/:id/prepared-key:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// GET /api/e2ee/v5/personal-keys — ses clés scellées pour soi (MK, WK, CK, session IA) à resceller après une
+// rotation d'identité. Par défaut, seulement celles encore en RSA ; `?all=1` : toutes (rotation v5 → v5).
+router.get('/personal-keys', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const cursor = req.query.cursor === undefined ? undefined : String(req.query.cursor);
+    if (cursor !== undefined && cursor.length > 64) { res.status(400).json({ error: 'invalid_body' }); return; }
+    res.json(await listPersonalKeys(req.user!.sub, { all: req.query.all === '1', cursor }));
+  } catch (error) {
+    console.error('Erreur dans GET /e2ee/v5/personal-keys:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/e2ee/v5/personal-keys/reseal — remplace ses copies par des scellés `pq1`. La valeur de la clé ne change
+// pas ; la preuve d'identité empêche une session volée d'écraser une copie par n'importe quoi.
+router.post('/personal-keys/reseal', validateRequest(validators.v5ResealKeysSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const account = await prisma.user.findUnique({ where: { id: userId }, select: { publicSignKey: true } });
+    const identity = identityPq87(account?.publicSignKey);
+    if (!identity) { res.status(409).json({ error: "Ce compte n'a pas d'identité v5.", reason: 'not_v5' }); return; }
+    if (!(await verifyActionProof(userId, 'keys-reseal', req.body))) {
+      res.status(403).json({ error: "Preuve de possession de l'identité absente ou invalide.", reason: 'identity_proof_required' });
+      return;
+    }
+    const result = await resealPersonalKeys(userId, identity, (req.body as { items: ResealItem[] }).items);
+    if (!result.ok) { res.status(400).json({ error: result.error, item: result.item }); return; }
+    res.json({ resealed: result.resealed });
+  } catch (error) {
+    console.error('Erreur dans POST /e2ee/v5/personal-keys/reseal:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
 });
 
 // POST /api/e2ee/v5/message-keys — publie la clé de messages d'un appareil du compte. Une seule clé

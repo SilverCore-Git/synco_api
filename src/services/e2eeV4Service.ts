@@ -44,6 +44,24 @@ export async function verifyDeviceCertificate(
   return verifyIdentitySignature(identity.canonical, certificate, message, 'deviceCert');
 }
 
+/**
+ * Certificat d'une clé d'appareil ML-KEM-1024 PRÉPARÉE par un appareil v4 (D45) : signé par l'identité v4
+ * (ECDSA) actuelle du compte, sous une étiquette distincte du certificat d'appareil, pour qu'aucun des deux ne
+ * passe pour l'autre. Mêmes octets que synco_app (e2eeV4.ts, preparedDeviceKeyBytes).
+ */
+export async function verifyPreparedDeviceKey(
+  identitySignPublicKey: string,
+  certificate: string,
+  userId: string,
+  device: { id: string; publicKey: string },
+): Promise<boolean> {
+  const dev = canonicalDeviceKey(device.publicKey);
+  const identity = canonicalIdentitySignKey(identitySignPublicKey);
+  if (dev?.generation !== 'v5' || identity?.generation !== 'v4') return false;
+  const message = new TextEncoder().encode(`synco-e4-prepared-device-key|${userId}|${device.id}|${dev.canonical}`);
+  return verifyIdentitySignature(identity.canonical, certificate, message, 'deviceCert');
+}
+
 export type PinProofResult =
   | { ok: true }
   | { ok: false; status: number; body: Record<string, unknown> };
@@ -198,7 +216,7 @@ export async function verifyIdentityTransition(
 // exact de la requête et un ancrage (empreinte de l'identité scellée actuelle, qui change à chaque
 // rotation : une preuve ne se rejoue pas après une rotation).
 
-export type ProofAction = 'rotate' | 'rotate-identity' | 'recovery-put' | 'recovery-delete' | 'pin-commit' | 'pin-delete' | 'link-answer';
+export type ProofAction = 'rotate' | 'rotate-identity' | 'recovery-put' | 'recovery-delete' | 'pin-commit' | 'pin-delete' | 'link-answer' | 'keys-reseal';
 
 /** JSON à clés triées récursivement, sans espaces : même sortie que synco_app (e2eeV4.ts, stableStringify). */
 export function stableStringify(value: unknown): string {

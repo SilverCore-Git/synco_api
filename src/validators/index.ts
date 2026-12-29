@@ -401,7 +401,8 @@ export const v4RotateIdentitySchema = z.object({
   }).strict(),
   identity: v4IdentitySchema,
   // Un certificat neuf (signé par la NOUVELLE identité) et une enveloppe par appareil restant.
-  devices: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope, certificate: z.string().min(80).max(SIGNATURE_B64_MAX) }).strict()).min(1).max(30),
+  // `publicKey` : seulement au passage v4 → v5, la clé ML-KEM préparée par l'appareil (D45) qui remplace sa clé ECDH.
+  devices: z.array(z.object({ deviceId: z.string().uuid(), publicKey: v4Jwk.optional(), envelope: v4Envelope, certificate: z.string().min(80).max(SIGNATURE_B64_MAX) }).strict()).min(1).max(30),
   removeDeviceIds: z.array(z.string().uuid()).max(20).optional(),
   recoveryEnvelope: v4Envelope.optional(),
   pinRecoveryEnvelope: v4Envelope.optional(),
@@ -438,6 +439,26 @@ export const v5PublishMessageKeySchema = z.object({
   issuedAt: z.number().int().nonnegative(),
   // Signature ML-DSA-87 : 4627 octets, 6172 caractères en base64.
   certificate: z.string().length(6172).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+}).strict();
+
+/** Clé d'appareil ML-KEM-1024 préparée par un appareil v4 (D45), certifiée par l'identité v4 (ECDSA). */
+export const v5PreparedDeviceKeySchema = z.object({
+  publicKey: v4Jwk,
+  certificate: z.string().min(80).max(SIGNATURE_B64_MAX),
+}).strict();
+
+/** Re-scellement de ses clés personnelles (P4) : MK, WK, CK et clé de session IA, scellées pour soi. */
+export const v5ResealKeysSchema = z.object({
+  items: z.array(z.object({
+    kind: z.enum(['memory', 'whiteboard', 'ai', 'conversation']),
+    // Organisation, ou conversation pour `conversation`.
+    ref: z.string().min(1).max(64),
+    version: z.number().int().min(1),
+    encryptedKey: z.string().min(1).max(4096).startsWith('pq1:'),
+    commitment: z.string().min(1).max(200).optional(),
+    signature: z.string().min(1).max(SIGNATURE_B64_MAX).optional(),
+  }).strict()).min(1).max(100),
+  proof: v4Proof,
 }).strict();
 
 export const v5LookupMessageKeysSchema = z.object({

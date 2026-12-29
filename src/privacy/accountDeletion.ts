@@ -289,6 +289,9 @@ async function deleteLocalRows(db: Db, userId: string, now: Date): Promise<void>
                 encryptedSignPrivateKey: null,
                 signKeyIv: null,
                 identityArchive: null,
+                e2eeV5At: null,
+                e2eeMigrationRemindedAt: null,
+                e2eeMigrationForcedAt: null,
                 // Plus assigné à aucune tâche (les tâches restent).
                 assignedTasks: { set: [] },
                 erasedAt: now,

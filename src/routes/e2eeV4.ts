@@ -4,10 +4,11 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import {
   LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
-  canonicalJwkString, checkIdentityGeneration, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
-  verifyActionProof, verifyIdentityTransition, verifyPinProof, type ProofAction,
+  V5_REQUIRED, canonicalJwkString, checkIdentityGeneration, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
+  verifyActionProof, verifyIdentityTransition, verifyPinProof, verifyPreparedDeviceKey, type ProofAction,
 } from '@/services/e2eeV4Service.js';
 import { canonicalDeviceKey, canonicalEncryptionKey, canonicalIdentitySignKey, v5Enabled } from '@/utils/identitySig.js';
+import { migrationOpen } from '@/utils/e2eeMigration.js';
 import { io } from '@/websocket/ws.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
 import {
@@ -34,6 +35,9 @@ async function requireProof(req: Request, res: Response, action: ProofAction): P
   res.status(403).json({ error: "Preuve de possession de l'identité absente ou invalide.", reason: 'identity_proof_required' });
   return false;
 }
+
+/** Date d'entrée en v5 (User.e2eeV5At) d'une identité qui remplace celle du compte ; null pour une identité v4. */
+const v5Since = (publicSignKey: string): Date | null => (canonicalIdentitySignKey(publicSignKey)?.generation === 'v5' ? new Date() : null);
 
 async function loadAccount(userId: string) {
   return prisma.user.findUnique({
@@ -93,6 +97,7 @@ router.post('/init', validateRequest(validators.v4InitSchema), async (req: Reque
           keyIv: identity.keyIv,
           encryptedSignPrivateKey: identity.encryptedSignPrivateKey,
           signKeyIv: identity.signKeyIv,
+          e2eeV5At: v5Since(identity.publicSignKey),
         },
       }),
       prisma.userDevice.create({
@@ -120,9 +125,12 @@ router.get('/devices', async (req: Request, res: Response): Promise<void> => {
     const devices = await prisma.userDevice.findMany({
       where: { userId: req.user!.sub },
       orderBy: { createdAt: 'asc' },
-      select: { id: true, name: true, platform: true, devicePublicKey: true, certificate: true, createdAt: true, lastUsedAt: true },
+      select: { id: true, name: true, platform: true, devicePublicKey: true, certificate: true, createdAt: true, lastUsedAt: true, pqPublicKey: true, pqCertificate: true },
     });
-    res.json(devices.map(({ devicePublicKey, ...d }) => ({ ...d, publicKey: devicePublicKey })));
+    // `prepared` (D45) : clé ML-KEM qu'un appareil v4 a préparée pour la migration, avec son certificat.
+    res.json(devices.map(({ devicePublicKey, pqPublicKey, pqCertificate, ...d }) => ({
+      ...d, publicKey: devicePublicKey, prepared: pqPublicKey && pqCertificate ? { publicKey: pqPublicKey, certificate: pqCertificate } : null,
+    })));
   } catch (error) {
     console.error('Erreur dans GET /e2ee/v4/devices:', error);
     res.status(500).json({ error: 'Internal Server Error' });
@@ -340,6 +348,8 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
           signKeyIv: identity.signKeyIv,
           // Scellée par l'ancienne AK, perdue avec elle.
           identityArchive: null,
+          e2eeV5At: v5Since(identity.publicSignKey),
+          e2eeMigrationForcedAt: null,
         },
       }),
       // Ancien compte à PIN : plus aucun vérificateur côté serveur (comme /init).
@@ -361,10 +371,12 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
 
 // --- Rotation d'identité ------------------------------------------------------
 
-// POST /api/e2ee/v4/rotate-identity — nouvelles clés d'identité (RSA + ECDSA), nouvelle AK.
+// POST /api/e2ee/v4/rotate-identity — nouvelles clés d'identité, nouvelle AK : v4 → v5 (migration, une fois
+// ouverte), v5 → v5, et v4 → v4 tant que la migration est fermée.
 // La transition est signée par l'ANCIENNE clé de signature ; chaque appareil restant reçoit une
 // enveloppe et un certificat signé par la NOUVELLE. Les anciennes clés privées RSA voyagent dans
 // l'archive scellée par la nouvelle AK : l'historique reste lisible pour les appareils légitimes.
+// Migration (D45) : chaque appareil gardé passe à la clé ML-KEM qu'il a préparée (`devices[].publicKey`).
 router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchema), async (req: Request, res: Response): Promise<void> => {
   try {
     const userId = req.user!.sub;
@@ -372,7 +384,7 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
     const { transition, identity, devices, removeDeviceIds, recoveryEnvelope, pinRecoveryEnvelope, identityArchive } = req.body as {
       transition: { seq: number; publicKey: string; publicSignKey: string; signature: string };
       identity: { encryptedPrivateKey: string; keyIv: string; encryptedSignPrivateKey: string; signKeyIv: string };
-      devices: Array<{ deviceId: string; envelope: string; certificate: string }>;
+      devices: Array<{ deviceId: string; publicKey?: string; envelope: string; certificate: string }>;
       removeDeviceIds?: string[];
       recoveryEnvelope?: string;
       pinRecoveryEnvelope?: string;
@@ -386,6 +398,7 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
       res.status(409).json({ error: "Les identités v5 ne sont pas encore ouvertes sur ce serveur.", reason: 'v5_disabled' });
       return;
     }
+    if (newSign.generation === 'v4' && migrationOpen()) { res.status(V5_REQUIRED.status).json(V5_REQUIRED.body); return; }
     const newPublicKey = newPub.canonical;
     const newPublicSignKey = newSign.canonical;
     const toRemove = [...new Set(removeDeviceIds ?? [])];
@@ -394,6 +407,9 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
       const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true, publicSignKey: true } });
       if (!isV4Account(account?.pinSalt) || !account?.publicSignKey) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
 
+      const migrating = canonicalIdentitySignKey(account.publicSignKey)?.generation === 'v4' && newSign.generation === 'v5';
+      if (migrating && !migrationOpen()) return { status: 409, error: "La migration vers la v5 n'est pas ouverte.", reason: 'migration_closed' };
+
       const seq = await tx.identityTransition.count({ where: { userId } });
       if (transition.seq !== seq) return { status: 409, error: 'Une autre rotation a eu lieu entre-temps.' };
       // Seul un détenteur de l'identité actuelle peut la remplacer : une session Keycloak ne suffit pas.
@@ -401,7 +417,7 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
         return { status: 400, error: 'Transition d\'identité non signée par la clé actuelle.' };
       }
 
-      const active = await tx.userDevice.findMany({ where: { userId }, select: { id: true, name: true, platform: true, devicePublicKey: true } });
+      const active = await tx.userDevice.findMany({ where: { userId }, select: { id: true, name: true, platform: true, devicePublicKey: true, pqPublicKey: true, pqCertificate: true } });
       const removed = active.filter((d) => toRemove.includes(d.id));
       if (removed.length !== toRemove.length) return { status: 404, error: 'Appareil introuvable.' };
       const remaining = active.filter((d) => !toRemove.includes(d.id));
@@ -410,9 +426,24 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
       if (provided.length !== expected.length || provided.some((id, i) => id !== expected[i])) {
         return { status: 409, error: 'Les enveloppes ne couvrent pas exactement les appareils actifs.', activeDeviceIds: expected };
       }
+      const migratedKeys = new Map<string, string>();
       for (const d of devices) {
         const known = remaining.find((r) => r.id === d.deviceId)!;
-        const ok = await verifyDeviceCertificate(newPublicSignKey, d.certificate, userId, { id: known.id, platform: known.platform, publicKey: known.devicePublicKey });
+        let publicKey = known.devicePublicKey;
+        if (migrating) {
+          // La clé doit être celle que CET appareil a publiée, certifiée par l'identité qui part.
+          const prepared = known.pqPublicKey && known.pqCertificate
+            && (await verifyPreparedDeviceKey(account.publicSignKey, known.pqCertificate, userId, { id: known.id, publicKey: known.pqPublicKey }))
+            ? canonicalDeviceKey(known.pqPublicKey)!.canonical : null;
+          if (!prepared || !d.publicKey || canonicalDeviceKey(d.publicKey)?.canonical !== prepared) {
+            return { status: 409, error: "Un appareil n'a pas préparé sa clé.", reason: 'device_not_prepared', deviceId: known.id };
+          }
+          publicKey = prepared;
+          migratedKeys.set(known.id, prepared);
+        } else if (d.publicKey !== undefined) {
+          return { status: 400, error: "La clé d'un appareil ne change qu'à la migration." };
+        }
+        const ok = await verifyDeviceCertificate(newPublicSignKey, d.certificate, userId, { id: known.id, platform: known.platform, publicKey });
         if (!ok) return { status: 400, error: "Certificat d'appareil invalide pour la nouvelle identité." };
       }
 
@@ -429,15 +460,21 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
           encryptedSignPrivateKey: identity.encryptedSignPrivateKey,
           signKeyIv: identity.signKeyIv,
           identityArchive,
+          ...(migrating ? { e2eeV5At: new Date(), e2eeMigrationForcedAt: null } : {}),
         },
       });
       for (const d of devices) {
-        await tx.userDevice.update({ where: { id: d.deviceId }, data: { deviceEnvelope: d.envelope, certificate: d.certificate } });
+        await tx.userDevice.update({ where: { id: d.deviceId }, data: {
+          deviceEnvelope: d.envelope, certificate: d.certificate,
+          ...(migrating ? { devicePublicKey: migratedKeys.get(d.deviceId)! } : {}),
+          // Une clé préparée est certifiée par l'identité qui vient de partir : caduque dans tous les cas.
+          pqPublicKey: null, pqCertificate: null,
+        } });
       }
       if (removed.length) await tx.userDevice.deleteMany({ where: { userId, id: { in: removed.map((d) => d.id) } } });
-      if (removed.length) {
-        await tx.messageKeyCertificate.updateMany({ where: { userId, deviceId: { in: removed.map((d) => d.id) }, revokedAt: null }, data: { revokedAt: new Date() } });
-      }
+      // Toutes les clés de messages étaient certifiées par l'ancienne identité : révoquées, jamais supprimées
+      // (D28). Chaque appareil en tire une neuve à son prochain déverrouillage (D33).
+      await tx.messageKeyCertificate.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
       if (hasRecovery && recoveryEnvelope) await tx.accountRecovery.update({ where: { userId }, data: { recoveryEnvelope } });
       const pin = await tx.pinRecovery.findUnique({ where: { userId }, select: { envelope: true } });
       let pinRecoveryDisabled = false;
@@ -450,13 +487,16 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
       });
       await tx.deviceLinkRequest.deleteMany({ where: { userId } });
       return { status: 200, removedNames: removed.map((d) => d.name), pinRecoveryDisabled };
-    });
+    }, { timeout: 20_000 });
 
     if (result.status !== 200) {
       const { status, ...body } = result as { status: number } & Record<string, unknown>;
       res.status(status).json(body);
       return;
     }
+    // Les autres sessions ouvertes du compte gardent l'ancienne identité en mémoire : elles doivent se reverrouiller.
+    // Clé publique seulement, pour que l'appareil qui vient de renouveler se reconnaisse.
+    io.to(`user:${userId}`).emit('e2ee-identity-changed', { publicSignKey: newPublicSignKey });
     notifyDeviceEvent(userId, 'identity-rotated').catch(() => {});
     for (const name of result.removedNames ?? []) notifyDeviceEvent(userId, 'removed', name).catch(() => {});
     if (result.pinRecoveryDisabled) notifyDeviceEvent(userId, 'pin-recovery-disabled').catch(() => {});
