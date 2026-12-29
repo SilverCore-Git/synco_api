@@ -28,8 +28,8 @@ model User {
   keyIv               String? /// @encrypted  // Base64
   pinSalt             String? /// @encrypted  // String aléatoire
 
-  // Clé publique ECDSA P-256 (JWK) d'identité de signature — distincte de la
-  // paire RSA-OAEP ci-dessus, qui ne sert qu'au chiffrement. Audit FC4 §2 :
+  // Clé publique d'identité de signature (JWK ECDSA P-256, ou AKP ML-DSA-87 en v5) — distincte de la
+  // paire de chiffrement ci-dessus (RSA-OAEP, ou ML-KEM-1024 en v5), qui ne sert qu'au chiffrement. Audit FC4 §2 :
   // authentifie qui a réellement créé/distribué une copie de clé symétrique
   // (ThreadKey/WorkspaceKey/DMConversationKey/AiSessionKey ci-dessous), pas
   // seulement "scellée pour la bonne clé publique" (ce que garantit déjà le
@@ -43,7 +43,7 @@ model User {
   // déchiffrer avec le même PIN, pas seulement celui qui l'a générée.
   encryptedSignPrivateKey String? @db.Text /// @encrypted
   signKeyIv               String? /// @encrypted
-  // E2EE v4 — anciennes clés privées RSA après une rotation d'identité, scellées par la clé de
+  // E2EE v4 — anciennes clés privées (RSA, et graines ML-KEM en v5) après une rotation d'identité, scellées par la clé de
   // compte (AK) : les appareils légitimes relisent l'historique ; le serveur ne peut rien en faire.
   identityArchive         String? @db.Text /// @encrypted
 
@@ -196,7 +196,7 @@ model UserDevice {
 
   name            String /// @encrypted
   platform        String // 'web' | 'ios' | 'android' | 'desktop'
-  devicePublicKey String /// @encrypted  // JWK ECDH P-256
+  devicePublicKey String /// @encrypted  // JWK ECDH P-256, ou AKP ML-KEM-1024 (v5)
   certificate     String /// @encrypted  // signature de la clé de signature d'identité sur (user, appareil, plateforme, clé publique)
   deviceEnvelope  String /// @encrypted  // enveloppe d'AK vers devicePublicKey
 
@@ -746,7 +746,7 @@ model ThreadKey {
   version Int @default(1)
 
   // FC4 §2 : qui a réellement créé/scellé cette copie, et la preuve
-  // cryptographique (signature ECDSA de creatorId sur ctx|version|commitment,
+  // cryptographique (signature ECDSA ou ML-DSA-87 de creatorId sur ctx|version|commitment,
   // vérifiée côté client contre la clé de signature épinglée de creatorId).
   // Ni commitment ni signature ne révèlent la clé symétrique elle-même — pas
   // besoin du chiffrement de champ appliqué à encryptedKey. Nullables : une
@@ -1765,7 +1765,7 @@ model AiChatSession {
 }
 
 // Clé symétrique de session IA (provider `gateway`), partagée par organisation, distribuée à
-// chaque membre chiffrée avec sa clé publique RSA (enveloppe) — jamais en clair pour synco_api.
+// chaque membre scellée avec sa clé publique (`pq1`, ou RSA avant la v5) — jamais en clair pour synco_api.
 // Forme calquée sur OrgKey (même granularité orgId+userId+version).
 model AiSessionKey {
   id           String @id @default(uuid())
@@ -1861,7 +1861,7 @@ model AiRuntimeDelegation {
   expiresAt        DateTime
   /// Enveloppe de tête "srd1.…" (runtime v1) ou "srd2.…" (runtime v2, ML-KEM, D40)
   wrap             String   @db.Text /// @encrypted
-  /// ECDSA b64 (public par nature : servie aux membres, 03 §10)
+  /// ECDSA ou ML-DSA-87, b64 (public par nature : servie aux membres, 03 §10)
   mandateSignature String   @db.Text
   /// b64u(SHA-256(wrap)), servi avec le mandat sans exposer wrap
   wrapHash         String
@@ -1956,7 +1956,7 @@ model AiConversationKey {
   session      AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   userId       String
   version      Int           @default(1)
-  /// RSA-OAEP-SHA256, b64
+  /// scellé `pq1:…`, ou RSA-OAEP-SHA256 en b64 (avant la v5)
   encryptedKey String        @db.Text /// @encrypted
   /// FC4 §2 — voir ThreadKey
   creatorId    String?
@@ -2193,7 +2193,7 @@ model AiMemoryKey {
   orgId        String
   /// version de MK, ≥ 1
   mkVersion    Int
-  /// RSA-OAEP-SHA256, b64
+  /// scellé `pq1:…`, ou RSA-OAEP-SHA256 en b64 (avant la v5)
   encryptedKey String   @db.Text /// @encrypted
   /// FC4 (memory-envelope.json) : obligatoires, signature vérifiée à l'écriture contre la clé de signature du compte
   commitment   String
@@ -2866,8 +2866,8 @@ model ModeratorGrant {
   @@map("moderator_grants")
 }
 
-// Clé d'équipe (RSA-OAEP 4096/SHA-256, versionnée). Signée par le super-admin
-// avec sa clé d'identité ECDSA (FC4) — la signature n'est pas vérifiable
+// Clé d'équipe (ML-KEM-1024 ; RSA-OAEP 4096 pour les versions d'avant la v5), versionnée. Signée par le super-admin
+// avec sa clé d'identité (FC4) — la signature n'est pas vérifiable
 // utilement côté serveur (il faudrait la clé de signature épinglée du client,
 // qui n'existe que côté client) : elle est stockée telle quelle, le client la
 // vérifie (TOFU sur le signataire). Voir SUPPORT_FEATURE.md §2.1.
@@ -3435,7 +3435,7 @@ model ShareLinkRecipient {
   link           ShareLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
   userId         String
   user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  // S sous la clé publique RSA-OAEP du destinataire (label lié au lien et à l'utilisateur).
+  // S scellé pour la clé publique du destinataire (`pq1`, ou RSA-OAEP avec label lié au lien et à l'utilisateur).
   wrappedSecret  String    @db.Text /// @encrypted
   keyFingerprint String
   createdAt      DateTime  @default(now())
@@ -3485,14 +3485,14 @@ model AiProviderUsage {
 // `prisma db push` requis.
 // ============================================
 
-/// Clé WK d'un utilisateur dans une org, scellée pour lui (RSA-OAEP vers sa propre clé publique, contexte wb:<orgId>:<userId>).
+/// Clé WK d'un utilisateur dans une org, scellée pour lui (`pq1`, ou RSA-OAEP avant la v5, contexte wb:<orgId>:<userId>).
 /// Pas d'enveloppe ECDSA (crypto post-quantique seulement) : `signature` est réservé à ML-DSA-65.
 model WhiteboardKey {
   userId       String
   orgId        String
   /// version de WK, ≥ 1
   wkVersion    Int
-  /// RSA-OAEP-SHA256, b64
+  /// scellé `pq1:…`, ou RSA-OAEP-SHA256 en b64 (avant la v5)
   encryptedKey String   @db.Text /// @encrypted
   /// réservé (ML-DSA-65)
   signature    String?  @db.Text

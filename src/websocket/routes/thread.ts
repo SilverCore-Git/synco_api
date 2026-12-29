@@ -184,7 +184,7 @@ export default (io: Server, socket: Socket) => {
             // Sans contrôle d'accès, ceci diffusait dans la room d'une
             // organisation/d'un espace tiers (`socket.to()` n'exige pas que
             // l'émetteur y soit), et amplifiait : chaque destinataire
-            // exécute en retour get-thread-access + un déchiffrement RSA
+            // exécute en retour get-thread-access + une ouverture de clé
             // (audit QW9). Seul un membre ayant déjà une raison de redemander
             // sa clé (needsReadd) a besoin de cet événement.
             const access = await requireThreadAccess(userId, threadId);

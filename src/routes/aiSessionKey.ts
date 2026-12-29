@@ -71,15 +71,15 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
 
 // POST /api/orgs/:orgId/ai/key -> create the caller's own AiSessionKey row, or — if
 // targetUserId is given — write a copy for another org member (key sharing with a new member).
-// The raw symmetric key is never seen by synco_api: `encryptedKey` arrives already RSA-OAEP
-// encrypted for the recipient's public key, produced client-side.
+// The raw symmetric key is never seen by synco_api: `encryptedKey` arrives already sealed
+// (`pq1`, or RSA-OAEP before v5) for the recipient's public key, produced client-side.
 router.post('/', async (req: Request, res: Response): Promise<void> => {
     try {
         const userId = (req as any).memberUserId;
         const orgId = (req as any).memberOrgId;
         const { encryptedKey, version, targetUserId, commitment, signature } = req.body;
 
-        // Borné : un scellé RSA-OAEP d'une clé AES tient largement en 4 Ko.
+        // Borné : un scellé (`pq1` ou RSA-OAEP) d'une clé AES tient largement en 4 Ko.
         if (!encryptedKey || typeof encryptedKey !== 'string' || encryptedKey.length > 4096) {
             res.status(400).json({ error: 'Invalid payload' });
             return;

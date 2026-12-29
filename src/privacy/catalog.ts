@@ -238,7 +238,7 @@ export const DATA_CATALOG = [
             "services/aiRuntime/featurePolicyCleanup.ts (suppression de l'organisation) : deleteOrganizationWithPolicies",
         ],
         notes: [
-            "Titre et scène chiffrés de bout en bout sous une clé personnelle (wb:<org>:<utilisateur>), scellée pour la personne (RSA) : en clair, dates, révision et taille du chiffré",
+            "Titre et scène chiffrés de bout en bout sous une clé personnelle (wb:<org>:<utilisateur>), scellée pour la personne avec la clé publique de son compte : en clair, dates, révision et taille du chiffré",
             "Jamais partagés entre membres ni entre organisations ; seul le titre est rechiffré au repos (la scène l'est déjà de bout en bout)",
         ],
     },
@@ -822,7 +822,7 @@ export const DATA_CATALOG = [
         notes: [
             'Compteur de version (AiMemoryCounter) : plus haute version émise, gardé après « Tout effacer » et après le départ de l\'organisation (jamais une clé ni un contenu : une réinscription reprend à la version suivante), effacé avec le compte ou l\'organisation',
             'Réglage « Utiliser ma mémoire » (AiMemoryPreference, PC160) : un booléen par compte, effacé avec le compte',
-            'Clé scellée pour la personne (RSA) et signée par elle ; liée à l\'organisation et à la personne (aimem:<org>:<utilisateur>)',
+            'Clé scellée pour la personne avec la clé publique de son compte et signée par elle ; liée à l\'organisation et à la personne (aimem:<org>:<utilisateur>)',
         ],
     },
     {

@@ -199,7 +199,7 @@ export async function listSpaceMemberKeysForRuntime(
     return ok(listed.data.filter((u) => members.has(u.id)).map((u) => ({ userId: u.id, publicKey: u.publicKey, publicSignKey: u.publicSignKey })));
 }
 
-/** Clés publiques (RSA, signature) des membres de l'org, pour sceller une nouvelle clé. */
+/** Clés publiques (chiffrement, signature) des membres de l'org, pour sceller une nouvelle clé. */
 export async function listMemberKeys(ctx: ServiceCtx, orgId: string) {
     const members = await ctx.db.orgMember.findMany({ where: { organizationId: orgId }, select: { userId: true } });
     if (!members.length) return [];

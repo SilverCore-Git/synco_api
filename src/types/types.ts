@@ -101,7 +101,7 @@ export interface User {
   avatarUrl?: string;
 
   publicKey?: string; // Format JWK (string JSON)
-  publicSignKey?: string; // Format JWK (string JSON) — clé d'identité ECDSA P-256, FC4 §2
+  publicSignKey?: string; // Format JWK (string JSON) — clé d'identité ECDSA P-256 ou ML-DSA-87 (v5), FC4 §2
   encryptedPrivateKey?: string; // Base64
   keyIv?: string;           // Base64
   pinSalt?: string;           // String aléatoire
