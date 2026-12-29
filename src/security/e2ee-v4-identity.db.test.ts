@@ -132,4 +132,29 @@ describe('POST /rotate-identity', () => {
     expect(ok.status).toBe(200);
     expect((await prisma.user.findUnique({ where: { id: U }, select: { identityArchive: true } }))?.identityArchive).toBe(env('archive2'));
   });
+
+  test('deux rotations simultanées parties du même état : une seule passe, l\'état reste cohérent', async () => {
+    const make = (tag: string) => withProof(current.privateKey, U, 'rotate', {
+      identity: { ...identity, encryptedPrivateKey: tag.padEnd(40, '-') }, identityArchive: env(tag), envelopes: [{ deviceId: devA, envelope: env(tag) }],
+    });
+    for (let round = 0; round < 5; round++) {
+      const tags = [`a${round}`, `b${round}`] as const;
+      const bodies = await Promise.all(tags.map(make));
+      const statuses = await Promise.all(bodies.map(async (b) => (await send('POST', '/rotate', b)).status));
+      expect(statuses.filter((s) => s === 200)).toHaveLength(1);
+      expect([403, 409]).toContain(statuses.find((s) => s !== 200)!);
+      const tag = statuses[0] === 200 ? tags[0] : tags[1];
+      const user = await prisma.user.findUnique({ where: { id: U }, select: { encryptedPrivateKey: true, identityArchive: true } });
+      expect(user).toEqual({ encryptedPrivateKey: tag.padEnd(40, '-'), identityArchive: env(tag) });
+      expect((await prisma.userDevice.findUnique({ where: { id: devA } }))?.deviceEnvelope).toBe(env(tag));
+    }
+  });
+
+  test('rotation de clé de compte et rotation d\'identité simultanées : une seule passe', async () => {
+    const ak = await withProof(current.privateKey, U, 'rotate', { identity: { ...identity, encryptedPrivateKey: 'z'.repeat(40) }, identityArchive: env('z'), envelopes: [{ deviceId: devA, envelope: env('z') }] });
+    const id = await body({ devices: [devA] });
+    const [a, b] = await Promise.all([send('POST', '/rotate', ak), send('POST', '/rotate-identity', id.payload)]);
+    expect([a.status, b.status].filter((s) => s === 200)).toHaveLength(1);
+    if (b.status === 200) current = id.next;
+  });
 });

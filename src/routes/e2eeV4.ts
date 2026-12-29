@@ -5,7 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import {
   LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
   canonicalEc, canonicalJwkString, canonicalRsa, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
-  verifyActionProof, verifyIdentityTransition, verifyPinProof, type ProofAction,
+  lockAccountRow, verifyActionProof, verifyIdentityTransition, verifyPinProof, type ProofAction,
 } from '@/services/e2eeV4Service.js';
 import { io } from '@/websocket/ws.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
@@ -219,6 +219,10 @@ router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: R
     const toRemove = [...new Set([...(removeDeviceIds ?? []), ...(removeDeviceId ? [removeDeviceId] : [])])];
 
     const result = await prisma.$transaction(async (tx) => {
+      // Preuve revérifiée sous le verrou : une autre rotation a pu passer depuis le premier contrôle, et ce corps
+      // réenveloppe alors une clé de compte et une identité périmées. Le client relit l'état et recommence.
+      await lockAccountRow(tx, userId);
+      if (!(await verifyActionProof(userId, 'rotate', req.body, tx))) return { status: 409, error: 'Une autre rotation a eu lieu entre-temps.' };
       const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true } });
       if (!isV4Account(account?.pinSalt)) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
 
@@ -366,6 +370,10 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
     const toRemove = [...new Set(removeDeviceIds ?? [])];
 
     const result = await prisma.$transaction(async (tx) => {
+      // Preuve revérifiée sous le verrou : une autre rotation a pu passer depuis le premier contrôle, et ce corps
+      // réenveloppe alors une clé de compte et une identité périmées. Le client relit l'état et recommence.
+      await lockAccountRow(tx, userId);
+      if (!(await verifyActionProof(userId, 'rotate-identity', req.body, tx))) return { status: 409, error: 'Une autre rotation a eu lieu entre-temps.' };
       const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true, publicSignKey: true } });
       if (!isV4Account(account?.pinSalt) || !account?.publicSignKey) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
 

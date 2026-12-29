@@ -190,11 +190,22 @@ export async function actionProofMessage(userId: string, action: ProofAction, se
   return `synco-e4-proof|${userId}|${action}|${await sha256B64(sealedIdentity)}|${await sha256B64(stableStringify(rest))}`;
 }
 
-/** Vérifie la preuve contre la clé de signature et l'identité scellée ACTUELLES du compte. */
-export async function verifyActionProof(userId: string, action: ProofAction, body: Record<string, unknown> | undefined): Promise<boolean> {
+/**
+ * Verrouille la ligne du compte jusqu'à la fin de la transaction, sans SQL brut (même procédé que rowLocks.ts) : deux
+ * écritures de l'état chiffré d'un même compte se suivent, et la seconde relit l'état laissé par la première.
+ */
+export async function lockAccountRow(db: Pick<typeof prisma, 'user'>, userId: string): Promise<boolean> {
+  return (await db.user.updateMany({ where: { id: userId }, data: { updatedAt: new Date() } })).count === 1;
+}
+
+/**
+ * Vérifie la preuve contre la clé de signature et l'identité scellée ACTUELLES du compte. `db` : client de la
+ * transaction, pour revérifier sous le verrou (lockAccountRow) juste avant d'écrire.
+ */
+export async function verifyActionProof(userId: string, action: ProofAction, body: Record<string, unknown> | undefined, db: Pick<typeof prisma, 'user'> = prisma): Promise<boolean> {
   const proof = body?.proof;
   if (typeof proof !== 'string' || proof.length > 200) return false;
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { publicSignKey: true, encryptedPrivateKey: true } });
+  const user = await db.user.findUnique({ where: { id: userId }, select: { publicSignKey: true, encryptedPrivateKey: true } });
   if (!user?.publicSignKey || !user.encryptedPrivateKey) return false;
   try {
     const key = await crypto.subtle.importKey('jwk', JSON.parse(user.publicSignKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
