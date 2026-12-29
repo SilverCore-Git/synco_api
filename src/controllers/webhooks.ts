@@ -899,6 +899,7 @@ export async function receiveWebhook(req: any, res: Response): Promise<void> {
               userId: memberId,
               senderId: webhook.creatorId,
               type: 'MESSAGE',
+              watchRoom: `thread:${targetThreadId}`,
               title: `Nouveau message dans ${targetThread.name}`,
               body: `${senderName} a envoyé un message`,
               data: {

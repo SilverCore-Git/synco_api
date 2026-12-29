@@ -10,6 +10,10 @@ export const ACTIVE_FEATURES = [
     'subagents', 'agent_memory', 'personal_ai_providers',
     // L19a : transcription des appels vocaux, fermée par défaut (conception CALL_TRANSCRIPTION_FEATURE.md §4.11)
     'call_transcription',
+    // Messages vocaux : bouton « Transcrire », transcription locale par le destinataire (spéc synco_messages_vocaux §7)
+    'voice_note_transcription',
+    // Fournisseurs de transcription cloud (TRANSCRIPTION_PROVIDERS_FEATURE.md §7) : l'audio quitte l'appareil, fermée par défaut
+    'cloud_transcription',
 ] as const;
 
 /** Réservées (PC42) : ni écran ni écriture, `PUT` → `409 feature_reserved`. */

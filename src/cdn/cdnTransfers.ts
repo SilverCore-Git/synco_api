@@ -11,6 +11,7 @@ import { openTransferWithQuota } from './storageQuota.js';
 import { resolveUploadTarget, type UploadTargetInput } from './uploadTarget.js';
 import { guardSpaceWriteTx, guardThreadWriteTx, type TxClient, type WriteGuard } from '@/services/keyRotation/keyRotationService.js';
 import { recordPlanUploadFinalized } from '@/services/aiRuntime/actionPlanHeader.js';
+import { FILE_LOCKED, activeRequestWhere, isFileLockedForSignature } from '@/services/signature/fileLock.js';
 
 /**
  * Transferts vers synco_cdn.
@@ -24,6 +25,10 @@ import { recordPlanUploadFinalized } from '@/services/aiRuntime/actionPlanHeader
  *   - création : un nouveau fichier, dont l'id est fixé dès l'ouverture ;
  *   - remplacement : nouveau contenu d'un fichier existant (édition). Le
  *     nouveau blob est écrit à côté de l'ancien, puis blobId bascule.
+ *
+ * Une demande de signature en attente verrouille le contenu du fichier
+ * (E_SIGNATURE_FEATURE.md §3.2) : seul le PDF signé de cette demande le
+ * remplace (openSignedReplaceTransfer), et le blob préparé est conservé.
  */
 
 /** Un transfert OPEN expiré n'est abandonné qu'après ce délai : le CDN
@@ -220,6 +225,7 @@ export async function openReplaceTransfer(ownerId: string, fileId: string, input
     if (!rights.ok) throw new TransferError(rights.status, rights.error);
     // Le droit d'abord, puis l'état : le refus ne révèle rien à qui ne peut pas écrire.
     if (input.expectedBlobId && file.blobId !== input.expectedBlobId) throw new TransferError(409, 'file_changed');
+    if (await isFileLockedForSignature(fileId)) throw new TransferError(409, FILE_LOCKED);
     await guardTransferKey(file, input.keyVersion);
 
     return open(ownerId, rights.maxStorage, {
@@ -236,6 +242,84 @@ export async function openReplaceTransfer(ownerId: string, fileId: string, input
         keyVersion: input.keyVersion,
         iv: input.iv,
     });
+}
+
+/**
+ * Envoi du PDF signé d'une demande de signature (E_SIGNATURE_FEATURE.md §3.3), au nom du créateur
+ * de la demande et avec ses droits, rejoués à la finalisation. Même DEK (le signataire n'a pas la
+ * clé de l'espace) : `encryptedFileKey` garde le fileUid et l'emballage de la DEK, seul le manifeste
+ * change ; même keyVersion. Bascule seulement si le fichier est toujours la version préparée.
+ */
+export async function openSignedReplaceTransfer(
+    request: { id: string; createdById: string; fileId: string },
+    input: E2eeContent & { expectedBlobId: string },
+    maxGrowthBytes: number,
+): Promise<TransferTicket> {
+    return openSameKeyReplace(request.createdById, request.fileId, input, maxGrowthBytes, { signatureRequestId: request.id });
+}
+
+/**
+ * PDF signé par un membre (signature directe d'une zone) : admis même quand des demandes sont en
+ * attente, à la même condition que celui d'une demande (même DEK, version lue, croissance bornée).
+ * L'appelant a vérifié le droit d'écrire et la signature récente par le cachet.
+ */
+export async function openSelfSignedReplaceTransfer(
+    userId: string,
+    fileId: string,
+    input: E2eeContent & { expectedBlobId: string },
+    maxGrowthBytes: number,
+): Promise<TransferTicket> {
+    return openSameKeyReplace(userId, fileId, input, maxGrowthBytes, { selfSigned: true });
+}
+
+/**
+ * Remplacement par une version signée : elle prolonge la version lue (le serveur ne voit pas le
+ * clair, le client du signataire l'a vérifié) et reste sous la même DEK, pour que les autres
+ * demandes en attente l'ouvrent encore. Le transfert est imputé à `ownerId`.
+ */
+async function openSameKeyReplace(
+    ownerId: string,
+    fileId: string,
+    input: E2eeContent & { expectedBlobId: string },
+    maxGrowthBytes: number,
+    flag: { signatureRequestId: string } | { selfSigned: true },
+): Promise<TransferTicket> {
+    validateContent(input);
+    const file = await prisma.storedFile.findUnique({ where: { id: fileId } });
+    if (!file) throw new TransferError(404, 'Fichier introuvable');
+    if (file.blobId !== input.expectedBlobId) throw new TransferError(409, 'file_changed');
+    if (input.keyVersion !== file.keyVersion || !sameDataKey(file.encryptedFileKey, input.encryptedFileKey)) {
+        throw new TransferError(400, 'Clé du fichier inattendue.');
+    }
+    if (BigInt(input.size) <= file.size) throw new TransferError(400, 'Le PDF signé doit prolonger la version actuelle.');
+    if (BigInt(input.size) > file.size + BigInt(maxGrowthBytes)) throw new TransferError(400, 'PDF signé trop volumineux.');
+
+    const rights = await checkReplaceRights(ownerId, file, input.size);
+    if (!rights.ok) throw new TransferError(rights.status, rights.error);
+
+    return open(ownerId, rights.maxStorage, {
+        fileId: file.id,
+        replace: true,
+        expectedBlobId: file.blobId,
+        ...flag,
+        orgId: file.orgId,
+        size: BigInt(input.size),
+        partSize: input.partSize,
+        workspaceId: file.workspaceId,
+        originalName: file.originalName,
+        mimeType: file.mimeType,
+        encryptedFileKey: input.encryptedFileKey,
+        keyVersion: file.keyVersion,
+        iv: input.iv,
+    });
+}
+
+/** v3 : même fileUid et même DEK emballée (les deux premiers champs) ; le manifeste peut changer. */
+export function sameDataKey(current: string, next: string): boolean {
+    const parts = (key: string) => key.startsWith('v3:') ? key.slice(3).split(':') : [];
+    const [uidA, dekA] = parts(current);
+    const [uidB, dekB, manifestB, ...rest] = parts(next);
+    return !!uidA && !!dekA && uidA === uidB && dekA === dekB && !!manifestB && rest.length === 0;
 }
 
 type Rights = { ok: true; maxStorage: bigint; folderId?: string | null } | { ok: false; status: number; error: string };
@@ -438,6 +522,17 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
                 data: { status: 'COMPLETED', completedAt: new Date() },
             });
             if (count === 0) return 'done' as const;
+            // Verrou de signature : seuls les PDF signés (d'une demande en attente, ou d'un membre qui signe
+            // une zone) remplacent le contenu ; tous gardent la DEK, que les demandes en attente emballent.
+            if (transfer.signatureRequestId) {
+                const signed = await tx.signatureRequest.updateMany({
+                    where: { id: transfer.signatureRequestId, fileId: transfer.fileId, ...activeRequestWhere() },
+                    data: { status: 'SIGNED', signedBlobId: transfer.blobId, signedAt: new Date() },
+                });
+                if (signed.count === 0) throw new KeyGuardRefused('signature_request_closed');
+            } else if (!transfer.selfSigned && await isFileLockedForSignature(transfer.fileId, null, tx)) {
+                throw new KeyGuardRefused(FILE_LOCKED);
+            }
             const swapped = await tx.storedFile.updateMany({
                 where: { id: transfer.fileId, blobId: current.blobId },
                 data: {
@@ -455,7 +550,8 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
             // Nouvelle DEK : les emballages des liens de téléchargement ne
             // l'ouvrent plus. L'élément n'est plus servi tant qu'un membre
             // de l'espace ne l'a pas ré-emballé (DOWNLOAD_LINKS_FEATURE.md §5.1).
-            await tx.shareLinkItem.updateMany({ where: { fileId: transfer.fileId }, data: { stale: true } });
+            // Un PDF signé garde la DEK : les liens restent valides.
+            if (!transfer.signatureRequestId && !transfer.selfSigned) await tx.shareLinkItem.updateMany({ where: { fileId: transfer.fileId }, data: { stale: true } });
             return tx.storedFile.findUniqueOrThrow({ where: { id: transfer.fileId } });
         }).catch((error) => {
             if (error instanceof RetrySwap) return 'retry' as const;
@@ -470,7 +566,14 @@ async function completeReplace(transfer: CdnTransfer, hash: string): Promise<Cal
         }
         if (file === 'done') return completeTransfer(transfer.id, { tid: transfer.id, fid: transfer.blobId, size: Number(transfer.size), hash });
 
-        await fileManager.deleteBlob(current.blobId);
+        // La version préparée d'une demande reste (baseBlobId), pour la vérifier ou la restaurer ; les
+        // versions intermédiaires d'une suite de signatures sont contenues dans la suivante.
+        const isBase = await prisma.signatureRequest.count({ where: { baseBlobId: current.blobId } });
+        if (!isBase) await fileManager.deleteBlob(current.blobId);
+        if (transfer.signatureRequestId) {
+            const { onSignedPdfStored } = await import('@/services/signature/signatureCompletion.js');
+            await onSignedPdfStored(transfer.signatureRequestId);
+        }
         const response = toFileResponse(file);
         emitFileEvent('file-updated', file);
         // Plan d'action (12 §8.5) : sortie enregistrée à la bascule du contenu, si l'action avait réservé ce fichier.

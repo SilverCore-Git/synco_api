@@ -3,7 +3,7 @@ import getPermission from '@/utils/getPermission.js';
 import { canAccessTaskScope, requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { canAccessStoredFile, canAccessFolder } from '@/cdn/fileAccess.js';
 import { io } from '@/websocket/ws.js';
-import { createAndSendNotification } from './notificationService.js';
+import { createAndSendNotification, dmRoomOf } from './notificationService.js';
 import type { ReferenceTargetType } from '@prisma/client';
 
 export interface RawReference {
@@ -207,6 +207,11 @@ export async function notifyMentionedUsers(args: NotifyMentionsArgs): Promise<vo
                 userId,
                 senderId: args.senderId,
                 type: 'MENTION',
+                watchRoom: args.scope.threadId
+                    ? `thread:${args.scope.threadId}`
+                    : args.scope.dmParticipantIds?.length === 2
+                        ? dmRoomOf(args.scope.dmParticipantIds[0], args.scope.dmParticipantIds[1])
+                        : undefined,
                 title: args.notify.title,
                 body: args.notify.body,
                 data: {

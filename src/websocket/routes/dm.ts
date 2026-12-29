@@ -8,8 +8,9 @@ import { validateReferences, persistReferences, replaceReferences, notifyMention
 import { validateTransferOrigin } from "@/services/messageTransferService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
 import { requireThreadAccess } from "@/utils/access.js";
-import { userDmNonceAllowed } from "@/services/aiRuntime/textDeclaration.js";
+import { isConversationKeyDmNonce, userDmNonceAllowed } from "@/services/aiRuntime/textDeclaration.js";
 import { recordDmPlanOutput } from "@/services/messagesService.js";
+import { parsePollCreate, pollCreateData } from "@/services/polls/pollLogic.js";
 
 // Reusable select fragments — only fetch fields needed for display
 // Avoids prisma-field-encryption decrypting heavy fields (encryptedPrivateKey, keyIv, pinSalt, etc.)
@@ -365,7 +366,9 @@ export default (io: Server, socket: Socket) => {
       references: z.array(z.object({ type: z.enum(['user', 'thread', 'task', 'file', 'folder', 'role']), id: z.string().min(1) })).max(50).optional(),
       transferOrigin: z.object({ kind: z.enum(['thread', 'dm']), id: z.string().min(1) }).optional(),
       // Plan d'action (12 §4.2) : `"<planId>/<n>"`, même sens que l'en-tête X-Synco-Plan, aucun effet sur les droits.
-      plan: z.string().max(100).optional()
+      plan: z.string().max(100).optional(),
+      // Sondage : `content` en est la question, les libellés sont chiffrés avec la clé du message (validé par parsePollCreate).
+      poll: z.unknown().optional()
     });
 
     socket.on("dm:send-message", async (payload, callback?: (res: any) => void) => {
@@ -404,6 +407,19 @@ export default (io: Server, socket: Socket) => {
 
             const transferOrigin = await validateTransferOrigin(userId, validated.transferOrigin);
 
+            const parsedPoll = validated.poll === undefined || validated.poll === null ? null : parsePollCreate(validated.poll);
+            if (parsedPoll && !parsedPoll.ok) {
+                if (callback) callback({ error: parsedPoll.error });
+                return socket.emit("error", parsedPoll.error);
+            }
+            // Un sondage de MP est forcément chiffré : ses options le sont avec la clé du message, sa clé AES, ou la clé de
+            // conversation que cite un MP v5 (`d4`, `d5`), qui n'a pas de clé propre.
+            const ownKey = !!validated.encryptedAesKey && !!validated.selfEncryptedAesKey;
+            if (parsedPoll && (!validated.isE2EE || !(ownKey || isConversationKeyDmNonce(validated.nonce)))) {
+                if (callback) callback({ error: "Sondage invalide." });
+                return socket.emit("error", "Sondage invalide.");
+            }
+
             const newMessage = await prisma.dMMessage.create({
                 data: {
                     recipientId: validated.recipientId,
@@ -416,6 +432,7 @@ export default (io: Server, socket: Socket) => {
                     replyToId: validated.replyToId || null,
                     transferId: transferOrigin?.kind === 'dm' ? transferOrigin.id : undefined,
                     transferOriginMessageId: transferOrigin?.kind === 'thread' ? transferOrigin.id : undefined,
+                    ...(parsedPoll?.ok ? { type: 'poll', poll: { create: pollCreateData(parsedPoll.data, userId, null) } } : {}),
                 },
                 include: dmMessageInclude
             });
@@ -478,6 +495,7 @@ export default (io: Server, socket: Socket) => {
                     userId: validated.recipientId,
                     senderId: userId,
                     type: 'MESSAGE',
+                    watchRoom: dmRoomId,
                     title: `Nouveau message privé`,
                     body: `${newMessage.sender.name} vous a écrit`,
                     data: {
@@ -628,6 +646,7 @@ export default (io: Server, socket: Socket) => {
                 userId: validated.recipientId,
                 senderId: userId,
                 type: 'MESSAGE',
+                watchRoom: dmRoomId,
                 title: `Invitation à un salon vocal`,
                 body: `T'invite à rejoindre le salon vocal « ${thread.name} »`,
                 data: {

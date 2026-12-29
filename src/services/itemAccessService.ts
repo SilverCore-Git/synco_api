@@ -6,6 +6,7 @@ import { isSpaceMember } from '@/utils/access.js';
 import { normalizeOverrides, type Permission, type PermissionValue } from '@/config/permissions.config.js';
 import { checkOverrideChange, getMemberRank } from '@/services/roleService.js';
 import { io } from '@/websocket/ws.js';
+import { revokeBoardAccess } from '@/websocket/board/boardEvents.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 
 /**
@@ -202,6 +203,9 @@ export async function setItemAccess(
   // Effet immédiat : sans ça, le cache de 30 s laissait l'accès ouvert.
   for (const memberId of changed) invalidateUserPermissions(memberId);
   io.to(`space:${item.spaceId}`).emit('files:access-updated', { spaceId: item.spaceId, kind, id: item.id });
+  // Documents et tableaux ouverts en direct : droit d'écrire mis à jour, ou exclusion, tout de suite (pas à la
+  // revérification périodique d'une minute).
+  void revokeBoardAccess([...changed]);
 
   return ok({ ok: true });
 }

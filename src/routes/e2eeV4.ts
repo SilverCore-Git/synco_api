@@ -11,6 +11,7 @@ import { canonicalDeviceKey, canonicalEncryptionKey, canonicalIdentitySignKey, v
 import { migrationOpen } from '@/utils/e2eeMigration.js';
 import { io } from '@/websocket/ws.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
+import { resetKeyRequestsData } from '@/services/threadKeyRequestService.js';
 import {
   PinRecoveryError, beginPinRecovery, commitPinRecovery, evaluatePinRecovery, pinRecoveryStatus, verifyPinRecovery,
 } from '@/services/pinRecoveryService.js';
@@ -333,8 +334,12 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
       return;
     }
 
+    // Salons dont la copie va disparaître : une demande de clé chacun, servie par un autre membre qui a
+    // vérifié la nouvelle clé publique (threadKeyRequestService.ts).
+    const lostThreads = (await prisma.threadKey.findMany({ where: { userId }, select: { threadId: true } })).map((k) => k.threadId);
     await prisma.$transaction([
       prisma.threadKey.deleteMany({ where: { userId } }),
+      resetKeyRequestsData(userId, lostThreads),
       prisma.userDevice.deleteMany({ where: { userId } }),
       // Nouvelle identité : les clés de messages certifiées par l'ancienne sont révoquées (D28).
       prisma.messageKeyCertificate.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),

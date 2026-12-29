@@ -21,6 +21,7 @@ import { memoryUsable } from '@/services/ai/memory/memoryService.js';
 import { defaultConversationDeps, type ConversationDeps } from '@/services/aiRuntime/conversationDeps.js';
 import { makeCtx } from '@/services/aiRuntime/conversationResult.js';
 import { createAiWebRouter } from './aiWeb.js';
+import { createAiTranscriptionRouter } from './aiTranscription.js';
 import { createAiProviderAccountRouter } from './aiProviderAccount.js';
 import { apiWebToolsFor } from '@/services/ai/web/apiWebTools.js';
 import { isAccountProvider, observeProviderResponse, recordProviderUsage } from '@/services/ai/providerAccount.js';
@@ -394,5 +395,7 @@ router.post('/tools/:name/execute', async (req: Request, res: Response): Promise
 router.use('/web', createAiWebRouter({ checkAiModule: (orgId) => checkAiModuleEnabled(orgId) }));
 // Compte des fournisseurs IA de l'org (aiProviderAccount.ts) : consommation mesurée par Synco et limites relevées.
 router.use('/provider-account', createAiProviderAccountRouter());
+// Transcription par un fournisseur cloud de l'org (aiTranscription.ts) : relais sans stockage, derrière le même contrôle.
+router.use('/transcription', createAiTranscriptionRouter());
 
 export default router;

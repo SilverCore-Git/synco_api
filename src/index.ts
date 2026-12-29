@@ -42,6 +42,7 @@ import { createCdnAuthFailureLimiter, createCdnUserLimiters } from './middleware
 
 import { handleErrors } from './middleware/auth.js';
 import { orgLinksRouter, publicLinksRouter, receivedLinksRouter } from './routes/shareLinks.js';
+import { orgSignaturesRouter, publicSignaturesRouter, signaturesRouter } from './routes/signatures.js';
 
 import orgsRouter from './routes/orgs.js';
 import { createOrgMemberSearchRouter } from './routes/orgMemberSearch.js';
@@ -238,7 +239,8 @@ app.use(cors({
   // X-Synco-App-Version : version de l'app (D59). À déployer AVANT l'app qui l'envoie, sinon le navigateur bloque tout.
   // X-Synco-Reauth : réauthentification récente exigée par l'app pour les actions RGPD destructrices (R11, PC167).
   // X-Link-Auth : preuve d'accès d'un lien de téléchargement (share.synco.one).
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Synco-Plan', 'X-Synco-Reauth', 'X-Link-Auth', 'X-Synco-App-Version'],
+  // X-Signature-Auth : preuve d'accès d'une demande de signature (même page).
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Synco-Plan', 'X-Synco-Reauth', 'X-Link-Auth', 'X-Signature-Auth', 'X-Synco-App-Version'],
   // Sans ça, le navigateur masque Retry-After au front (cross-origin), qui ne
   // pourrait alors pas afficher le décompte d'un 429.
   exposedHeaders: ['Retry-After', 'RateLimit-Reset'],
@@ -410,6 +412,9 @@ app.use('/api/app', appMinVersionRouter);
 // preuve d'accès (X-Link-Auth) remplace le JWT. Le secret du lien ne quitte
 // jamais le navigateur (DOWNLOAD_LINKS_FEATURE.md §3).
 app.use('/api/public/links', publicLinksRouter);
+// Demandes de signature ouvertes sur share.synco.one, sans compte : preuve X-Signature-Auth
+// (E_SIGNATURE_FEATURE.md §6.2).
+app.use('/api/public/signatures', publicSignaturesRouter);
 
 // Auth middleware for all /api routes
 app.use('/api', authMiddleware);
@@ -455,6 +460,8 @@ app.use('/api/orgs/:orgId/stats', statsRouter);
 app.use('/api/orgs/:orgId/members/search', createOrgMemberSearchRouter());
 app.use('/api/orgs/:orgId/links', orgLinksRouter);
 app.use('/api/links', receivedLinksRouter);
+app.use('/api/orgs/:orgId/signatures', orgSignaturesRouter);
+app.use('/api/signatures', signaturesRouter);
 app.use('/api/orgs', orgsRouter);
 app.use('/api/orgs/users', orgsUsersRouter);
 app.use('/api/spaces', spacesRouter);

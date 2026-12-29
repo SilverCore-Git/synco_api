@@ -217,6 +217,19 @@ export function userDmNonceAllowed(nonce: unknown): boolean {
 }
 
 /**
+ * Nonce d'un MP v5 (`d4.<iv>.<clientMsgId>.<k>.<mkid>.<sig>.<rev>`, ou `d5` avec l'auteur) : chiffré avec la clé de
+ * conversation de version `k`, sans clé AES propre au message.
+ */
+export function isConversationKeyDmNonce(nonce: unknown): boolean {
+    if (typeof nonce !== 'string') return false;
+    const kind = nonce.slice(0, 3);
+    if (kind !== 'd4.' && kind !== 'd5.') return false;
+    if (kind === 'd5.' && !v5AuthorIsAi(nonce, 'd5')) return false;
+    const parts = nonce.slice(3).split('.');
+    return parts.length === (kind === 'd4.' ? 6 : 7) && ID_PATTERN.test(parts[1] ?? '') && /^[1-9][0-9]{0,15}$/.test(parts[2] ?? '');
+}
+
+/**
  * Canal du runtime (`POST /e2ee/threads/:threadId/messages`, `PATCH /e2ee/messages/:messageId`, L15-rt) :
  *   - `invalid_body` : `iv` qui n'est pas un `m3` d'auteur `rt1:<délégation de l'autorisation>` (le runtime ne peut
  *     pas écrire un message qui se présenterait comme humain) ;

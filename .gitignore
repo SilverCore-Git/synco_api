@@ -21,3 +21,6 @@ graphify-out/.graphify_chunk_list_*
 graphify-out/.graphify_python
 email-previews/
 reports/
+
+# Cachet de signature électronique (scripts/signature-dev-ca.sh)
+/secrets/

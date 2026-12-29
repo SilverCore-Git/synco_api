@@ -7,6 +7,7 @@ import {
     type OrgWebSearchEntry,
     type WebSearchKeys,
 } from './web/orgWebSearch.js';
+import { applySttUpdate, normalizeSttConfig, SttConfigError, type SttConfig } from './transcription/sttConfig.js';
 
 export const AI_PROVIDER_IDS = ['local', 'custom', 'gateway', 'openai', 'gemini', 'mistral', 'anthropic'] as const;
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number];
@@ -58,6 +59,8 @@ export interface NormalizedAiConfig {
     personalProviders?: PersonalProvidersConfig;
     /** Service de recherche web de l'org (`web/orgWebSearch.ts`) ; absent = service par défaut de Synco. */
     webSearch?: OrgWebSearchEntry;
+    /** Fournisseurs de transcription (`transcription/sttConfig.ts`) ; absent = Whisper local en « Automatique ». */
+    transcription?: SttConfig;
 }
 
 export type ProviderKeys = Partial<Record<AiProviderId, string>>;
@@ -198,11 +201,13 @@ export function normalizeAiConfig(raw: any): NormalizedAiConfig {
     const runtime = normalizeStoredRuntimePolicy(raw?.runtime);
     const personalProviders = normalizePersonalProviders(raw?.personalProviders);
     const webSearch = normalizeOrgWebSearch(raw?.webSearch);
+    const transcription = raw?.transcription && typeof raw.transcription === 'object' ? normalizeSttConfig(raw.transcription) : undefined;
     const withRuntime = (cfg: NormalizedAiConfig): NormalizedAiConfig => ({
         ...cfg,
         ...(runtime && { runtime }),
         ...(personalProviders && { personalProviders }),
         ...(webSearch && { webSearch }),
+        ...(transcription && { transcription }),
     });
 
     if (isLegacyAiConfig(raw)) {
@@ -274,6 +279,8 @@ export interface AiConfigUpdate {
     providerKeysJson: string | null;
     /** Nouveau contenu de webSearchKeys (JSON chiffré, une clé par service de recherche). */
     webSearchKeysJson: string | null;
+    /** Nouveau contenu de transcriptionKeys (JSON chiffré, une clé par fournisseur de transcription cloud). */
+    transcriptionKeysJson: string | null;
 }
 
 /** Ajoute les champs à plat du provider par défaut : les anciens clients lisent encore `provider`/`modelId`. */
@@ -296,13 +303,17 @@ const toStored = (cfg: NormalizedAiConfig, keys: ProviderKeys, webKeys: WebSearc
         ...(cfg.runtime && { runtime: cfg.runtime }),
         ...(cfg.personalProviders && { personalProviders: cfg.personalProviders }),
         ...(cfg.webSearch && { webSearch: { provider: cfg.webSearch.provider, hasApiKey: !!webKeys[cfg.webSearch.provider] } }),
+        ...(cfg.transcription && { transcription: cfg.transcription }),
     };
 };
 
 /** Fusionne un payload entrant avec l'état stocké : normalise, migre l'ancienne clé unique, applique les clés. */
 export function applyAiConfigUpdate(
     incoming: any,
-    current: { activeModulesAiConfig: any; aiApiKey?: string | null; aiProviderKeys?: string | null; webSearchKeys?: string | null },
+    current: {
+        activeModulesAiConfig: any; aiApiKey?: string | null; aiProviderKeys?: string | null; webSearchKeys?: string | null;
+        transcriptionKeys?: string | null;
+    },
 ): AiConfigUpdate {
     for (const entry of [incoming, ...Object.values(incoming?.providers ?? {})] as any[]) {
         const g = str(entry?.gatewayUrl);
@@ -371,11 +382,23 @@ export function applyAiConfigUpdate(
         throw new AiConfigError('Une clé API est obligatoire pour ce service de recherche web.', 'web_search_key_required');
     }
 
+    // Transcription : `transcription` absent = inchangée (ancien client) ; `null` = config par défaut et clés effacées.
+    let stt: ReturnType<typeof applySttUpdate>;
+    try {
+        stt = applySttUpdate(incoming?.transcription, current.activeModulesAiConfig?.transcription, current.transcriptionKeys);
+    } catch (e) {
+        if (e instanceof SttConfigError) throw new AiConfigError(e.message, e.code);
+        throw e;
+    }
+    const { transcription: _dropped, ...withoutStt } = cfg;
+    cfg = stt.config ? { ...withoutStt, transcription: stt.config } : withoutStt;
+
     return {
         normalized: cfg,
         storedConfig: toStored(cfg, keys, webKeys),
         providerKeysJson: Object.keys(keys).length ? JSON.stringify(keys) : null,
         webSearchKeysJson: Object.keys(webKeys).length ? JSON.stringify(webKeys) : null,
+        transcriptionKeysJson: stt.keysJson,
     };
 }
 

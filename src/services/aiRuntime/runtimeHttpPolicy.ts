@@ -60,7 +60,8 @@ export const isAiRuntimeUserApiPath = (path: string): boolean => RUNTIME_USER_PA
  */
 export type AiLimitBucket = 'runtime' | 'model' | 'tooling';
 export const AI_LIMIT_PER_MIN: Readonly<Record<AiLimitBucket, number>> = { runtime: AI_RUNTIME_USER_LIMIT_PER_MIN, model: 60, tooling: 240 };
-const MODEL_CALL_PATH = /^\/(?:proxy|chat(?:\/[^/]+\/tool-result)?)\/?$/;
+// La transcription cloud (`transcription/transcribe`) est un appel payé au fournisseur de l'org : même compteur.
+const MODEL_CALL_PATH = /^\/(?:proxy|chat(?:\/[^/]+\/tool-result)?|transcription\/transcribe)\/?$/;
 
 /** `path` relatif à `/api/orgs/:orgId/ai` (req.path dans aiLimiter). */
 export const aiLimitBucket = (path: string): AiLimitBucket =>

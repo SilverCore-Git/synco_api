@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-    MAX_TD_LENGTH, checkRuntimeMessageIv, checkTextDeclarations, declarationTargetDigest, parseTextDeclaration, threadNonceAllowed, userDmNonceAllowed, userIvAllowed,
+    MAX_TD_LENGTH, isConversationKeyDmNonce, checkRuntimeMessageIv, checkTextDeclarations, declarationTargetDigest, parseTextDeclaration, threadNonceAllowed, userDmNonceAllowed, userIvAllowed,
 } from './textDeclaration.js';
 
 // Vecteurs figés par L00i / L00j (copies conformes de synco_ai_runtime/docs/plan/vectors/).
@@ -101,5 +101,13 @@ describe('contrôle à l\'exécution (canal du runtime)', () => {
         expect(threadNonceAllowed(`d5.AAEC.cid-1.3.x.${mkid}.sig.2`)).toBe(false);
         expect(userIvAllowed(`m4.AAEC.cid-1.${mkid}.sig.0`)).toBe(true);
         expect(userDmNonceAllowed(`d4.AAEC.cid-1.1.${mkid}.sig.0`)).toBe(true);
+    });
+    test('isConversationKeyDmNonce : un d4 ou un d5 bien formé, rien d\'autre', () => {
+        const mkid = 'A'.repeat(22);
+        expect(isConversationKeyDmNonce(`d4.AAEC.cid-1.1.${mkid}.sig.0`)).toBe(true);
+        expect(isConversationKeyDmNonce(`d5.AAEC.cid-1.3.ai.${mkid}.sig.2`)).toBe(true);
+        for (const bad of ['', undefined, 'd2.AAEC.cid.sig', `d4.AAEC.cid-1.0.${mkid}.sig.0`, `d4.AAEC.cid-1.${mkid}.sig.0`, `d5.AAEC.cid-1.3.x.${mkid}.sig.2`, `m4.AAEC.cid-1.${mkid}.sig.0`]) {
+            expect(isConversationKeyDmNonce(bad)).toBe(false);
+        }
     });
 });

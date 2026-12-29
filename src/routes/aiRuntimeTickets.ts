@@ -3,6 +3,7 @@ import { isRuntimeAllowedForUser, readOrgRuntimePolicy } from '@/services/aiRunt
 import { configuredGatewayUrl, defaultAiRuntimeRouteDeps, type AiRuntimeRouteDeps } from '@/services/aiRuntime/runtimeRouteDeps.js';
 import { publishedTicketKeys } from '@/services/aiRuntime/runtimeTickets.js';
 import { PersonalProviderError } from '@/services/ai/personalProviders.js';
+import { normalizeSttConfig } from '@/services/ai/transcription/sttConfig.js';
 
 const PERSONAL_ID = /^[A-Za-z0-9_:.@+-]{1,200}$/;
 
@@ -16,6 +17,7 @@ const PERSONAL_ID = /^[A-Za-z0-9_:.@+-]{1,200}$/;
  *
  *   POST   /gateway-ticket                       [membre, module IA, fournisseur gateway activé]  → { ticket: "sgt1…", expiresAt (ms), url }
  *          corps facultatif { personalId } : passerelle personnelle du membre (15 §12.5), mêmes contrôles qu'à l'usage
+ *          corps facultatif { purpose: 'transcription' } : passerelle de transcription de l'org (`aiConfig.transcription`)
  *          403 forbidden · 403 ai_disabled · 409 gateway_not_configured · codes de personal-providers pour { personalId }
  *   POST   /sessions/:sessionId/runtime-ticket   [propriétaire, régime runtime, autorisation active] → { ticket: "srt1…", expiresAt (ms), url }
  *          403 forbidden · 403 ai_disabled · 403 runtime_not_allowed · 404 session_not_found
@@ -29,6 +31,12 @@ const PERSONAL_ID = /^[A-Za-z0-9_:.@+-]{1,200}$/;
  * Gardes au niveau de chaque route, JAMAIS un `router.use()` qui répond (le routeur par défaut est
  * monté sur tout `/api/orgs/:orgId/ai`). Aucun ticket n'est journalisé.
  */
+
+/** Passerelle de transcription de l'org (TRANSCRIPTION_PROVIDERS_FEATURE.md §3.3), activée ; sinon null. */
+function configuredSttGatewayUrl(aiConfig: unknown): string | null {
+    const entry = normalizeSttConfig((aiConfig as { transcription?: unknown } | null | undefined)?.transcription).providers.gateway;
+    return entry?.enabled && entry.gatewayUrl ? entry.gatewayUrl : null;
+}
 
 export function createAiRuntimeTicketsRouter(deps: AiRuntimeRouteDeps = defaultAiRuntimeRouteDeps): Router {
     const router = Router({ mergeParams: true });
@@ -64,9 +72,16 @@ export function createAiRuntimeTicketsRouter(deps: AiRuntimeRouteDeps = defaultA
                 res.status(400).json({ error: 'invalid_body' });
                 return;
             }
+            const purpose = req.body?.purpose;
+            if (purpose !== undefined && (purpose !== 'transcription' || personalId !== null)) {
+                res.status(400).json({ error: 'invalid_body' });
+                return;
+            }
             let gw: string | null;
             try {
-                gw = personalId !== null ? await deps.personalGatewayUrl!(ctx.orgId, ctx.userId, personalId) : configuredGatewayUrl(ctx.org.aiConfig);
+                gw = purpose === 'transcription'
+                    ? configuredSttGatewayUrl(ctx.org.aiConfig)
+                    : personalId !== null ? await deps.personalGatewayUrl!(ctx.orgId, ctx.userId, personalId) : configuredGatewayUrl(ctx.org.aiConfig);
             } catch (e) {
                 if (e instanceof PersonalProviderError) {
                     res.status(e.status).json({ error: e.code });
