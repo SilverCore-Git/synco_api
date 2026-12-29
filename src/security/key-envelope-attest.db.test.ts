@@ -92,8 +92,14 @@ describe('POST /api/threads/:id/key-envelope', () => {
     for (const [userId, k] of Object.entries(await copies(id))) {
       expect(k).toMatchObject({ creatorId: BOB, commitment: env.commitment, signature: env.signature, encryptedKey: `sealed-${userId}` });
     }
-    expect(emitted.map((e) => `${e.event}>${e.room}`).sort()).toEqual([ALICE, CAROL].map((u) => `thread:key-signed>user:${u}`).sort());
+    // BOB signe : ses AUTRES appareils attendent peut-être cette preuve.
+    expect(emitted.map((e) => `${e.event}>${e.room}`).sort()).toEqual([ALICE, BOB, CAROL].map((u) => `thread:key-signed>user:${u}`).sort());
     expect(await copiesNeedEnvelope('thread', id, 1)).toBe(false);
+
+    // Tout est déjà signé : personne n'est redérangé.
+    emitted.length = 0;
+    expect((await send(BOB, `/api/threads/${id}/key-envelope`, { ctx: 'ignoré', ...env })).status).toBe(200);
+    expect(emitted).toEqual([]);
   });
 
   test('refus : signature d\'un autre, autre salon, sans copie, hors organisation, version inconnue', async () => {

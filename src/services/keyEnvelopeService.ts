@@ -64,7 +64,7 @@ async function currentSigners(db: Db, orgId: string, ids: string[]): Promise<Map
     return new Map(users.map((u) => [u.id, u.publicSignKey]));
 }
 
-/** Pose l'enveloppe ; rend les AUTRES membres dont la copie a été complétée (à prévenir). */
+/** Pose l'enveloppe ; rend les membres dont la copie a été complétée, à prévenir ; l'auteur compris, pour ses autres appareils. */
 export async function attestKeyCopies(userId: string, kind: EnvelopeKind, ref: string, body: KeyEnvelopeBody): Promise<ServiceResult<{ signed: number; userIds: string[] }>> {
     const access = kind === 'thread' ? await requireThreadAccess(userId, ref) : await requireSpaceAccess(userId, ref);
     if (!access.ok) return fail(access.status, access.error);
@@ -94,13 +94,15 @@ export async function attestKeyCopies(userId: string, kind: EnvelopeKind, ref: s
             if (!c.creatorId || !c.commitment || !c.signature) due.push(c);
             else if (c.commitment === commitment && !(await stillVerifiable(c.creatorId, c.signature))) due.push(c);
         }
+        const own = copies.filter((c) => c.userId === userId);
+        const ownWasUnsigned = own.some((c) => !c.creatorId || !c.commitment || !c.signature);
 
-        const where = { id: { in: [...due.map((c) => c.id), ...copies.filter((c) => c.userId === userId).map((c) => c.id)] } };
+        const where = { id: { in: [...due, ...own].map((c) => c.id) } };
         const data = { creatorId: userId, commitment, signature };
         const { count } = kind === 'thread'
             ? await tx.threadKey.updateMany({ where, data: { ...data, envelopeResetAt: null, envelopeResetBy: null, envelopeDelegationId: null } })
             : await tx.workspaceKey.updateMany({ where, data });
-        return { signed: count, userIds: due.map((c) => c.userId) };
+        return { signed: count, userIds: [...due.map((c) => c.userId), ...(ownWasUnsigned ? [userId] : [])] };
     });
     if (!written.ok) return fail(written.status, written.error);
     if (!written.value) return fail(403, 'Seul un membre qui détient cette clé peut la signer.');
