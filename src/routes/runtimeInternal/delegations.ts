@@ -66,7 +66,7 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
                 orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
                 select: {
                     id: true, userId: true, scope: true, issuedAt: true, expiresAt: true, wrap: true, mandateSignature: true,
-                    mandateVersion: true, mode: true, ownerRsaSpkiHex: true,
+                    mandateVersion: true, mode: true, ownerRsaSpkiHex: true, ownerEncKeyFp: true,
                 },
             });
             // PC17 (L03d) : nom d'affichage du délégant pour le dashboard du runtime, jamais l'e-mail.
@@ -79,10 +79,11 @@ export function createRuntimeDelegationsRouter(deps: ConversationDeps = defaultC
                 exp: toSecs(d.expiresAt),
                 wrap: d.wrap,
                 mandateSignature: d.mandateSignature,
-                // Mandat v2 (03 §4.1) : le runtime se fie au mode du mandat VÉRIFIÉ, jamais à ce champ seul.
+                // Mandat v2 / v3 (03 §4.1, D41) : le runtime se fie au mode du mandat VÉRIFIÉ, jamais à ce champ seul.
                 mandateVersion: d.mandateVersion,
-                mode: d.mandateVersion === 2 ? d.mode : 'plan',
+                mode: d.mandateVersion >= 2 ? d.mode : 'plan',
                 ownerRsaSpkiHex: d.mandateVersion === 2 ? d.ownerRsaSpkiHex : null,
+                ownerEncKeyFp: d.mandateVersion === 3 ? d.ownerEncKeyFp : null,
                 displayName: names.get(d.userId) ?? null,
             })));
         } catch (error) {

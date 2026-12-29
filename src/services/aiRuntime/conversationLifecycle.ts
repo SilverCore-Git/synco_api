@@ -200,7 +200,7 @@ export async function checkRuntimeEligibility(
     ctx: ServiceCtx,
     userId: string,
     orgId: string,
-): Promise<Result<{ runtimeId: string; maxDelegationDays: number }>> {
+): Promise<Result<{ runtimeId: string; runtimeGen: 1 | 2; maxDelegationDays: number }>> {
     const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { features: true, activeModules: true } });
     if (!org) return err('not_found');
     const features = Array.isArray(org.features) ? (org.features as unknown[]) : [];
@@ -213,10 +213,12 @@ export async function checkRuntimeEligibility(
     if (!(await isRuntimeModeAllowed(ctx.db, orgId, userId, policy))) return err('delegation_not_allowed');
     const runtime = await ctx.db.aiRuntime.findFirst({
         where: { orgId, activeOrgId: orgId, status: 'active' },
-        select: { id: true },
+        select: { id: true, kexPublicKey: true },
     });
     if (!runtime) return err('runtime_unavailable');
-    return ok({ runtimeId: runtime.id, maxDelegationDays: policy.maxDelegationDays });
+    // Génération des clés du runtime (D37) : `kex` ML-KEM-1024 (AKP) = v2, EC P-256 = v1.
+    const runtimeGen = runtime.kexPublicKey.startsWith('{"alg":"ML-KEM-') ? 2 : 1;
+    return ok({ runtimeId: runtime.id, runtimeGen, maxDelegationDays: policy.maxDelegationDays });
 }
 
 export async function switchToRuntime(

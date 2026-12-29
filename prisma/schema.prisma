@@ -1838,7 +1838,7 @@ model AiRuntimeDelegation {
   issuedAt         DateTime
   /// exp
   expiresAt        DateTime
-  /// Enveloppe de tête "srd1.…"
+  /// Enveloppe de tête "srd1.…" (runtime v1) ou "srd2.…" (runtime v2, ML-KEM, D40)
   wrap             String   @db.Text /// @encrypted
   /// ECDSA b64 (public par nature : servie aux membres, 03 §10)
   mandateSignature String   @db.Text
@@ -1855,13 +1855,16 @@ model AiRuntimeDelegation {
   /// 'ok' | 'unusable' (04 §4.1, sans cause)
   runtimeStatus String?
 
-  /// Mandat v2 (03 §4.1, L03g) : 1 | 2 ; une ligne existante vaut 1
+  /// Mandat v2 (03 §4.1, L03g) : 1 | 2 ; v3 (E2EE v5, D41) : 3 ; une ligne existante vaut 1
   mandateVersion  Int     @default(1)
   /// 'plan' | 'auto', recopié du dépôt (signé dans le mandat v2). Sert au second verrou et aux
   /// conditions `auto` de l'API (12 §10.4), jamais à la place du mandat côté runtime.
   mode            String  @default("plan")
   /// hex(SHA-256(SPKI)) de la clé RSA du propriétaire ; null en v1
   ownerRsaSpkiHex String?
+  /// Mandat v3 (D41) : empreinte de la clé de chiffrement du propriétaire (SHA-256 hex du SPKI RSA ou de
+  /// la clé ML-KEM-1024 AKP canonique) ; null en v1 et v2
+  ownerEncKeyFp   String?
   /// Purge RGPD (R1) : instant où l'enveloppe `wrap` d'une délégation close a été vidée. Null tant
   /// qu'elle n'a pas été traitée (une délégation active n'est jamais traitée).
   wrapPurgedAt    DateTime?

@@ -71,7 +71,7 @@ export async function withdrawAutonomy(
     }
 
     // Délégations `auto` actives : lecture puis `updateMany` sur le MÊME filtre (même transaction).
-    const autoWhere = { orgId, status: 'active', mandateVersion: 2, mode: 'auto', ...userFilter };
+    const autoWhere = { orgId, status: 'active', mandateVersion: { gte: 2 }, mode: 'auto', ...userFilter };
     const delegations: WithdrawalEffects['delegations'] = await tx.aiRuntimeDelegation.findMany({
         where: autoWhere,
         select: { id: true, userId: true, runtimeId: true },
