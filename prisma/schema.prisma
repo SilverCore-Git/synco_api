@@ -47,6 +47,13 @@ model User {
   // compte (AK) : les appareils légitimes relisent l'historique ; le serveur ne peut rien en faire.
   identityArchive         String? @db.Text /// @encrypted
 
+  // E2EE v5, migration (P4, D9, D12, D13). Métadonnées en clair, à compter et filtrer en base :
+  // date de l'identité ML-KEM + ML-DSA du compte (null = pas en v5), dernier rappel et migration forcée
+  // par un administrateur Synco. La version affichée reste calculée sur les clés (utils/e2eeVersion.ts).
+  e2eeV5At                DateTime?
+  e2eeMigrationRemindedAt DateTime?
+  e2eeMigrationForcedAt   DateTime?
+
   messages           Message[]
   messageReactions   MessageReaction[]
   sentMessages       DMMessage[]         @relation("SentMessages")
@@ -100,12 +107,12 @@ model User {
   pinResetRequest PinResetRequest?
 
   // E2EE v4 (multi-appareil) — doc/securite/13-e2ee-v4-multi-appareil.md côté synco_app
-  devices             UserDevice[]
-  accountRecovery     AccountRecovery?
-  pinRecovery         PinRecovery?
-  identityTransitions IdentityTransition[]
+  devices                UserDevice[]
+  accountRecovery        AccountRecovery?
+  pinRecovery            PinRecovery?
+  identityTransitions    IdentityTransition[]
   messageKeyCertificates MessageKeyCertificate[]
-  deviceLinkRequests  DeviceLinkRequest[]
+  deviceLinkRequests     DeviceLinkRequest[]
 
   activityReports ActivityReport[] @relation("UserActivityReports")
 
@@ -149,6 +156,7 @@ model User {
   erasedAt  DateTime?
 
   @@index([bannedAt])
+  @@index([e2eeV5At])
   @@map("users")
 }
 
@@ -191,6 +199,11 @@ model UserDevice {
   devicePublicKey String /// @encrypted  // JWK ECDH P-256
   certificate     String /// @encrypted  // signature de la clé de signature d'identité sur (user, appareil, plateforme, clé publique)
   deviceEnvelope  String /// @encrypted  // enveloppe d'AK vers devicePublicKey
+
+  // E2EE v5, D45 : clé ML-KEM-1024 préparée par un appareil v4, certifiée par l'identité v4 du compte. Elle
+  // devient devicePublicKey à la migration, puis ces deux colonnes sont vidées.
+  pqPublicKey   String? @db.Text /// @encrypted
+  pqCertificate String? @db.Text /// @encrypted
 
   createdAt  DateTime  @default(now())
   lastUsedAt DateTime?
@@ -260,10 +273,10 @@ model MessageKeyCertificate {
   deviceId String
 
   /// Clé publique ML-DSA-44, forme canonique AKP.
-  publicKey   String   @db.Text
+  publicKey   String    @db.Text
   issuedAt    DateTime
   /// Signature ML-DSA-87 (base64) de l'identité sur synco-mkc1|user|appareil|mkid|clé|issuedAt.
-  certificate String   @db.Text
+  certificate String    @db.Text
   revokedAt   DateTime?
 
   createdAt DateTime @default(now())
@@ -394,11 +407,11 @@ model Organization {
   // Un ticket de support peut référencer une organisation à titre de contexte
   // (facultatif) — jamais pour y donner accès : les admins d'organisation ne
   // voient jamais les tickets (cf. SUPPORT_FEATURE.md §1).
-  supportTickets SupportTicket[]
+  supportTickets  SupportTicket[]
+  aiProviderUsage AiProviderUsage[]
 
   @@index([bannedAt])
   @@map("organizations")
-  aiProviderUsage AiProviderUsage[]
 }
 
 // Organization Member
@@ -724,6 +737,10 @@ model ThreadKey {
   userId       String
   encryptedKey String @db.Text /// @encrypted
 
+  // E2EE v5 (D14) : copie scellée `pq1` (ML-KEM-1024) ? `encryptedKey` est chiffré au repos, donc non filtrable.
+  // Toujours posé par utils/sealFormat.ts (`isPqSealed`).
+  pq Boolean @default(false)
+
   // Rotation des clés (14 §3.1) : version de CETTE copie. Une seule ligne par (salon, membre) : au commit
   // d'une rotation, les copies sont supprimées puis recréées en version n. Unicité inchangée.
   version Int @default(1)
@@ -742,8 +759,8 @@ model ThreadKey {
   // Refonte Synco AI (00 §6 Q21, L03d) : dernière réinitialisation de l'enveloppe rt1 d'un salon créé
   // par le runtime (admin de l'org ou délégant), avant une nouvelle pose par le runtime. Visible des
   // clients : une enveloppe épinglée qui change n'est jamais acceptée en silence. Null = jamais.
-  envelopeResetAt DateTime?
-  envelopeResetBy String?
+  envelopeResetAt      DateTime?
+  envelopeResetBy      String?
   // Délégation dont le runtime a signé l'enveloppe rt1 COURANTE (relecture L03d, I3). `creatorId` ne
   // change jamais (rt1:<délégation de création>) ; après une nouvelle pose par une délégation plus
   // récente, c'est ce champ qui désigne le mandat à vérifier. Null = pas d'enveloppe rt1, ou posée avant
@@ -754,6 +771,7 @@ model ThreadKey {
   thread Thread @relation(fields: [threadId], references: [id], onDelete: Cascade)
 
   @@unique([threadId, userId])
+  @@index([threadId, pq])
   // L03f : recherche des réinitialisations rt1 en attente (`envelopeResetAt` non nul).
   @@index([envelopeResetAt])
 }
@@ -773,11 +791,13 @@ model OrgKey {
 }
 
 model WorkspaceKey {
-  id           String @id @default(uuid())
+  id           String  @id @default(uuid())
   workspaceId  String
   userId       String
-  version      Int    @default(1)
-  encryptedKey String @db.Text /// @encrypted
+  version      Int     @default(1)
+  encryptedKey String  @db.Text /// @encrypted
+  /// Copie scellée `pq1` ? Voir ThreadKey.pq.
+  pq           Boolean @default(false)
 
   // FC4 §2 — voir ThreadKey.
   creatorId  String?
@@ -788,6 +808,7 @@ model WorkspaceKey {
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([workspaceId, userId, version])
+  @@index([workspaceId, pq])
   @@map("workspace_keys")
 }
 
@@ -1087,8 +1108,8 @@ model CdnTransfer {
   // Création : id du StoredFile à créer (fixé dès l'ouverture, ce qui rend
   // la finalisation idempotente). Remplacement de contenu : id du fichier
   // existant, dont blobId basculera vers ce transfert.
-  fileId  String
-  replace Boolean @default(false)
+  fileId         String
+  replace        Boolean @default(false)
   // Remplacement : blob que le client a lu (`file.update_text`, baseVersion). Si le fichier a changé avant la
   // finalisation, rien n'est écrit (409 file_changed).
   expectedBlobId String?
@@ -1640,16 +1661,16 @@ model TodoList {
 // ============================================
 
 model EncryptedSearchIndex {
-  id            String     @id @default(uuid())
-  workspaceId   String?
-  workspace     WorkSpace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  threadId      String?
-  userId        String?
-  user          User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  type          String /// @encrypted // "MESSAGE", "FILE", "TODO"
-  resourceId    String /// @encrypted // ID de la ressource liée (message, file, todo)
-  encryptedBlob String     @db.Text /// @encrypted // { textContent, vector } chiffré en AES-GCM
-  iv            String /// @encrypted // Vecteur d'initialisation pour AES-GCM
+  id             String     @id @default(uuid())
+  workspaceId    String?
+  workspace      WorkSpace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  threadId       String?
+  userId         String?
+  user           User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type           String /// @encrypted // "MESSAGE", "FILE", "TODO"
+  resourceId     String /// @encrypted // ID de la ressource liée (message, file, todo)
+  encryptedBlob  String     @db.Text /// @encrypted // { textContent, vector } chiffré en AES-GCM
+  iv             String /// @encrypted // Vecteur d'initialisation pour AES-GCM
   // Empreinte déterministe de resourceId, calculée par le serveur (prisma-field-encryption : SHA-256 de l'id en clair).
   // `resourceId` est chiffré de façon non déterministe, donc inutilisable dans un `where` : on filtre sur l'empreinte
   // (`where: { resourceId }` est réécrit en `resourceIdHash`). Elle sert à effacer l'entrée avec son message, quel que
@@ -1732,7 +1753,7 @@ model AiChatSession {
   artifacts      AiChatArtifact[]
   modelGrants    AiModelGrant[]
   /// Artefacts déposés dans la conversation, orphelins compris ; ne redescend jamais (plafond de 20, 13 §4.2)
-  artifactCount  Int       @default(0)
+  artifactCount  Int                      @default(0)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1856,10 +1877,10 @@ model AiRuntimeDelegation {
   runtimeStatus String?
 
   /// Mandat v2 (03 §4.1, L03g) : 1 | 2 ; v3 (E2EE v5, D41) : 3 ; une ligne existante vaut 1
-  mandateVersion  Int     @default(1)
+  mandateVersion  Int       @default(1)
   /// 'plan' | 'auto', recopié du dépôt (signé dans le mandat v2). Sert au second verrou et aux
   /// conditions `auto` de l'API (12 §10.4), jamais à la place du mandat côté runtime.
-  mode            String  @default("plan")
+  mode            String    @default("plan")
   /// hex(SHA-256(SPKI)) de la clé RSA du propriétaire ; null en v1
   ownerRsaSpkiHex String?
   /// Mandat v3 (D41) : empreinte de la clé de chiffrement du propriétaire (SHA-256 hex du SPKI RSA ou de
@@ -1960,7 +1981,7 @@ model E2eeKeyRotation {
   ref            String
   orgId          String
   fromVersion    Int
-  /// member_removed | space_removed | member_left | account_deleted | manual
+  /// member_removed | space_removed | member_left | account_deleted | manual | pq_upgrade (D14, ne bloque pas les écritures)
   reason         String
   requiredAt     DateTime  @default(now())
   claimedBy      String?
@@ -1986,6 +2007,7 @@ model E2eeKeyRotationCopy {
 
 // Maillon `skc1` : K_{n-1} chiffrée sous K_n, jamais remplacé (14 §3.2). L'API ne peut ni l'ouvrir ni le vérifier.
 model E2eeKeyChainLink {
+  /// 'thread' | 'space' | 'dm' (E2EE v5 : ref = `<userOneId>:<userTwoId>`)
   kind      String
   ref       String
   version   Int
@@ -2070,9 +2092,9 @@ model AiThreadEnvelopeEvent {
 
 model AiActionPlan {
   /// planId : UUID v4 tiré par le worker
-  id             String        @id
+  id             String               @id
   sessionId      String
-  session        AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  session        AiChatSession        @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   /// propriétaire de la conversation
   userId         String
   orgId          String
@@ -2089,9 +2111,9 @@ model AiActionPlan {
   /// { "<n>": "<hex SHA-256>" } de JCS({tool, args, argsRefs}) pour les seules actions server.call (PC47)
   serverDigests  Json
   /// phases d'appareil closes (plan_result:<k>), 12 §8.1
-  devicePhases   Int           @default(0)
+  devicePhases   Int                  @default(0)
   /// phases d'agent closes (plan_agent_result:<k>)
-  agentPhases    Int           @default(0)
+  agentPhases    Int                  @default(0)
   /// { "<k>": "gcm1:…" } : plan_agent_result:<k>, chiffré sous CK, jamais lu par l'API
   agentResults   Json
   createdAt      DateTime
@@ -2101,7 +2123,7 @@ model AiActionPlan {
   /// numéro de la phase d'appareil réclamée
   claimPhase     Int?
   claimExpiresAt DateTime?
-  updatedAt      DateTime      @updatedAt
+  updatedAt      DateTime             @updatedAt
   actions        AiActionPlanAction[]
 
   @@index([sessionId, createdAt])
@@ -2112,24 +2134,24 @@ model AiActionPlan {
 
 /// Une ligne par action (PC58 : transitions concurrentes sans perte).
 model AiActionPlanAction {
-  planId    String
-  plan      AiActionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  planId          String
+  plan            AiActionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
   /// 1 à 100 (PC61)
-  n         Int
+  n               Int
   /// 'device' | 'agent'
-  executor  String
+  executor        String
   /// dépendances (= needs), 12 §8.1 ; 2 000 entrées au plus pour tout le plan (PC61)
-  after     Int[]
-  accepted  Boolean      @default(false)
+  after           Int[]
+  accepted        Boolean      @default(false)
   /// 'pending' | 'executing' | 'done' | 'failed' | 'skipped' | 'unknown_outcome'
-  state     String       @default("pending")
+  state           String       @default("pending")
   /// { "id": "…", "spaceId"?: "…" } : lien objet créé <- action (12 §8.5) ; null à la clôture du plan (PC56)
-  output    Json?
+  output          Json?
   /// Identifiant du fichier d'un envoi CDN ouvert sous cette action (12 §8.5) ; la sortie n'est écrite qu'à la finalisation. Effacé à la clôture.
   pendingUploadId String?
   /// L00j, PC94 : segment td1:… de la décision (12 §10.7) ; cible + empreinte salée du texte, aucun texte. Effacé à la clôture du plan, comme `output`.
   textDeclaration String?
-  updatedAt DateTime     @updatedAt
+  updatedAt       DateTime     @updatedAt
 
   @@id([planId, n])
   @@index([planId, state])
@@ -2145,7 +2167,7 @@ model AiChatArtifact {
   /// UUID v4 tiré par le worker ; unique dans la conversation seulement
   artifactId String
   /// gcm1: sous CK, 1 409 caractères au plus
-  meta       String        /// @encrypted
+  meta       String /// @encrypted
   /// gcm1: sous CK, 349 569 caractères au plus
   value      String        @db.Text /// @encrypted
   /// longueur de `value` en caractères (pas la taille claire)
@@ -2278,20 +2300,20 @@ model AiFeatureOptIn {
 
 /// Journal (PC39) ; conservé 1 an, purge bornée (PC48, RGPD ; 07 §9 passe 9).
 model AiFeaturePolicyEvent {
-  id        String   @id @default(cuid())
-  orgId     String
-  feature   String
+  id           String   @id @default(cuid())
+  orgId        String
+  feature      String
   /// 'mode_changed' | 'member_added' | 'member_removed' | 'opt_in' | 'opt_out' | 'revoked' | 'provider_blocked' | 'provider_unblocked'
-  type      String
+  type         String
   /// administrateur ou utilisateur
-  actorId   String
+  actorId      String
   /// personne concernée
-  userId    String?
-  fromMode  String?
-  toMode    String?
+  userId       String?
+  fromMode     String?
+  toMode       String?
   /// 'mode_changed' qui quitte `list` : nombre de membres retirés de la liste vidée
   removedCount Int?
-  createdAt DateTime @default(now())
+  createdAt    DateTime @default(now())
 
   @@index([orgId, feature, createdAt])
   /// Purge à 1 an (PC48)
@@ -3505,7 +3527,6 @@ model Whiteboard {
   @@map("whiteboards")
 }
 
-
 // ============================================
 // Transcription des appels (L19a, CALL_TRANSCRIPTION_FEATURE.md §4.6)
 // ============================================
@@ -3521,19 +3542,19 @@ model CallTranscript {
 
   livekitRoom String
   startedBy   String
-  startedAt   DateTime @default(now())
+  startedAt   DateTime  @default(now())
   endedAt     DateTime?
   endedBy     String? // null : fin de l'appel (dernier participant parti, ou 4 h)
   // En pause depuis (transcription active, aucun appareil ne capte) ; null : elle capte. Reprise = même transcription.
   pausedAt    DateTime?
 
   // active | finalizing | done | lost (segments jamais finalisés, purgés après 30 jours)
-  status String @default("active")
+  status    String  @default("active")
   // = threadId tant que la transcription est active, sinon null : « une seule active par salon » (unicité).
   activeKey String? @unique
 
   // Dossier de l'appel dans les fichiers de l'espace (posé à la finalisation, droits posés par l'API).
-  folderId String?
+  folderId        String?
   // Dossier créé par l'API pour le finaliseur (POST …/:id/folder), droits posés dès sa création ; devient `folderId` à la
   // finalisation. Vidé (dossier supprimé) si la transcription passe en `lost`.
   pendingFolderId String?
@@ -3564,9 +3585,9 @@ model CallTranscriptParticipant {
   lastLeftAt    DateTime? // null : encore présent
 
   // pending | accepted | refused
-  consent       String    @default("pending")
-  consentAt     DateTime?
-  deviceUnable  Boolean   @default(false)
+  consent      String    @default("pending")
+  consentAt    DateTime?
+  deviceUnable Boolean   @default(false)
 
   @@unique([transcriptId, userId])
   @@index([userId])

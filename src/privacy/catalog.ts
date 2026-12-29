@@ -87,7 +87,7 @@ export const DATA_CATALOG = [
         id: 'e2ee.identity', ref: 5, theme: 'account',
         label: 'Clés de chiffrement', purpose: 'Chiffrer de bout en bout',
         models: ['IdentityTransition', 'MessageKeyCertificate'],
-        columns: [{ model: 'User', fields: ['publicKey', 'encryptedPrivateKey', 'keyIv', 'pinSalt', 'publicSignKey', 'encryptedSignPrivateKey', 'signKeyIv', 'identityArchive'] }],
+        columns: [{ model: 'User', fields: ['publicKey', 'encryptedPrivateKey', 'keyIv', 'pinSalt', 'publicSignKey', 'encryptedSignPrivateKey', 'signKeyIv', 'identityArchive', 'e2eeV5At', 'e2eeMigrationRemindedAt', 'e2eeMigrationForcedAt'] }],
         personal: 'pseudonymous', protection: ['server_encrypted', 'e2ee'],
         legalBasis: 'contract', legalReviewed: false,
         retention: { kind: 'lifetime', lifetimeOf: 'account', orgOverridable: false, summary: 'Tant que votre compte existe' },
