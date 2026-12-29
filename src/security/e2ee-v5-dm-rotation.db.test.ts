@@ -46,14 +46,18 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
+const due = async (user: string, peer: string) => ((await (await send(user, 'GET', `/${peer}/key`)).json()) as any).rotationDue;
+
 describe('rotation de la clé de MP', () => {
   test('un participant encore en v4 : la clé reste (D47)', async () => {
     const r = await send(A, 'POST', `/${B}/key/rotate`, body());
     expect([r.status, ((await r.json()) as any).reason]).toEqual([409, 'not_v5']);
+    expect(await due(A, B)).toBe(false);
   });
 
   test('scellé RSA, maillon mal formé, tiers : refusés', async () => {
     await prisma.user.update({ where: { id: B }, data: { e2eeV5At: new Date() } });
+    expect([await due(A, B), await due(B, A)]).toEqual([true, true]);
     expect((await send(A, 'POST', `/${B}/key/rotate`, body({ encryptedKeyForPeer: 'rsa' }))).status).toBe(400);
     expect((await send(A, 'POST', `/${B}/key/rotate`, body({ chain: 'skc1.x' }))).status).toBe(400);
     expect((await send(C, 'POST', `/${B}/key/rotate`, body())).status).toBe(403);
@@ -75,5 +79,6 @@ describe('rotation de la clé de MP', () => {
 
   test('clé déjà post-quantique : pas de seconde rotation', async () => {
     expect((await send(A, 'POST', `/${B}/key/rotate`, body({ fromVersion: 2 }))).status).toBe(409);
+    expect(await due(A, B)).toBe(false);
   });
 });

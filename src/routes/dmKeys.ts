@@ -22,6 +22,16 @@ function sortedPair(a: string, b: string): [string, string] {
   return a < b ? [a, b] : [b, a];
 }
 
+/** Clé à renouveler (P4, D47) : migration ouverte, participants tous en v5, et une copie de cette version encore en RSA. */
+async function rotationDue(key: { userOneId: string; userTwoId: string; version: number }): Promise<boolean> {
+  if (!migrationOpen()) return false;
+  const { userOneId, userTwoId, version } = key;
+  const copies = await prisma.dMConversationKey.findMany({ where: { userOneId, userTwoId, version }, select: { encryptedKey: true } });
+  if (copies.every((c) => isPqSealed(c.encryptedKey))) return false;
+  const participants = [...new Set([userOneId, userTwoId])];
+  return (await prisma.user.count({ where: { id: { in: participants }, e2eeV5At: { not: null } } })) === participants.length;
+}
+
 // GET /api/dm/:peerId/key - Get the caller's encrypted DMConversationKey for this conversation
 router.get('/:peerId/key', async (req: Request, res: Response): Promise<void> => {
   try {
@@ -57,7 +67,7 @@ router.get('/:peerId/key', async (req: Request, res: Response): Promise<void> =>
       return;
     }
 
-    res.json(key);
+    res.json(wanted === undefined ? { ...key, rotationDue: await rotationDue(key) } : key);
   } catch (error) {
     console.error('GET DM Conversation Key Error:', error);
     res.status(500).json({ error: 'Internal Server Error' });
