@@ -376,12 +376,19 @@ export const v4RotateSchema = z.object({
   envelopes: z.array(z.object({ deviceId: z.string().uuid(), envelope: v4Envelope }).strict()).min(1).max(30),
 }).strict();
 
+// Anciennes clés de signature reconnues par la clé actuelle : empreintes SHA-256 (hex minuscule) et signature.
+export const v4PredecessorsSchema = z.object({
+  keys: z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(64),
+  signature: z.string().min(80).max(200),
+}).strict();
+
 export const v4RotateIdentitySchema = z.object({
   transition: z.object({
     seq: z.number().int().min(0).max(10000),
     publicKey: z.string().min(1).max(5000),
     publicSignKey: z.string().min(1).max(2000),
     signature: z.string().min(80).max(200),
+    predecessors: v4PredecessorsSchema.optional(),
   }).strict(),
   identity: v4IdentitySchema,
   // Un certificat neuf (signé par la NOUVELLE identité) et une enveloppe par appareil restant.

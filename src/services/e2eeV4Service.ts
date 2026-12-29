@@ -162,6 +162,41 @@ export async function verifyIdentityTransition(
   }
 }
 
+// --- Anciennes clés reconnues par la clé actuelle (contre-signature) ---------
+
+export interface PredecessorList { keys: string[]; signature: string }
+
+/** Empreinte d'une clé de signature : SHA-256 (hex minuscule) de son JWK canonique. */
+export const signKeyFingerprint = async (canonicalSignKey: string) =>
+  Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalSignKey))).toString('hex');
+
+/** Mêmes octets que synco_app (e2eeV4.ts, identityPredecessorsBytes). */
+export const identityPredecessorsMessage = (userId: string, signKey: string, keys: string[]) =>
+  new TextEncoder().encode(`synco-e4-identity-predecessors|${userId}|${signKey}|${keys.join(',')}`);
+
+/**
+ * Liste acceptable : signée par `publicSignKey`, et faite d'anciennes clés du compte (`oldSignKeys`, dans l'ordre de la
+ * chaîne), sans doublon ni changement d'ordre. Garde-fou contre une erreur du client : c'est le lecteur qui vérifie.
+ */
+export async function verifyPredecessorList(userId: string, publicSignKey: string, list: PredecessorList, oldSignKeys: string[]): Promise<boolean> {
+  const signKey = canonicalEc(publicSignKey);
+  if (!signKey) return false;
+  const known = [...new Set(await Promise.all(oldSignKeys.map((k) => signKeyFingerprint(canonicalEc(k) ?? k))))];
+  const own = await signKeyFingerprint(signKey);
+  const expected = known.filter((fp) => fp !== own && list.keys.includes(fp));
+  if (expected.length !== list.keys.length || expected.some((fp, i) => fp !== list.keys[i])) return false;
+  try {
+    const key = await crypto.subtle.importKey('jwk', JSON.parse(signKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    return await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' }, key,
+      Uint8Array.from(Buffer.from(list.signature, 'base64')),
+      identityPredecessorsMessage(userId, signKey, list.keys),
+    );
+  } catch {
+    return false;
+  }
+}
+
 // --- Preuve de possession de l'identité (audit 2026-10-18, V4A1) -------------
 //
 // Une session Keycloak seule ne doit pas pouvoir écraser l'état chiffré d'un compte v4 (enveloppes,

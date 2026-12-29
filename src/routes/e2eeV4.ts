@@ -5,7 +5,7 @@ import { validateRequest } from '../middleware/validation.js';
 import {
   LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
   canonicalEc, canonicalJwkString, canonicalRsa, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
-  lockAccountRow, verifyActionProof, verifyIdentityTransition, verifyPinProof, type ProofAction,
+  lockAccountRow, verifyActionProof, verifyIdentityTransition, verifyPinProof, verifyPredecessorList, type PredecessorList, type ProofAction,
 } from '@/services/e2eeV4Service.js';
 import { io } from '@/websocket/ws.js';
 import { consumeVerifiedPinReset, sendPinResetDoneNotice } from '@/services/pinSecurityService.js';
@@ -356,7 +356,7 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
     const userId = req.user!.sub;
     if (!(await requireProof(req, res, 'rotate-identity'))) return;
     const { transition, identity, devices, removeDeviceIds, recoveryEnvelope, pinRecoveryEnvelope, identityArchive } = req.body as {
-      transition: { seq: number; publicKey: string; publicSignKey: string; signature: string };
+      transition: { seq: number; publicKey: string; publicSignKey: string; signature: string; predecessors?: PredecessorList };
       identity: { encryptedPrivateKey: string; keyIv: string; encryptedSignPrivateKey: string; signKeyIv: string };
       devices: Array<{ deviceId: string; envelope: string; certificate: string }>;
       removeDeviceIds?: string[];
@@ -382,6 +382,13 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
       // Seul un détenteur de l'identité actuelle peut la remplacer : une session Keycloak ne suffit pas.
       if (!(await verifyIdentityTransition(account.publicSignKey, userId, seq, newPublicKey, newPublicSignKey, transition.signature))) {
         return { status: 400, error: 'Transition d\'identité non signée par la clé actuelle.' };
+      }
+      if (transition.predecessors) {
+        const past = await tx.identityTransition.findMany({ where: { userId }, orderBy: { seq: 'asc' }, select: { oldPublicSignKey: true } });
+        const olds = [...past.map((t) => t.oldPublicSignKey), account.publicSignKey];
+        if (!(await verifyPredecessorList(userId, newPublicSignKey, transition.predecessors, olds))) {
+          return { status: 400, error: 'Liste des anciennes clés invalide.' };
+        }
       }
 
       const active = await tx.userDevice.findMany({ where: { userId }, select: { id: true, name: true, platform: true, devicePublicKey: true } });
@@ -426,7 +433,10 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
         else { await tx.pinRecovery.delete({ where: { userId } }); pinRecoveryDisabled = true; }
       }
       await tx.identityTransition.create({
-        data: { userId, seq, oldPublicSignKey: canonicalEc(account.publicSignKey) ?? account.publicSignKey, newPublicKey, newPublicSignKey, signature: transition.signature },
+        data: {
+          userId, seq, oldPublicSignKey: canonicalEc(account.publicSignKey) ?? account.publicSignKey, newPublicKey, newPublicSignKey, signature: transition.signature,
+          ...(transition.predecessors ? { predecessors: transition.predecessors.keys, predecessorsSignature: transition.predecessors.signature } : {}),
+        },
       });
       await tx.deviceLinkRequest.deleteMany({ where: { userId } });
       return { status: 200, removedNames: removed.map((d) => d.name), pinRecoveryDisabled };
@@ -444,6 +454,40 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
   } catch (error) {
     if (isUniqueViolation(error)) { res.status(409).json({ error: 'Une autre rotation a eu lieu entre-temps.' }); return; }
     console.error('Erreur dans POST /e2ee/v4/rotate-identity:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// PUT /api/e2ee/v4/identity/predecessors — la clé de signature ACTUELLE reconnaît d'anciennes clés du compte, pour les
+// renouvellements faits avant ce contrôle. La signature de la liste sert de preuve de possession. Une liste ne peut être
+// remplacée que par une liste qui la contient : ce qu'un appareil a reconnu n'est jamais retiré.
+router.put('/identity/predecessors', validateRequest(validators.v4PredecessorsSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const list = req.body as PredecessorList;
+    const result = await prisma.$transaction(async (tx) => {
+      await lockAccountRow(tx, userId);
+      const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true, publicSignKey: true } });
+      if (!isV4Account(account?.pinSalt) || !account?.publicSignKey) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
+      const chain = await tx.identityTransition.findMany({
+        where: { userId }, orderBy: { seq: 'asc' },
+        select: { id: true, oldPublicSignKey: true, newPublicSignKey: true, predecessors: true },
+      });
+      const current = canonicalEc(account.publicSignKey);
+      const row = chain.filter((t) => canonicalEc(t.newPublicSignKey) === current).pop();
+      if (!current || !row) return { status: 404, error: 'Aucun renouvellement de clés pour ce compte.' };
+      if (!(await verifyPredecessorList(userId, current, list, chain.map((t) => t.oldPublicSignKey)))) {
+        return { status: 400, error: 'Liste des anciennes clés invalide.' };
+      }
+      const stored = Array.isArray(row.predecessors) ? (row.predecessors as unknown[]) : [];
+      if (stored.some((fp) => !list.keys.includes(String(fp)))) return { status: 409, error: 'Une liste plus complète existe déjà.' };
+      await tx.identityTransition.update({ where: { id: row.id }, data: { predecessors: list.keys, predecessorsSignature: list.signature } });
+      return { status: 200 };
+    });
+    if (result.status !== 200) { res.status(result.status).json({ error: result.error }); return; }
+    res.json({ message: 'Anciennes clés reconnues' });
+  } catch (error) {
+    console.error('Erreur dans PUT /e2ee/v4/identity/predecessors:', error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
@@ -466,7 +510,7 @@ router.get('/users/:id/transitions', async (req: Request, res: Response): Promis
     const transitions = await prisma.identityTransition.findMany({
       where: { userId: String(req.params.id) },
       orderBy: { seq: 'asc' },
-      select: { seq: true, oldPublicSignKey: true, newPublicKey: true, newPublicSignKey: true, signature: true, createdAt: true },
+      select: { seq: true, oldPublicSignKey: true, newPublicKey: true, newPublicSignKey: true, signature: true, predecessors: true, predecessorsSignature: true, createdAt: true },
     });
     res.json(transitions);
   } catch (error) {

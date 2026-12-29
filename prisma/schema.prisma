@@ -244,6 +244,11 @@ model IdentityTransition {
   /// ECDSA P-256 (base64) par l'ancienne clé de signature.
   signature        String
 
+  /// Contre-signature : empreintes (SHA-256 hex, dans l'ordre de la chaîne) des anciennes clés de signature que
+  /// `newPublicSignKey` reconnaît, et sa signature. Null : pas encore reconnues (transition d'avant ce contrôle).
+  predecessors          Json?
+  predecessorsSignature String?
+
   createdAt DateTime @default(now())
 
   @@unique([userId, seq])
