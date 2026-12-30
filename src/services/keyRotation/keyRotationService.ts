@@ -32,10 +32,15 @@ export const MAX_PENDING_LIST = 5000;
  * Interrupteur serveur (D3 : tant que la version minimale de l'app n'est pas relevée, aucune rotation n'est exigée).
  * Recoupé avec des rotations en attente : personne ne pourrait les faire, donc elles ne suspendent plus l'écriture et ne sont
  * plus proposées. Le retrait redevient une révocation applicative ; elles repartent dès que le réglage revient.
+ * Exception : `manual`, une nouvelle clé qu'une personne a demandée (seule issue d'un salon dont plus aucun appareil ne
+ * peut prouver la clé). Elle suspend l'écriture et se reprend, réglage coupé ou non.
  */
 export function rotationEnabled(): boolean {
     return process.env.E2EE_KEY_ROTATION === 'on';
 }
+
+/** Rotations qui suspendent l'écriture : jamais `pq_upgrade` ; réglage coupé, seulement une demande explicite. */
+const blockingReason = () => (rotationEnabled() ? { not: 'pq_upgrade' } : 'manual');
 
 export type RotationFailure = { ok: false; status: number; error: string; retryAfter?: number };
 export type RotationResult<T> = { ok: true; data: T } | RotationFailure;
@@ -64,7 +69,7 @@ type RotationWriter = Pick<typeof prisma, 'e2eeKeyRotation'>;
 /**
  * Requête (non attendue) qui crée les rotations exigées : unique par `(kind, ref, fromVersion)`, un second retrait avant
  * le commit ne crée rien de plus (`skipDuplicates`). Interrupteur coupé : aucune écriture (`null`). Les retraits passent
- * par `requireRotationsLocked`, qui verrouille d'abord les lignes ; ceci ne sert qu'aux tests et à la rotation manuelle.
+ * par `requireRotationsLocked`, qui verrouille d'abord les lignes ; ceci ne sert qu'aux tests.
  */
 export function requireRotationsOp(db: RotationWriter, reqs: RotationRequirement[]) {
     if (!rotationEnabled() || reqs.length === 0) return null;
@@ -182,8 +187,8 @@ export async function guardThreadWriteTx(db: RotationDb, threadId: string, keyVe
         return parsed.ok ? { ok: true, version: 1 } : { ok: false, status: 400, error: 'invalid_body' };
     }
     const t = await db.thread.findUniqueOrThrow({ where: { id: threadId }, select: { keyVersion: true } });
-    const pending = !rotationEnabled() ? null : await db.e2eeKeyRotation.findFirst({
-        where: { kind: 'thread', ref: threadId, fromVersion: t.keyVersion, completedAt: null, reason: { not: 'pq_upgrade' } },
+    const pending = await db.e2eeKeyRotation.findFirst({
+        where: { kind: 'thread', ref: threadId, fromVersion: t.keyVersion, completedAt: null, reason: blockingReason() },
         select: { id: true },
     });
     const verdict = writeVerdict({ current: t.keyVersion, pending: pending !== null, keyVersion });
@@ -201,8 +206,8 @@ export async function guardSpaceWriteTx(db: RotationDb, spaceId: string, keyVers
         return parsed.ok ? { ok: true, version: parsed.version ?? 1 } : { ok: false, status: 400, error: 'invalid_body' };
     }
     const current = top._max.version;
-    const pending = !rotationEnabled() ? null : await db.e2eeKeyRotation.findFirst({
-        where: { kind: 'space', ref: spaceId, fromVersion: current, completedAt: null, reason: { not: 'pq_upgrade' } },
+    const pending = await db.e2eeKeyRotation.findFirst({
+        where: { kind: 'space', ref: spaceId, fromVersion: current, completedAt: null, reason: blockingReason() },
         select: { id: true },
     });
     const verdict = writeVerdict({ current, pending: pending !== null, keyVersion });
@@ -319,8 +324,9 @@ async function newKeyRecipients(db: RotationDb, kind: RotationKind, ref: string,
 async function canRotateManually(userId: string, kind: RotationKind, ref: string, perm: { isOwner: boolean; permissions: Record<string, boolean> }): Promise<boolean> {
     if (perm.isOwner) return true;
     if (kind === 'space') return Boolean(perm.permissions['SPACE_MANAGE']);
-    const t = await prisma.thread.findUnique({ where: { id: ref }, select: { ownerId: true, isPrivate: true } });
-    return Boolean(t && t.isPrivate && (t.ownerId === userId || perm.permissions['THREAD_MANAGE']));
+    // Mêmes personnes que pour modifier le salon (threadsService.updateThread), privé ou non.
+    const t = await prisma.thread.findUnique({ where: { id: ref }, select: { ownerId: true } });
+    return Boolean(t && (t.ownerId === userId || perm.permissions['THREAD_MANAGE']));
 }
 
 async function orgOf(kind: RotationKind, ref: string): Promise<string | null> {
@@ -343,8 +349,8 @@ export interface ClaimResult {
 }
 
 export async function claimRotation(userId: string, kind: RotationKind, ref: string, manual: boolean, now = new Date()): Promise<RotationResult<ClaimResult>> {
-    // Interrupteur coupé (PC115) : aucune rotation, manuelle comprise, tant que la version minimale de l'app n'est pas relevée.
-    if (!rotationEnabled()) return fail(404, 'no_rotation');
+    // Interrupteur coupé (PC115) : rien n'est exigé automatiquement. Reste permis ce qu'une personne demande explicitement
+    // (`manual`), et la reprise d'une telle demande : sans elle, une demande interrompue bloquerait l'écriture de tout le monde.
     const acc = await access(userId, kind, ref);
     if (!acc) return fail(403, 'forbidden');
     const version = await currentVersion(prisma, kind, ref);
@@ -358,11 +364,18 @@ export async function claimRotation(userId: string, kind: RotationKind, ref: str
         if (!manual || !(await canRotateManually(userId, kind, ref, acc.perm))) return fail(404, 'no_rotation');
         const orgId = await orgOf(kind, ref);
         if (!orgId) return fail(403, 'forbidden');
-        await requireRotationsOp(prisma, [{ kind, ref, orgId, fromVersion: version, reason: 'manual' }]);
+        await prisma.e2eeKeyRotation.createMany({ data: [{ kind, ref, orgId, fromVersion: version, reason: 'manual' }], skipDuplicates: true });
         rotation = await prisma.e2eeKeyRotation.findUnique({ where: { kind_ref_fromVersion: { kind, ref, fromVersion: version } } });
         if (!rotation) return fail(404, 'no_rotation');
     }
     if (rotation.completedAt) return fail(404, 'no_rotation');
+    if (rotation.reason !== 'manual' && (!rotationEnabled() || rotation.reason === 'pq_upgrade')
+        && manual && (await canRotateManually(userId, kind, ref, acc.perm))) {
+        // La ligne existe déjà (une seule par version) : la demande explicite la reprend à son compte.
+        await prisma.e2eeKeyRotation.updateMany({ where: { id: rotation.id, completedAt: null }, data: { reason: 'manual' } });
+        rotation = { ...rotation, reason: 'manual' };
+    }
+    if (!rotationEnabled() && rotation.reason !== 'manual') return fail(404, 'no_rotation');
     if (rotation.reason === 'pq_upgrade' && !migrationDeadlinePassed()) {
         // Un membre en v4 est arrivé depuis la demande : la nouvelle clé lui serait scellée en RSA. Demande retirée ; le
         // planificateur la refera quand tout le monde sera en v5, ou à l'échéance.

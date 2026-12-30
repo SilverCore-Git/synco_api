@@ -9,6 +9,7 @@ import getPermission from '@/utils/getPermission.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { getThread, updateThread, deleteThread, addThreadMembers } from '@/services/threadsService.js';
 import { createThread } from '@/services/threadCreationService.js';
+import { attestKeyCopies, keyEnvelopeSchema } from '@/services/keyEnvelopeService.js';
 import { distributeThreadKeyBatch, threadKeyBatchSchema } from '@/services/threadKeyBatchService.js';
 import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 import { V5_REQUIRED_FOR_KEYS, allowedCopies, excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
@@ -289,6 +290,33 @@ router.post('/:threadId/keys', async (req: Request, res: Response): Promise<void
       for (const k of parsed.data.keys) io.to(`user:${k.userId}`).emit('keys-distributed', { threadId });
     }
     res.status(201).json({ ok: true, ...result.data });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/threads/:threadId/key-envelope - Enveloppe signée posée après coup sur les copies de la clé
+// (salon neuf, dont l'id n'était pas connu à la création ; copies sans enveloppe vérifiable ; cf. keyEnvelopeService.ts).
+router.post('/:threadId/key-envelope', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const parsed = keyEnvelopeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enveloppe invalide.' });
+      return;
+    }
+    const threadId = String(req.params.threadId);
+    const result = await attestKeyCopies(req.user!.sub, 'thread', threadId, parsed.data);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    // Un appareil en lecture seule sur ce salon revérifie sa clé.
+    if (result.data.userIds.length > 0) {
+      const { io } = await import('@/websocket/ws.js');
+      for (const id of result.data.userIds) io.to(`user:${id}`).emit('thread:key-signed', { threadId });
+    }
+    res.json({ signed: result.data.signed });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Internal Server Error' });

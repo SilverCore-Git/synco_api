@@ -226,6 +226,8 @@ model PinRecovery {
   oprfKey    String? /// @encrypted
   /// SHA-256 (base64) du jeton de réussite dérivé de la clé de récupération complète.
   verifyHash String?
+  /// 1 : jeton commun aux deux acteurs (ancien format). 2 : jeton propre à synco_api.
+  verifyVersion Int  @default(1)
   /// AK enveloppée par la clé dérivée des deux sorties OPRF.
   envelope   String? /// @encrypted
   /// Évaluations non suivies d'une réussite prouvée.
@@ -257,6 +259,11 @@ model IdentityTransition {
   newPublicSignKey String @db.Text
   /// Signature (base64) par l'ancienne clé de signature : ECDSA P-256, ou ML-DSA-87 (E2EE v5).
   signature        String
+
+  /// Contre-signature : empreintes (SHA-256 hex, dans l'ordre de la chaîne) des anciennes clés de signature que
+  /// `newPublicSignKey` reconnaît, et sa signature. Null : pas encore reconnues (transition d'avant ce contrôle).
+  predecessors          Json?
+  predecessorsSignature String?
 
   createdAt DateTime @default(now())
 

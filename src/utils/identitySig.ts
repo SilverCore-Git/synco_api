@@ -13,6 +13,7 @@ export const IDENTITY_DOMAINS = {
   keyEnvelope: 'synco-e5-key-envelope',
   deviceCert: 'synco-e5-device-cert',
   identityTransition: 'synco-e5-identity-transition',
+  identityPredecessors: 'synco-e5-identity-predecessors',
   actionProof: 'synco-e5-action-proof',
   textDecl: 'synco-e5-text-decl',
   supportStaffKey: 'synco-e5-support-staff-key',

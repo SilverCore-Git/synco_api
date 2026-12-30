@@ -1,3 +1,4 @@
+import { copiesNeedEnvelope } from '@/services/keyEnvelopeService.js';
 import { inGuardedWrite } from "@/services/keyRotation/keyRotationService.js";
 import { threadAccessReply } from "@/services/keyRotation/threadAccess.js";
 import { Server, Socket } from "socket.io";
@@ -166,7 +167,10 @@ export default (io: Server, socket: Socket) => {
             }
 
             // Rotation des clés (docs/plan/14 §5.2) : `updateRequired` pour un ancien client sur un salon renouvelé, `version` sinon.
-            callback(threadAccessReply(userThreadKey, v));
+            const reply = threadAccessReply(userThreadKey, v);
+            // `unsigned` : des copies de cette clé attendent une enveloppe vérifiable, qu'un détenteur peut poser (indice).
+            const unsigned = v === 2 && 'encryptedKey' in reply && await copiesNeedEnvelope('thread', cleanThreadId, userThreadKey.version);
+            callback(unsigned ? { ...reply, unsigned: true } : reply);
 
         } catch (error) {
             console.error("Erreur dans get-thread-access:", error);

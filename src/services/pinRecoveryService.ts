@@ -12,6 +12,9 @@ import { prisma } from '@/lib/prisma.js';
  * Chaque évaluation compte comme un essai (10 au plus). Le compteur revient à zéro sur preuve de
  * réussite (jeton dérivé de la clé complète) ou par une nouvelle activation, qui tire une clé neuve
  * gardée en attente : une activation ne peut pas servir d'oracle sur la clé active.
+ *
+ * Le jeton de réussite reçu ici est propre à synco_api (version 2) et ne vaut rien chez le keyguard. Les
+ * comptes plus anciens ont un jeton commun aux deux (version 1), remplacé à la prochaine saisie correcte.
  */
 
 export const PIN_RECOVERY_MAX_ATTEMPTS = 10;
@@ -39,12 +42,13 @@ function evaluate(keyB64: string, blindedB64: string): string {
 }
 
 export async function pinRecoveryStatus(userId: string) {
-  const row = await prisma.pinRecovery.findUnique({ where: { userId }, select: { oprfKey: true, envelope: true, failures: true } });
+  const row = await prisma.pinRecovery.findUnique({ where: { userId }, select: { oprfKey: true, envelope: true, failures: true, verifyVersion: true } });
   const enabled = !!row?.oprfKey && !!row.envelope;
   return {
     enabled,
     attemptsLeft: enabled ? Math.max(0, PIN_RECOVERY_MAX_ATTEMPTS - row!.failures) : 0,
     locked: enabled && row!.failures >= PIN_RECOVERY_MAX_ATTEMPTS,
+    separateProof: enabled && row!.verifyVersion >= 2,
   };
 }
 
@@ -65,14 +69,14 @@ export async function beginPinRecovery(userId: string, blinded: string) {
 }
 
 /** Activation, étape 2 : la clé en attente devient active avec son enveloppe ; compteur à zéro. */
-export async function commitPinRecovery(userId: string, setupId: string, verifyHash: string, envelope: string) {
+export async function commitPinRecovery(userId: string, setupId: string, verifyHash: string, envelope: string, verifyVersion: 1 | 2 = 1) {
   const ok = await prisma.$transaction(async (tx) => {
     const row = await tx.pinRecovery.findUnique({ where: { userId } });
     if (!row?.pendingKey || row.pendingId !== setupId || !row.pendingAt
       || row.pendingAt.getTime() < Date.now() - PIN_RECOVERY_PENDING_TTL_MS) return false;
     await tx.pinRecovery.update({
       where: { userId },
-      data: { oprfKey: row.pendingKey, verifyHash, envelope, failures: 0, pendingId: null, pendingKey: null, pendingAt: null },
+      data: { oprfKey: row.pendingKey, verifyHash, verifyVersion, envelope, failures: 0, pendingId: null, pendingKey: null, pendingAt: null },
     });
     return true;
   });
@@ -95,12 +99,23 @@ export async function evaluatePinRecovery(userId: string, blinded: string) {
   };
 }
 
-/** Preuve de réussite : remet le compteur à zéro. */
-export async function verifyPinRecovery(userId: string, token: string) {
+/**
+ * Preuve de réussite : remet le compteur à zéro. `nextVerifyHash` remplace une empreinte de version 1 par
+ * celle d'un jeton propre à synco_api ; la clé et l'enveloppe ne changent pas.
+ */
+export async function verifyPinRecovery(userId: string, token: string, nextVerifyHash?: string) {
   const row = await prisma.pinRecovery.findUnique({ where: { userId }, select: { verifyHash: true } });
   if (!row?.verifyHash) throw new PinRecoveryError(404, 'Récupération par PIN non activée.');
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', unb64(token)));
   const expected = unb64(row.verifyHash);
   if (expected.length !== digest.length || !timingSafeEqual(expected, digest)) throw new PinRecoveryError(422, 'Preuve invalide.');
-  await prisma.pinRecovery.update({ where: { userId }, data: { failures: 0 } });
+  if (nextVerifyHash === undefined) {
+    await prisma.pinRecovery.update({ where: { userId }, data: { failures: 0 } });
+    return;
+  }
+  const { count } = await prisma.pinRecovery.updateMany({
+    where: { userId, verifyHash: row.verifyHash, verifyVersion: 1 },
+    data: { verifyHash: nextVerifyHash, verifyVersion: 2, failures: 0 },
+  });
+  if (count === 0) throw new PinRecoveryError(409, 'Empreinte déjà remplacée.');
 }

@@ -4,8 +4,8 @@ import * as validators from '../validators/index.js';
 import { validateRequest } from '../middleware/validation.js';
 import {
   LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
-  V5_REQUIRED, canonicalJwkString, checkIdentityGeneration, isV4Account, notifyDeviceEvent, verifyDeviceCertificate,
-  verifyActionProof, verifyIdentityTransition, verifyPinProof, verifyPreparedDeviceKey, type ProofAction,
+  V5_REQUIRED, canonicalJwkString, checkIdentityGeneration, isV4Account, lockAccountRow, notifyDeviceEvent, verifyDeviceCertificate,
+  verifyActionProof, verifyIdentityTransition, verifyPinProof, verifyPredecessorList, verifyPreparedDeviceKey, type PredecessorList, type ProofAction,
 } from '@/services/e2eeV4Service.js';
 import { canonicalDeviceKey, canonicalEncryptionKey, canonicalIdentitySignKey, v5Enabled } from '@/utils/identitySig.js';
 import { migrationOpen } from '@/utils/e2eeMigration.js';
@@ -237,6 +237,10 @@ router.post('/rotate', validateRequest(validators.v4RotateSchema), async (req: R
     const toRemove = [...new Set([...(removeDeviceIds ?? []), ...(removeDeviceId ? [removeDeviceId] : [])])];
 
     const result = await prisma.$transaction(async (tx) => {
+      // Preuve revérifiée sous le verrou : une autre rotation a pu passer depuis le premier contrôle, et ce corps
+      // réenveloppe alors une clé de compte et une identité périmées. Le client relit l'état et recommence.
+      await lockAccountRow(tx, userId);
+      if (!(await verifyActionProof(userId, 'rotate', req.body, tx))) return { status: 409, error: 'Une autre rotation a eu lieu entre-temps.' };
       const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true } });
       if (!isV4Account(account?.pinSalt)) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
 
@@ -392,7 +396,7 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
     const userId = req.user!.sub;
     if (!(await requireProof(req, res, 'rotate-identity'))) return;
     const { transition, identity, devices, removeDeviceIds, recoveryEnvelope, pinRecoveryEnvelope, identityArchive } = req.body as {
-      transition: { seq: number; publicKey: string; publicSignKey: string; signature: string };
+      transition: { seq: number; publicKey: string; publicSignKey: string; signature: string; predecessors?: PredecessorList };
       identity: { encryptedPrivateKey: string; keyIv: string; encryptedSignPrivateKey: string; signKeyIv: string };
       devices: Array<{ deviceId: string; publicKey?: string; envelope: string; certificate: string }>;
       removeDeviceIds?: string[];
@@ -414,6 +418,10 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
     const toRemove = [...new Set(removeDeviceIds ?? [])];
 
     const result = await prisma.$transaction(async (tx) => {
+      // Preuve revérifiée sous le verrou : une autre rotation a pu passer depuis le premier contrôle, et ce corps
+      // réenveloppe alors une clé de compte et une identité périmées. Le client relit l'état et recommence.
+      await lockAccountRow(tx, userId);
+      if (!(await verifyActionProof(userId, 'rotate-identity', req.body, tx))) return { status: 409, error: 'Une autre rotation a eu lieu entre-temps.' };
       const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true, publicSignKey: true } });
       if (!isV4Account(account?.pinSalt) || !account?.publicSignKey) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
 
@@ -425,6 +433,13 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
       // Seul un détenteur de l'identité actuelle peut la remplacer : une session Keycloak ne suffit pas.
       if (!(await verifyIdentityTransition(account.publicSignKey, userId, seq, newPublicKey, newPublicSignKey, transition.signature))) {
         return { status: 400, error: 'Transition d\'identité non signée par la clé actuelle.' };
+      }
+      if (transition.predecessors) {
+        const past = await tx.identityTransition.findMany({ where: { userId }, orderBy: { seq: 'asc' }, select: { oldPublicSignKey: true } });
+        const olds = [...past.map((t) => t.oldPublicSignKey), account.publicSignKey];
+        if (!(await verifyPredecessorList(userId, newPublicSignKey, transition.predecessors, olds))) {
+          return { status: 400, error: 'Liste des anciennes clés invalide.' };
+        }
       }
 
       const active = await tx.userDevice.findMany({ where: { userId }, select: { id: true, name: true, platform: true, devicePublicKey: true, pqPublicKey: true, pqCertificate: true } });
@@ -493,7 +508,10 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
         else { await tx.pinRecovery.delete({ where: { userId } }); pinRecoveryDisabled = true; }
       }
       await tx.identityTransition.create({
-        data: { userId, seq, oldPublicSignKey: canonicalIdentitySignKey(account.publicSignKey)?.canonical ?? account.publicSignKey, newPublicKey, newPublicSignKey, signature: transition.signature },
+        data: {
+          userId, seq, oldPublicSignKey: canonicalIdentitySignKey(account.publicSignKey)?.canonical ?? account.publicSignKey, newPublicKey, newPublicSignKey, signature: transition.signature,
+          ...(transition.predecessors ? { predecessors: transition.predecessors.keys, predecessorsSignature: transition.predecessors.signature } : {}),
+        },
       });
       await tx.deviceLinkRequest.deleteMany({ where: { userId } });
       return { status: 200, removedNames: removed.map((d) => d.name), pinRecoveryDisabled };
@@ -518,6 +536,40 @@ router.post('/rotate-identity', validateRequest(validators.v4RotateIdentitySchem
   }
 });
 
+// PUT /api/e2ee/v4/identity/predecessors — la clé de signature ACTUELLE reconnaît d'anciennes clés du compte, pour les
+// renouvellements faits avant ce contrôle. La signature de la liste sert de preuve de possession. Une liste ne peut être
+// remplacée que par une liste qui la contient : ce qu'un appareil a reconnu n'est jamais retiré.
+router.put('/identity/predecessors', validateRequest(validators.v4PredecessorsSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.sub;
+    const list = req.body as PredecessorList;
+    const result = await prisma.$transaction(async (tx) => {
+      await lockAccountRow(tx, userId);
+      const account = await tx.user.findUnique({ where: { id: userId }, select: { pinSalt: true, publicSignKey: true } });
+      if (!isV4Account(account?.pinSalt) || !account?.publicSignKey) return { status: 409, error: "Ce compte n'utilise pas le chiffrement v4." };
+      const chain = await tx.identityTransition.findMany({
+        where: { userId }, orderBy: { seq: 'asc' },
+        select: { id: true, oldPublicSignKey: true, newPublicSignKey: true, predecessors: true },
+      });
+      const current = canonicalIdentitySignKey(account.publicSignKey)?.canonical;
+      const row = chain.filter((t) => canonicalIdentitySignKey(t.newPublicSignKey)?.canonical === current).pop();
+      if (!current || !row) return { status: 404, error: 'Aucun renouvellement de clés pour ce compte.' };
+      if (!(await verifyPredecessorList(userId, current, list, chain.map((t) => t.oldPublicSignKey)))) {
+        return { status: 400, error: 'Liste des anciennes clés invalide.' };
+      }
+      const stored = Array.isArray(row.predecessors) ? (row.predecessors as unknown[]) : [];
+      if (stored.some((fp) => !list.keys.includes(String(fp)))) return { status: 409, error: 'Une liste plus complète existe déjà.' };
+      await tx.identityTransition.update({ where: { id: row.id }, data: { predecessors: list.keys, predecessorsSignature: list.signature } });
+      return { status: 200 };
+    });
+    if (result.status !== 200) { res.status(result.status).json({ error: result.error }); return; }
+    res.json({ message: 'Anciennes clés reconnues' });
+  } catch (error) {
+    console.error('Erreur dans PUT /e2ee/v4/identity/predecessors:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // GET /api/e2ee/v4/identity/archive — archive de ses propres anciennes clés (scellée par AK).
 router.get('/identity/archive', async (req: Request, res: Response): Promise<void> => {
   try {
@@ -536,7 +588,7 @@ router.get('/users/:id/transitions', async (req: Request, res: Response): Promis
     const transitions = await prisma.identityTransition.findMany({
       where: { userId: String(req.params.id) },
       orderBy: { seq: 'asc' },
-      select: { seq: true, oldPublicSignKey: true, newPublicKey: true, newPublicSignKey: true, signature: true, createdAt: true },
+      select: { seq: true, oldPublicSignKey: true, newPublicKey: true, newPublicSignKey: true, signature: true, predecessors: true, predecessorsSignature: true, createdAt: true },
     });
     res.json(transitions);
   } catch (error) {
@@ -568,7 +620,7 @@ router.post('/pin-recovery/begin', validateRequest(validators.v4PinRecoveryBegin
 router.post('/pin-recovery/commit', validateRequest(validators.v4PinRecoveryCommitSchema),
   pinRecoveryHandler(async (userId, req) => {
     if (!(await verifyActionProof(userId, 'pin-commit', req.body))) throw new PinRecoveryError(403, "Preuve de possession de l'identité absente ou invalide.", { reason: 'identity_proof_required' });
-    await commitPinRecovery(userId, req.body.setupId, req.body.verifyHash, req.body.envelope);
+    await commitPinRecovery(userId, req.body.setupId, req.body.verifyHash, req.body.envelope, req.body.verifyVersion);
     notifyDeviceEvent(userId, 'pin-recovery-enabled').catch(() => {});
     return { message: 'Récupération par PIN activée' };
   }));
@@ -582,7 +634,7 @@ router.post('/pin-recovery/evaluate', validateRequest(validators.v4PinRecoveryEv
   }));
 
 router.post('/pin-recovery/verify', validateRequest(validators.v4PinRecoveryVerifySchema),
-  pinRecoveryHandler((userId, req) => verifyPinRecovery(userId, req.body.token)));
+  pinRecoveryHandler((userId, req) => verifyPinRecovery(userId, req.body.token, req.body.nextVerifyHash)));
 
 router.delete('/pin-recovery', validateRequest(validators.v4ProofSchema), pinRecoveryHandler(async (userId, req) => {
   if (!(await verifyActionProof(userId, 'pin-delete', req.body))) throw new PinRecoveryError(403, "Preuve de possession de l'identité absente ou invalide.", { reason: 'identity_proof_required' });

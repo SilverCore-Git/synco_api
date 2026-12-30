@@ -208,6 +208,32 @@ export async function verifyIdentityTransition(
   );
 }
 
+// --- Anciennes clés reconnues par la clé actuelle (contre-signature) ---------
+
+export interface PredecessorList { keys: string[]; signature: string }
+
+/** Empreinte d'une clé de signature : SHA-256 (hex minuscule) de son JWK canonique. */
+export const signKeyFingerprint = async (canonicalSignKey: string) =>
+  Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalSignKey))).toString('hex');
+
+/** Mêmes octets que synco_app (e2eeV4.ts, identityPredecessorsBytes). */
+export const identityPredecessorsMessage = (userId: string, signKey: string, keys: string[]) =>
+  new TextEncoder().encode(`synco-e4-identity-predecessors|${userId}|${signKey}|${keys.join(',')}`);
+
+/**
+ * Liste acceptable : signée par `publicSignKey`, et faite d'anciennes clés du compte (`oldSignKeys`, dans l'ordre de la
+ * chaîne), sans doublon ni changement d'ordre. ECDSA pour une identité v4, ML-DSA-87 pour une v5 (D29). Garde-fou contre une erreur du client : c'est le lecteur qui vérifie.
+ */
+export async function verifyPredecessorList(userId: string, publicSignKey: string, list: PredecessorList, oldSignKeys: string[]): Promise<boolean> {
+  const signKey = canonicalIdentitySignKey(publicSignKey)?.canonical;
+  if (!signKey) return false;
+  const known = [...new Set(await Promise.all(oldSignKeys.map((k) => signKeyFingerprint(canonicalIdentitySignKey(k)?.canonical ?? k))))];
+  const own = await signKeyFingerprint(signKey);
+  const expected = known.filter((fp) => fp !== own && list.keys.includes(fp));
+  if (expected.length !== list.keys.length || expected.some((fp, i) => fp !== list.keys[i])) return false;
+  return verifyIdentitySignature(signKey, list.signature, identityPredecessorsMessage(userId, signKey, list.keys), 'identityPredecessors');
+}
+
 // --- Preuve de possession de l'identité (audit 2026-10-18, V4A1) -------------
 //
 // Une session Keycloak seule ne doit pas pouvoir écraser l'état chiffré d'un compte v4 (enveloppes,
@@ -236,11 +262,22 @@ export async function actionProofMessage(userId: string, action: ProofAction, se
   return `synco-e4-proof|${userId}|${action}|${await sha256B64(sealedIdentity)}|${await sha256B64(stableStringify(rest))}`;
 }
 
-/** Vérifie la preuve contre la clé de signature et l'identité scellée ACTUELLES du compte. */
-export async function verifyActionProof(userId: string, action: ProofAction, body: Record<string, unknown> | undefined): Promise<boolean> {
+/**
+ * Verrouille la ligne du compte jusqu'à la fin de la transaction, sans SQL brut (même procédé que rowLocks.ts) : deux
+ * écritures de l'état chiffré d'un même compte se suivent, et la seconde relit l'état laissé par la première.
+ */
+export async function lockAccountRow(db: Pick<typeof prisma, 'user'>, userId: string): Promise<boolean> {
+  return (await db.user.updateMany({ where: { id: userId }, data: { updatedAt: new Date() } })).count === 1;
+}
+
+/**
+ * Vérifie la preuve contre la clé de signature et l'identité scellée ACTUELLES du compte. `db` : client de la
+ * transaction, pour revérifier sous le verrou (lockAccountRow) juste avant d'écrire.
+ */
+export async function verifyActionProof(userId: string, action: ProofAction, body: Record<string, unknown> | undefined, db: Pick<typeof prisma, 'user'> = prisma): Promise<boolean> {
   const proof = body?.proof;
   if (typeof proof !== 'string' || proof.length > SIGNATURE_B64_MAX) return false;
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { publicSignKey: true, encryptedPrivateKey: true } });
+  const user = await db.user.findUnique({ where: { id: userId }, select: { publicSignKey: true, encryptedPrivateKey: true } });
   if (!user?.publicSignKey || !user.encryptedPrivateKey) return false;
   const message = new TextEncoder().encode(await actionProofMessage(userId, action, user.encryptedPrivateKey, body ?? {}));
   return verifyIdentitySignature(user.publicSignKey, proof, message, 'actionProof');

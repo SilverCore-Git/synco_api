@@ -1,3 +1,4 @@
+import { attestKeyCopies, copiesNeedEnvelope, keyEnvelopeSchema } from '@/services/keyEnvelopeService.js';
 import express, { Router, Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
@@ -113,7 +114,8 @@ router.get('/:spaceId/key/missing', async (req: Request, res: Response): Promise
       select: { id: true, publicKey: true },
     });
 
-    res.json({ version: context.version, members });
+    // `unsigned` : des copies attendent une enveloppe vérifiable (POST …/key-envelope).
+    res.json({ version: context.version, members, unsigned: await copiesNeedEnvelope('space', spaceId, context.version) });
   } catch (error) {
     console.error("GET Workspace Key missing Error:", error);
     res.status(500).json({ error: 'Internal Server Error' });
@@ -170,6 +172,26 @@ router.post('/:spaceId/key/share', express.json(), async (req: Request, res: Res
     res.status(201).json({ shared: count });
   } catch (error) {
     console.error("POST Workspace Key share Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/spaces/:spaceId/key-envelope - Enveloppe signée posée après coup sur les copies de la clé d'espace
+router.post('/:spaceId/key-envelope', express.json(), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const parsed = keyEnvelopeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enveloppe invalide.' });
+      return;
+    }
+    const result = await attestKeyCopies(req.user!.sub, 'space', String(req.params.spaceId), parsed.data);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ signed: result.data.signed });
+  } catch (error) {
+    console.error("POST Workspace Key envelope Error:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });

@@ -4,6 +4,17 @@ import parsePrismaThread from "./parsePrismaThread.js";
 import { ORG_MEMBER_LIMIT } from "@/config/orgLimits.js";
 import { publicProfileFields } from "./userProfile.js";
 
+/**
+ * Clé de signature d'un membre : sans elle, aucun client ne vérifie ses messages ni les clés qu'il signe. Sous un nom
+ * propre, et pas `publicSignKey` : une application qui ne connaît pas `since` masquerait tout ce qu'un compte réinitialisé
+ * avait signé auparavant. `since` : date de l'appareil le plus ancien (une réinitialisation les retire tous), donc jamais
+ * antérieure à l'identité actuelle ; `null` pour un compte sans appareil enregistré.
+ */
+function signIdentityOf(user: { publicSignKey?: string | null; devices?: { createdAt: Date }[] }) {
+  if (!user.publicSignKey) return undefined;
+  return { publicSignKey: user.publicSignKey, ...(user.devices ? { since: user.devices[0]?.createdAt ?? null } : {}) };
+}
+
 export default function parsePrismaOrg(org: any): Org
 {
   return {
@@ -59,7 +70,7 @@ export default function parsePrismaOrg(org: any): Org
         description: m.user.description || undefined,
         data: { status: m.user.data?.status || 'offline' },
         publicKey: m.user.publicKey || undefined,
-        publicSignKey: m.user.publicSignKey || undefined, // sans elle, aucun client ne vérifie les messages ni les clés de ce membre
+        signIdentity: signIdentityOf(m.user),
         createdAt: m.user.createdAt,
         updatedAt: m.user.updatedAt
       }

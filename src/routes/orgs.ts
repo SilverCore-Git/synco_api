@@ -35,7 +35,7 @@ const orgViewInclude = (userId: string) => ({
   },
   members: {
     include: {
-      user: true,
+      user: { include: { devices: { select: { createdAt: true }, orderBy: { createdAt: 'asc' as const }, take: 1 } } },
       memberRoles: { include: { role: true } },
     },
   },
