@@ -310,10 +310,12 @@ const linkPreviewLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// E2EE v4 : liaison d'appareils, rotation, récupération. Quota par utilisateur authentifié.
+// E2EE v4 : liaison d'appareils, rotation, récupération. Quota par utilisateur authentifié. La lecture de la chaîne
+// publique d'un contact n'y compte pas (limite générale seulement) : une par contact migré, elle bloquait le compte.
 const e2eeLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 120,
+  skip: (req) => req.method === 'GET' && /^\/users\/[^/]+\/transitions$/.test(req.path),
   keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
   message: { error: 'Trop de requêtes, réessayez dans un instant.' },
   standardHeaders: true,

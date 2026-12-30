@@ -12,6 +12,12 @@ export const LINK_REQUEST_TTL_MS = 5 * 60 * 1000;
 
 export const isV4Account = (pinSalt: string | null | undefined): boolean => !!pinSalt && pinSalt.startsWith('v4:');
 
+/** Ce qu'une transition d'identité montre à tous : clés publiques et signatures. */
+export const publicTransitionSelect = {
+  seq: true, oldPublicSignKey: true, newPublicKey: true, newPublicSignKey: true,
+  signature: true, predecessors: true, predecessorsSignature: true, createdAt: true,
+} as const;
+
 /** JWK en JSON → chaîne canonique (clés triées) pour comparer deux sérialisations d'une même clé. */
 export function canonicalJwkString(raw: string): string | null {
   try {

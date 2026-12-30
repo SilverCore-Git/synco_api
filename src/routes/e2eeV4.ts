@@ -6,6 +6,7 @@ import {
   LINK_REQUEST_TTL_MS, MAX_DEVICES, MAX_OPEN_LINK_REQUESTS,
   V5_REQUIRED, canonicalJwkString, checkIdentityGeneration, isV4Account, lockAccountRow, notifyDeviceEvent, verifyDeviceCertificate,
   verifyActionProof, verifyIdentityTransition, verifyPinProof, verifyPredecessorList, verifyPreparedDeviceKey, type PredecessorList, type ProofAction,
+  publicTransitionSelect,
 } from '@/services/e2eeV4Service.js';
 import { canonicalDeviceKey, canonicalEncryptionKey, canonicalIdentitySignKey, v5Enabled } from '@/utils/identitySig.js';
 import { migrationOpen } from '@/utils/e2eeMigration.js';
@@ -588,7 +589,7 @@ router.get('/users/:id/transitions', async (req: Request, res: Response): Promis
     const transitions = await prisma.identityTransition.findMany({
       where: { userId: String(req.params.id) },
       orderBy: { seq: 'asc' },
-      select: { seq: true, oldPublicSignKey: true, newPublicKey: true, newPublicSignKey: true, signature: true, predecessors: true, predecessorsSignature: true, createdAt: true },
+      select: publicTransitionSelect,
     });
     res.json(transitions);
   } catch (error) {

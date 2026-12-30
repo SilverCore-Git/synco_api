@@ -156,6 +156,26 @@ describe('lecture', () => {
   });
 });
 
+describe('chaînes de transitions, lecture groupée', () => {
+  test('mêmes données que la lecture une par une, dans l\'ordre ; personne sans chaîne : liste vide ; bornes', async () => {
+    const row = (userId: string, seq: number) => ({ userId, seq, oldPublicSignKey: `o${seq}`, newPublicKey: `k${seq}`, newPublicSignKey: `s${seq}`, signature: `sig${seq}` });
+    await prisma.identityTransition.createMany({ data: [row(V5, 1), row(V5, 0), row(V4, 0)] });
+    try {
+      const res = await send(V4, 'POST', '/api/e2ee/v5/transitions/lookup', { userIds: [V5, V4, V4R, 'inconnu', V5] });
+      expect(res.status).toBe(200);
+      const { chains } = (await res.json()) as { chains: Record<string, Array<{ seq: number }>> };
+      expect(Object.keys(chains).sort()).toEqual([V5, V4, V4R, 'inconnu'].sort());
+      for (const id of [V5, V4, V4R]) expect(chains[id]).toEqual(await (await send(V4, 'GET', `/api/e2ee/v4/users/${id}/transitions`)).json() as never);
+      expect(chains[V5]!.map((t) => t.seq)).toEqual([0, 1]);
+      expect(chains.inconnu).toEqual([]);
+      expect((await send(V4, 'POST', '/api/e2ee/v5/transitions/lookup', { userIds: [] })).status).toBe(400);
+      expect((await send(V4, 'POST', '/api/e2ee/v5/transitions/lookup', { userIds: Array.from({ length: 51 }, (_, i) => `u${i}`) })).status).toBe(400);
+    } finally {
+      await prisma.identityTransition.deleteMany({ where: { userId: { in: USERS } } });
+    }
+  });
+});
+
 describe('retrait d\'appareil (/v4/rotate)', () => {
   test('la clé de messages de l\'appareil retiré est révoquée, pas supprimée', async () => {
     const keep = await addDevice(V4R);

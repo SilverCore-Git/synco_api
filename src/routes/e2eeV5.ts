@@ -7,7 +7,7 @@ import { pqSignPublicKey, canonicalPqSignKey } from '@/utils/pqSig.js';
 import { canonicalDeviceKey, canonicalIdentitySignKey, v5Enabled } from '@/utils/identitySig.js';
 import { migrationSchedule } from '@/utils/e2eeMigration.js';
 import { e2eeVersionOf } from '@/utils/e2eeVersion.js';
-import { verifyActionProof, verifyPreparedDeviceKey } from '@/services/e2eeV4Service.js';
+import { publicTransitionSelect, verifyActionProof, verifyPreparedDeviceKey } from '@/services/e2eeV4Service.js';
 import { listPersonalKeys, resealPersonalKeys, type ResealItem } from '@/services/personalKeysService.js';
 
 /**
@@ -204,6 +204,23 @@ router.post('/message-keys/lookup', validateRequest(validators.v5LookupMessageKe
     res.json(certs.map(toWire));
   } catch (error) {
     console.error('Erreur dans POST /e2ee/v5/message-keys/lookup:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/e2ee/v5/transitions/lookup — chaînes de transitions de plusieurs personnes d'un coup : mêmes données
+// publiques que GET /e2ee/v4/users/:id/transitions. Après la migration, un salon de mille membres en demande autant.
+router.post('/transitions/lookup', validateRequest(validators.v5LookupTransitionsSchema), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userIds = [...new Set((req.body as { userIds: string[] }).userIds)];
+    const rows = await prisma.identityTransition.findMany({
+      where: { userId: { in: userIds } }, orderBy: { seq: 'asc' }, select: { userId: true, ...publicTransitionSelect },
+    });
+    const chains = new Map<string, unknown[]>(userIds.map((id) => [id, []]));
+    for (const { userId, ...transition } of rows) chains.get(userId)!.push(transition);
+    res.json({ chains: Object.fromEntries(chains) });
+  } catch (error) {
+    console.error('Erreur dans POST /e2ee/v5/transitions/lookup:', error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });

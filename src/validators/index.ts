@@ -473,3 +473,7 @@ export const v5ResealKeysSchema = z.object({
 export const v5LookupMessageKeysSchema = z.object({
   mkids: z.array(v5Mkid).min(1).max(200),
 }).strict();
+
+export const v5LookupTransitionsSchema = z.object({
+  userIds: z.array(z.string().min(1).max(64)).min(1).max(50),
+}).strict();
