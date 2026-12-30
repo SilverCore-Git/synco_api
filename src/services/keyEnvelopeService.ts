@@ -117,3 +117,52 @@ export async function copiesNeedEnvelope(kind: EnvelopeKind, ref: string, versio
     const ids = signers.map((s) => s.creatorId!);
     return (await prisma.orgMember.count({ where: { organizationId: orgId, userId: { in: ids } } })) < ids.length;
 }
+
+// ── Clé de conversation (MP) ──────────────────────────────────────────
+// Deux participants, pas d'organisation à consulter. Le contexte signé est `dm:<l'autre participant>` : il dépend du
+// signataire, et l'engagement avec lui. Deux signataires différents donnent donc deux engagements pour la même clé.
+
+const dmPair = (a: string, b: string) => (a < b ? { userOneId: a, userTwoId: b } : { userOneId: b, userTwoId: a });
+
+/** La copie porte-t-elle une enveloppe que la clé de signature ACTUELLE de son signataire vérifie ? */
+async function dmCopySigned(copy: { creatorId: string | null; commitment: string | null; signature: string | null; version: number }, userId: string, peerId: string): Promise<boolean> {
+    const { creatorId, commitment, signature, version } = copy;
+    if (!creatorId || !commitment || !signature || (creatorId !== userId && creatorId !== peerId)) return false;
+    const signer = await prisma.user.findUnique({ where: { id: creatorId }, select: { publicSignKey: true } });
+    return envelopeSignedBy(signer?.publicSignKey, `dm:${creatorId === userId ? peerId : userId}`, version, commitment, signature);
+}
+
+/** La copie que `userId` détient de la clé courante est-elle signée par une identité actuelle ? */
+export async function ownDmKeySigned(userId: string, peerId: string): Promise<boolean> {
+    const own = await prisma.dMConversationKey.findFirst({ where: { ...dmPair(userId, peerId), ownerId: userId }, orderBy: { version: 'desc' } });
+    return !!own && dmCopySigned(own, userId, peerId);
+}
+
+/** Indice pour un appareil qui connaît la clé : une copie de cette version n'a pas d'enveloppe. */
+export async function dmCopiesNeedEnvelope(userId: string, peerId: string, version: number): Promise<boolean> {
+    return (await prisma.dMConversationKey.count({
+        where: { ...dmPair(userId, peerId), version, OR: [{ creatorId: null }, { commitment: null }, { signature: null }] },
+    })) > 0;
+}
+
+/**
+ * Un participant qui connaît la clé la garantit à l'autre et à ses propres appareils. Sa copie est toujours mise à jour ;
+ * celle de l'autre seulement si elle n'a pas d'enveloppe, ou si elle portait une ancienne signature de l'appelant pour la
+ * même clé. L'enveloppe que l'autre a lui-même signée n'est jamais remplacée.
+ */
+export async function attestDmKeyCopies(userId: string, peerId: string, body: KeyEnvelopeBody): Promise<ServiceResult<{ signed: number; userIds: string[] }>> {
+    const { version, commitment, signature } = body;
+    const me = await prisma.user.findUnique({ where: { id: userId }, select: { publicSignKey: true } });
+    if (!(await envelopeSignedBy(me?.publicSignKey, `dm:${peerId}`, version, commitment, signature))) return fail(400, 'Enveloppe invalide.');
+
+    const copies = await prisma.dMConversationKey.findMany({ where: { ...dmPair(userId, peerId), version } });
+    const own = copies.find((c) => c.ownerId === userId);
+    if (!own) return fail(403, 'Seul un participant qui détient cette clé peut la signer.');
+    const due = copies.filter((c) => c.ownerId !== userId && (
+        !c.creatorId || !c.commitment || !c.signature || (c.creatorId === userId && c.commitment === commitment)));
+    const { count } = await prisma.dMConversationKey.updateMany({
+        where: { id: { in: [own, ...due].map((c) => c.id) }, version },
+        data: { creatorId: userId, commitment, signature },
+    });
+    return ok({ signed: count, userIds: [userId, ...due.map((c) => c.ownerId)] });
+}
