@@ -33,7 +33,7 @@ describe('normalisation', () => {
     test('URL du serveur custom : HTTPS ou boucle locale, sans identifiants', () => {
         expect(canonicalSttEndpoint('https://stt.example.org/v1/')).toBe('https://stt.example.org/v1');
         expect(canonicalSttEndpoint('http://localhost:8000')).toBe('http://localhost:8000');
-        expect(canonicalSttEndpoint('http://10.0.0.2:8000')).toBeNull();
+        expect(canonicalSttEndpoint('http://10.0.0.2:8000')).toBeNull(); // check-secrets:allow (adresse privée factice : cas de refus testé)
         expect(canonicalSttEndpoint('https://u:p@stt.example.org')).toBeNull();
         expect(canonicalSttEndpoint('https://stt.example.org/?k=1')).toBeNull();
         expect(canonicalSttEndpoint('file:///etc/passwd')).toBeNull();
@@ -78,7 +78,7 @@ describe('écriture', () => {
     test('refus : cloud activé sans clé ou sans accord, URL refusée, clé illisible', () => {
         expect(() => applySttUpdate({ providers: { mistral: { enabled: true, acceptedCloud: true } } }, undefined, null)).toThrow();
         expect(() => applySttUpdate({ providers: { mistral: { enabled: true, apiKey: 'k' } } }, undefined, null)).toThrow();
-        expect(() => applySttUpdate({ providers: { custom: { enabled: true, endpointUrl: 'http://10.0.0.1' } } }, undefined, null)).toThrow();
+        expect(() => applySttUpdate({ providers: { custom: { enabled: true, endpointUrl: 'http://10.0.0.1' } } }, undefined, null)).toThrow(); // check-secrets:allow (adresse privée factice : cas de refus testé)
         expect(() => applySttUpdate({ providers: { mistral: { ...on, apiKey: 'a\nb' } } }, undefined, null)).toThrow();
     });
 

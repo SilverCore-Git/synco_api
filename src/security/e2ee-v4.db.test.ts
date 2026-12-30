@@ -29,7 +29,8 @@ const V3 = `${RUN}-v3`;
 const V3B = `${RUN}-v3b`;
 const LEGACY = `${RUN}-legacy`;
 const NEW = `${RUN}-new`;
-const USERS = [ALICE, BOB, V3, V3B, LEGACY, NEW];
+const V2 = `${RUN}-v2`;
+const USERS = [ALICE, BOB, V3, V3B, LEGACY, NEW, V2];
 
 let server: Server;
 let baseUrl = '';
@@ -139,6 +140,18 @@ describe('POST /init', () => {
     expect(user?.pinSalt).toBe('v4:');
     // plus aucun vérificateur de PIN côté serveur
     expect(await prisma.userPinSecret.count({ where: { userId: V3 } })).toBe(0);
+  });
+
+  test('migration v2 (PIN long, sans vérificateur serveur) : preuve de possession de l\'identité exigée', async () => {
+    await prisma.user.update({ where: { id: V2 }, data: { pinSalt: 'v2:salt', publicKey: '{"kty":"RSA","n":"abc"}', publicSignKey: SIGN_PUB, encryptedPrivateKey: 'v2-priv-' + 'd'.repeat(40) } });
+    const body = { device: await device('v2', V2), identity: identity() };
+    expect((await send(V2, 'POST', '/init', { ...body, verifier: 'v'.repeat(44) })).status).toBe(403);
+    const other = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    expect((await send(V2, 'POST', '/init', await withProof(other.privateKey, V2, 'init', body))).status).toBe(403);
+    const swapped = { ...body, identity: identity('{"kty":"RSA","n":"EVIL"}') };
+    expect((await send(V2, 'POST', '/init', await withProof(signPair.privateKey, V2, 'init', swapped))).status).toBe(409);
+    expect((await send(V2, 'POST', '/init', await withProof(signPair.privateKey, V2, 'init', body))).status).toBe(201);
+    expect((await prisma.user.findUnique({ where: { id: V2 }, select: { pinSalt: true } }))?.pinSalt).toBe('v4:');
   });
 
   test('compte legacy (PIN sans préfixe) : refusé, migrer d\'abord vers v3', async () => {

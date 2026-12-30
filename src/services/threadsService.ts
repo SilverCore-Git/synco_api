@@ -15,6 +15,8 @@ import { revokeBoardAccess } from '@/websocket/board/boardEvents.js';
 import { ok, fail, type ServiceResult } from './ai/serviceResult.js';
 import type { Thread } from '@/types/types.js';
 import { deleteIndexForThread } from './searchIndexCleanup.js';
+import { allowedCopies } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 
 /** Garde des outils IA : le salon doit appartenir à l'org de la conversation (l'identifiant vient du modèle, cf. audit QI8). */
 export async function ensureThreadInOrg(orgId: string, threadId: string): Promise<ServiceResult<null>> {
@@ -315,8 +317,8 @@ export async function addThreadMembers(userId: string, threadId: string, input: 
             data: { membersId: [...new Set([...(fresh?.membersId ?? []), ...userIds])] },
         });
         await tx.threadKey.createMany({
-            data: keys.map(k => ({
-                threadId, userId: k.userId, encryptedKey: k.encryptedKey, version, creatorId: k.creatorId ?? userId,
+            data: (await allowedCopies(tx, keys)).map(k => ({
+                threadId, userId: k.userId, encryptedKey: k.encryptedKey, pq: isPqSealed(k.encryptedKey), version, creatorId: k.creatorId ?? userId,
                 commitment: k.commitment ?? null, signature: k.signature ?? null, envelopeDelegationId: k.envelopeDelegationId ?? null,
             })),
             skipDuplicates: true,

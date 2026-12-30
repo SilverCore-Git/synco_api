@@ -11,7 +11,7 @@ export interface DelegationModeRow {
     mode: string;
 }
 
-export const isAutoDelegation = (d: DelegationModeRow): boolean => d.mandateVersion === 2 && d.mode === 'auto';
+export const isAutoDelegation = (d: DelegationModeRow): boolean => d.mandateVersion >= 2 && d.mode === 'auto';
 
 /** « Autorisé et activé » (12 §11.2). */
 export async function isAutonomyPermitted(ctx: ServiceCtx, orgId: string, userId: string): Promise<boolean> {

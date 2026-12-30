@@ -4,6 +4,7 @@ import { call, makeTestDeps, startUserApp, type Recorded, type TestServer } from
 import { W, depositBody, seedWorld, sre1 } from '@/services/aiRuntime/conversationFixtures.js';
 import { delegationDepositLimiter, entriesAddLimiter } from '@/services/aiRuntime/conversationRateLimit.js';
 import type { OrgRuntimePolicy } from '@/services/aiRuntime/runtimePolicyContract.js';
+import { readFileSync } from 'fs';
 import { createAiRuntimeDelegationsRouter } from './aiRuntimeDelegations.js';
 
 // Délégations côté utilisateur (synco_ai_runtime/docs/plan/03 §2, §7, §8, §10 ; 09 §1) — sans base.
@@ -32,6 +33,67 @@ beforeEach(async () => {
 
 afterEach(async () => {
     await server?.close();
+});
+
+describe('dépôt de délégation : génération du runtime (E2EE v5, D40, D41, D43)', () => {
+    const v2 = JSON.parse(readFileSync(new URL('../../tests/vectors/synco-e2ee/runtime-v2-from-rust.json', import.meta.url), 'utf8')) as {
+        runtime: { keys: { kex: { alg: string; kty: string; pub: string } } };
+        delegation: { wrap: string };
+        mandate: { ownerEncKey: { alg: string; kty: string; pub: string }; ownerEncKeyFp: string };
+    };
+    const akp = (k: { alg: string; kty: string; pub: string }) => JSON.stringify({ alg: k.alg, kty: k.kty, pub: k.pub });
+    const FP = v2.mandate.ownerEncKeyFp;
+    const RSA_FP = 'ab'.repeat(32);
+    const runtimeV2 = () => { fake.rows('aiRuntime').find((r) => r.id === W.R1)!.kexPublicKey = akp(v2.runtime.keys.kex); };
+    const accountV5 = () => { fake.rows('user').find((u) => u.id === W.A)!.publicKey = akp(v2.mandate.ownerEncKey); };
+    const post = (body: object) => call(server.url + base(), 'POST', as(W.A), body);
+    const v3 = (extra: object = {}) => ({ ...depositBody(fake, D1, []), wrap: v2.delegation.wrap, mandateVersion: 3, mode: 'plan', ownerEncKeyFp: FP, ...extra });
+
+    test('runtime v2 : srd2 + mandat v3 (compte v5 ou v4) → 201, empreinte servie avec le mandat', async () => {
+        runtimeV2();
+        accountV5();
+        await start();
+        const r = await post(v3());
+        expect(r.status).toBe(201);
+        expect(r.body).toMatchObject({ mandateVersion: 3, mode: 'plan' });
+        expect(fake.rows('aiRuntimeDelegation')[0]).toMatchObject({ mandateVersion: 3, ownerEncKeyFp: FP, ownerRsaSpkiHex: null });
+        const m = await call(server.url + `${base()}/${D1}/mandate`, 'GET', as(W.B));
+        expect(m).toMatchObject({ status: 200, body: { version: 3, mode: 'plan', ownerEncKeyFp: FP, ownerRsaSpkiHex: null } });
+    });
+
+    test('runtime v2 : srd1 ou mandat v1 / v2 → 400 delegation_invalid', async () => {
+        runtimeV2();
+        await start();
+        expect((await post({ ...depositBody(fake, D1, []) })).body).toEqual({ error: 'delegation_invalid' });
+        expect((await post(v3({ wrap: depositBody(fake, D1, []).wrap }))).body).toEqual({ error: 'delegation_invalid' });
+        const { ownerEncKeyFp: _fp, ...noFp } = v3();
+        expect((await post({ ...noFp, mandateVersion: 2, ownerRsaSpkiHex: RSA_FP })).body).toEqual({ error: 'delegation_invalid' });
+        expect(fake.rows('aiRuntimeDelegation')).toHaveLength(0);
+    });
+
+    test('runtime v1 : compte v5 → 409 runtime_update_required ; srd2 ou mandat v3 → 400', async () => {
+        await start();
+        expect((await post(v3())).body).toEqual({ error: 'delegation_invalid' });
+        expect((await post(v3({ wrap: depositBody(fake, D1, []).wrap }))).body).toEqual({ error: 'delegation_invalid' });
+        accountV5();
+        const r = await post(depositBody(fake, D1, []));
+        expect(r).toMatchObject({ status: 409, body: { error: 'runtime_update_required' } });
+        expect(fake.rows('aiRuntimeDelegation')).toHaveLength(0);
+    });
+
+    test('forme : ownerEncKeyFp seulement en v3, ownerRsaSpkiHex seulement en v2, mode en v2 et v3', async () => {
+        runtimeV2();
+        await start();
+        const bad = [
+            v3({ ownerEncKeyFp: undefined }),
+            v3({ ownerRsaSpkiHex: RSA_FP }),
+            v3({ mode: undefined }),
+            v3({ ownerEncKeyFp: FP.toUpperCase() }),
+            { ...depositBody(fake, D1, []), mandateVersion: 2, mode: 'plan', ownerRsaSpkiHex: RSA_FP, ownerEncKeyFp: FP },
+            v3({ wrap: 'srd3.' + v2.delegation.wrap.slice(5) }),
+        ];
+        for (const body of bad) expect((await post(JSON.parse(JSON.stringify(body)))).body).toEqual({ error: 'delegation_invalid' });
+    });
 });
 
 describe('dépôt de délégation (03 §7.1)', () => {

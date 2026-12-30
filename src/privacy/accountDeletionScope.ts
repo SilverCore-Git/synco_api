@@ -41,6 +41,7 @@ export const SUBJECT_COLUMNS: Readonly<Partial<Record<ModelName, Readonly<Record
     UserDevice: { userId: explicit },
     PinRecovery: { userId: explicit },
     IdentityTransition: { userId: explicit },
+    MessageKeyCertificate: { userId: explicit },
     AccountRecovery: { userId: explicit },
     DeviceLinkRequest: { userId: explicit },
     UserPinSecret: { userId: explicit },

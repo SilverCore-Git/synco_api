@@ -15,7 +15,8 @@ import { checkRuntimeEligibility, exitRuntimeRegime, recordStatusChange, type Ex
 import { z } from 'zod';
 import { boundedConfigMembers } from './featurePolicy.js';
 import { AUTONOMY_WITHDRAWN } from './featurePolicyContract.js';
-import type { delegationDepositSchema } from './conversationValidation.js';
+import { wrapGeneration, type delegationDepositSchema } from './conversationValidation.js';
+import { canonicalEncryptionKey } from '@/utils/identitySig.js';
 import { isMemoryEnabledFor } from '@/services/ai/memory/memoryService.js';
 
 /**
@@ -144,8 +145,17 @@ export async function depositDelegation(
     const eligible = await checkRuntimeEligibility(ctx, userId, orgId);
     if (!eligible.ok) return eligible;
     if (eligible.value.runtimeId !== body.runtimeId) return err('runtime_unavailable');
-    // Mode autonome (12 §11.3, §12.1) : « autorisé ET activé » par la politique de l'org, sinon refus.
     const mandateVersion = body.mandateVersion ?? 1;
+    // D43 : l'enveloppe et le mandat suivent la génération du runtime. v2 : `srd2` + mandat v3, tout compte ;
+    // v1 : `srd1` + mandat v1 / v2, compte v4 seulement (un compte v5 n'a ni clé RSA ni clé ECDSA à y mettre).
+    if (eligible.value.runtimeGen === 2) {
+        if (wrapGeneration(body.wrap) !== 2 || mandateVersion !== 3) return err('delegation_invalid');
+    } else {
+        const owner = await ctx.db.user.findUnique({ where: { id: userId }, select: { publicKey: true } });
+        if (owner?.publicKey && canonicalEncryptionKey(owner.publicKey)?.generation === 'v5') return err('runtime_update_required');
+        if (wrapGeneration(body.wrap) !== 1 || mandateVersion === 3) return err('delegation_invalid');
+    }
+    // Mode autonome (12 §11.3, §12.1) : « autorisé ET activé » par la politique de l'org, sinon refus.
     const mode = body.mode ?? 'plan';
     if (mode === 'auto') {
         const decision = await ctx.deps.isFeatureAllowed(orgId, userId, 'autonomous_mode');
@@ -208,6 +218,7 @@ export async function depositDelegation(
                     mandateVersion,
                     mode,
                     ownerRsaSpkiHex: body.ownerRsaSpkiHex ?? null,
+                    ownerEncKeyFp: body.ownerEncKeyFp ?? null,
                 },
             });
             if (checked.value.length) {
@@ -679,7 +690,7 @@ const AUTONOMY_SWEEP_CHUNK = 100;
  */
 export async function enforceAutonomyPolicy(ctx: ServiceCtx, orgId: string): Promise<number> {
     const autos = await ctx.db.aiRuntimeDelegation.findMany({
-        where: { orgId, status: 'active', mandateVersion: 2, mode: 'auto' },
+        where: { orgId, status: 'active', mandateVersion: { gte: 2 }, mode: 'auto' },
         select: { userId: true },
         take: AUTONOMY_SWEEP_USERS_PER_ORG,
     });
@@ -759,7 +770,7 @@ export async function getMandate(ctx: ServiceCtx, orgId: string, delegationId: s
         where: { id: delegationId, orgId },
         select: {
             id: true, userId: true, orgId: true, runtimeId: true, scope: true, issuedAt: true, expiresAt: true,
-            wrapHash: true, mandateSignature: true, mandateVersion: true, mode: true, ownerRsaSpkiHex: true,
+            wrapHash: true, mandateSignature: true, mandateVersion: true, mode: true, ownerRsaSpkiHex: true, ownerEncKeyFp: true,
         },
     });
     if (!d) return null;
@@ -774,10 +785,11 @@ export async function getMandate(ctx: ServiceCtx, orgId: string, delegationId: s
         exp: toSecs(d.expiresAt),
         wrapHash: d.wrapHash,
         signature: d.mandateSignature,
-        // Mandat v2 (03 §4.1) : `plan` et `null` pour une délégation v1.
+        // Mandat v2 (03 §4.1) / v3 (D41) : `plan` et `null` pour une délégation v1.
         version: d.mandateVersion,
-        mode: d.mandateVersion === 2 ? d.mode : 'plan',
+        mode: d.mandateVersion >= 2 ? d.mode : 'plan',
         ownerRsaSpkiHex: d.mandateVersion === 2 ? d.ownerRsaSpkiHex : null,
+        ownerEncKeyFp: d.mandateVersion === 3 ? d.ownerEncKeyFp : null,
         certificate: runtime?.certificate ?? null,
     };
 }

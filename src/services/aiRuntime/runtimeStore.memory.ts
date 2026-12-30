@@ -1,4 +1,5 @@
 import type { PermissionResult } from '@/utils/getPermission.js';
+import { isKeyUpgrade } from './runtimeFormats.js';
 import type {
     AuthorizationRow,
     DelegationRow,
@@ -100,14 +101,17 @@ export class MemoryRuntimeStore implements RuntimeStore {
         if (active) {
             const sameKeys = active.id === input.runtimeId && active.sigPublicKey === input.sigPublicKey
                 && active.kexPublicKey === input.kexPublicKey && active.cskPublicKey === input.cskPublicKey;
-            if (!sameKeys || input.certSerial <= active.certSerial) return { ok: false, code: 'runtime_exists' };
+            const upgrade = active.id === input.runtimeId && isKeyUpgrade(active, input);
+            if ((!sameKeys && !upgrade) || input.certSerial <= active.certSerial) return { ok: false, code: 'runtime_exists' };
             Object.assign(active, { url: input.url, certificate: input.certificate, certSerial: input.certSerial });
+            if (upgrade) Object.assign(active, { kexPublicKey: input.kexPublicKey, cskPublicKey: input.cskPublicKey, fingerprint: input.fingerprint });
             return { ok: true, recertified: true };
         }
         const existing = this.runtimes.get(input.runtimeId);
         if (existing?.status === 'active') return { ok: false, code: 'runtime_already_paired' };
-        if (existing && (existing.orgId !== input.orgId || existing.sigPublicKey !== input.sigPublicKey
-            || existing.kexPublicKey !== input.kexPublicKey || existing.cskPublicKey !== input.cskPublicKey)) {
+        const sameIdentity = (e: typeof existing & object) => e.sigPublicKey === input.sigPublicKey
+            && ((e.kexPublicKey === input.kexPublicKey && e.cskPublicKey === input.cskPublicKey) || isKeyUpgrade(e, input));
+        if (existing && (existing.orgId !== input.orgId || !sameIdentity(existing))) {
             return { ok: false, code: 'runtime_id_conflict' };
         }
         this.addRuntime({

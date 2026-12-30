@@ -194,14 +194,17 @@ run('rotation des clés : courses (base)', () => {
         expect(await prisma.message.count({ where: { threadId: THREAD } })).toBe(0);
     });
 
-    test('interrupteur coupé (PC115, I4) : claim rend 404 no_rotation, manuelle comprise, même avec une rotation exigée', async () => {
+    test('interrupteur coupé (PC115, I4) : rien ne s ouvre sans demande explicite, mais une rotation déjà ouverte se reprend', async () => {
         await freshThread();
-        await prisma.e2eeKeyRotation.updateMany({ where: { orgId: ORG }, data: { claimExpiresAt: null, claimedBy: null } });
         delete process.env.E2EE_KEY_ROTATION;
-        expect(await svc.claimRotation(A, 'thread', THREAD, true)).toEqual({ ok: false, status: 404, error: 'no_rotation' });
-        expect(await svc.claimRotation(B, 'thread', THREAD, false)).toEqual({ ok: false, status: 404, error: 'no_rotation' });
-        process.env.E2EE_KEY_ROTATION = 'on';
-        expect((await svc.claimRotation(B, 'thread', THREAD, false)).ok).toBe(true);
+        try {
+            await prisma.e2eeKeyRotation.deleteMany({ where: { orgId: ORG } });
+            expect(await svc.claimRotation(B, 'thread', THREAD, false)).toEqual({ ok: false, status: 404, error: 'no_rotation' });
+            await prisma.e2eeKeyRotation.create({ data: { kind: 'thread', ref: THREAD, orgId: ORG, fromVersion: 1, reason: 'manual' } });
+            expect((await svc.claimRotation(B, 'thread', THREAD, false)).ok).toBe(true);
+        } finally {
+            process.env.E2EE_KEY_ROTATION = 'on';
+        }
     });
 
     test('updateSpaceMembers : une clé scellée pendant une rotation exigée est refusée, rien n est écrit', async () => {

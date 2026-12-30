@@ -37,7 +37,8 @@ const lockFields = {
     plan: planRefSchema,
     refs: z.record(z.string().min(1).max(32), idSchema).optional(),
 };
-const ivSchema = z.string().min(1).max(4096 + MAX_TD_LENGTH);
+/** `m3` d'auteur `rt1:` : jusqu'à une signature ML-DSA-87 de la `csk` d'un runtime v2 (6 172 caractères, D44), plus `td`. */
+const ivSchema = z.string().min(1).max(12_288 + MAX_TD_LENGTH);
 const contentSchema = z.string().min(1).max(MAX_RUNTIME_CONTENT);
 const referencesSchema = referencesSidecarSchema.refine((r) => r.length <= MAX_RUNTIME_REFERENCES);
 

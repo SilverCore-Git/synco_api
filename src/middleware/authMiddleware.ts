@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt, { JwtHeader, SigningKeyCallback } from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
 import type { KeycloakJwtPayload } from '@/types/jwt.js';
+import { APP_VERSION_HEADER, appTooOldBody, isAppTooOld } from '@/utils/appVersion.js';
 
 const client = jwksClient({
     jwksUri: `${process.env.KEYCLOAK_URL || 'https://auth.silvercore.fr'}/realms/${process.env.KEYCLOAK_REALM || 'master-dev'}/protocol/openid-connect/certs`
@@ -80,6 +81,11 @@ const authMiddleware = (req: Request, res: Response, next: NextFunction) => {
             if (!isValidJwtPayload(decoded)) {
                 console.error('[AuthMiddleware] JWT payload invalide — champs requis manquants');
                 return res.status(403).json({ error: 'Accès refusé : Token invalide' });
+            }
+
+            // Version de l'app exigée (D59) : ici, seul passage commun à toutes les routes à jeton d'utilisateur.
+            if (isAppTooOld(req.headers[APP_VERSION_HEADER])) {
+                return res.status(426).json(appTooOldBody());
             }
 
             req.user = decoded;

@@ -1,4 +1,6 @@
 import { createHash, createPublicKey } from 'crypto';
+import { canonicalEncryptionKey } from '../../utils/identitySig.js';
+import { canonicalPqSignKey, pqSignPublicKey } from '../../utils/pqSig.js';
 
 /**
  * Contraintes communes des formats du Synco AI Runtime (synco_ai_runtime/docs/plan/00 §3, 01 §1-§3).
@@ -142,4 +144,52 @@ export const canonicalEcJwk = (jwk: EcPublicJwk): string =>
 /** Empreinte du runtime (01 §2.1) : hex minuscule de SHA-256("synco-rt-fpr-v1|" id "|" sig "|" kex "|" csk). */
 export function runtimeFingerprint(runtimeId: string, sig: string, kex: EcPublicJwk, csk: EcPublicJwk): string {
     return sha256(`synco-rt-fpr-v1|${runtimeId}|${sig}|${canonicalEcJwk(kex)}|${canonicalEcJwk(csk)}`).toString('hex');
+}
+
+/**
+ * Clés `kex` / `csk` d'un runtime, formes canoniques (D37) : génération 1 = EC P-256 (RFC 7638),
+ * génération 2 = ML-KEM-1024 et ML-DSA-87 (AKP `{alg,kty,pub}`). Une génération mêlée est refusée.
+ */
+export interface RuntimeKeyPair {
+    gen: 1 | 2;
+    kex: string;
+    csk: string;
+}
+
+const exactFields = (v: unknown, fields: string): v is Record<string, unknown> =>
+    !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(',') === fields;
+
+/** Valide `kex` et `csk` (objets JWK) : v1 (points sur la courbe, clés distinctes) ou v2 ; null sinon. */
+export function parseRuntimeKeyPair(kex: unknown, csk: unknown): RuntimeKeyPair | null {
+    const kexEc = parseEcPublicJwk(kex);
+    const cskEc = parseEcPublicJwk(csk);
+    if (kexEc && cskEc) {
+        const pair = { gen: 1 as const, kex: canonicalEcJwk(kexEc), csk: canonicalEcJwk(cskEc) };
+        return pair.kex === pair.csk ? null : pair; // une clé, une primitive
+    }
+    if (kexEc || cskEc || !exactFields(kex, 'alg,kty,pub') || !exactFields(csk, 'alg,kty,pub')) return null;
+    const kem = canonicalEncryptionKey(kex);
+    if (!kem || kem.generation !== 'v5') return null;
+    try {
+        pqSignPublicKey(csk, 'ML-DSA-87');
+        return { gen: 2, kex: kem.canonical, csk: canonicalPqSignKey(csk) };
+    } catch {
+        return null;
+    }
+}
+
+/** Empreinte du runtime de l'une ou l'autre génération : `synco-rt-fpr-v1|…` ou `synco-rt-fpr-v2|…` (D37). */
+export function runtimeFingerprintOf(runtimeId: string, sig: string, keys: RuntimeKeyPair): string {
+    return sha256(`synco-rt-fpr-v${keys.gen}|${runtimeId}|${sig}|${keys.kex}|${keys.csk}`).toString('hex');
+}
+
+/** Clés EC (v1) remplacées par des clés AKP (v2), même `sig` : seule évolution des clés admise (D37, D38). */
+export function isKeyUpgrade(
+    stored: { sigPublicKey: string; kexPublicKey: string; cskPublicKey: string },
+    input: { sigPublicKey: string; kexPublicKey: string; cskPublicKey: string },
+): boolean {
+    const ec = (k: string) => k.startsWith('{"crv":"P-256","kty":"EC"');
+    const akp = (k: string) => k.startsWith('{"alg":"ML-');
+    return stored.sigPublicKey === input.sigPublicKey && ec(stored.kexPublicKey) && ec(stored.cskPublicKey)
+        && akp(input.kexPublicKey) && akp(input.cskPublicKey);
 }

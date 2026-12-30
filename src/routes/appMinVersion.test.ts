@@ -34,11 +34,11 @@ describe('GET /min-version', () => {
         value = '1.7.0';
         const res = await fetch(`${base}/min-version`);
         expect(res.status).toBe(200);
-        expect(await res.json()).toEqual({ minVersion: '1.7.0' });
+        expect(await res.json()).toEqual({ minVersion: '1.7.0', requiredVersion: '0.0.0' });
     });
     test('variable absente : 0.0.0', async () => {
         value = undefined;
-        expect(await (await fetch(`${base}/min-version`)).json()).toEqual({ minVersion: '0.0.0' });
+        expect(await (await fetch(`${base}/min-version`)).json()).toEqual({ minVersion: '0.0.0', requiredVersion: '0.0.0' });
     });
     test('lecture seule : POST refusé', async () => {
         const res = await fetch(`${base}/min-version`, { method: 'POST' });

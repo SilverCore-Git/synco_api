@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma.js';
 import { requireThreadAccess } from '@/utils/access.js';
+import { excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
 
 /**
  * Demandes de clé de salon en attente (modèle ThreadKeyRequest).
@@ -108,6 +109,8 @@ export async function listPendingForHolder(holderId: string, after?: string): Pr
         select: { id: true, publicKey: true },
     });
     const keyOf = new Map(keys.map((u) => [u.id, u.publicKey]));
+    // Échéance v5 (D11) : une copie pour un compte qui n'a pas migré serait refusée ; sa demande attend sa migration.
+    for (const userId of await excludedFromNewKeys(prisma, [...keyOf.keys()])) keyOf.delete(userId);
     const requests = live.flatMap((r) => {
         const publicKey = keyOf.get(r.requesterId);
         return publicKey ? [{ threadId: r.threadId, requesterId: r.requesterId, publicKey, cursor: encodeCursor(r) }] : [];

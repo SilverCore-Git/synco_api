@@ -8,7 +8,7 @@ import { validateReferences, persistReferences, replaceReferences, notifyMention
 import { validateTransferOrigin } from "@/services/messageTransferService.js";
 import { referencesSidecarSchema } from "@/validators/index.js";
 import { requireThreadAccess } from "@/utils/access.js";
-import { userDmNonceAllowed } from "@/services/aiRuntime/textDeclaration.js";
+import { isConversationKeyDmNonce, userDmNonceAllowed } from "@/services/aiRuntime/textDeclaration.js";
 import { recordDmPlanOutput } from "@/services/messagesService.js";
 import { parsePollCreate, pollCreateData } from "@/services/polls/pollLogic.js";
 
@@ -367,7 +367,7 @@ export default (io: Server, socket: Socket) => {
       transferOrigin: z.object({ kind: z.enum(['thread', 'dm']), id: z.string().min(1) }).optional(),
       // Plan d'action (12 §4.2) : `"<planId>/<n>"`, même sens que l'en-tête X-Synco-Plan, aucun effet sur les droits.
       plan: z.string().max(100).optional(),
-      // Sondage : `content` en est la question, les libellés sont chiffrés avec la clé AES du message (validé par parsePollCreate).
+      // Sondage : `content` en est la question, les libellés sont chiffrés avec la clé du message (validé par parsePollCreate).
       poll: z.unknown().optional()
     });
 
@@ -412,8 +412,10 @@ export default (io: Server, socket: Socket) => {
                 if (callback) callback({ error: parsedPoll.error });
                 return socket.emit("error", parsedPoll.error);
             }
-            // Un sondage de MP est forcément chiffré : ses options le sont avec la clé AES du message.
-            if (parsedPoll && (!validated.isE2EE || !validated.encryptedAesKey || !validated.selfEncryptedAesKey)) {
+            // Un sondage de MP est forcément chiffré : ses options le sont avec la clé du message, sa clé AES, ou la clé de
+            // conversation que cite un MP v5 (`d4`, `d5`), qui n'a pas de clé propre.
+            const ownKey = !!validated.encryptedAesKey && !!validated.selfEncryptedAesKey;
+            if (parsedPoll && (!validated.isE2EE || !(ownKey || isConversationKeyDmNonce(validated.nonce)))) {
                 if (callback) callback({ error: "Sondage invalide." });
                 return socket.emit("error", "Sondage invalide.");
             }

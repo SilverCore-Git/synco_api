@@ -417,8 +417,8 @@ export async function checkSessionAuthorization(
         ? await deps.isRuntimeModeAllowed(auth.orgId, auth.userId, org.aiConfig)
         : isRuntimeAllowedForUser(readOrgRuntimePolicy(org.aiConfig), auth.userId);
     if (!modeAllowed) return fail('auth_invalid');
-    // 4 bis. Délégation `auto` (mandat v2) : la politique de l'org doit encore autoriser ET activer le mode autonome (12 §10.4).
-    if (delegation.mandateVersion === 2 && delegation.mode === 'auto') {
+    // 4 bis. Délégation `auto` (mandat v2 ou v3) : la politique de l'org doit encore autoriser ET activer le mode autonome (12 §10.4).
+    if ((delegation.mandateVersion ?? 1) >= 2 && delegation.mode === 'auto') {
         if (!deps.isAutonomyPermitted || !(await deps.isAutonomyPermitted(auth.orgId, auth.userId))) return fail('feature_not_allowed');
     }
     // 5. Conversation : propriétaire, org, régime runtime sur CE runtime ; :sessionId de la route.

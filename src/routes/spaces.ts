@@ -1,3 +1,4 @@
+import { attestKeyCopies, copiesNeedEnvelope, keyEnvelopeSchema } from '@/services/keyEnvelopeService.js';
 import express, { Router, Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma.js';
@@ -15,6 +16,8 @@ import { listSpaceFiles, listFolders, listFileReferences, deleteFile, deleteFold
 import { listSpaceMemberKeys } from '../services/spaceMemberKeysService.js';
 import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
 import { lockSpaceRow } from '@/services/keyRotation/keyRotationService.js';
+import { V5_REQUIRED_FOR_KEYS, allowedCopies, excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 
 const router = Router();
 
@@ -111,7 +114,8 @@ router.get('/:spaceId/key/missing', async (req: Request, res: Response): Promise
       select: { id: true, publicKey: true },
     });
 
-    res.json({ version: context.version, members });
+    // `unsigned` : des copies attendent une enveloppe vérifiable (POST …/key-envelope).
+    res.json({ version: context.version, members, unsigned: await copiesNeedEnvelope('space', spaceId, context.version) });
   } catch (error) {
     console.error("GET Workspace Key missing Error:", error);
     res.status(500).json({ error: 'Internal Server Error' });
@@ -126,7 +130,7 @@ const shareKeySchema = z.object({
   })).min(1).max(500),
   // FC4 §2 : une seule clé, une seule signature pour tout le lot partagé.
   commitment: z.string().max(200).optional(),
-  signature: z.string().max(200).optional(),
+  signature: validators.signatureB64.optional(),
 }).strict();
 
 // POST /api/spaces/:spaceId/key/share - Copies de la clé pour des membres qui ne l'ont pas
@@ -152,11 +156,12 @@ router.post('/:spaceId/key/share', express.json(), async (req: Request, res: Res
     // skipDuplicates : une copie existante n'est jamais remplacée (deux
     // détenteurs peuvent partager en même temps, le premier l'emporte).
     const { count } = await prisma.workspaceKey.createMany({
-      data: parsed.data.keys.map((k) => ({
+      data: (await allowedCopies(prisma, parsed.data.keys)).map((k) => ({
         workspaceId: spaceId,
         userId: k.userId,
         version: parsed.data.version,
         encryptedKey: k.encryptedKey,
+        pq: isPqSealed(k.encryptedKey),
         creatorId: req.user!.sub,
         commitment: parsed.data.commitment ?? null,
         signature: parsed.data.signature ?? null,
@@ -167,6 +172,26 @@ router.post('/:spaceId/key/share', express.json(), async (req: Request, res: Res
     res.status(201).json({ shared: count });
   } catch (error) {
     console.error("POST Workspace Key share Error:", error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// POST /api/spaces/:spaceId/key-envelope - Enveloppe signée posée après coup sur les copies de la clé d'espace
+router.post('/:spaceId/key-envelope', express.json(), async (req: Request, res: Response): Promise<void> => {
+  try {
+    const parsed = keyEnvelopeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enveloppe invalide.' });
+      return;
+    }
+    const result = await attestKeyCopies(req.user!.sub, 'space', String(req.params.spaceId), parsed.data);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ signed: result.data.signed });
+  } catch (error) {
+    console.error("POST Workspace Key envelope Error:", error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
@@ -232,16 +257,21 @@ router.post('/:spaceId/key', express.json(), async (req: Request, res: Response)
     // FC4 §2 : enveloppe optionnelle (absente pour un compte pas encore
     // migré), mais bornée si présente.
     if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
-      || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+      || (signature !== undefined && (typeof signature !== 'string' || signature.length > validators.SIGNATURE_B64_MAX))) {
       res.status(400).json({ error: 'Invalid payload' });
       return;
     }
 
-    const createData = keys.map((k: any) => ({
+    if ((await excludedFromNewKeys(prisma, [userId])).size > 0) {
+      res.status(409).json({ error: V5_REQUIRED_FOR_KEYS, reason: 'v5_required' });
+      return;
+    }
+    const createData = (await allowedCopies(prisma, keys as Array<{ userId: string; encryptedKey: string }>)).map((k) => ({
       workspaceId: spaceId,
       userId: k.userId,
       version: version,
       encryptedKey: k.encryptedKey,
+      pq: isPqSealed(k.encryptedKey),
       creatorId: userId,
       commitment: commitment ?? null,
       signature: signature ?? null,
@@ -707,7 +737,7 @@ router.patch('/:spaceId/members', async (req: Request, res: Response): Promise<v
         })),
         // FC4 §2 : une ThreadKey par entrée, donc une enveloppe par entrée.
         commitment: z.string().max(200).optional(),
-        signature: z.string().max(200).optional(),
+        signature: validators.signatureB64.optional(),
         // Rotation des clés (docs/plan/14 §4.2) : version de la clé scellée, comparée à la version courante.
         keyVersion: z.number().int().positive().optional(),
       })).optional()

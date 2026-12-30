@@ -1,6 +1,7 @@
 import { createPublicKey, verify as verifySignature } from 'crypto';
 import { z } from 'zod';
-import { createThreadSchema } from '@/validators/index.js';
+import { createThreadSchema, SIGNATURE_B64_MAX } from '@/validators/index.js';
+import { pqVerify, SIG_LENGTHS } from '@/utils/pqSig.js';
 import type { Thread } from '@/types/types.js';
 import type { TransferTicket } from '@/cdn/cdnTransfers.js';
 import { err, ok, type L03ErrorCode, type Result, type ServiceCtx } from './conversationResult.js';
@@ -198,7 +199,7 @@ export async function listSpaceMemberKeysForRuntime(
     return ok(listed.data.filter((u) => members.has(u.id)).map((u) => ({ userId: u.id, publicKey: u.publicKey, publicSignKey: u.publicSignKey })));
 }
 
-/** Clés publiques (RSA, signature) des membres de l'org, pour sceller une nouvelle clé. */
+/** Clés publiques (chiffrement, signature) des membres de l'org, pour sceller une nouvelle clé. */
 export async function listMemberKeys(ctx: ServiceCtx, orgId: string) {
     const members = await ctx.db.orgMember.findMany({ where: { organizationId: orgId }, select: { userId: true } });
     if (!members.length) return [];
@@ -223,12 +224,16 @@ export const RUNTIME_THREAD_TOOL = 'create_thread';
 export const RUNTIME_UPLOAD_TOOL = 'create_file';
 
 /**
- * Engagement FC4 (SHA-256, b64) et signature ECDSA P-256 P1363 (64 octets, b64) : 03 §10. Base64
+ * Engagement FC4 (SHA-256, b64) et signature de la `csk` du runtime : ECDSA P-256 P1363 (64 octets, b64,
+ * runtime v1, 03 §10) ou ML-DSA-87 (4 627 octets, runtime v2, D42). Base64
  * CANONIQUE exigé (bits de fin nuls, `decodeB64Exact`), comme `from_b64` de la crate : une valeur
  * que les clients stricts refusent ne doit jamais être posée (elle ne peut plus être remplacée).
  */
 export const commitmentSchema = z.string().refine((v) => decodeB64Exact(v, 32) !== null);
-export const rtSignatureSchema = z.string().refine((v) => decodeB64Exact(v, 64) !== null);
+export const rtSignatureSchema = z.string().max(SIGNATURE_B64_MAX).refine((v) => RT_SIGNATURE_LENGTHS.some((n) => decodeB64Exact(v, n) !== null));
+const RT_SIGNATURE_LENGTHS = [64, SIG_LENGTHS['ML-DSA-87'].signature];
+/** Domaine ML-DSA de l'enveloppe rt1 signée par la `csk` d'un runtime v2 (D42). */
+export const RT_ENTRY_DOMAIN = 'synco-e5-rt-entry';
 
 /**
  * Corps de `POST /e2ee/threads` : champs de `createThreadSchema` (validators/index.ts) + `spaceId?`
@@ -459,8 +464,9 @@ export function rt1EnvelopeBytes(ctxValue: string, version: number, commitment: 
 }
 
 /**
- * Vérifie la signature ECDSA P-256 SHA-256 (P1363, b64) avec la clé `csk` du certificat du runtime
- * (JWK canonique stocké à l'appairage). L'API n'a pas la clé du salon : elle ne vérifie pas
+ * Vérifie la signature de la clé `csk` du certificat du runtime (JWK canonique stocké à l'appairage) :
+ * ECDSA P-256 SHA-256 (P1363, b64) pour un runtime v1, ML-DSA-87 au domaine `synco-e5-rt-entry` pour
+ * un runtime v2 (D42) ; la clé décide de l'algorithme. L'API n'a pas la clé du salon : elle ne vérifie pas
  * `commitment` (le client le fait), mais refuse une enveloppe que la clé du runtime n'a pas signée,
  * puisqu'une enveloppe posée ne peut plus être remplacée.
  */
@@ -469,6 +475,15 @@ export function verifyRt1Envelope(cskJwk: unknown, bytes: string, signatureB64: 
     if (typeof cskJwk === 'string') {
         try {
             jwk = JSON.parse(cskJwk);
+        } catch {
+            return false;
+        }
+    }
+    if (jwk && typeof jwk === 'object' && (jwk as Record<string, unknown>).kty === 'AKP') {
+        const sig = decodeB64Exact(signatureB64, SIG_LENGTHS['ML-DSA-87'].signature);
+        if (!sig) return false;
+        try {
+            return pqVerify(jwk, sig, new TextEncoder().encode(bytes), RT_ENTRY_DOMAIN, 'ML-DSA-87');
         } catch {
             return false;
         }

@@ -1,3 +1,4 @@
+import { copiesNeedEnvelope } from '@/services/keyEnvelopeService.js';
 import { inGuardedWrite } from "@/services/keyRotation/keyRotationService.js";
 import { threadAccessReply } from "@/services/keyRotation/threadAccess.js";
 import { Server, Socket } from "socket.io";
@@ -15,6 +16,9 @@ import { threadNonceAllowed, userIvAllowed } from "@/services/aiRuntime/textDecl
 
 import { LRUCache } from 'lru-cache';
 import { deleteMessageAndIndex } from '@/services/searchIndexCleanup.js';
+import { SIGNATURE_B64_MAX } from '../../validators/index.js';
+import { excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 
 // Reusable select fragment — only fetch fields needed for display
 const userSelectMinimal = {
@@ -163,7 +167,10 @@ export default (io: Server, socket: Socket) => {
             }
 
             // Rotation des clés (docs/plan/14 §5.2) : `updateRequired` pour un ancien client sur un salon renouvelé, `version` sinon.
-            callback(threadAccessReply(userThreadKey, v));
+            const reply = threadAccessReply(userThreadKey, v);
+            // `unsigned` : des copies de cette clé attendent une enveloppe vérifiable, qu'un détenteur peut poser (indice).
+            const unsigned = v === 2 && 'encryptedKey' in reply && await copiesNeedEnvelope('thread', cleanThreadId, userThreadKey.version);
+            callback(unsigned ? { ...reply, unsigned: true } : reply);
 
         } catch (error) {
             console.error("Erreur dans get-thread-access:", error);
@@ -182,7 +189,7 @@ export default (io: Server, socket: Socket) => {
             // Sans contrôle d'accès, ceci diffusait dans la room d'une
             // organisation/d'un espace tiers (`socket.to()` n'exige pas que
             // l'émetteur y soit), et amplifiait : chaque destinataire
-            // exécute en retour get-thread-access + un déchiffrement RSA
+            // exécute en retour get-thread-access + une ouverture de clé
             // (audit QW9). Seul un membre ayant déjà une raison de redemander
             // sa clé (needsReadd) a besoin de cet événement.
             const access = await requireThreadAccess(userId, threadId);
@@ -276,13 +283,15 @@ export default (io: Server, socket: Socket) => {
             // FC4 §2 : enveloppe optionnelle (absente si le distributeur n'est
             // pas encore migré), bornée si présente.
             if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
-                || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) return;
+                || (signature !== undefined && (typeof signature !== 'string' || signature.length > SIGNATURE_B64_MAX))) return;
             // Rotation des clés (14 §4.1, §4.4, I1) : la copie partagée est celle de la version COURANTE, annoncée par le
             // distributeur (`keyVersion`, absent = ancien client : accepté seulement sur un salon jamais renouvelé) ; pendant
             // une rotation exigée, partager l'ancienne clé est une écriture refusée. Garde et écriture dans une transaction.
+            // Échéance v5 (D11) : plus de copie pour un compte qui n'a pas migré.
+            if ((await excludedFromNewKeys(prisma, [targetUserId])).size > 0) return;
             const written = await inGuardedWrite('thread', threadId, keyVersion, (tx, version) => tx.threadKey.createMany({
                 data: [{
-                    threadId, userId: targetUserId, version, encryptedKey,
+                    threadId, userId: targetUserId, version, encryptedKey, pq: isPqSealed(encryptedKey),
                     creatorId: userId, commitment: commitment ?? null, signature: signature ?? null,
                 }],
                 skipDuplicates: true,
