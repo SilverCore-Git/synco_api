@@ -167,6 +167,25 @@ describe('POST /reset (dernier recours)', () => {
     expect(await prisma.pinResetRequest.findUnique({ where: { userId: V4 } })).not.toBeNull();
   });
 
+  test('copies de clé d\'espace : retirées si un autre membre détient la clé, gardées sinon', async () => {
+    const org = await prisma.organization.create({ data: { id: uuid(), name: 'reset', ownerId: V3 } });
+    const [shared, alone] = await Promise.all(['a', 'b'].map((name) => prisma.workSpace.create({ data: { id: uuid(), name, orgId: org.id, ownerId: V3, membersId: [V3, V4] } })));
+    await prisma.workspaceKey.createMany({ data: [
+      { workspaceId: shared!.id, userId: V4, encryptedKey: 'x' }, { workspaceId: shared!.id, userId: V3, encryptedKey: 'y' }, { workspaceId: alone!.id, userId: V4, encryptedKey: 'z' },
+    ] });
+    try {
+      await prisma.pinResetRequest.upsert({ where: { userId: V4 }, create: { userId: V4, codeHash: 'h', expiresAt: new Date(Date.now() + 60_000), verifiedAt: new Date() }, update: { verifiedAt: new Date() } });
+      expect((await send(V4, 'POST', '/api/e2ee/v4/reset', { device: await device('ws', V4), identity: newIdentity() })).status).toBe(200);
+      const left = await prisma.workspaceKey.findMany({ where: { workspaceId: { in: [shared!.id, alone!.id] } }, select: { workspaceId: true, userId: true } });
+      expect(left).toHaveLength(2);
+      expect(left).toEqual(expect.arrayContaining([{ workspaceId: shared!.id, userId: V3 }, { workspaceId: alone!.id, userId: V4 }]));
+    } finally {
+      await prisma.workspaceKey.deleteMany({ where: { workspaceId: { in: [shared!.id, alone!.id] } } });
+      await prisma.workSpace.deleteMany({ where: { orgId: org.id } });
+      await prisma.organization.delete({ where: { id: org.id } });
+    }
+  });
+
   test('avec code validé : appareils, récupération et liaisons remplacés, code à usage unique', async () => {
     await prisma.accountRecovery.upsert({ where: { userId: V4 }, create: { userId: V4, recoveryEnvelope: 'old-rec' }, update: { recoveryEnvelope: 'old-rec' } });
     await prisma.deviceLinkRequest.create({ data: { id: uuid(), userId: V4, devicePublicKey: jwk('l'), name: 'l', platform: 'web', expiresAt: new Date(Date.now() + 60_000) } });

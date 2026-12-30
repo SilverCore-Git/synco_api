@@ -14,6 +14,8 @@ export type L03ErrorCode =
     | 'runtime_unavailable'
     | 'delegation_expired'
     | 'delegation_revoked'
+    // E2EE v5 (D43) : compte v5 face à un runtime v1 (clés EC), qui ne peut ouvrir ni `srd2` ni un mandat v3
+    | 'runtime_update_required'
     // 04 §8
     | 'auth_invalid'
     | 'auth_revoked'
@@ -80,6 +82,7 @@ export const L03_ERROR_STATUS: Readonly<Record<L03ErrorCode, number>> = {
     runtime_unavailable: 409,
     delegation_expired: 403,
     delegation_revoked: 403,
+    runtime_update_required: 409,
     auth_invalid: 403,
     auth_revoked: 403,
     auth_expired: 403,

@@ -16,6 +16,7 @@ import {
 import { checkSwitchToRuntime, inboxTransition, pushForStatus, wakeReason } from './conversationState.js';
 import { AbortTx, err, isUniqueViolation, ok, type Result, type ServiceCtx } from './conversationResult.js';
 import { z } from 'zod';
+import { SIGNATURE_B64_MAX } from '@/validators/index.js';
 import { isRuntimeModeAllowed } from './featurePolicy.js';
 import { hasRunningPlan, rejectProposedPlanOnMessage, stopLivePlans, stopRunningPlan } from './actionPlanState.js';
 
@@ -168,7 +169,7 @@ export const switchToRuntimeSchema = z
             .object({
                 encryptedKey: z.string().min(1).max(4096),
                 commitment: z.string().min(1).max(512).optional(),
-                signature: z.string().min(1).max(512).optional(),
+                signature: z.string().min(1).max(SIGNATURE_B64_MAX).optional(),
                 /** L00h (14 §8.2) : `2` = enveloppe FC4 sur `aiconv:<orgId>:<sessionId>` ; absent = ancien contexte `aiconv:<sessionId>`. */
                 envelopeCtxVersion: z.literal(2).optional(),
             })
@@ -199,7 +200,7 @@ export async function checkRuntimeEligibility(
     ctx: ServiceCtx,
     userId: string,
     orgId: string,
-): Promise<Result<{ runtimeId: string; maxDelegationDays: number }>> {
+): Promise<Result<{ runtimeId: string; runtimeGen: 1 | 2; maxDelegationDays: number }>> {
     const org = await ctx.db.organization.findUnique({ where: { id: orgId }, select: { features: true, activeModules: true } });
     if (!org) return err('not_found');
     const features = Array.isArray(org.features) ? (org.features as unknown[]) : [];
@@ -212,10 +213,12 @@ export async function checkRuntimeEligibility(
     if (!(await isRuntimeModeAllowed(ctx.db, orgId, userId, policy))) return err('delegation_not_allowed');
     const runtime = await ctx.db.aiRuntime.findFirst({
         where: { orgId, activeOrgId: orgId, status: 'active' },
-        select: { id: true },
+        select: { id: true, kexPublicKey: true },
     });
     if (!runtime) return err('runtime_unavailable');
-    return ok({ runtimeId: runtime.id, maxDelegationDays: policy.maxDelegationDays });
+    // Génération des clés du runtime (D37) : `kex` ML-KEM-1024 (AKP) = v2, EC P-256 = v1.
+    const runtimeGen = runtime.kexPublicKey.startsWith('{"alg":"ML-KEM-') ? 2 : 1;
+    return ok({ runtimeId: runtime.id, runtimeGen, maxDelegationDays: policy.maxDelegationDays });
 }
 
 export async function switchToRuntime(
@@ -545,7 +548,7 @@ export const upgradeEnvelopeSchema = z
     .object({
         envelopeCtxVersion: z.literal(2),
         commitment: z.string().min(1).max(512),
-        signature: z.string().min(1).max(512),
+        signature: z.string().min(1).max(SIGNATURE_B64_MAX),
     })
     .strict();
 export type UpgradeEnvelopeBody = z.infer<typeof upgradeEnvelopeSchema>;

@@ -9,8 +9,11 @@ import getPermission from '@/utils/getPermission.js';
 import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { getThread, updateThread, deleteThread, addThreadMembers } from '@/services/threadsService.js';
 import { createThread } from '@/services/threadCreationService.js';
+import { attestKeyCopies, keyEnvelopeSchema } from '@/services/keyEnvelopeService.js';
 import { distributeThreadKeyBatch, threadKeyBatchSchema } from '@/services/threadKeyBatchService.js';
 import { recordPlanOutputFromRequest } from '@/services/aiRuntime/actionPlanHeader.js';
+import { V5_REQUIRED_FOR_KEYS, allowedCopies, excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 
 const router = Router();
 
@@ -221,7 +224,7 @@ router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Pr
       return;
     }
     if ((commitment !== undefined && (typeof commitment !== 'string' || commitment.length > 200))
-      || (signature !== undefined && (typeof signature !== 'string' || signature.length > 200))) {
+      || (signature !== undefined && (typeof signature !== 'string' || signature.length > validators.SIGNATURE_B64_MAX))) {
       res.status(400).json({ error: 'Enveloppe invalide.' });
       return;
     }
@@ -231,16 +234,21 @@ router.post('/:threadId/bootstrap-e2ee', async (req: Request, res: Response): Pr
     // différentes casseraient l'appel pour tout le monde plutôt que de le
     // réparer (même règle de non-remplacement que /spaces/:id/key/share,
     // audit QW5).
+    if ((await excludedFromNewKeys(prisma, [userId])).size > 0) {
+      res.status(409).json({ error: V5_REQUIRED_FOR_KEYS, reason: 'v5_required' });
+      return;
+    }
     const result = await prisma.$transaction(async (tx) => {
       const existing = await tx.threadKey.count({ where: { threadId } });
       if (existing > 0) return null;
       const current = await tx.thread.findUnique({ where: { id: threadId }, select: { keyVersion: true } });
       return tx.threadKey.createMany({
-        data: keys.map((k: { userId: string; encryptedKey: string }) => ({
+        data: (await allowedCopies(tx, keys as Array<{ userId: string; encryptedKey: string }>)).map((k) => ({
           threadId,
           userId: k.userId,
           version: current?.keyVersion ?? 1,
           encryptedKey: k.encryptedKey,
+          pq: isPqSealed(k.encryptedKey),
           creatorId: userId,
           commitment: commitment ?? null,
           signature: signature ?? null,
@@ -288,6 +296,33 @@ router.post('/:threadId/keys', async (req: Request, res: Response): Promise<void
   }
 });
 
+// POST /api/threads/:threadId/key-envelope - Enveloppe signée posée après coup sur les copies de la clé
+// (salon neuf, dont l'id n'était pas connu à la création ; copies sans enveloppe vérifiable ; cf. keyEnvelopeService.ts).
+router.post('/:threadId/key-envelope', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const parsed = keyEnvelopeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enveloppe invalide.' });
+      return;
+    }
+    const threadId = String(req.params.threadId);
+    const result = await attestKeyCopies(req.user!.sub, 'thread', threadId, parsed.data);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    // Un appareil en lecture seule sur ce salon revérifie sa clé.
+    if (result.data.userIds.length > 0) {
+      const { io } = await import('@/websocket/ws.js');
+      for (const id of result.data.userIds) io.to(`user:${id}`).emit('thread:key-signed', { threadId });
+    }
+    res.json({ signed: result.data.signed });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // PATCH /api/threads/:threadId - Update thread
 router.patch(
   '/:threadId',
@@ -323,7 +358,7 @@ const addThreadMembersSchema = z.object({
     userId: z.string().min(1).max(64),
     encryptedKey: z.string().min(1).max(4096),
     commitment: z.string().max(200).optional(),
-    signature: z.string().max(200).optional(),
+    signature: validators.signatureB64.optional(),
   })).max(100).optional(),
 });
 

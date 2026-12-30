@@ -158,3 +158,27 @@ describe('créateur des clés (runtime, 03 §10)', () => {
         expect(fake.rows('threadKey').map((k) => k.creatorId)).toEqual(['rt1:deleg-1', 'rt1:deleg-1']);
     });
 });
+
+describe('E2EE v5 (D19) : identifiant de salon tiré par le client', () => {
+    const ID = '0b5e6a1c-7d2f-4c39-9e1a-3f2b8c4d5e6f';
+
+    test('le salon prend l\'identifiant fourni', async () => {
+        const res = await createThread(asUser(OWNER), { kind: 'org', orgId: ORG }, body({ id: ID }), deps);
+        expect(res.ok).toBe(true);
+        if (res.ok) expect(res.data.thread.id).toBe(ID);
+        expect(fake.rows('thread').map((t) => t.id)).toContain(ID);
+    });
+
+    test('identifiant déjà pris → 409, aucun second salon', async () => {
+        expect((await createThread(asUser(OWNER), { kind: 'org', orgId: ORG }, body({ id: ID }), deps)).ok).toBe(true);
+        expect(await createThread(asUser(MEMBER), { kind: 'org', orgId: ORG }, body({ id: ID }), deps))
+            .toEqual({ ok: false, status: 409, error: 'Identifiant de salon déjà utilisé' });
+        expect(fake.rows('thread').filter((t) => t.id === ID)).toHaveLength(1);
+    });
+
+    test('sans identifiant : tiré par le serveur, comme avant', async () => {
+        const res = await createThread(asUser(OWNER), { kind: 'org', orgId: ORG }, body(), deps);
+        expect(res.ok).toBe(true);
+        if (res.ok) expect(res.data.thread.id).not.toBe(ID);
+    });
+});

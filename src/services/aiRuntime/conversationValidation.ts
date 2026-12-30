@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SIGNATURE_B64_MAX } from '@/validators/index.js';
 
 /**
  * Formats d'entrée de L03 (synco_ai_runtime/docs/plan/00 §3.2, 03, 04, 05 §6.2, 08, 09).
@@ -177,14 +178,20 @@ export const DELEGATION_MIN_SECS = 3_600;
 
 const B64U = /^[A-Za-z0-9_-]+$/;
 
-/** `srd1.` b64u(epk) `.` b64u(blob) — forme seulement (l'API ne peut rien vérifier, 03 §12). */
+/**
+ * `srd1.` b64u(epk) `.` b64u(blob) (runtime v1) ou `srd2.` b64u(ct ML-KEM-1024) `.` b64u(blob) (runtime v2, D40) —
+ * forme seulement (l'API ne peut rien vérifier, 03 §12) ; la génération doit suivre celle du runtime (D43).
+ */
 export const wrapSchema = z
     .string()
     .max(4_096)
     .refine((v) => {
         const parts = v.split('.');
-        return parts.length === 3 && parts[0] === 'srd1' && B64U.test(parts[1]) && B64U.test(parts[2]);
+        return parts.length === 3 && (parts[0] === 'srd1' || parts[0] === 'srd2') && B64U.test(parts[1]) && B64U.test(parts[2]);
     });
+
+/** Génération de l'enveloppe de délégation : 1 = `srd1` (ECDH), 2 = `srd2` (ML-KEM). */
+export const wrapGeneration = (wrap: string): 1 | 2 => (wrap.startsWith('srd2.') ? 2 : 1);
 
 /** `sre1.` b64u(iv ‖ chiffré ‖ tag) : 12 + 32 + 16 octets = 60 octets → 80 caractères. */
 export const entryCiphertextSchema = z
@@ -192,7 +199,8 @@ export const entryCiphertextSchema = z
     .max(256)
     .refine((v) => v.startsWith('sre1.') && B64U.test(v.slice(5)) && v.length - 5 >= 80);
 
-export const mandateSignatureSchema = z.string().min(64).max(256).regex(B64);
+/** Signature du mandat par l'identité du propriétaire : ECDSA P-256 ou ML-DSA-87 (E2EE v5). */
+export const mandateSignatureSchema = z.string().min(64).max(SIGNATURE_B64_MAX).regex(B64);
 
 /** Entrée telle que reçue : `kind` est une chaîne libre, contrôlée par `checkEntryKind`. */
 export const rawEntrySchema = z
@@ -241,10 +249,14 @@ export type DelegationMode = (typeof DELEGATION_MODES)[number];
 
 export const delegationDepositSchema = z
     .object({
-        /** `1` si absent. `mode` et `ownerRsaSpkiHex` : obligatoires si `2`, interdits si `1` (refine ci-dessous). */
-        mandateVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+        /**
+         * `1` si absent. `mode` : obligatoire en `2` et `3`. `ownerRsaSpkiHex` : seulement en `2` ;
+         * `ownerEncKeyFp` (D41) : seulement en `3` (refine ci-dessous).
+         */
+        mandateVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
         mode: z.enum(DELEGATION_MODES).optional(),
         ownerRsaSpkiHex: ownerRsaSpkiHexSchema.optional(),
+        ownerEncKeyFp: ownerRsaSpkiHexSchema.optional(),
         delegationId: idSchema,
         runtimeId: idSchema,
         scope: z.literal('org'),
@@ -257,10 +269,10 @@ export const delegationDepositSchema = z
     .strict()
     .refine(
         (b) =>
-            b.mandateVersion === 2
-                ? b.mode !== undefined && b.ownerRsaSpkiHex !== undefined
-                : b.mode === undefined && b.ownerRsaSpkiHex === undefined,
-        { message: 'mode et ownerRsaSpkiHex vont avec mandateVersion = 2, et seulement avec lui' },
+            (b.mode !== undefined) === (b.mandateVersion === 2 || b.mandateVersion === 3)
+            && (b.ownerRsaSpkiHex !== undefined) === (b.mandateVersion === 2)
+            && (b.ownerEncKeyFp !== undefined) === (b.mandateVersion === 3),
+        { message: 'mode avec mandateVersion 2 ou 3 ; ownerRsaSpkiHex avec 2 ; ownerEncKeyFp avec 3' },
     );
 
 export const entriesAddSchema = z

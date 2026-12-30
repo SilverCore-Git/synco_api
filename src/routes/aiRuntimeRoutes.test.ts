@@ -13,6 +13,8 @@ import { MemoryRuntimeStore } from '@/services/aiRuntime/runtimeStore.memory.js'
 import type { RuntimeChangedPayload, SessionStatusPayload } from '@/services/aiRuntime/runtimeEvents.js';
 import type { RuntimeStreamEvent } from '@/services/aiRuntime/runtimeStreamEvents.js';
 import { PersonalProviderError } from '@/services/ai/personalProviders.js';
+import { parseRuntimeKeyPair, runtimeFingerprintOf } from '@/services/aiRuntime/runtimeFormats.js';
+import { readFileSync } from 'fs';
 
 /**
  * Routes de L02 (registre, tickets, canal du runtime) contre un store en mémoire. Invariants de
@@ -266,6 +268,25 @@ describe('désappairage (01 §9)', () => {
         expect(await call('POST', runtimePath, ADMIN, { certificate: { ...CERT, keys: { ...CERT.keys, kex: otherKex } } }))
             .toEqual({ status: 409, body: { error: 'runtime_id_conflict' } });
         expect(store.runtimes.get(RT)).toMatchObject({ status: 'revoked', orgId: ORG });
+    });
+
+    test('recertification v1 → v2 (D38) : mêmes sig, clés ML-KEM-1024 / ML-DSA-87, empreinte v2 ; jamais v2 → v1', async () => {
+        const v2 = JSON.parse(readFileSync(new URL('../../tests/vectors/synco-e2ee/runtime-v2-from-rust.json', import.meta.url), 'utf8')) as {
+            runtime: { keys: { kex: Record<string, string>; csk: Record<string, string> } };
+            certificate: { adminV5: { signature: string } };
+        };
+        const keysV2 = { sig: SIG, kex: v2.runtime.keys.kex, csk: v2.runtime.keys.csk };
+        const certV2 = { ...CERT, v: 2, keys: keysV2, serial: 2, signature: v2.certificate.adminV5.signature };
+        expect((await call('POST', runtimePath, ADMIN, { certificate: CERT })).status).toBe(201);
+        const r = await call('POST', runtimePath, ADMIN, { certificate: certV2 });
+        expect(r.status).toBe(200);
+        expect(r.body.recertified).toBe(true);
+        const pair = parseRuntimeKeyPair(keysV2.kex, keysV2.csk)!;
+        expect(store.runtimes.get(RT)).toMatchObject({ kexPublicKey: pair.kex, cskPublicKey: pair.csk, fingerprint: runtimeFingerprintOf(RT, SIG, pair) });
+        expect(await call('POST', runtimePath, ADMIN, { certificate: { ...CERT, serial: 3 } })).toEqual({ status: 409, body: { error: 'runtime_exists' } });
+        // Désappairé puis réappairé : les clés v2 retenues restent les siennes.
+        await call('DELETE', runtimePath, ADMIN);
+        expect((await call('POST', runtimePath, ADMIN, { certificate: { ...certV2, serial: 4 } })).status).toBe(201);
     });
 
     test('après désappairage, le même runtime peut être réappairé', async () => {

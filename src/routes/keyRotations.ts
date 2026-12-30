@@ -6,7 +6,7 @@ import {
 
 /**
  * Rotation des clés de salon et d'espace (synco_ai_runtime/docs/plan/14 §5.1). Aucune clé ne passe ici : des
- * enveloppes RSA-OAEP que le serveur ne peut pas ouvrir et un maillon `skc1` qu'il ne peut pas vérifier.
+ * enveloppes `pq1` ou RSA-OAEP que le serveur ne peut pas ouvrir et un maillon `skc1` qu'il ne peut pas vérifier.
  * Montage : `app.use('/api/e2ee', …)` après `authMiddleware` et `banMiddleware`.
  */
 const router = Router();

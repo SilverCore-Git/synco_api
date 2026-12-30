@@ -27,6 +27,8 @@ export function sre1(seed = 'e'): string {
 
 export const WRAP = `srd1.${Buffer.from('{"crv":"P-256"}').toString('base64url')}.${Buffer.from('b'.repeat(60)).toString('base64url')}`;
 export const MANDATE_SIG = Buffer.from('s'.repeat(64)).toString('base64');
+/** `kex` canonique d'un runtime v1 (01 §2.1). */
+export const EC_KEX = '{"crv":"P-256","kty":"EC","x":"1lqTl3yqPRsIGFL_V6eeRl8WYFdzBLrq1QXdOkhYnPM","y":"UBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU"}';
 
 export function seedWorld(fake: FakeDb): void {
     for (const id of [W.A, W.B, W.C]) fake.seed('user', { id, publicKey: `pk-${id}`, publicSignKey: `spk-${id}` });
@@ -36,8 +38,9 @@ export function seedWorld(fake: FakeDb): void {
     fake.seed('orgMember', { organizationId: W.O1, userId: W.B, role: 'MEMBER' });
     fake.seed('orgMember', { organizationId: W.O2, userId: W.C, role: 'OWNER' });
     fake.seed('orgMember', { organizationId: W.O2, userId: W.A, role: 'MEMBER' });
-    fake.seed('aiRuntime', { id: W.R1, orgId: W.O1, activeOrgId: W.O1, status: 'active', certificate: { v: 1 } });
-    fake.seed('aiRuntime', { id: W.R2, orgId: W.O2, activeOrgId: W.O2, status: 'active', certificate: { v: 2 } });
+    // Runtimes v1 (clés EC, D37) : `srd1` et mandats v1 / v2 (D43).
+    fake.seed('aiRuntime', { id: W.R1, orgId: W.O1, activeOrgId: W.O1, status: 'active', certificate: { v: 1 }, kexPublicKey: EC_KEX });
+    fake.seed('aiRuntime', { id: W.R2, orgId: W.O2, activeOrgId: W.O2, status: 'active', certificate: { v: 2 }, kexPublicKey: EC_KEX });
     fake.seed('workSpace', { id: W.S1, orgId: W.O1, membersId: [W.A] });
     fake.seed('thread', { id: W.T1, organizationId: W.O1, membersId: [] });
     fake.seed('thread', { id: W.T2, workspaceId: W.S1, membersId: [] });

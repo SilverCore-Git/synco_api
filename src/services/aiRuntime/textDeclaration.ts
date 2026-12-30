@@ -7,7 +7,9 @@ import { ID_PATTERN } from './conversationValidation.js';
  * contrôles de l'API sur le format `m3` (12 §4.3). L'API ne voit que la FORME de la déclaration (cible, action,
  * empreinte salée) : elle ne vérifie aucune signature d'utilisateur (03 §12), c'est le rôle des lecteurs.
  *
- *   td = "td1:" b64u(utf8(JCS(déclaration))) ":" b64u(signature P1363, 64 octets)
+ *   td = "td1:" b64u(utf8(JCS(déclaration))) ":" b64u(signature)
+ *   signature : ECDSA P-256 P1363 (64 octets) ou, pour une identité v5, ML-DSA-87 (4 627 octets, domaine
+ *   synco-e5-text-decl, spéc E2EE v5 D29).
  *
  * Vecteurs : tests/vectors/action-plan/text-declaration.json (`apiDecisionCases`, `apiExecuteCases`) et
  * message-v3.json (`apiCases`), copies conformes de synco_ai_runtime/docs/plan/vectors/.
@@ -17,8 +19,11 @@ const TD_SEGMENT = /^td1:([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ARG_REF = /^\$([1-9][0-9]{0,2})\.(id|spaceId|threadId|peerId)$/;
-/** Longueur maximale d'un segment `td` (déclaration de quelques centaines d'octets) : borne avant tout décodage. */
-export const MAX_TD_LENGTH = 2048;
+/** Longueur maximale d'un segment `td` (déclaration de quelques centaines d'octets et signature ML-DSA-87 de 6 170
+ * caractères) : borne avant tout décodage. */
+export const MAX_TD_LENGTH = 8192;
+/** Longueurs de signature admises : ECDSA P-256 P1363, ML-DSA-87. */
+const TD_SIGNATURE_BYTES = new Set([64, 4627]);
 
 export type DeclarationKind = 'message.send' | 'message.edit';
 const TARGET_FIELDS: Record<DeclarationKind, readonly string[]> = { 'message.send': ['threadId', 'replyTo'], 'message.edit': ['messageId'] };
@@ -56,7 +61,7 @@ function readStringMap(value: unknown, allowed: readonly string[], valueOk: (v: 
 
 /**
  * Forme d'un segment `td1:` : `b64u` stricts, JSON UTF-8 dont la sérialisation JCS redonne les mêmes octets, `v = 1`,
- * champs et types de 12 §10.7, signature de 64 octets. `null` sinon (`400 invalid_body` à la décision).
+ * champs et types de 12 §10.7, signature de 64 ou 4 627 octets. `null` sinon (`400 invalid_body` à la décision).
  */
 export function parseTextDeclaration(td: string): TextDeclaration | null {
     if (td.length > MAX_TD_LENGTH) return null;
@@ -64,7 +69,7 @@ export function parseTextDeclaration(td: string): TextDeclaration | null {
     if (!m) return null;
     const body = fromB64uStrict(m[1]!);
     const sig = fromB64uStrict(m[2]!);
-    if (!body || !sig || sig.length !== 64) return null;
+    if (!body || !sig || !TD_SIGNATURE_BYTES.has(sig.length)) return null;
     let text: string;
     let value: unknown;
     try {
@@ -170,11 +175,25 @@ export function readM3Header(iv: string): M3Header | null {
 }
 
 /**
+ * E2EE v5 (D31) : `m5.<iv>.<clientMsgId>.<author>.<mkid>.<sig>.<rev>` (salon) et
+ * `d5.<iv>.<clientMsgId>.<k>.<author>.<mkid>.<sig>.<rev>` (MP), messages rédigés par l'IA et signés par la
+ * clé de messages de l'appareil. Un appareil n'écrit que l'auteur `ai` ; `rt1:` relève du runtime (P3).
+ */
+function v5AuthorIsAi(field: string, kind: 'm5' | 'd5'): boolean {
+    const parts = field.slice(3).split('.');
+    if (parts.length !== (kind === 'm5' ? 6 : 7)) return false;
+    const author = parts[kind === 'm5' ? 2 : 3];
+    const rev = parts[parts.length - 1] ?? '';
+    return author === 'ai' && ID_PATTERN.test(parts[1] ?? '') && /^(?:0|[1-9][0-9]{0,15})$/.test(rev);
+}
+
+/**
  * Sockets de l'utilisateur (`send-message`, `edit-message`) : un `iv` `m3` d'auteur `rt1:` (ou un `m3` mal formé)
  * est refusé — seul le runtime écrit au nom de sa délégation. `ai` est libre (mention d'honnêteté de l'appareil),
  * `m2` et l'ancien format sont inchangés.
  */
 export function userIvAllowed(iv: unknown): boolean {
+    if (typeof iv === 'string' && iv.startsWith('m5.')) return v5AuthorIsAi(iv, 'm5');
     if (typeof iv !== 'string' || !iv.startsWith('m3.')) return true;
     const h = readM3Header(iv);
     return h !== null && h.author === 'ai';
@@ -191,9 +210,23 @@ export function threadNonceAllowed(nonce: unknown): boolean {
 
 /** Sockets MP : un nonce `d3` doit être d'auteur `ai` (aucune MP en mode autonome, EX-13). */
 export function userDmNonceAllowed(nonce: unknown): boolean {
+    if (typeof nonce === 'string' && nonce.startsWith('d5.')) return v5AuthorIsAi(nonce, 'd5');
     if (typeof nonce !== 'string' || !nonce.startsWith('d3.')) return true;
     const parts = nonce.slice(3).split('.');
     return parts.length === 5 && parts[2] === 'ai' && ID_PATTERN.test(parts[1] ?? '') && /^(?:0|[1-9][0-9]{0,15})$/.test(parts[4] ?? '');
+}
+
+/**
+ * Nonce d'un MP v5 (`d4.<iv>.<clientMsgId>.<k>.<mkid>.<sig>.<rev>`, ou `d5` avec l'auteur) : chiffré avec la clé de
+ * conversation de version `k`, sans clé AES propre au message.
+ */
+export function isConversationKeyDmNonce(nonce: unknown): boolean {
+    if (typeof nonce !== 'string') return false;
+    const kind = nonce.slice(0, 3);
+    if (kind !== 'd4.' && kind !== 'd5.') return false;
+    if (kind === 'd5.' && !v5AuthorIsAi(nonce, 'd5')) return false;
+    const parts = nonce.slice(3).split('.');
+    return parts.length === (kind === 'd4.' ? 6 : 7) && ID_PATTERN.test(parts[1] ?? '') && /^[1-9][0-9]{0,15}$/.test(parts[2] ?? '');
 }
 
 /**

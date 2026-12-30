@@ -79,3 +79,31 @@ export function buildDeviceEventEmail(title: string, body: string): BuiltEmail {
         footer: SECURITY_FOOTER,
     });
 }
+
+const longDate = (iso: string) => new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeZone: 'Europe/Paris' }).format(new Date(iso));
+
+/** Rappel de migration E2EE v5 envoyé par un administrateur Synco (D12) : notification et e-mail disent la même chose. */
+export const E2EE_MIGRATION_REMINDER = (deadline: string, passed: boolean): { title: string; body: string } => ({
+    title: 'Mettez à jour votre chiffrement',
+    body: passed
+        ? "Votre compte utilise encore l'ancienne version du chiffrement de bout en bout. Depuis le "
+            + `${longDate(deadline)}, il ne reçoit plus les nouvelles clés des salons et des espaces. Ouvrez Synco, déverrouillez votre session, puis choisissez « Migrer ».`
+        : "Une nouvelle version du chiffrement de bout en bout est disponible. Ouvrez Synco, déverrouillez votre session, puis choisissez « Migrer ». "
+            + `À partir du ${longDate(deadline)}, un compte non migré ne recevra plus les nouvelles clés des salons et des espaces.`,
+});
+
+export function buildE2eeMigrationReminderEmail(deadline: string, passed: boolean): BuiltEmail {
+    const { title, body } = E2EE_MIGRATION_REMINDER(deadline, passed);
+    return buildEmail({
+        subject: 'Synco : mettez à jour le chiffrement de votre compte',
+        eyebrow: 'Sécurité',
+        title,
+        blocks: [
+            { type: 'paragraph', text: body },
+            { type: 'callout', tone: 'success', title: 'Vos messages sont conservés', text: 'La mise à jour se fait depuis un appareil déjà connecté. Vous continuez à lire tout votre historique.' },
+            { type: 'paragraph', muted: true, text: 'Synco ne vous demandera jamais votre code PIN ni votre clé de récupération par e-mail.' },
+        ],
+        cta: { label: 'Ouvrir Synco', url: appDomain() },
+        footer: SECURITY_FOOTER,
+    });
+}

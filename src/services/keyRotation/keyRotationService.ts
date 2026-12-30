@@ -5,6 +5,10 @@ import { requireSpaceAccess, requireThreadAccess } from '@/utils/access.js';
 import { CHAIN_PATTERN, commitPlan, currentAccess, parseKeyVersion, writeVerdict, type AccessResource } from '@/services/keyRotation/logic.js';
 import { deleteStaleIndexForThread } from '@/services/searchIndexCleanup.js';
 import { lockThreadRow } from './rowLocks.js';
+import { excludedFromNewKeys } from './newKeyRecipients.js';
+import { migrationDeadlinePassed } from '@/utils/e2eeMigration.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
+import { SIGNATURE_B64_MAX } from '../../validators/index.js';
 
 /**
  * Rotation des clés de salon et d'espace après un retrait (synco_ai_runtime/docs/plan/14 §4–§5).
@@ -15,7 +19,7 @@ import { lockThreadRow } from './rowLocks.js';
  */
 
 export type RotationKind = 'thread' | 'space';
-export type RotationReason = 'member_removed' | 'space_removed' | 'member_left' | 'account_deleted' | 'manual';
+export type RotationReason = 'member_removed' | 'space_removed' | 'member_left' | 'account_deleted' | 'manual' | 'pq_upgrade';
 
 /** Bail de rotation : 120 s, renouvelé à chaque dépôt de copies (14 §4.3). */
 export const CLAIM_TTL_MS = 120_000;
@@ -24,10 +28,19 @@ export const PAGE_SIZE = 500;
 export const MAX_ENCRYPTED_KEY_CHARS = 4096;
 export const MAX_PENDING_LIST = 5000;
 
-/** Interrupteur serveur (D3 : tant que la version minimale de l'app n'est pas relevée, aucune rotation n'est exigée). */
+/**
+ * Interrupteur serveur (D3 : tant que la version minimale de l'app n'est pas relevée, aucune rotation n'est exigée).
+ * Recoupé avec des rotations en attente : personne ne pourrait les faire, donc elles ne suspendent plus l'écriture et ne sont
+ * plus proposées. Le retrait redevient une révocation applicative ; elles repartent dès que le réglage revient.
+ * Exception : `manual`, une nouvelle clé qu'une personne a demandée (seule issue d'un salon dont plus aucun appareil ne
+ * peut prouver la clé). Elle suspend l'écriture et se reprend, réglage coupé ou non.
+ */
 export function rotationEnabled(): boolean {
     return process.env.E2EE_KEY_ROTATION === 'on';
 }
+
+/** Rotations qui suspendent l'écriture : jamais `pq_upgrade` ; réglage coupé, seulement une demande explicite. */
+const blockingReason = () => (rotationEnabled() ? { not: 'pq_upgrade' } : 'manual');
 
 export type RotationFailure = { ok: false; status: number; error: string; retryAfter?: number };
 export type RotationResult<T> = { ok: true; data: T } | RotationFailure;
@@ -56,7 +69,7 @@ type RotationWriter = Pick<typeof prisma, 'e2eeKeyRotation'>;
 /**
  * Requête (non attendue) qui crée les rotations exigées : unique par `(kind, ref, fromVersion)`, un second retrait avant
  * le commit ne crée rien de plus (`skipDuplicates`). Interrupteur coupé : aucune écriture (`null`). Les retraits passent
- * par `requireRotationsLocked`, qui verrouille d'abord les lignes ; ceci ne sert qu'aux tests et à la rotation manuelle.
+ * par `requireRotationsLocked`, qui verrouille d'abord les lignes ; ceci ne sert qu'aux tests.
  */
 export function requireRotationsOp(db: RotationWriter, reqs: RotationRequirement[]) {
     if (!rotationEnabled() || reqs.length === 0) return null;
@@ -122,7 +135,14 @@ export async function requireRotationsLocked(
         ...(await spaceRequirements(db, spaces, input.reason)),
         ...(await threadRequirements(db, threads, input.reason)),
     ];
-    if (reqs.length > 0) await db.e2eeKeyRotation.createMany({ data: reqs, skipDuplicates: true });
+    if (reqs.length > 0) {
+        await db.e2eeKeyRotation.createMany({ data: reqs, skipDuplicates: true });
+        // Une rotation `pq_upgrade` déjà demandée occupe la même ligne sans bloquer les écritures : le retrait, lui, doit bloquer.
+        await db.e2eeKeyRotation.updateMany({
+            where: { completedAt: null, reason: 'pq_upgrade', OR: reqs.map(({ kind, ref, fromVersion }) => ({ kind, ref, fromVersion })) },
+            data: { reason: input.reason },
+        });
+    }
     return reqs;
 }
 
@@ -168,7 +188,7 @@ export async function guardThreadWriteTx(db: RotationDb, threadId: string, keyVe
     }
     const t = await db.thread.findUniqueOrThrow({ where: { id: threadId }, select: { keyVersion: true } });
     const pending = await db.e2eeKeyRotation.findFirst({
-        where: { kind: 'thread', ref: threadId, fromVersion: t.keyVersion, completedAt: null },
+        where: { kind: 'thread', ref: threadId, fromVersion: t.keyVersion, completedAt: null, reason: blockingReason() },
         select: { id: true },
     });
     const verdict = writeVerdict({ current: t.keyVersion, pending: pending !== null, keyVersion });
@@ -187,7 +207,7 @@ export async function guardSpaceWriteTx(db: RotationDb, spaceId: string, keyVers
     }
     const current = top._max.version;
     const pending = await db.e2eeKeyRotation.findFirst({
-        where: { kind: 'space', ref: spaceId, fromVersion: current, completedAt: null },
+        where: { kind: 'space', ref: spaceId, fromVersion: current, completedAt: null, reason: blockingReason() },
         select: { id: true },
     });
     const verdict = writeVerdict({ current, pending: pending !== null, keyVersion });
@@ -294,11 +314,19 @@ async function withCurrentAccess(db: RotationDb, kind: RotationKind, ref: string
     return candidates.filter((uid) => currentAccess(uid, { ...resource, orgMembers, orgOwnerId: org?.ownerId ?? null }));
 }
 
+/** Destinataires de la nouvelle clé : détenteurs ∩ accès actuel, sans les comptes non migrés une fois l'échéance passée (D11). */
+async function newKeyRecipients(db: RotationDb, kind: RotationKind, ref: string, candidates: string[]): Promise<string[]> {
+    const ids = await withCurrentAccess(db, kind, ref, candidates);
+    const out = await excludedFromNewKeys(db, ids);
+    return ids.filter((id) => !out.has(id));
+}
+
 async function canRotateManually(userId: string, kind: RotationKind, ref: string, perm: { isOwner: boolean; permissions: Record<string, boolean> }): Promise<boolean> {
     if (perm.isOwner) return true;
     if (kind === 'space') return Boolean(perm.permissions['SPACE_MANAGE']);
-    const t = await prisma.thread.findUnique({ where: { id: ref }, select: { ownerId: true, isPrivate: true } });
-    return Boolean(t && t.isPrivate && (t.ownerId === userId || perm.permissions['THREAD_MANAGE']));
+    // Mêmes personnes que pour modifier le salon (threadsService.updateThread), privé ou non.
+    const t = await prisma.thread.findUnique({ where: { id: ref }, select: { ownerId: true } });
+    return Boolean(t && (t.ownerId === userId || perm.permissions['THREAD_MANAGE']));
 }
 
 async function orgOf(kind: RotationKind, ref: string): Promise<string | null> {
@@ -321,23 +349,42 @@ export interface ClaimResult {
 }
 
 export async function claimRotation(userId: string, kind: RotationKind, ref: string, manual: boolean, now = new Date()): Promise<RotationResult<ClaimResult>> {
-    // Interrupteur coupé (PC115) : aucune rotation, manuelle comprise, tant que la version minimale de l'app n'est pas relevée.
-    if (!rotationEnabled()) return fail(404, 'no_rotation');
+    // Interrupteur coupé (PC115) : rien n'est exigé automatiquement. Reste permis ce qu'une personne demande explicitement
+    // (`manual`), et la reprise d'une telle demande : sans elle, une demande interrompue bloquerait l'écriture de tout le monde.
     const acc = await access(userId, kind, ref);
     if (!acc) return fail(403, 'forbidden');
     const version = await currentVersion(prisma, kind, ref);
     if (version === null || !(await holdsCurrent(userId, kind, ref, version))) return fail(403, 'forbidden');
+
+    // Échéance passée : un compte non migré tirerait une clé qu'il ne pourrait pas recevoir.
+    if ((await excludedFromNewKeys(prisma, [userId])).size > 0) return fail(403, 'v5_required');
 
     let rotation = await prisma.e2eeKeyRotation.findUnique({ where: { kind_ref_fromVersion: { kind, ref, fromVersion: version } } });
     if (!rotation) {
         if (!manual || !(await canRotateManually(userId, kind, ref, acc.perm))) return fail(404, 'no_rotation');
         const orgId = await orgOf(kind, ref);
         if (!orgId) return fail(403, 'forbidden');
-        await requireRotationsOp(prisma, [{ kind, ref, orgId, fromVersion: version, reason: 'manual' }]);
+        await prisma.e2eeKeyRotation.createMany({ data: [{ kind, ref, orgId, fromVersion: version, reason: 'manual' }], skipDuplicates: true });
         rotation = await prisma.e2eeKeyRotation.findUnique({ where: { kind_ref_fromVersion: { kind, ref, fromVersion: version } } });
         if (!rotation) return fail(404, 'no_rotation');
     }
     if (rotation.completedAt) return fail(404, 'no_rotation');
+    if (rotation.reason !== 'manual' && (!rotationEnabled() || rotation.reason === 'pq_upgrade')
+        && manual && (await canRotateManually(userId, kind, ref, acc.perm))) {
+        // La ligne existe déjà (une seule par version) : la demande explicite la reprend à son compte.
+        await prisma.e2eeKeyRotation.updateMany({ where: { id: rotation.id, completedAt: null }, data: { reason: 'manual' } });
+        rotation = { ...rotation, reason: 'manual' };
+    }
+    if (!rotationEnabled() && rotation.reason !== 'manual') return fail(404, 'no_rotation');
+    if (rotation.reason === 'pq_upgrade' && !migrationDeadlinePassed()) {
+        // Un membre en v4 est arrivé depuis la demande : la nouvelle clé lui serait scellée en RSA. Demande retirée ; le
+        // planificateur la refera quand tout le monde sera en v5, ou à l'échéance.
+        const ids = await withCurrentAccess(prisma, kind, ref, await holders(prisma, kind, ref, version));
+        if ((await prisma.user.count({ where: { id: { in: ids }, e2eeV5At: null } })) > 0) {
+            await prisma.e2eeKeyRotation.deleteMany({ where: { id: rotation.id, reason: 'pq_upgrade', completedAt: null } });
+            return fail(404, 'no_rotation');
+        }
+    }
 
     const expires = new Date(now.getTime() + CLAIM_TTL_MS);
     const taken = await prisma.e2eeKeyRotation.updateMany({
@@ -353,7 +400,7 @@ export async function claimRotation(userId: string, kind: RotationKind, ref: str
     if (!mine || mine.claimedBy !== userId) return fail(409, 'rotation_claimed', 1);
     // Les copies des époques précédentes sont effacées à la prise, jamais mélangées.
     await prisma.e2eeKeyRotationCopy.deleteMany({ where: { rotationId: rotation.id, epoch: { lt: mine.claimEpoch } } });
-    const recipients = await withCurrentAccess(prisma, kind, ref, await holders(prisma, kind, ref, version));
+    const recipients = await newKeyRecipients(prisma, kind, ref, await holders(prisma, kind, ref, version));
     return ok({
         rotationId: rotation.id,
         epoch: mine.claimEpoch,
@@ -381,7 +428,7 @@ export async function listRecipients(userId: string, rotationId: string, cursor:
     if (!(await access(userId, kind, r.ref))) return fail(403, 'forbidden');
     const page = await holders(prisma, kind, r.ref, r.fromVersion, cursor, PAGE_SIZE);
     // Détenteurs ∩ accès actuel (PC119) ; le curseur avance sur les détenteurs bruts.
-    const ids = await withCurrentAccess(prisma, kind, r.ref, page);
+    const ids = await newKeyRecipients(prisma, kind, r.ref, page);
     const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, publicKey: true } });
     const keys = new Map(users.map((u) => [u.id, u.publicKey]));
     const recipients = ids.flatMap((id) => { const k = keys.get(id); return k ? [{ userId: id, publicKey: k }] : []; });
@@ -426,7 +473,7 @@ export async function commitRotation(userId: string, rotationId: string, input: 
     const { commitment, signature, chain, epoch } = input;
     if (!Number.isSafeInteger(epoch)) return fail(400, 'invalid_body');
     if (typeof commitment !== 'string' || commitment.length === 0 || commitment.length > 200) return fail(400, 'invalid_body');
-    if (typeof signature !== 'string' || signature.length === 0 || signature.length > 200) return fail(400, 'invalid_body');
+    if (typeof signature !== 'string' || signature.length === 0 || signature.length > SIGNATURE_B64_MAX) return fail(400, 'invalid_body');
     if (typeof chain !== 'string' || !CHAIN_PATTERN.test(chain)) return fail(400, 'invalid_body');
 
     let committed: { kind: RotationKind; ref: string; version: number } | null = null;
@@ -457,14 +504,14 @@ export async function commitRotation(userId: string, rotationId: string, input: 
 
             // Destinataires relus SOUS la transaction, après le verrou : détenteurs ∩ accès actuel (PC119). Un retiré pendant
             // la préparation n'est plus détenteur ni membre : sa copie préparée est écartée.
-            const members = await withCurrentAccess(tx, kind, r.ref, await holders(tx, kind, r.ref, r.fromVersion));
+            const members = await newKeyRecipients(tx, kind, r.ref, await holders(tx, kind, r.ref, r.fromVersion));
             const users = await tx.user.findMany({ where: { id: { in: members } }, select: { id: true, publicKey: true } });
             const withoutPublicKey = users.filter((u) => !u.publicKey).map((u) => u.id);
             const staged = await tx.e2eeKeyRotationCopy.findMany({ where: { rotationId, epoch }, select: { userId: true, encryptedKey: true } });
             const plan = commitPlan({ members, withoutPublicKey, copies: staged.map((s) => s.userId) });
             if (!plan.ok) throw new CommitAbort(fail(400, plan.error));
             const sealed = new Map(staged.map((s) => [s.userId, s.encryptedKey]));
-            const data = plan.written.map((uid) => ({ userId: uid, encryptedKey: sealed.get(uid)! }));
+            const data = plan.written.map((uid) => ({ userId: uid, encryptedKey: sealed.get(uid)!, pq: isPqSealed(sealed.get(uid)) }));
 
             if (kind === 'thread') {
                 // Index de recherche chiffré sous une version antérieure : illisible avec la nouvelle clé, les clients
@@ -514,14 +561,15 @@ export async function listChain(userId: string, kind: RotationKind, ref: string,
     return ok({ links: rows, next: rows.length === limit && last && last.version > 2 ? last.version - 1 : null });
 }
 
-export async function listPending(userId: string, orgId: string): Promise<RotationResult<{ pending: Array<{ kind: RotationKind; ref: string; fromVersion: number }> }>> {
+export async function listPending(userId: string, orgId: string): Promise<RotationResult<{ pending: Array<{ kind: RotationKind; ref: string; fromVersion: number; background?: true }> }>> {
     const member = await prisma.orgMember.findUnique({ where: { organizationId_userId: { organizationId: orgId, userId } }, select: { id: true } });
     if (!member) return fail(403, 'forbidden');
+    if (!rotationEnabled() || (await excludedFromNewKeys(prisma, [userId])).size > 0) return ok({ pending: [] });
     const rows = await prisma.e2eeKeyRotation.findMany({
         where: { orgId, completedAt: null },
         orderBy: { requiredAt: 'asc' },
         take: MAX_PENDING_LIST,
-        select: { kind: true, ref: true, fromVersion: true },
+        select: { kind: true, ref: true, fromVersion: true, reason: true },
     });
     const threads = rows.filter((r) => r.kind === 'thread');
     const spaces = rows.filter((r) => r.kind === 'space');
@@ -533,7 +581,8 @@ export async function listPending(userId: string, orgId: string): Promise<Rotati
     return ok({
         pending: rows
             .filter((r) => held.has(`${r.kind}:${r.ref}:${r.fromVersion}`))
-            .map((r) => ({ kind: r.kind as RotationKind, ref: r.ref, fromVersion: r.fromVersion })),
+            // `background` : passage au post-quantique, sans urgence (l'app étale son travail).
+            .map((r) => ({ kind: r.kind as RotationKind, ref: r.ref, fromVersion: r.fromVersion, ...(r.reason === 'pq_upgrade' ? { background: true as const } : {}) })),
     });
 }
 

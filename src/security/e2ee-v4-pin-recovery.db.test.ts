@@ -100,7 +100,7 @@ describe('récupération par PIN (acteur synco_api)', () => {
     expect((await evalPin('0000')).out).not.toEqual(out);
     const row = await prisma.pinRecovery.findUnique({ where: { userId: V4 } });
     expect(JSON.stringify(row)).not.toContain('4821');
-    expect(await (await send(V4, 'GET', '/pin-recovery')).json()).toEqual({ enabled: true, attemptsLeft: PIN_RECOVERY_MAX_ATTEMPTS - 2, locked: false });
+    expect(await (await send(V4, 'GET', '/pin-recovery')).json()).toEqual({ enabled: true, attemptsLeft: PIN_RECOVERY_MAX_ATTEMPTS - 2, locked: false, separateProof: false });
   });
 
   test('essais plafonnés (423) ; preuve de réussite fausse 422, juste : compteur à zéro', async () => {
@@ -110,6 +110,34 @@ describe('récupération par PIN (acteur synco_api)', () => {
     expect((await evalPin('4821')).res.status).toBe(423);
     expect((await send(V4, 'POST', '/pin-recovery/verify', { token: b64(token) })).status).toBe(200);
     expect((await evalPin('4821')).res.status).toBe(200);
+  });
+
+  test("changement d'empreinte : l'ancien jeton le permet une seule fois, puis ne vaut plus rien ; clé et enveloppe inchangées", async () => {
+    const { out, token: old } = await enable('4821');
+    const next = crypto.getRandomValues(new Uint8Array(32));
+    const verify = (body: Record<string, string>) => send(V4, 'POST', '/pin-recovery/verify', body).then((r) => r.status);
+    const state = async () => (await send(V4, 'GET', '/pin-recovery')).json();
+    expect(await state()).toMatchObject({ separateProof: false });
+    expect(await verify({ token: b64(next), nextVerifyHash: await sha(next) })).toBe(422);
+    await evalPin('0000');
+    expect(await verify({ token: b64(old), nextVerifyHash: await sha(next) })).toBe(200);
+    expect(await state()).toMatchObject({ separateProof: true, attemptsLeft: PIN_RECOVERY_MAX_ATTEMPTS });
+    expect(await verify({ token: b64(old) })).toBe(422);
+    expect(await verify({ token: b64(next), nextVerifyHash: await sha(old) })).toBe(409);
+    const again = await evalPin('4821');
+    expect(again.out).toEqual(out);
+    expect(again.body.envelope).toBe(env('a'));
+    expect(await verify({ token: b64(next) })).toBe(200);
+  });
+
+  test("activation : une app à jour l'annonce (corps signé), une ancienne app repasse à l'ancien format", async () => {
+    const { body } = await evalPin('4821', '/pin-recovery/begin');
+    const commit = { setupId: body.setupId!, verifyHash: await sha(new Uint8Array(32)), envelope: env('v2'), verifyVersion: 2 };
+    expect((await send(V4, 'POST', '/pin-recovery/commit', { ...(await withProof(signPair.privateKey, V4, 'pin-commit', commit)), verifyVersion: undefined })).status).toBe(403);
+    expect((await send(V4, 'POST', '/pin-recovery/commit', await withProof(signPair.privateKey, V4, 'pin-commit', commit))).status).toBe(200);
+    expect(await (await send(V4, 'GET', '/pin-recovery')).json()).toMatchObject({ separateProof: true });
+    await enable('4821');
+    expect(await (await send(V4, 'GET', '/pin-recovery')).json()).toMatchObject({ separateProof: false });
   });
 
   test('activation non validée : la clé active ne change pas ; validation expirée ou inconnue : 409', async () => {
@@ -141,6 +169,6 @@ describe('récupération par PIN (acteur synco_api)', () => {
     await enable('4821');
     expect((await send(V4, 'DELETE', '/pin-recovery')).status).toBe(403); // sans preuve
     expect((await send(V4, 'DELETE', '/pin-recovery', await withProof(signPair.privateKey, V4, 'pin-delete', {}))).status).toBe(200);
-    expect(await (await send(V4, 'GET', '/pin-recovery')).json()).toEqual({ enabled: false, attemptsLeft: 0, locked: false });
+    expect(await (await send(V4, 'GET', '/pin-recovery')).json()).toEqual({ enabled: false, attemptsLeft: 0, locked: false, separateProof: false });
   });
 });

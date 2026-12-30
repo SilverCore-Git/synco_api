@@ -60,6 +60,7 @@ import pushActionsRouter from './routes/pushActions.js';
 import privacyTombstonesRouter from './routes/privacyTombstones.js';
 import usersRouter from './routes/users.js';
 import e2eeV4Router from './routes/e2eeV4.js';
+import e2eeV5Router from './routes/e2eeV5.js';
 import keyRotationsRouter from './routes/keyRotations.js';
 import reactionsRouter from './routes/reactions.js';
 import LiveKitRouter from './routes/LiveKit.js';
@@ -77,6 +78,7 @@ import statsRouter from './routes/stats.js';
 import searchIndexRouter from './routes/searchIndex.js';
 import adminRouter from './routes/admin.js';
 import adminPrivacyRouter from './routes/adminPrivacy.js';
+import adminE2eeRouter from './routes/adminE2ee.js';
 import mePrivacyRouter from './routes/mePrivacy.js';
 import aiSessionsRouter from './routes/aiSessions.js';
 import whiteboardsRouter from './routes/whiteboards.js';
@@ -115,6 +117,7 @@ import { startCdnMaintenance } from './cdn/cdnMaintenance.js';
 import { startCallTranscriptMaintenance } from './services/callTranscripts/callTranscriptMaintenance.js';
 import { startPrivacyPurges } from './privacy/purgeEngine.js';
 import { PURGE_TASKS } from './privacy/purgeTasks.js';
+import { startPqUpgradePlanner } from './services/keyRotation/pqUpgradePlanner.js';
 import { startPrivacyMaintenance } from './privacy/privacyMaintenance.js';
 
 
@@ -233,10 +236,11 @@ app.use(cors({
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   // X-Synco-Plan : en-tête facultatif des routes de création pour l'exécution d'un plan d'action (12 §8.5).
+  // X-Synco-App-Version : version de l'app (D59). À déployer AVANT l'app qui l'envoie, sinon le navigateur bloque tout.
   // X-Synco-Reauth : réauthentification récente exigée par l'app pour les actions RGPD destructrices (R11, PC167).
   // X-Link-Auth : preuve d'accès d'un lien de téléchargement (share.synco.one).
   // X-Signature-Auth : preuve d'accès d'une demande de signature (même page).
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Synco-Plan', 'X-Synco-Reauth', 'X-Link-Auth', 'X-Signature-Auth'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Synco-Plan', 'X-Synco-Reauth', 'X-Link-Auth', 'X-Signature-Auth', 'X-Synco-App-Version'],
   // Sans ça, le navigateur masque Retry-After au front (cross-origin), qui ne
   // pourrait alors pas afficher le décompte d'un 429.
   exposedHeaders: ['Retry-After', 'RateLimit-Reset'],
@@ -306,10 +310,12 @@ const linkPreviewLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// E2EE v4 : liaison d'appareils, rotation, récupération. Quota par utilisateur authentifié.
+// E2EE v4 : liaison d'appareils, rotation, récupération. Quota par utilisateur authentifié. La lecture de la chaîne
+// publique d'un contact n'y compte pas (limite générale seulement) : une par contact migré, elle bloquait le compte.
 const e2eeLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 120,
+  skip: (req) => req.method === 'GET' && /^\/users\/[^/]+\/transitions$/.test(req.path),
   keyGenerator: (req) => req.user?.sub || (req.ip ? ipKeyGenerator(req.ip) : 'unknown'),
   message: { error: 'Trop de requêtes, réessayez dans un instant.' },
   standardHeaders: true,
@@ -469,6 +475,10 @@ app.use('/api/messages', messagesRouter);
 app.use('/api/link-preview', linkPreviewLimiter, linkPreviewRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/e2ee/v4', e2eeLimiter, e2eeV4Router);
+// E2EE v5 : seule la publication d'un certificat est limitée comme la v4 ; les lectures (chargement
+// des salons) suivent la limite générale de l'API.
+app.post('/api/e2ee/v5/message-keys', e2eeLimiter);
+app.use('/api/e2ee/v5', e2eeV5Router);
 // Rotation des clés de salon et d'espace (docs/plan/14 §5.1) : limites propres à chaque route.
 app.use('/api/e2ee', keyRotationsRouter);
 app.use('/api/reactions', reactionsRouter);
@@ -490,6 +500,8 @@ app.use('/api/system', systemRouter);
 // Routes Admin
 // RGPD (C2 §6, PC63) : avant /api/admin, même chaîne de droits.
 app.use('/api/admin/privacy', authMiddleware, banMiddleware, adminMiddleware, adminPrivacyRouter);
+// Migration E2EE v5 (D12) : avant /api/admin, même chaîne de droits.
+app.use('/api/admin/e2ee', authMiddleware, banMiddleware, adminMiddleware, adminE2eeRouter);
 app.use('/api/admin', authMiddleware, banMiddleware, adminMiddleware, adminRouter);
 
 // Error handling
@@ -514,6 +526,8 @@ server.listen(PORT, process.env.HOST, async () => {
     startPrivacyPurges(PURGE_TASKS);
     // Tableau de bord RGPD : mesure de taille nocturne, récapitulatif d'alertes, reprise des exports interrompus.
     startPrivacyMaintenance();
+    // E2EE v5 (D14) : demande la rotation des clés de salon et d'espace encore scellées en RSA.
+    startPqUpgradePlanner();
 
     // Migration automatique : créer les rôles système pour les orgs existantes
     const { migrateExistingOrgs } = await import('./services/roleService.js');

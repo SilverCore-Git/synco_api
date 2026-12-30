@@ -232,6 +232,7 @@ async function deleteLocalRows(db: Db, userId: string, now: Date): Promise<void>
         await tx.userDevice.deleteMany({ where: { userId } });
         await tx.pinRecovery.deleteMany({ where: { userId } });
         await tx.identityTransition.deleteMany({ where: { userId } });
+        await tx.messageKeyCertificate.deleteMany({ where: { userId } });
         await tx.accountRecovery.deleteMany({ where: { userId } });
         await tx.deviceLinkRequest.deleteMany({ where: { userId } });
         await tx.userPinSecret.deleteMany({ where: { userId } });
@@ -289,6 +290,9 @@ async function deleteLocalRows(db: Db, userId: string, now: Date): Promise<void>
                 encryptedSignPrivateKey: null,
                 signKeyIv: null,
                 identityArchive: null,
+                e2eeV5At: null,
+                e2eeMigrationRemindedAt: null,
+                e2eeMigrationForcedAt: null,
                 // Plus assigné à aucune tâche (les tâches restent).
                 assignedTasks: { set: [] },
                 erasedAt: now,

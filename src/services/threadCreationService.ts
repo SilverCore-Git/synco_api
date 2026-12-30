@@ -4,6 +4,8 @@ import type { Thread } from '@/types/types.js';
 import type { PermissionResult } from '@/utils/getPermission.js';
 import parsePrismaThread from '@/utils/parsePrismaThread.js';
 import { fail, ok, type ServiceResult } from '@/services/ai/serviceResult.js';
+import { V5_REQUIRED_FOR_KEYS, excludedFromNewKeys } from '@/services/keyRotation/newKeyRecipients.js';
+import { isPqSealed } from '@/utils/sealFormat.js';
 
 /**
  * Création d'un salon (logique métier de `POST /api/threads/org/:orgId` et
@@ -88,7 +90,7 @@ export async function createThread(
 ): Promise<ServiceResult<CreatedThread>> {
     const db = await deps.db();
     const { userId, keyCreatorId } = creator;
-    const { name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = body;
+    const { id, name, type, index, categoryId, keys, isReadOnly, writersId, isPrivate, accessMembersId, commitment, signature } = body;
     const msg = MESSAGES[target.kind];
 
     let orgId: string;
@@ -151,35 +153,52 @@ export async function createThread(
         }
     }
 
-    const thread = await db.thread.create({
-        data: {
-            name,
-            type,
-            index,
-            categoryId,
-            ownerId: userId,
-            membersId: calculatedMembers,
-            ...(target.kind === 'org' ? { organizationId: orgId } : { workspaceId: target.spaceId }),
-            isReadOnly: isReadOnly || false,
-            isPrivate: isPrivate || false,
-            writersId: writersId || [],
-            // Tous les salons (texte ET vocal) doivent être E2EE — un salon
-            // vocal créé sans ThreadKey ne pourrait plus jamais être chiffré.
-            e2eeKeys: keys && keys.length > 0 ? {
-                // FC4 §2 : creatorId n'est jamais une valeur du corps de la requête
-                // (l'appelant authentifié, ou rt1:<delegationId> pour le runtime) —
-                // commitment/signature sont partagés par tout le lot (une seule
-                // ThreadKey, un scellé par destinataire).
-                create: keys.map((k) => ({
-                    userId: k.userId,
-                    encryptedKey: k.encryptedKey,
-                    creatorId: keyCreatorId,
-                    commitment: commitment ?? null,
-                    signature: signature ?? null,
-                })),
-            } : undefined,
-        },
-    });
+    if (id && (await db.thread.findUnique({ where: { id }, select: { id: true } }))) return fail(409, 'Identifiant de salon déjà utilisé');
+
+    // Échéance v5 (D11) : copies des comptes non migrés écartées ; le créateur, lui, doit pouvoir lire son salon.
+    const late = await excludedFromNewKeys(db, [userId, ...(keys ?? []).map((k) => k.userId)]);
+    if (late.has(userId)) return fail(409, V5_REQUIRED_FOR_KEYS);
+    const copies = (keys ?? []).filter((k) => !late.has(k.userId));
+
+    let thread: Awaited<ReturnType<typeof db.thread.create>>;
+    try {
+        thread = await db.thread.create({
+            data: {
+                // D19 : identifiant tiré par le client (UUID), déjà lié au scellé de la clé ; sinon cuid du serveur.
+                ...(id ? { id } : {}),
+                name,
+                type,
+                index,
+                categoryId,
+                ownerId: userId,
+                membersId: calculatedMembers,
+                ...(target.kind === 'org' ? { organizationId: orgId } : { workspaceId: target.spaceId }),
+                isReadOnly: isReadOnly || false,
+                isPrivate: isPrivate || false,
+                writersId: writersId || [],
+                // Tous les salons (texte ET vocal) doivent être E2EE — un salon
+                // vocal créé sans ThreadKey ne pourrait plus jamais être chiffré.
+                e2eeKeys: copies.length > 0 ? {
+                    // FC4 §2 : creatorId n'est jamais une valeur du corps de la requête
+                    // (l'appelant authentifié, ou rt1:<delegationId> pour le runtime) —
+                    // commitment/signature sont partagés par tout le lot (une seule
+                    // ThreadKey, un scellé par destinataire).
+                    create: copies.map((k) => ({
+                        userId: k.userId,
+                        encryptedKey: k.encryptedKey,
+                        pq: isPqSealed(k.encryptedKey),
+                        creatorId: keyCreatorId,
+                        commitment: commitment ?? null,
+                        signature: signature ?? null,
+                    })),
+                } : undefined,
+            },
+        });
+    } catch (error) {
+        // Même identifiant tiré par deux créations simultanées (D19) : la base tranche.
+        if (id && (error as { code?: string })?.code === 'P2002') return fail(409, 'Identifiant de salon déjà utilisé');
+        throw error;
+    }
 
     const response: Thread = parsePrismaThread(thread);
     const rooms = response.isPrivate ? response.membersId.map((uid) => `user:${uid}`) : [`org:${orgId}`];

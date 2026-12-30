@@ -1,4 +1,5 @@
 import { LRUCache } from 'lru-cache';
+import { isKeyUpgrade } from './runtimeFormats.js';
 import type { PermissionResult } from '@/utils/getPermission.js';
 
 /**
@@ -276,13 +277,18 @@ async function pairRuntimeUncached(input: PairingInput): Promise<PairingResult> 
         const active = await prisma.aiRuntime.findUnique({ where: { activeOrgId: input.orgId }, select: runtimeSelect });
 
         if (active) {
-            // Recertification (01 §6.2) : même runtime, mêmes clés, serial plus grand (ex. nouvelle URL).
+            // Recertification (01 §6.2) : même runtime, mêmes clés, serial plus grand (ex. nouvelle URL) ;
+            // ou mise à niveau des clés v1 → v2 (D38) : même runtimeId et même `sig`.
             const sameKeys = active.id === input.runtimeId && active.sigPublicKey === input.sigPublicKey
                 && active.kexPublicKey === input.kexPublicKey && active.cskPublicKey === input.cskPublicKey;
-            if (!sameKeys || input.certSerial <= active.certSerial) return { ok: false, code: 'runtime_exists' };
+            const upgrade = active.id === input.runtimeId && isKeyUpgrade(active, input);
+            if ((!sameKeys && !upgrade) || input.certSerial <= active.certSerial) return { ok: false, code: 'runtime_exists' };
             const w = await prisma.aiRuntime.updateMany({
                 where: { id: active.id, status: 'active', activeOrgId: input.orgId, certSerial: active.certSerial },
-                data: { url: input.url, certificate: input.certificate as object, certSerial: input.certSerial },
+                data: {
+                    url: input.url, certificate: input.certificate as object, certSerial: input.certSerial,
+                    ...(upgrade && { kexPublicKey: input.kexPublicKey, cskPublicKey: input.cskPublicKey, fingerprint: input.fingerprint }),
+                },
             });
             return w.count === 1 ? { ok: true, recertified: true } : { ok: false, code: 'runtime_exists' };
         }
@@ -292,8 +298,9 @@ async function pairRuntimeUncached(input: PairingInput): Promise<PairingResult> 
         // Un runtime désappairé ne revient qu'avec la MÊME org et les MÊMES clés (01 §9 : il garde ses
         // clés). Autre org ou autres clés → nouveau runtimeId obligatoire (reset-keys) : on ne
         // rattache jamais l'historique d'une ligne à une autre org ni à une autre identité.
-        if (existing.orgId !== input.orgId || existing.sigPublicKey !== input.sigPublicKey
-            || existing.kexPublicKey !== input.kexPublicKey || existing.cskPublicKey !== input.cskPublicKey) {
+        const sameIdentity = existing.sigPublicKey === input.sigPublicKey
+            && ((existing.kexPublicKey === input.kexPublicKey && existing.cskPublicKey === input.cskPublicKey) || isKeyUpgrade(existing, input));
+        if (existing.orgId !== input.orgId || !sameIdentity) {
             return { ok: false, code: 'runtime_id_conflict' };
         }
             // Runtime désappairé qui revient (mêmes runtimeId, 01 §9) : on réutilise la ligne. Ses
@@ -301,7 +308,8 @@ async function pairRuntimeUncached(input: PairingInput): Promise<PairingResult> 
             const w = await prisma.aiRuntime.updateMany({
                 where: {
                 id: input.runtimeId, status: 'revoked', orgId: input.orgId, sigPublicKey: input.sigPublicKey,
-                kexPublicKey: input.kexPublicKey, cskPublicKey: input.cskPublicKey,
+                // Clés lues (celles de la ligne) : une mise à niveau v1 → v2 les remplace par `data`.
+                kexPublicKey: existing.kexPublicKey, cskPublicKey: existing.cskPublicKey,
             },
                 data: {
                     ...data, status: 'active', pairedById: input.pairedById, pairedAt: new Date(),
