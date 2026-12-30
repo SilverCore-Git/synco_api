@@ -345,6 +345,9 @@ router.post('/reset', validateRequest(validators.v4ResetSchema), async (req: Req
     await prisma.$transaction([
       prisma.threadKey.deleteMany({ where: { userId } }),
       resetKeyRequestsData(userId, lostThreads),
+      // Copies de clé d'espace que la nouvelle identité ne peut pas ouvrir : retirées, un autre détenteur en redonne une
+      // (GET /spaces/:id/key/missing). Gardée s'il n'y a pas d'autre détenteur, sinon une nouvelle clé v1 remplacerait celle-ci.
+      prisma.workspaceKey.deleteMany({ where: { userId, workspace: { workspaceKeys: { some: { userId: { not: userId } } } } } }),
       prisma.userDevice.deleteMany({ where: { userId } }),
       // Nouvelle identité : les clés de messages certifiées par l'ancienne sont révoquées (D28).
       prisma.messageKeyCertificate.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),
